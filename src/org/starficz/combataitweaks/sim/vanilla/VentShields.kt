@@ -42,9 +42,10 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
     if (flux <= 0.1f) return
     val ventT = st.flux / max(1f, def.ventRate)
     val lowHull = st.hull < 150f * a.ord()
-    // time until each enemy can hit it: inside its threat range + radii now is 0
+    // time until each dangerous enemy can hit it: inside its threat range + radii now is 0
     var safe = Float.MAX_VALUE
     var close = false
+    var anyDanger = false
     for (e in agents) {
         if (e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
         val d = dist(a, e)
@@ -57,10 +58,14 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
         // vanilla's danger scan (decisions.md §5.1, A.java:166-230): also close when inside Rr it reaches the inner
         // ring before the vent ends (n50 seed 4: an Atlas vented with CAT ships closing at 1,250-1,520)
         if (d > reach && d <= rr && v > 0f && (d - ring) / v + max(e.overloadLeft(), e.ventLeft()) < ventT) close = true
+        if (!ventDanger(a, e, d, ventT)) continue
+        anyDanger = true
         val tReach = if (gap <= 0f) 0f else if (v > 0f) gap / v else 900f
         val eDown = max(e.overloadLeft(), e.ventLeft())
         safe = min(safe, tReach + eDown)
     }
+    // no dangerous enemy: safe for the vent and a second (new.java:331-334)
+    if (!anyDanger) safe = ventT + 1f
     // vanilla (A.java:100-109, N.java:2761-2808): no vent while a dangerous hostile missile arrives within the vent
     // + 2 s + the shield's unfold (x0.5 omni); the sim's vent only looked at ships (n49 seed 2: ships vented into
     // DEM payloads the real ones took on their shields)
@@ -80,6 +85,49 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
     if (vent) { st.vent(); return }
     // B: sat above 0.7 flux too long with hard flux over 0.5 -> BACK_OFF
     if (a.highT > 7f && !lowHull && a.hard() > 0.5f) a.backOffFlagUntil = time + 0.75f
+}
+
+/**
+ * Vanilla's vent danger filter (new.java:240-290, RC7): enemy [e] at [d] counts for the vent only when its biggest
+ * per-shot hit on [a] ([maxShotOn]), after [a]'s armor (damage x (1 - min(armor / (armor + hit), 0.85))), is at least
+ * 5 % of that armor (10 % for cruisers and capitals), and it is as big as [a], or hits for 20 % of the armor, or the
+ * damage [a] takes per second (the 5 s mean, a proxy for the ordnance assessor's inbound hull damage) could take its
+ * hull within 10 x the vent time (at least 3 s). Armor: the rating less the worst cell's loss (vanilla: the sector's
+ * mean, so this is pessimistic).
+ */
+internal fun VanillaSim.ventDanger(a: Agent, e: Agent, d: Float, ventT: Float): Boolean {
+    val st = a.stepper ?: return true
+    val def = a.def ?: return true
+    val armor = max(0f, (def.armor?.rating ?: 0f) - st.armorLostMax)
+    return ventDangerous(maxShotOn(e, a, d), armor, a.ord(), e.ord(), a.takenHist.mean(5f), ventT, st.hull)
+}
+
+/** [ventDanger]'s test on the numbers: [shot] the enemy's biggest hit, [taken] the damage taken per second. */
+internal fun ventDangerous(shot: Float, armor: Float, ownOrd: Int, enemyOrd: Int, taken: Float, ventT: Float, hull: Float): Boolean {
+    val mult = 1f - min(armor / max(1e-3f, armor + shot), 0.85f)
+    val dmg = shot * mult
+    val frac = if (ownOrd <= 3) 0.05f else 0.1f
+    if (dmg < armor * frac) return false
+    return enemyOrd >= ownOrd || taken * mult * max(ventT * 10f, 3f) >= hull || dmg >= 0.2f * armor
+}
+
+/**
+ * Vanilla's threat hit strength (_c57.java:610-732, RC7): the largest per-shot hit of [e]'s weapons that reach [a] at
+ * [d] (range x 1.05 + both radii; with ammo or regenerating it): damage x the type's armor mult (a beam: its DPS, no
+ * mult), + a quarter of its EMP.
+ */
+internal fun VanillaSim.maxShotOn(e: Agent, a: Agent, d: Float): Float {
+    val ws = gunOf[e.id]?.shooter?.weapons ?: return 0f
+    val radii = a.ship.collisionRadius + e.ship.collisionRadius
+    var best = 0f
+    for (w in ws) {
+        if (d > w.range * 1.05f + radii) continue
+        if (w.ammo == 0 && w.ammoPerSecond <= 0f) continue
+        val hit = if (w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM) w.sustainedDps
+            else w.damage * inputs.rules.armorMult[w.kind.ordinal]
+        best = max(best, hit + 0.25f * w.emp)
+    }
+    return best
 }
 
 /**
