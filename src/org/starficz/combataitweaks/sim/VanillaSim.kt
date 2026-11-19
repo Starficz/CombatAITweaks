@@ -227,7 +227,8 @@ class VanillaSimParams(
  *
  * - Vanilla ships (not in [Snapshot.cat]): BasicShipAI's target picker and maneuver choice, the strafe maneuver's
  *   hold, press, back-off and flee, its orbit strafing and broadside facing, vanilla's engine physics, the vent module.
- * - CAT ships fly the current fleet model's paths under their commit schedules ([World.fleet]) and vent on schedule.
+ * - CAT ships move inside the loop under v3's [CatPolicy] (steered by [Steer]; docs/v3-design.md §5), or fly given
+ *   paths (the replay runner's oracle).
  * - Everyone fires by autofire ([Volley]) on their live flux and takes hits through [DefenseResolver.Stepper].
  *
  * v1 leaves out: shield coverage of second threats, the safe-vent hold, the escape-heading gaps, collision avoidance,
@@ -237,23 +238,18 @@ class VanillaSimParams(
 class VanillaSim(
     private val snap: Snapshot, private val p: VanillaSimParams = VanillaSimParams(),
     /**
-     * Paths for CAT ships in place of the current model's (the detached runner's oracle: their real paths from the
-     * trace), to tell motion errors from damage-model errors. Null: the current model's paths.
+     * Paths ships fly instead of deciding their own (the detached runner's oracle: their real paths from the trace),
+     * to tell motion errors from damage-model errors. A CAT ship with a path doesn't steer; a vanilla ship with one
+     * still decides (targets, vents) but flies the path. Null: none.
      */
     private val catPaths: Map<String, Timeline>? = null,
-    /** The batch's world when the caller has it (the commit plan): not rebuilt per run. */
-    private val world: World? = null,
-    /** Only these owners' ships fire (the commit plan's doom and vent checks: the enemies); null: everyone. */
-    private val firing: Set<Int>? = null,
     /** The detached runner's per-shot fire audit ([FireAudit]); null everywhere else (no effect on the run). */
     private val audit: FireAudit? = null,
-    /** CAT ships' shield-drop windows: id -> [a0, b0, a1, b1, ...] s, shield down from a to b ([ShieldWindows]). */
-    private val shieldPolicy: Map<String, FloatArray> = emptyMap(),
     /**
-     * v3 (docs/v3-design.md §5): CAT ships move inside the loop under this policy, steered by [Steer] on their
-     * closest enemy, instead of flying [World.fleet]'s paths. Null: the old way.
+     * What CAT ships do (docs/v3-design.md §5): they move inside the loop under this policy, steered by [Steer]; the
+     * default advances every CAT ship on its closest enemy all horizon.
      */
-    private val catPolicy: CatPolicy? = null,
+    private val catPolicy: CatPolicy = CatPolicy(),
 ) {
 
     class Result(val owner: Int, val timeline: Timeline, val outcome: DefenseOutcome?, val maxFlux: Float,
@@ -276,26 +272,6 @@ class VanillaSim(
                  val sysStarts: List<Float> = emptyList(),
                  /** [rawBy] split by delivery: projectile, missile, beam. */
                  val rawByDel: Map<String, FloatArray> = emptyMap())
-
-    /**
-     * [run] as the commit plan reads a fleet forecast ([FleetResult]): every ship with defences ([resolve] only,
-     * when given), the raw damage each shooter put on it, and everyone's paths and targets.
-     */
-    fun fleet(resolve: Set<String>? = null): FleetResult {
-        val r = run()
-        val ships = LinkedHashMap<String, FleetShip>()
-        for ((id, x) in r) {
-            if (resolve != null && id !in resolve) continue
-            val d = x.defense ?: continue
-            val o = x.outcome ?: continue
-            ships[id] = FleetShip(d, o, x.rawBy)
-        }
-        val tls = HashMap<String, Timeline>()
-        val targets = HashMap<String, Array<String?>>()
-        for ((id, x) in r) { tls[id] = x.timeline; x.targets?.let { targets[id] = it } }
-        for (a in agents) for ((mid, mt) in a.moduleTls) tls[mid] = mt
-        return FleetResult(ships, FleetMotion(tls, targets))
-    }
 
     private val steps = snap.params.steps
     private val inputs = snap.fullInputs()
@@ -359,10 +335,10 @@ class VanillaSim(
         val moduleTls = modules.associate { it.id to Timeline(steps) }
         val stepper = def?.let {
             DefenseResolver(it, inputs.rules, tl, omni, moduleTls, spreadHits = p.spreadHits)
-                .Stepper(ShieldPlan.NORMAL, null, id in snap.cat,
-                    if (catPolicy != null) (if (id in snap.cat) catPolicy.ventAt(id) else NEVER) else snap.schedules[id]?.ventAt ?: NEVER,
+                .Stepper(ShieldPlan.NORMAL, id in snap.cat,
+                    if (id in snap.cat) catPolicy.ventAt(id) else NEVER,
                     // the game vents a CAT ship only from Judge.NO_FLUX (the vent test's gate)
-                    if (catPolicy != null && p.emptyVentKeepsRetreat) Judge.NO_FLUX else 0f)
+                    if (p.emptyVentKeepsRetreat) Judge.NO_FLUX else 0f)
         }
         // its mobility system (the pursuer's rules, plan section 5.4): on until, ready at
         var sysActiveUntil = ship.system?.activeLeft ?: 0f
@@ -672,10 +648,9 @@ class VanillaSim(
         // a snapshot replay runs under its game's tuning; in the game (no settings) the live tuning stands
         if (snap.settings.isNotEmpty()) Tuning.apply(snap.settings)
         SimDebug.firedByWeapon.clear()
-        if (SimDebug.ship != null && catPolicy != null) SimDebug.out("  sim: CAT vents now " +
+        if (SimDebug.ship != null) SimDebug.out("  sim: CAT vents now " +
             snap.cat.filter { catPolicy.ventAt(it) <= 0f }.joinToString(",") { it.take(8) } + "; retreat " +
             snap.cat.joinToString(" ") { "${it.take(4)}@${catPolicy.retreatAt(it).let { r -> if (r >= NEVER) "-" else "%.1f".format(r) }}" })
-        val catMotion = if (catPolicy == null && snap.cat.isNotEmpty()) (world ?: snap.world()).fleet(snap.cat, schedules = snap.schedules) else null
         val fighters = snap.ships.filter { it.isFighter }.map { Fighter(it) }.toTypedArray()
         val agentById = agents.associateBy { it.id }
         val fighterById = fighters.associateBy { it.ship.id }
@@ -713,7 +688,6 @@ class VanillaSim(
         val guns = ArrayList<Gun>()
         fun gun(id: String, owner: Int, tl: Timeline, def: SimDefense?, gate: FluxGate?) {
             val sh = inputs.shooterById[id] ?: return
-            if (firing != null && owner !in firing) return
             if (sh.weapons.isEmpty() && sh.systemThreat == null) return
             val targets = hostileTo(owner)
             if (targets.isEmpty()) return
@@ -808,17 +782,14 @@ class VanillaSim(
             for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) n += missileSims[mk].heavyCount(a.body.x, a.body.y, range)
             n
         }
-        // CAT ships' paths and targets, the oracle's paths
-        val catTl = Array(agents.size) { k -> agents[k].id.let { catPaths?.get(it) ?: catMotion?.timelines?.get(it) } }
-        val catFlies = BooleanArray(agents.size) { k -> agents[k].cat && (catPaths?.get(agents[k].id) != null || catMotion != null) }
+        // CAT ships' targets; the oracle's paths (CAT ships on one fly it instead of steering)
+        val catTl = Array(agents.size) { k -> if (agents[k].cat) catPaths?.get(agents[k].id) else null }
         val oraclePath = Array(agents.size) { k -> if (agents[k].cat) null else catPaths?.get(agents[k].id) }
-        val catTargets = Array(agents.size) { k ->
-            if (!agents[k].cat) null else if (catPolicy != null) arrayOfNulls<String>(steps) else catMotion?.targetOf?.get(agents[k].id)
-        }
-        val steer = catPolicy?.let { CatSteering(it, catPaths) }
+        val catTargets = Array(agents.size) { k -> if (!agents[k].cat) null else arrayOfNulls<String>(steps) }
+        val steer = CatSteering(catPolicy, catPaths)
         steering = steer
         // the drop branch's ships by agent index (the policy's set looked up once, not per ship per step)
-        val steerDrops = BooleanArray(agents.size) { catPolicy?.drops(agents[it].id) == true }
+        val steerDrops = BooleanArray(agents.size) { catPolicy.drops(agents[it].id) }
 
         // each defended ship's landing callback for its stepper, built once (perf, 2026-11-19: a capturing lambda per
         // ship per step was ~7 % of the planner's allocation); landEnd / landStep are this step's end and index
@@ -870,11 +841,11 @@ class VanillaSim(
             }
             // decisions and movement
             for (a in agents) {
-                if (steer != null && steer.steers(a)) {
+                if (steer.steers(a)) {
                     steer.move(a, i, time)
                     catTargets[a.index]!![i] = steer.targetId(a)
-                } else if (catFlies[a.index]) {
-                    val ctl = catTl[a.index] ?: continue
+                } else if (catTl[a.index] != null) {
+                    val ctl = catTl[a.index]!!
                     val px = a.body.x; val py = a.body.y
                     a.body.x = ctl.x[i]; a.body.y = ctl.y[i]; a.body.facing = ctl.facing[i]
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
@@ -1100,12 +1071,6 @@ class VanillaSim(
             if (p.vanillaOmniAim) for (a in agents) if (a.def?.shield == ShieldKind.OMNI && alive(a)) a.omni[i] = omniAim(a)
             // phase cloaks (both sides: vanilla's phase AI runs CAT's too)
             if (p.phaseAi) for (a in agents) if (a.info?.phase != null && a.stepper != null) phaseAi(a, time, queues[a.id])
-            // CAT ships with shield-drop windows: down inside them
-            if (shieldPolicy.isNotEmpty()) for (a in agents) {
-                val pol = shieldPolicy[a.id] ?: continue
-                val st = a.stepper ?: continue
-                st.shieldDown = ShieldWindows.down(pol, time)
-            }
             // vanilla ships' shield AI (shields.md), on this step's threats
             if (p.shieldAi) for (a in agents) if (!a.cat && a.info != null) shieldAi(a, time, queueOf[a.index])
             // the quantum disruptor's AI and hit (CAT ships' too)
@@ -1113,35 +1078,34 @@ class VanillaSim(
             // the damper field's AI (CAT ships' too: vanilla's system AI runs under V3ShipAI)
             for (a in agents) a.damper?.let { dm -> damperAI(a, dm, time, queueOf[a.index]) }
             // CAT ships' shields as the frame AI flies them: up only when fire reaches them soon
-            if (catPolicy != null && p.catShieldRule) for (a in agents) {
-                if (!a.cat || shieldPolicy[a.id] != null) continue
+            if (p.catShieldRule) for (a in agents) {
+                if (!a.cat) continue
                 val st = a.stepper ?: continue
                 val up = catShieldUp(a, time, queueOf[a.index])
                 if (up && st.shieldDown) a.raisedAt = time
                 st.shieldDown = !up
             }
             // v3's drop branch: a CAT ship's shield also comes down by the overload-avoidance rule (frame AI: the same)
-            if (catPolicy != null) for (a in agents) {
+            for (a in agents) {
                 if (!a.cat || !steerDrops[a.index]) continue
                 val st = a.stepper ?: continue
-                if (shieldPolicy[a.id] != null) continue
                 st.shieldDown = if (!p.catDropRule) (p.catShieldRule && st.shieldDown) || evalDrop(a, time, queueOf[a.index])
                     // the frame AI's rule: only while the shield would be up, never while overloaded or venting
                     else if ((p.catShieldRule && st.shieldDown) || a.down()) st.shieldDown
                     else a.dropLatch.down(time) { catDrop(a, time, i, queueOf[a.index]) }
             }
-            // a burning burn drive has no shield (its spec's noShield); give a CAT ship without windows its shield back
+            // a burning burn drive has no shield (its spec's noShield); give a CAT ship its shield back after
             for (a in agents) {
                 val st = a.stepper ?: continue
                 val ds = a.disp
                 if (ds != null) {
                     if (time < ds.shieldOffUntil) { st.shieldDown = true; a.mobShieldHeld = true }
-                    else if (a.mobShieldHeld) { a.mobShieldHeld = false; if (a.cat && shieldPolicy[a.id] == null) st.shieldDown = false }
+                    else if (a.mobShieldHeld) { a.mobShieldHeld = false; if (a.cat) st.shieldDown = false }
                     continue
                 }
                 val run = a.mob ?: continue
                 if (run.noShield) { st.shieldDown = true; a.mobShieldHeld = true }
-                else if (a.mobShieldHeld) { a.mobShieldHeld = false; if (a.cat && shieldPolicy[a.id] == null) st.shieldDown = false }
+                else if (a.mobShieldHeld) { a.mobShieldHeld = false; if (a.cat) st.shieldDown = false }
             }
         }
         /** Hits land, defences advance. */
@@ -2145,7 +2109,7 @@ class VanillaSim(
         for (x in a.shieldIn) past += x
         past /= SHIELD_RATE_STEPS * DT
         val per = def.fluxPerDamage * def.shieldDamageTakenMult
-        val fc = catPolicy?.incoming(a.id)
+        val fc = catPolicy.incoming(a.id)
         var next = fc?.sum(time, 1f)
         var ahead = fc?.sum(time, DropRule.HORIZON)
         if (next == null || ahead == null) {
@@ -2883,7 +2847,6 @@ class VanillaSim(
             return !inEnemyReach(a) && settledFull && !engaged
         }
         val flux = a.flux(); val tf = t.flux()
-        val tgtNC = false
         // moving well away from the enemy centroid lifts the flux guard (A.java:345, var41)
         if (!movingAwayFromEnemies(a, look) && flux > 0.75f) return false
         val armorOk = armorFine(a); val low = lowHull(a)
@@ -3574,8 +3537,7 @@ class VanillaSim(
      * more than 30 deg away from [t] (or no target). It stops manual fire and drops an omni shield.
      */
     private fun doNotUseFlux(a: Agent, time: Float, t: Agent?): Boolean {
-        val backing = if (a.cat && catPolicy != null) steering?.mode(a, time) == SteerMode.RETREAT
-            else if (a.cat) snap.schedules[a.id]?.plan(time) == FleetPlan.BACK_OFF else a.backingOff
+        val backing = if (a.cat) steering?.mode(a, time) == SteerMode.RETREAT else a.backingOff
         if (!backing) return false
         if (t == null) return true
         return abs(shortestRotation(a.body.facing, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))) > 30f

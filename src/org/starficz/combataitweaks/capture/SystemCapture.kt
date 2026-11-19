@@ -140,45 +140,6 @@ internal fun ShipAPI.captureDefenseSystem(sys: ShipSystemAPI): DefenseSystem {
     )
 }
 
-/**
- * [sys] used now (plan §11b, CAT's `+DEFENSE` options): its effect from [profile] on the ship's values with the system
- * off, from the end of its charge-up to the start of its charge-down (a toggle stays on), its restrictions and flux
- * over the whole use. The ship's own values come from the live stats with the system's modifiers left out, so the
- * profile adds to whatever else the ship has.
- */
-internal fun ShipAPI.plannedDefenseSystem(sys: ShipSystemAPI, profile: SystemProfile): DefenseSystem {
-    val tm = mutableStats.timeMult.modifiedValue.coerceAtLeast(0.01f)
-    val spec = sys.specAPI
-    val stats = mutableStats
-    val id = SystemProfiles.effectId(spec.id)
-    fun value(stat: ProfileStat) = stat.statOf(stats).valueWith(id, profile[stat])
-    val toggle = spec.isToggle
-    val upkeep = shield?.let {
-        val now = stats.shieldUpkeepMult.modifiedValue
-        val base = if (now > 0f) it.upkeep / now else hullSpec?.shieldSpec?.upkeepCost ?: 0f
-        max(0f, base * value(ProfileStat.SHIELD_UPKEEP))
-    } ?: 0f
-    return DefenseSystem(
-        onLeft = if (toggle) Float.MAX_VALUE else (sys.chargeUpDur + sys.chargeActiveDur + sys.chargeDownDur) / tm,
-        chargeDown = sys.chargeDownDur / tm,
-        shieldDamageTakenMult = value(ProfileStat.SHIELD_DAMAGE_TAKEN),
-        armorDamageTakenMult = value(ProfileStat.ARMOR_DAMAGE_TAKEN),
-        hullDamageTakenMult = value(ProfileStat.HULL_DAMAGE_TAKEN),
-        upkeep = upkeep,
-        noShield = !spec.isShieldAllowed,
-        noVent = !spec.isVentingAllowed,
-        noFiring = !spec.isFiringAllowed,
-        fluxPerSecond = sys.fluxPerSecond.coerceAtLeast(0f),
-        hardFlux = spec.generatesHardFlux(),
-        effectFrom = sys.chargeUpDur / tm,
-    )
-}
-
-/** Whether [sys] can be used now: idle, with a charge, not blocked by overload or venting. */
-internal fun ShipAPI.canUseNow(sys: ShipSystemAPI): Boolean =
-    sys.state == ShipSystemAPI.SystemState.IDLE && !sys.isOutOfAmmo && !fluxTracker.isOverloadedOrVenting &&
-        (sys.fluxPerUse <= 0f || fluxTracker.currFlux + sys.fluxPerUse <= fluxTracker.maxFlux)
-
 /** Shield upkeep with every modifier under [effectId] left out of the upkeep stat. */
 internal fun ShipAPI.upkeepWithout(effectId: String): Float {
     val s = shield ?: return 0f

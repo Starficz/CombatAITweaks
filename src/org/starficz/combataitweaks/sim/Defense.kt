@@ -106,34 +106,12 @@ class DefenseResolver(
     private val spreadHits: Boolean = false,
 ) {
     /**
-     * @param ownFire the ship's own weapons, run each step after that step's hits on the ship's flux: they fire only
-     * while it isn't venting or overloaded, and each shot's flux cost (soft) must fit under the max.
-     * @param ownFiringFlux flux the ship's weapons spend per step when they are simulated apart (an enemy firing at
-     * the protected ship on its own budget, [FireControl.firingFlux]): added as soft flux while it can fire, capped
-     * at the max.
-     */
-    fun resolve(
-        hits: List<Hit>, plan: ShieldPlan, ownFire: ((Int, FluxGate) -> Unit)? = null,
-        ownFiringFlux: FloatArray? = null, detail: Boolean = true,
-        /** Vent at this time (the commit plan's schedule): the shield comes back up once the flux has drained. */
-        ventAt: Float = NEVER,
-    ): DefenseOutcome {
-        val stepper = Stepper(plan, ownFiringFlux, detail, ventAt)
-        var next = 0
-        for (i in 0 until timeline.steps) {
-            val stepEnd = (i + 1) * DT
-            stepper.step(i, { if (next < hits.size && hits[next].time < stepEnd) hits[next++] else null }, ownFire)
-        }
-        return stepper.finish()
-    }
-
-    /**
-     * [resolve] one step at a time, for simulations that decide as they go (the vanilla sim, VanillaSim.kt): each
-     * [step] takes the hits landing in it, runs the ship's own fire on its flux, and advances its defences. The
+     * The ship's defences one step at a time, for simulations that decide as they go (the vanilla sim, VanillaSim.kt):
+     * each [step] takes the hits landing in it, runs the ship's own fire on its flux, and advances its defences. The
      * ship's state between steps is readable ([flux], [overloadLeft], ...) and it is the ship's [FluxGate].
      */
     inner class Stepper(
-        plan: ShieldPlan, private val ownFiringFlux: FloatArray? = null, private val detail: Boolean = true,
+        plan: ShieldPlan, private val detail: Boolean = true,
         private val ventAt: Float = NEVER,
         /** The scheduled vent ([ventAt]) is skipped when the flux is under this share of the max then (nothing to vent). */
         private val ventMinFlux: Float = 0f,
@@ -215,11 +193,6 @@ class DefenseResolver(
                 applyHit(hit, i, state, modules, held, out)
             }
             if (ownFire != null) ownFire(i, state)
-            if (ownFiringFlux != null && !state.silenced()) {
-                state.fireSpent += min(ownFiringFlux[i], max(0f, defense.maxFlux - state.flux))
-                state.flux = min(defense.maxFlux, state.flux + ownFiringFlux[i])
-                if (ownFiringFlux[i] > 0f) state.noteRise()
-            }
             state.advance(DT * tm)
             if (scheduledVent) {
                 if (state.venting && out.ventStart < 0f) out.ventStart = stepEnd - DT

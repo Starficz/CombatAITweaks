@@ -88,12 +88,6 @@ class StatView(
         return Triple(flat, percent, mult)
     }
 
-    /** The stat's value with [id]'s modifiers replaced by [with] (null: left out). */
-    fun valueWith(id: String, with: StatModifier?): Float {
-        val (flat, percent, mult) = sumsWithout(id, with)
-        return (base + base * percent / 100f + flat) * mult
-    }
-
     companion object {
         fun of(stat: MutableStat) = StatView(stat.baseValue, stat.flatMods, stat.percentMods, stat.multMods)
         fun of(stat: StatBonus, base: Float) = StatView(base, stat.flatBonuses, stat.percentBonuses, stat.multBonuses)

@@ -96,15 +96,6 @@ class PdFire(
         /** The damage this ship's PD lands on the missile in step [i] (fleet-wide PD sums it over the defenders). */
         fun landingAt(i: Int): Float = if (pending.isEmpty()) 0f else pending[i]
 
-        /** The hits landing in step [i]; true when the missile is destroyed by them. */
-        fun destroyedAt(i: Int): Boolean {
-            if (pending.isEmpty()) return false
-            val d = pending[i]
-            if (d <= 0f) return false
-            hp -= d
-            return hp <= 0f
-        }
-
         /** Step [i]: the missile at (x, y) with velocity (vx, vy) and acceleration (ax, ay); free PD weapons shoot. */
         fun engage(i: Int, x: Float, y: Float, vx: Float, vy: Float, ax: Float, ay: Float) {
             if ((i >= offFrom && i < offUntil) || silent?.invoke() == true) {

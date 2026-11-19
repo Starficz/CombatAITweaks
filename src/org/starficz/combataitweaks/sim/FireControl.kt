@@ -30,10 +30,6 @@ interface FluxGate {
  */
 class ShooterFlux(
     private val shooter: SimShooter,
-    /** Silent over this time too (overloaded in a branch, plan §13.8). */
-    private val quiet: Reaction? = null,
-    /** Hard flux its shield took from the protected ship's side by each step (plan §13.8), on top of its own. */
-    private val pressure: FloatArray? = null,
     /** Flux its weapons spend per step, recorded here when given. */
     private val spent: FloatArray? = null,
     /** A vent in the run (the commit plan): silent from [ventFrom] until [ventUntil], all flux gone after it. */
@@ -46,7 +42,6 @@ class ShooterFlux(
     var timeMult = shooter.timeMult
     private var time = 0f
     private var step = 0
-    private var pressed = 0f
 
     /** Moves to step [i]: dissipation over the step, before its weapons fire. */
     fun tick(i: Int) {
@@ -55,18 +50,17 @@ class ShooterFlux(
         if (time >= ventUntil) floor = 0f
         flux = if (time >= ventFrom && time < ventUntil) 0f.also { floor = 0f }
                else max(floor, flux - shooter.dissipation * DT * timeMult)
-        pressed = pressure?.get(i) ?: 0f
     }
 
-    override fun silenced() = time < shooter.silenceTime || (quiet != null && quiet.quietAt(time)) ||
+    override fun silenced() = time < shooter.silenceTime ||
         (time >= ventFrom && time < ventUntil)
-    override fun affords(cost: Float) = flux + pressed + cost <= shooter.maxFlux
+    override fun affords(cost: Float) = flux + cost <= shooter.maxFlux
     override fun spend(cost: Float) {
         flux += cost
         if (spent != null) spent[step] += cost
     }
-    override fun level() = (flux + pressed) / shooter.maxFlux.coerceAtLeast(1f)
-    override fun available() = shooter.maxFlux - flux - pressed
+    override fun level() = flux / shooter.maxFlux.coerceAtLeast(1f)
+    override fun available() = shooter.maxFlux - flux
 }
 
 /**
@@ -81,7 +75,7 @@ class ShooterFlux(
  */
 class FireControl(
     val target: SimDefense,
-    private val targetOwner: Int,
+    internal val targetOwner: Int,
     val targetTimeline: Timeline,
     /** Where its hits come from; null: new ones (hits kept past the run). */
     private val pool: Scratch? = null,
@@ -115,38 +109,10 @@ class FireControl(
     internal var pendingDps = 0f
     internal var pendingBearing = 0f
 
-    private val self: (Int) -> FireControl? = { this }
-
-    /**
-     * Flux each shooter fired by [fire] spent per step, by shooter id (its own flux, for its defences); only for
-     * shooters fired with `recordFlux`.
-     */
-    val firingFlux = HashMap<String, FloatArray>()
-
-    /**
-     * The shooter's damage-dealing system ([SimShooter.systemThreat]), worst case: used at the first step it is
-     * ready (and the ship can act) with the target inside its threat range and arc, one hit of its damage per use,
-     * arriving after the travel at its threat speed; again after each cycle while uses last.
-     */
-    fun fireSystem(shooter: SimShooter, timeline: Timeline, quiet: Reaction? = null) {
-        val sys = shooter.systemThreat ?: return
-        if (shooter.owner == targetOwner || shooter.shipId == target.shipId) return
-        var next = max(sys.readyIn, shooter.silenceTime)
-        var uses = sys.uses
-        for (i in 0 until steps) {
-            if (uses <= 0) break
-            val time = (i + 1) * DT
-            if (time < next || (quiet != null && quiet.quietAt(time))) continue
-            if (!systemHit(shooter, timeline, i)) continue
-            uses--
-            next = time + sys.cycle
-        }
-    }
-
     /**
      * One use of the shooter's damage-dealing system at step [i], if this target is inside its threat range and arc
-     * then: its hit is recorded and true returned. The caller keeps the uses and the cycle ([fireSystem], or the fleet
-     * forecast's [FleetSim], which spends them on whichever ship the shooter closes on).
+     * then: its hit is recorded and true returned. The caller keeps the uses and the cycle (the vanilla sim spends
+     * them on whichever ship the shooter closes on).
      */
     fun systemHit(shooter: SimShooter, timeline: Timeline, i: Int): Boolean {
         val sys = shooter.systemThreat ?: return false
@@ -167,34 +133,6 @@ class FireControl(
             softFlux = false, conservative = false, fromX = sx, fromY = sy, sourceId = shooter.shipId,
         )
         return true
-    }
-
-    /**
-     * Every weapon of [shooter] at this target whenever it can, on its own flux: under vanilla's fire [discipline]
-     * when given (plan §13.8), else until its flux is full.
-     * @param quiet when it is silent in this branch (overloaded).
-     * @param pressure hard flux the target's side put on its shield by each step.
-     */
-    fun fire(
-        shooter: SimShooter, timeline: Timeline, quiet: Reaction? = null, discipline: FireDiscipline? = null,
-        pressure: FloatArray? = null, recordFlux: Boolean = true,
-    ) {
-        if (shooter.owner == targetOwner || shooter.shipId == target.shipId || shooter.weapons.isEmpty()) return
-        val maxRange = shooter.maxRange + target.hitRadius + 150f
-        if (!ever(timeline) { d2 -> d2 <= maxRange * maxRange }) return
-
-        val gunnery = Gunnery(shooter, timeline, autoUseSystem = true)
-        val spent = if (recordFlux) floats() else null
-        val gate = ShooterFlux(shooter, quiet, pressure, spent)
-        val enabled = if (discipline != null) BooleanArray(shooter.weapons.size) { true } else null
-        for (i in 0 until steps) {
-            gate.tick(i)
-            if (discipline != null && i % FireDiscipline.EVERY_STEPS == 0) {
-                discipline.toggle(shooter.weapons, gate, target.hullClass, enabled!!)
-            }
-            gunnery.step(i, gate, self, enabled)
-        }
-        if (spent != null) firingFlux[shooter.shipId] = spent
     }
 
     /** Beams deal their damage in 0.1 s ticks (engine time). */
@@ -332,15 +270,6 @@ class FireControl(
 
     /** A zeroed per-step array: from the scratch when there is one (valid for this run only). */
     private fun floats(): FloatArray = pool?.floats(steps) ?: FloatArray(steps)
-
-    private inline fun ever(timeline: Timeline, test: (Float) -> Boolean): Boolean {
-        for (i in 0 until steps) {
-            val dx = timeline.x[i] - targetTimeline.x[i]
-            val dy = timeline.y[i] - targetTimeline.y[i]
-            if (test(dx * dx + dy * dy)) return true
-        }
-        return false
-    }
 
     companion object {
         const val BEAM_TICK = 0.1f

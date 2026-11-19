@@ -14,6 +14,15 @@ CLASSES = ["SimShip", "SystemInfo", "BackOffTraits", "SimParams", "DamageInputs"
            "ShooterSystem", "MissileInfo", "MirvInfo", "SubmunitionInfo", "DemInfo", "SystemThreat", "InFlightShot",
            "InFlightMissile", "ArmorInfo", "Bonus", "DefenseSystem", "SimDefense", "DamageRules", "PointDefense", "PdWeapon",
            "VanillaInfo", "WeaponInfo", "PhaseInfo"]
+# Older snapshots that lack a field: a computed fallback (comment lines, Kotlin expression over `o`) instead of the
+# constructor's literal default.
+FALLBACKS = {
+    ("SimWeapon", "lessVsShields"): (
+        ["older snapshots (n63 and before): the IR Autolance, the one vanilla beam with the hint (a fragmentation",
+         "burst beam with regenerating ammo)"],
+        'o.s("mode") == "BURST_BEAM" && o.s("kind") == "FRAGMENTATION" && o.f("ammoPerSecond") > 0f'),
+}
+
 ENUMS = ["DamageKind", "Delivery", "FireMode", "WeaponPhase", "DemState", "ShieldKind", "HullClass", "WeaponClass",
          "WeaponSize", "WeaponKind"]
 
@@ -153,6 +162,13 @@ def main():
         lines.append(f"    fun dec{name}(o: JObj): {name} = {name}(")
         for p, t, d in params:
             expr = dec(t, 'o', p)
+            custom = FALLBACKS.get((name, p))
+            if custom is not None:
+                comment, fallback = custom
+                lines.extend(f"        // {c}" for c in comment)
+                lines.append(f"        {p} = if (o.has(\"{p}\")) {expr} else")
+                lines.append(f"            {fallback},")
+                continue
             if d is not None:
                 expr = f"if (o.has(\"{p}\")) {expr} else {d}"
             lines.append(f"        {p} = {expr},")

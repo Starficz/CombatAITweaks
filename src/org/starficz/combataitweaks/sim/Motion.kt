@@ -61,22 +61,6 @@ object Motion {
     }
 
     /**
-     * Acceleration from fixed engine inputs (accelerate / backwards / strafe), as a world vector written into [out].
-     */
-    fun inputAccel(limits: EngineLimits, facing: Float, forward: Boolean, back: Boolean, left: Boolean, right: Boolean, out: FloatArray) {
-        val rad = facing * DEG_TO_RAD
-        val fx = cos(rad); val fy = sin(rad)
-        var ax = 0f; var ay = 0f
-        if (forward) { ax += fx * limits.acceleration; ay += fy * limits.acceleration }
-        else if (back) { ax -= fx * limits.deceleration; ay -= fy * limits.deceleration }
-        val strafe = limits.acceleration * limits.strafeFactor
-        // left of facing is facing + 90
-        if (left) { ax += -fy * strafe; ay += fx * strafe }
-        else if (right) { ax -= -fy * strafe; ay -= fx * strafe }
-        out[0] = ax; out[1] = ay
-    }
-
-    /**
      * Advances [body] by [dt] seconds (already scaled by time mult) with world acceleration (ax, ay), or braking.
      */
     fun step(body: Body, limits: EngineLimits, ax: Float, ay: Float, brake: Boolean, dt: Float) {

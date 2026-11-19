@@ -24,10 +24,6 @@ object SnapshotCodec {
         w.key("maxTurnRate"); w.num(x.maxTurnRate)
         w.key("timeMult"); w.num(x.timeMult)
         w.key("cruiseSpeed"); w.num(x.cruiseSpeed)
-        w.key("engineForward"); w.bool(x.engineForward)
-        w.key("engineBack"); w.bool(x.engineBack)
-        w.key("engineLeft"); w.bool(x.engineLeft)
-        w.key("engineRight"); w.bool(x.engineRight)
         w.key("silenceTime"); w.num(x.silenceTime)
         w.key("hardFluxLevel"); w.num(x.hardFluxLevel)
         w.key("isPhaseShip"); w.bool(x.isPhaseShip)
@@ -74,10 +70,6 @@ object SnapshotCodec {
         maxTurnRate = o.f("maxTurnRate"),
         timeMult = o.f("timeMult"),
         cruiseSpeed = o.f("cruiseSpeed"),
-        engineForward = o.b("engineForward"),
-        engineBack = o.b("engineBack"),
-        engineLeft = o.b("engineLeft"),
-        engineRight = o.b("engineRight"),
         silenceTime = o.f("silenceTime"),
         hardFluxLevel = o.f("hardFluxLevel"),
         isPhaseShip = o.b("isPhaseShip"),
@@ -184,15 +176,11 @@ object SnapshotCodec {
     fun encSimParams(w: JsonW, x: SimParams) {
         w.beginObj()
         w.key("steps"); w.int(x.steps)
-        w.key("commitWindow"); w.num(x.commitWindow)
-        w.key("coastAfter"); w.num(x.coastAfter)
         w.endObj()
     }
 
     fun decSimParams(o: JObj): SimParams = SimParams(
         steps = o.i("steps"),
-        commitWindow = o.f("commitWindow"),
-        coastAfter = if (o.has("coastAfter")) o.f("coastAfter") else 3f,
     )
 
     fun encDamageInputs(w: JsonW, x: DamageInputs) {

@@ -37,33 +37,13 @@ interface Model {
     fun run(s: Snapshot): Map<String, ShipForecast>
 }
 
-/** The fleet forecast as the game runs it now: [World.fleet] with CAT's schedules, then [FleetSim.run]. */
-object CurrentFleet : Model {
-    override val name = "current"
-    override fun run(s: Snapshot): Map<String, ShipForecast> {
-        Tuning.apply(s.settings)
-        val motion = s.world().fleet(s.cat, schedules = s.schedules)
-        val r = FleetSim.run(motion, s.inputs, schedules = s.schedules)
-        val owners = s.ships.associate { it.id to it.owner }
-        val out = HashMap<String, ShipForecast>()
-        for ((id, tl) in motion.timelines) {
-            val owner = owners[id] ?: continue
-            val fs = r.ships[id]
-            out[id] = ShipForecast(owner, tl.x, tl.y, fs?.outcome?.flux, fs?.defense?.maxFlux ?: 1f,
-                fs?.outcome?.hullLost, fs?.outcome?.armorLost, fs?.outcome?.overloadStart ?: -1f)
-        }
-        return out
-    }
-}
-
 /**
- * The vanilla-mimic sim ([VanillaSim]); only for snapshots with vanilla AI inputs. With [oracle], CAT ships fly their
- * real paths from the trace ([Reality.path]).
+ * The vanilla-mimic sim ([VanillaSim]) with CAT ships advancing on their closest enemy all horizon (the default
+ * [org.starficz.combataitweaks.sim.v3.CatPolicy]); only for snapshots with vanilla AI inputs. With [oracle], CAT ships
+ * fly their real paths from the trace ([Reality.path]); with [oracleAll], every ship does.
  */
 class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), override val name: String = "vanilla",
-              private val oracle: Boolean = false, private val oracleAll: Boolean = false,
-              /** v3 (docs/v3-design.md): CAT ships steered in the loop on their closest enemy, advancing. */
-              private val v3: Boolean = false) : Model {
+              private val oracle: Boolean = false, private val oracleAll: Boolean = false) : Model {
     var reality: Reality? = null
     /** The per-shot fire audit's CSV writer (REPLAY_AUDIT), and the trace folder being replayed. */
     var auditOut: AuditWriter? = null
@@ -74,8 +54,7 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         val paths = if (!oracle && !oracleAll) null
             else reality?.let { r -> ids.mapNotNull { id -> r.path(id, s.time, s.params.steps)?.let { id to it } }.toMap() }
         val audit = auditOut?.let { FireAudit() }
-        val results = VanillaSim(s, params, paths, audit = audit,
-            catPolicy = if (v3) org.starficz.combataitweaks.sim.v3.CatPolicy() else null).run()
+        val results = VanillaSim(s, params, paths, audit = audit).run()
         if (audit != null) auditOut!!.write(folder, s, audit, results)
         return results.mapValues { (_, r) ->
             ShipForecast(r.owner, r.timeline.x, r.timeline.y, r.outcome?.flux, r.maxFlux, r.outcome?.hullLost,
@@ -816,7 +795,7 @@ val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)
 fun main(args: Array<String>) {
     // the sim-budget study (BudgetStudy): the cluster search at 12 / 24 / 48 / 96 sims, the last the reference
     val budget = BudgetStudy("v3plan96s")
-    val allModels = listOf<Model>(CurrentFleet, Coast, ClusterSizes(), Vanilla(),
+    val allModels = listOf<Model>(Coast, ClusterSizes(), Vanilla(),
         Vanilla(VanillaSimParams(badTargetBackOff = false), "v-nobad"),
         Vanilla(VanillaSimParams(shieldAi = false), "v-noshieldai"),
         Vanilla(VanillaSimParams(safeVentHold = false), "v-nosafevent"),
@@ -828,7 +807,7 @@ fun main(args: Array<String>) {
         Vanilla(VanillaSimParams(phaseAi = false), "v-nophase"),
         Vanilla(VanillaSimParams(pdMissilesFirst = false), "v-oracle-all-nopd", oracleAll = true),
         Vanilla(name = "v-oracle", oracle = true),
-        Vanilla(VanillaSimParams(friendlyFireHold = true), "v3", v3 = true), V3Plan(), V3Plan("v3plan12", maxSims = 12),
+        Vanilla(VanillaSimParams(friendlyFireHold = true), "v3"), V3Plan(), V3Plan("v3plan12", maxSims = 12),
         V3Plan("v3plan12-ownmsl", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { missileAnyTarget = false }),
         V3Plan("v3plan12-nolive", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { firstPickLive = false }),
         V3Plan("v3plan12-noboost", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { modelZeroFluxBoost = false }),
@@ -886,7 +865,7 @@ fun main(args: Array<String>) {
         V3Plan("v3plan12-nophasetm", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { phaseDilation = false }),
         // the 2026-11-19 drop rule off: CAT drop ships on vanilla's looser evalDrop (docs/v3-design.md §14)
         V3Plan("v3plan12-olddrop", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { catDropRule = false }), V3Plan("v3plan-noff", params = VanillaSimParams(friendlyFireHold = false)), V3Plan("v3plan-nomargin", useMargin = false),
-        Vanilla(VanillaSimParams(friendlyFireHold = true, manualGuns = false), "v3-noguns", v3 = true),
+        Vanilla(VanillaSimParams(friendlyFireHold = true, manualGuns = false), "v3-noguns"),
         Vanilla(name = "v-oracle-all", oracleAll = true),
         Vanilla(VanillaSimParams().apply { fleetPd = false }, name = "v-oracle-all-ownpd", oracleAll = true),
         // the fire-gap experiments (docs/vanilla-ai/fire-gap-report.md): no missiles; no flux discipline; neither

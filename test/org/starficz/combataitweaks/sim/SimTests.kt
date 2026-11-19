@@ -21,18 +21,16 @@ internal fun ship(
     hull: HullClass = HullClass.FRIGATE, radius: Float = 50f,
     maxSpeed: Float = 150f, accel: Float = 100f, decel: Float = 50f, turnAccel: Float = 60f, maxTurn: Float = 30f,
     reach: Float = 700f, engagement: Float = 700f, bestOffset: Float = 0f, system: SystemInfo? = null,
-    forward: Boolean = false, back: Boolean = false, left: Boolean = false, right: Boolean = false,
     silence: Float = 0f, parent: String? = null, offDist: Float = 0f, offAngle: Float = 0f,
     carrier: String? = null, wingRange: Float = 0f, maneuverTarget: String? = null, maneuverRange: Float? = null,
-    backOff: BackOffTraits? = null, gunReach: Float = reach,
+    gunReach: Float = reach,
 ) = SimShip(
     id, owner, hull, radius, x, y, vx, vy, facing, 0f,
     maxSpeed, accel, decel, turnAccel, maxTurn, 1f, maxSpeed,
-    forward, back, left, right,
     silence, 0f, false, system,
     reach, engagement, bestOffset, maneuverTarget, maneuverRange,
     carrier, wingRange, parent, offDist, offAngle, 0f,
-    backOff = backOff, gunReach = gunReach,
+    gunReach = gunReach,
 )
 
 private fun weapon(
@@ -44,10 +42,7 @@ private fun weapon(
 fun main() {
     kinematics()
     engagement()
-    pursuit()
-    world()
     damage()
-    targeting()
     steerTests()
     bracketTests()
     judgeTests()
@@ -78,19 +73,13 @@ private fun kinematics() {
     // facing matters: same world direction, ship turned around, is backwards thrust
     near(Motion.maxAccelToward(frigate, 180f, 1f, 0f), 50f, 0.01f, "kinematics: world direction is resolved against facing")
 
-    val out = FloatArray(2)
+    // facing +x: full forward thrust is the acceleration along x, full reverse the deceleration against it
     val body = Body(0f, 0f, 0f, 0f, 0f, 0f)
-    repeat(20) {
-        Motion.inputAccel(frigate, body.facing, true, false, false, false, out)
-        Motion.step(body, frigate, out[0], out[1], false, DT)
-    }
+    repeat(20) { Motion.step(body, frigate, frigate.acceleration, 0f, false, DT) }
     near(body.vx, 100f, 1f, "kinematics: 1 s of forward input reaches acceleration x 1 s")
 
     val back = Body(0f, 0f, 0f, 0f, 0f, 0f)
-    repeat(20) {
-        Motion.inputAccel(frigate, back.facing, false, true, false, false, out)
-        Motion.step(back, frigate, out[0], out[1], false, DT)
-    }
+    repeat(20) { Motion.step(back, frigate, -frigate.deceleration, 0f, false, DT) }
     near(back.vx, -50f, 0.5f, "kinematics: 1 s of backward input reaches deceleration x 1 s")
 
     val fast = Body(0f, 0f, 400f, 0f, 0f, 0f)
@@ -153,103 +142,3 @@ private fun engagement() {
     near(Engagement.bestFacingOffset(guns), 0f, 0.01f, "facing: forward guns face the target")
 }
 
-private fun pursuit() {
-    // commit timing, the target standing still: gap = 2000 - (700 + 50 + 50) = 1200 at 150 -> 8 s
-    val target = ship("p", owner = 0, maxSpeed = 100f)
-    val enemy = ship("e", owner = 1, x = 2000f, maxSpeed = 150f)
-    near(Pursuit.timeToReach(enemy, target, 50f, 10f), 8f, 0.01f, "pursuit: time to reach a ship standing still")
-    val burner = ship("b", owner = 1, x = 2000f, maxSpeed = 150f,
-        system = SystemInfo(0f, 2f, 10f, 1000f, 0f))
-    near(Pursuit.timeToReach(burner, target, 50f, 10f), 200f / 150f, 0.01f, "pursuit: burst potential shortens the gap")
-    val params = SimParams(steps = 200)
-    near(params.commitWindow, 10f, 1e-3f, "pursuit: the commit window is the horizon")
-    check(Pursuit.commits(enemy, target, null, 50f, params), "pursuit: an enemy that could reach within the horizon commits")
-    val farEnemy = ship("e3", owner = 1, x = 3000f, maxSpeed = 150f)
-    check(!Pursuit.commits(farEnemy, target, null, 50f, params), "pursuit: an enemy that can't reach within the horizon doesn't")
-    check(Pursuit.commits(burner, target, null, 50f, params), "pursuit: a burn-drive enemy within reach commits")
-    check(!Pursuit.commits(ship("f", owner = 0, x = 500f), target, null, 50f, params), "pursuit: friendly ships never commit")
-
-    // hold distance: engagement 700 + radii 100 - press-in 200 = 600; live maneuver range wins when it targets us
-    near(Pursuit.holdDistance(enemy, target, 50f), 600f, 0.01f, "pursuit: hold distance from engagement range")
-    val engaged = ship("e2", owner = 1, maneuverTarget = "p", maneuverRange = 950f)
-    near(Pursuit.holdDistance(engaged, target, 50f), 950f, 0.01f, "pursuit: live maneuver range is used when it already targets us")
-
-    // a pursuer settles at its hold distance on a stationary target
-    run {
-        val pursuer = Pursuit.Pursuer(ship("e", owner = 1, x = 3000f, facing = 180f, maxSpeed = 150f, accel = 100f, decel = 80f), 800f)
-        repeat(600) { pursuer.step(it * DT, 0f, 0f, 0f, 0f) }
-        val d = length(pursuer.body.x, pursuer.body.y)
-        check(abs(d - 800f) <= 50f && pursuer.body.speed < 20f, "pursuit: settles within 50 of its hold distance") { "distance $d, speed ${pursuer.body.speed}" }
-    }
-
-    // a slower pursuer never catches a faster ship running away
-    run {
-        val runner = Body(0f, 0f, 0f, 0f, 180f, 0f)
-        val runnerLimits = EngineLimits(200f, 100f, 100f, 1f, 60f, 30f)
-        val pursuer = Pursuit.Pursuer(ship("e", owner = 1, x = 1500f, facing = 180f, maxSpeed = 150f, accel = 100f, decel = 80f), 600f)
-        var minDist = Float.MAX_VALUE
-        repeat(400) {
-            val a = Motion.maxAccelToward(runnerLimits, runner.facing, -1f, 0f)
-            Motion.step(runner, runnerLimits, -a, 0f, false, DT)
-            pursuer.step(it * DT, runner.x, runner.y, runner.vx, runner.vy)
-            minDist = min(minDist, length(pursuer.body.x - runner.x, pursuer.body.y - runner.y))
-        }
-        check(minDist > 1000f, "pursuit: a slower enemy never closes on a faster one running") { "closest $minDist" }
-    }
-
-    // a burst system closes the gap by about its burst distance in its active time
-    run {
-        val slow = ship("e", owner = 1, x = 3000f, facing = 180f, maxSpeed = 50f, accel = 50f, decel = 50f,
-            system = SystemInfo(0f, 1f, 20f, 1000f, 0f))
-        val pursuer = Pursuit.Pursuer(slow, 600f)
-        repeat(30) { pursuer.step(it * DT, 0f, 0f, 0f, 0f) }
-        val closed = 3000f - length(pursuer.body.x, pursuer.body.y)
-        check(closed in 950f..1150f, "pursuit: burst system closes about its burst distance") { "closed $closed" }
-    }
-}
-
-private fun world() {
-    val params = SimParams(steps = 200)
-    val p = ship("p", owner = 0, maxSpeed = 120f)
-    // gap = 900 - (700 + 50 + 50) = 100 at a closing speed of 30 -> about 3.3 s, inside the 6 s commit window
-    val near = ship("near", owner = 1, x = 900f, facing = 180f, maxSpeed = 150f)
-    val far = ship("far", owner = 1, x = 9000f, maxSpeed = 100f)
-    val friend = ship("friend", owner = 0, x = -500f)
-    val module = ship("mod", owner = 1, parent = "near", offDist = 40f, offAngle = 90f)
-    val world = World(listOf(p, near, far, friend, module), params)
-
-    val hold = world.branch("p", OwnPlan.Hold())
-    check(hold.committed.keys == setOf("near"), "world: only the reachable enemy commits") { "committed ${hold.committed.keys}" }
-    check(hold.timelines["far"] === world.base["far"], "world: non-committed ships share base timelines")
-    check(hold.timelines["near"] !== world.base["near"], "world: committed enemies are re-simulated")
-    val nearTl = hold.timelines["near"]!!
-    val end = params.steps - 1
-    near(length(nearTl.x[end] - hold.timelines["p"]!!.x[end], nearTl.y[end] - hold.timelines["p"]!!.y[end]),
-        hold.committed["near"]!!, 60f, "world: the committed enemy ends near its hold distance")
-    val modTl = hold.timelines["mod"]!!
-    near(length(modTl.x[end] - nearTl.x[end], modTl.y[end] - nearTl.y[end]), 40f, 0.5f, "world: modules ride on their re-simulated parent")
-
-    // backing off from the enemy keeps more distance than holding
-    val away = world.branch("p", OwnPlan.Thrust(-1f, 0f))
-    val pAway = away.timelines["p"]!!; val nAway = away.timelines["near"]!!
-    val holdDist = length(nearTl.x[end] - hold.timelines["p"]!!.x[end], nearTl.y[end] - hold.timelines["p"]!!.y[end])
-    val awayDist = length(nAway.x[end] - pAway.x[end], nAway.y[end] - pAway.y[end])
-    check(awayDist >= holdDist - 1f, "world: thrusting away never ends closer than holding") { "away $awayDist, hold $holdDist" }
-}
-
-/** Commit by vanilla's target choice (nearest enemy ship): only enemies that may pick P come for it. */
-private fun targeting() {
-    val p = ship("P", owner = 0)
-    val e = ship("E", owner = 1, x = 1000f, facing = 180f)
-    fun may(vararg others: SimShip, enemy: SimShip = e) =
-        World(listOf(p, enemy) + others, SimParams(200)).mayTarget(enemy, p)
-    check(may(), "targeting: P is the only enemy ship -> it may be the target")
-    check(!may(ship("N", owner = 0, x = 1000f, y = 300f)), "targeting: a much nearer friendly takes it")
-    check(may(ship("N", owner = 0, x = 1000f, y = 700f)), "targeting: one nearly as far -> P still may be")
-    check(may(ship("N", owner = 0, x = 1000f, y = 300f), enemy = ship("E", owner = 1, x = 1000f, maneuverTarget = "P")),
-        "targeting: its live target is P")
-    val committed = World(listOf(p, e, ship("N", owner = 0, x = 1000f, y = 300f)), SimParams(200)).committedTo(p)
-    check(committed.isEmpty(), "targeting: an enemy busy with a nearer ship doesn't commit to P") {
-        "${committed.keys.map { it.id }}"
-    }
-}
