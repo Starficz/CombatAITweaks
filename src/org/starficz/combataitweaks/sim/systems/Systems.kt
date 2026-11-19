@@ -75,6 +75,12 @@ class SystemClock(private val sys: ShooterSystem, private val autoUse: Boolean) 
 
     fun isOn(time: Float): Boolean = time < onUntil
 
+    /** Its last charge of several (vanilla's weapon-boost AI keeps it, R.java:129). */
+    fun lastCharge(time: Float): Boolean {
+        regenTo(time)
+        return charges != Float.MAX_VALUE && sys.maxCharges > 1 && charges < 2f
+    }
+
     /** Uses it at [time] if it can be used then; true when it is on from [time]. */
     fun tryUse(time: Float): Boolean {
         if (isOn(time)) return true

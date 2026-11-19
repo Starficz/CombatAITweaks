@@ -237,7 +237,7 @@ internal fun damage() {
  * Ship systems that boost their ship's weapons (plan §11b), an Accelerated Ammo Feeder-like one: fire rate x2 and flux
  * cost x0.5 for 7 s (1 s charge-up, 5 s active, 1 s charge-down, all counted at full), then 10 s cooldown. One gun
  * (100 damage, 1 s cooldown) 600 from a still target for 20 s: 21 shots without the system (at 0 s and every second
- * after). An enemy uses it at once
+ * after). An enemy within half its range (350) uses it at once (vanilla's weapon-boost AI, R.java)
  * (2 shots a second until 7 s: 14), again at 17 s (6 more), and fires plainly in between (10): 30.
  */
 private fun systemBoosts() {
@@ -249,16 +249,16 @@ private fun systemBoosts() {
     fun shots(fc: FireControl, until: Float = 99f) = fc.hits.count { it.time < until }
 
     near(shots(fireAt(shooter(gun()))).toFloat(), 21f, 0.5f, "system boost: 21 shots without a system")
-    val used = fireAt(shooter(gun(boost = feeder), system = aaf()))
+    val used = fireAt(shooter(gun(boost = feeder), system = aaf()), x = 350f)
     near(shots(used, 7f).toFloat(), 14f, 1f, "system boost: an enemy uses it at once: twice the fire rate while on")
     near(shots(used).toFloat(), 30f, 1.5f, "system boost: then plain fire through its cooldown, and again at 17 s")
-    near(shots(fireAt(shooter(gun(boost = feeder), system = aaf(readyIn = 5f)))).toFloat(), 27.5f, 1.5f,
+    near(shots(fireAt(shooter(gun(boost = feeder), system = aaf(readyIn = 5f)), x = 350f)).toFloat(), 27.5f, 1.5f,
         "system boost: waits until it is ready (5 plain to 5 s, 14 boosted to 12 s, then about 8 plain)")
-    near(shots(fireAt(shooter(gun(boost = feeder), system = aaf(charges = 1, cooldown = 0f)))).toFloat(), 27f, 1.5f,
-        "system boost: no more uses than its charges (14 boosted, then 13 plain)")
-    near(shots(fireAt(shooter(gun(boost = feeder), system = aaf(charges = 0, cooldown = 0f, regen = 0.1f)))).toFloat(),
-        27f, 1.5f, "system boost: a charge regenerating (0.1/s) is used once back, at 10 s (10 plain, 14 boosted, 3 plain)")
-    near(shots(fireAt(shooter(gun(), system = aaf()))).toFloat(), 21f, 0.5f,
+    near(shots(fireAt(shooter(gun(boost = feeder), system = aaf(charges = 2, cooldown = 0f)), x = 350f)).toFloat(), 27f, 1.5f,
+        "system boost: no more uses than its charges, keeping the last of several (14 boosted, then 13 plain)")
+    near(shots(fireAt(shooter(gun(boost = feeder), system = aaf(charges = 1, cooldown = 0f, regen = 0.1f)), x = 350f)).toFloat(),
+        27f, 1.5f, "system boost: the last charge kept; used once a second is back, at 10 s (10 plain, 14 boosted, 3 plain)")
+    near(shots(fireAt(shooter(gun(), system = aaf()), x = 350f)).toFloat(), 21f, 0.5f,
         "system boost: a system that boosts none of the weapons changes nothing")
 
     // the protected ship's own fire (autofire, Volley): vanilla decides its system, so only a use already on counts,
@@ -280,7 +280,7 @@ private fun systemBoosts() {
     val toggle = aaf(onTime = Float.MAX_VALUE)
     near(shots(fireAt(shooter(gun(fluxCost = 100f), maxFlux = 1000f, dissipation = 0f))).toFloat(), 10f, 0.5f,
         "system boost: 10 shots on the flux plainly")
-    near(shots(fireAt(shooter(gun(fluxCost = 100f, boost = feeder), maxFlux = 1000f, dissipation = 0f, system = toggle)))
+    near(shots(fireAt(shooter(gun(fluxCost = 100f, boost = feeder), maxFlux = 1000f, dissipation = 0f, system = toggle), x = 350f))
         .toFloat(), 20f, 0.5f, "system boost: twice the shots on half the flux cost")
 
     // vanilla's minRefireDelay: a Heavy Needler-like burst (10 shots 0.05 s apart, 4 s cooldown) keeps its burst rate
@@ -290,19 +290,23 @@ private fun systemBoosts() {
     near(refireDelay(4f, 2f), 2f, 1e-6f, "fire rate: a longer delay is divided by the fire rate")
     near(refireDelay(1f, 0.5f), 2f, 1e-6f, "fire rate: a fire rate under 1 always slows it")
     val needler = fireAt(shooter(gun(damage = 50f, burst = 10, burstDelay = 0.05f, cooldown = 4f, boost = feeder),
-        system = toggle), steps = 160)
+        system = toggle), x = 350f, steps = 160)
     val firstBurst = needler.hits.sortedBy { it.time }.take(10)
     near(firstBurst.last().time - firstBurst.first().time, 0.45f, 0.01f, "fire rate: the burst keeps its 0.05 s spacing")
     // bursts start every 0.45 s burst + 2 s cooldown: 0, 2.45, 4.9 and 7.35 s within 8 s (plainly 0 and 4.45 s)
     near(needler.hits.size.toFloat(), 40f, 0.5f, "fire rate: only the cooldown halves (4 bursts in 8 s, not 2)")
 
     // damage, and range: a 500-range gun can't reach a target 600 away (550 with its radius) without the boost
-    val hef = fireAt(shooter(gun(boost = WeaponBoost(damage = 1.5f)), system = toggle))
+    val hef = fireAt(shooter(gun(boost = WeaponBoost(damage = 1.5f)), system = toggle), x = 350f)
     check(hef.hits.isNotEmpty() && hef.hits.all { abs(it.damage - 150f) < 0.01f }, "system boost: damage x1.5 per hit")
     check(fireAt(shooter(gun(range = 500f, boost = WeaponBoost(range = 1.2f)))).hits.isEmpty(),
         "system boost: no shots out of range without its system")
-    check(fireAt(shooter(gun(range = 500f, boost = WeaponBoost(range = 1.2f)), system = aaf())).hits.isNotEmpty(),
-        "system boost: a range boost puts a target in reach, and the enemy uses it for that")
+    check(fireAt(shooter(gun(range = 500f, boost = WeaponBoost(range = 1.2f)), system = aaf(onLeft = 50f))).hits.isNotEmpty(),
+        "system boost: a range boost puts a target in reach")
+    // vanilla's weapon-boost AI (R.java:124-133): a still target 600 away, outside half of the 800 range, not
+    // closing, and the gun mostly cooling down: not used
+    near(shots(fireAt(shooter(gun(boost = feeder), system = aaf()))).toFloat(), 21f, 0.5f,
+        "system boost: not used on a still target outside half its range")
 }
 
 /**

@@ -267,7 +267,43 @@ class Gunnery(
     private val clock = shooter.system?.takeIf { weapons.any { w -> w.boost != null } }?.let { SystemClock(it, autoUseSystem) }
     /** Whether the system was on in the last step. */
     private var systemOn = false
+    /** The weapons the system strengthens, the ship's radius (its farthest mount, a proxy), the last centre distance. */
+    private val boosted = weapons.indices.filter { weapons[it].boost?.strengthens == true }.toIntArray()
+    private val mountRadius = weapons.maxOfOrNull { sqrt(it.mountX * it.mountX + it.mountY * it.mountY) } ?: 0f
+    private var lastSystemDist = Float.NaN
 
+
+    /**
+     * Vanilla's weapon-boost system AI (system/R.java:46-134, RC7; accelerated ammo feeder, high energy focus), every
+     * [SYSTEM_EVAL_STEPS] steps (vanilla: 0.25-0.5 s): not while silenced (overloaded, venting) or above 0.9 flux; over
+     * the weapons it strengthens, use it when the target is within their longest range and closing (> 5 per s), or
+     * within half that range, unless it is the last of several charges; or when half their weight (S 1, M 2, L 7; x2
+     * STRIKE, x0.5 beams) is firing. Distances centre to centre less 0.75 x both radii (the shooter's: its farthest
+     * mount). Before v3.5 4b the sim used it whenever a weapon it strengthens could fire (n65-n67 audit row 3).
+     */
+    private fun wantsSystem(i: Int, gate: FluxGate, sinkOf: (Int) -> FireControl?, sx: Float, sy: Float): Boolean {
+        val c = clock ?: return false
+        if (boosted.isEmpty() || gate.silenced() || gate.level() > 0.9f) return false
+        var sink: FireControl? = null
+        for (k in boosted) { sink = sinkOf(k); if (sink != null) break }
+        if (sink == null) { lastSystemDist = Float.NaN; return false }
+        val d = length(sink.targetTimeline.x[i] - sx, sink.targetTimeline.y[i] - sy)
+        val closing = !lastSystemDist.isNaN() && (lastSystemDist - d) / (SYSTEM_EVAL_STEPS * DT) > 5f
+        lastSystemDist = d
+        var maxR = 0f; var total = 0f; var firing = 0f
+        for (k in boosted) {
+            val w = weapons[k]
+            maxR = max(maxR, w.range)
+            var wt = when (w.size) { 2 -> 2f; 3 -> 7f; else -> 1f }
+            if (w.strike) wt *= 2f
+            if (w.mode == FireMode.BEAM) wt *= 0.5f
+            total += wt
+            if (cycling(k) && (w.cooldown < 1f || cooldownLeft(k) <= 0f)) firing += wt
+        }
+        val edge = d - 0.75f * (mountRadius + sink.target.hitRadius)
+        val last = c.lastCharge(i * DT)
+        return (maxR >= edge && closing && !last) || (0.5f * maxR >= edge && !last) || (firing > 0f && firing >= 0.5f * total)
+    }
 
     /** The turret's current aim of weapon [k], ship-local. */
     fun angle(k: Int): Float = states[k].angle
@@ -296,6 +332,7 @@ class Gunnery(
         val silenced = gate.silenced()
         val sx = timeline.x[i]; val sy = timeline.y[i]; val sf = timeline.facing[i]
         var on = clock != null && clock.isOn(i * DT)
+        if (!on && clock != null && i % SYSTEM_EVAL_STEPS == 0 && wantsSystem(i, gate, sinkOf, sx, sy) && clock.tryUse(i * DT)) on = true
         var trig = false
         var cosF = 1f; var sinF = 0f
         var lastSink: FireControl? = null
@@ -353,12 +390,6 @@ class Gunnery(
                 st.angle = normalizeAngle(st.angle + turn.coerceIn(-maxTurn, maxTurn))
                 aimed = w.noAim || abs(shortestRotation(st.angle, localBearing)) <= angularRadius + 1f
 
-                // the system goes on once a weapon it strengthens could fire with it (worst case, autoUse only)
-                if (!on && clock != null && boost != null && boost.strengthens && inArc && aimed && !silenced &&
-                    (enabled == null || enabled[k]) && dist <= w.range * boost.range + hitRadius && clock.tryUse(i * DT)) {
-                    on = true
-                    inRange = true
-                }
             }
             val canEngage = inRange && inArc && !silenced && (enabled == null || enabled[k])
             val b = if (on) w.boost else null
@@ -463,5 +494,7 @@ class Gunnery(
     private companion object {
         /** Float slack for phase ends, so a 1 s cooldown is 20 steps and not 19 or 21. */
         const val EPS = 1e-4f
+        /** The weapon-boost system AI's evaluation interval in steps (vanilla 0.25-0.5 s; 7 x 0.05 s). */
+        const val SYSTEM_EVAL_STEPS = 7
     }
 }
