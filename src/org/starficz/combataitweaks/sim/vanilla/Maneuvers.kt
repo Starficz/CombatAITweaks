@@ -188,6 +188,7 @@ internal fun VanillaSim.slowGeometry(a: Agent, time: Float) {
         if (turn > 1f) 1 else if (turn < -1f) -1 else 0
     }
     a.covers = shieldCovers(a, t)
+    a.inDanger = inDanger(a, time)
     if (aheadOfFriends(a, t)) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f)
     val rvx = t.body.vx - a.body.vx; val rvy = t.body.vy - a.body.vy
     if (length(rvx, rvy) > 10f) {
@@ -196,6 +197,32 @@ internal fun VanillaSim.slowGeometry(a: Agent, time: Float) {
         val rightY = sin(Math.toRadians((a.body.facing - 90f).toDouble())).toFloat()
         a.orbitSide = if (rvx * rightX + rvy * rightY >= 0f) 1 else -1
     }
+}
+
+/**
+ * The strafe's in-danger flag (StrafeTargetManeuverV2.java:462-543, RC7), on the slow update: overloaded or venting for
+ * over 2 s more; low hull (under 150 x size) with flux >= 0.8 or the shield down; a shield that is down (not in a safe
+ * vent hold); or no shield at over 0.95 flux. Only in some enemy's reach (vanilla: the biggest threat's, with the
+ * threat evaluator's incoming damage); a front shield needs armor over 50 x size, a phase ship flux >= 0.85, a ship with
+ * neither shield nor cloak a 25 % roll. It blocks the close-in branch and backs the ship off.
+ */
+internal fun VanillaSim.inDanger(a: Agent, time: Float): Boolean {
+    val st = a.stepper ?: return false
+    val def = a.def ?: return false
+    val shield = def.shield != ShieldKind.NONE
+    val flux = a.flux()
+    val lowHull = st.hull < 150f * a.ord()
+    val over = a.overloadLeft() > 2f || (a.venting() && a.ventLeft() > 2f)
+    var d = over || (lowHull && (flux >= 0.8f || !st.shieldUp)) ||
+        (shield && !st.shieldUp && time >= a.safeVentUntil) || (!shield && flux > 0.95f)
+    if (!d) return false
+    if (def.shield == ShieldKind.FRONT && (def.armor?.rating ?: 0f) <= 50f * a.ord()) return false
+    if (a.ship.isPhaseShip && flux < 0.85f) return false
+    if (!shield && !a.ship.isPhaseShip) {
+        val h = ((a.index * 92821) xor ((time * 4f).toInt() * 68917)) and 0xFFFF
+        if (h / 65535f >= 0.25f) return false
+    }
+    return inEnemyReach(a)
 }
 
 /** The strafe maneuver each step: hold, press, back-off, then the movement branch (movement.md §4.3-4.6). */
@@ -274,12 +301,12 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
         if (helplessT && d > 200f + radii && !a.badTarget && covers && !fluxDisadv) {
             cmd.fwd = true
             if (off > 60f) { if (toBearingLeft) cmd.left = true else cmd.right = true; strafedToTurn = true }
-        } else if (d >= hold - 100f && !a.badTarget && covers && !fluxDisadv) {
+        } else if (d >= hold - 100f && !a.badTarget && covers && !fluxDisadv && !a.inDanger) {
             if (d > hold + 20f) {
                 if (off > 60f) { if (toBearingLeft) cmd.left = true else cmd.right = true; strafedToTurn = true }
                 if (off < 85f) cmd.fwd = true
             }
-        } else if (!a.doNotBackOff(time) && (d < hold - 100f || a.badTarget || !covers || fluxDisadv)) {
+        } else if (!a.doNotBackOff(time) && (d < hold - 100f || a.badTarget || !covers || fluxDisadv || a.inDanger)) {
             if (abs(shortestRotation(bearing, a.body.facing)) >= 30f || a.enemiesBehind) {
                 moveInDirection(a, bearing + 180f, cmd)
                 applyAndTurn(a, cmd, desiredFacing, dt, time)
