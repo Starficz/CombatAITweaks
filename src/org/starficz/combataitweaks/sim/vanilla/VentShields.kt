@@ -214,7 +214,10 @@ internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<
     val omni = def.shield == ShieldKind.OMNI
     val wasDown = st.shieldDown
     var down = !(threat || (!omni && time - a.lastThreat < 0.5f))
-    if (omni && flux > 0.8f && a.flux50Since >= 0f && time - a.flux50Since >= a.ord()) down = true
+    // ...except for a dying ship under threat: hull under 150 x size keeps it up (J.java:261, :284, RC7; only the
+    // drops below still apply)
+    val dying = st.hull < 150f * a.ord() && threat
+    if (omni && !dying && flux > 0.8f && a.flux50Since >= 0f && time - a.flux50Since >= a.ord()) down = true
     if (!omni && wasDown && flux > 0.8f) down = true
     // (DO_NOT_USE_FLUX, which also drops it, comes only from the threat-flee maneuvers, shields.md §5.1, not the
     // strafe's back-off: n41 seed 1's Enforcer backed off with its shield up, taking hard flux)
