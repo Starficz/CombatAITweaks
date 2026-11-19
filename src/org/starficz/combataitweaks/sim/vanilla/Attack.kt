@@ -224,10 +224,12 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
             val w = ws[ks[0]]
             if (d > w.range + a.ship.collisionRadius + r) continue
             val travel = max(0f, d - r) / max(50f, info.maxSpeed)
-            val limited = w.ammo in 0..20 && w.conservative
+            // the launchers' live ammo (what the sim has fired so far), not the snapshot's: vanilla reads getAmmo()
+            val live = g.volley.ammoLeft(ks[0])
+            val limited = live in 0..20 && w.conservative
             val nonKin = w.kind == DamageKind.HIGH_EXPLOSIVE || w.kind == DamageKind.FRAGMENTATION || w.kind == DamageKind.ENERGY
-            val useIt = ownHull < 0.667f && w.ammo == w.maxAmmo
-            val ammo = ks.sumOf { max(0, ws[it].ammo) }
+            val useIt = ownHull < 0.667f && live == w.maxAmmo
+            val ammo = ks.sumOf { max(0, g.volley.ammoLeft(it)) }
             var n = ceil(st.hull / max(1f, w.damage)).toInt().coerceIn(1, max(1, ammo))
             // keyed by the group's first launcher (its weapon index on the ship): stable across JVM runs, unlike
             // info.hashCode() (an identity hash, which made replays differ run to run until v3.5)
@@ -236,7 +238,7 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
             // (a) the shield can soak 1.25x one shot from each launcher (vanilla's shieldDmg: per weapon with ammo,
             // not the kill volley: with that the sim almost never held and fired ~2x the real missiles), counting
             // what it dissipates while they fly (n46 seed 6: a CAT Sunder emptied Harpoons the real one held)
-            val shieldDmg = ks.sumOf { k -> if (ws[k].ammo != 0) (ws[k].damage * tdef.shieldKindMult[ws[k].kind.ordinal] *
+            val shieldDmg = ks.sumOf { k -> if (g.volley.ammoLeft(k) != 0) (ws[k].damage * tdef.shieldKindMult[ws[k].kind.ordinal] *
                 inputs.rules.shieldMult[ws[k].kind.ordinal]).toDouble() else 0.0 }.toFloat()
             val dissipGain = if (t.down()) 0f else tdef.dissipation * travel * 0.5f
             if (limited && nonKin && tdef.shield != ShieldKind.NONE &&
@@ -262,9 +264,9 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
                 val lat = max(r * 0.5f - crossing * travel, 10f + when (t.ship.hullClass) {
                     HullClass.CRUISER -> 40f; HullClass.CAPITAL -> 30f; else -> 0f })
                 if (!big || crossing > lat || d < 125f + 0.5f * r) continue
-                if (w.ammo in 0..5 && defenceless < travel) n = 1
+                if (live in 0..5 && defenceless < travel) n = 1
             }
-            val oneShot = w.strike && strikeOneShot(w.ammo, w.conservative, useIt, defenceless, travel)
+            val oneShot = w.strike && strikeOneShot(live, w.conservative, useIt, defenceless, travel)
             var wt = 0f
             for (k in ks) wt += (sizeWeight(ws[k]) + 2f) * (if (ws[k].hardpoint) 2f else 1f)
             wt *= typeMod(w.kind)
@@ -272,7 +274,7 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
             if (t.phased && t.flux() < 0.97f) score -= 2f * wt
             if (w.kind != DamageKind.KINETIC && tdef.shield != ShieldKind.NONE && near &&
                 (t.flux() > 0.75f || (t.down() && defenceless > travel + 1f))) score += 2f * wt
-            missileVolley(t, ks, ws, n, shieldNearUs, oneShot)
+            missileVolley(g, t, ks, n, shieldNearUs, oneShot)
             val shots = volleyOut[0].toInt()
             val dur = volleyOut[1]
             // what is already flying at it kills it (vanilla: duration 0, no plan)
@@ -310,15 +312,15 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
 }
 
 /**
- * Vanilla's volley size for missile group [ks] (one missile type) at [t] (missile-fire.md §4.3; AttackAIModule.java
+ * Vanilla's volley size for [g]'s missile group [ks] (one missile type; live ammo) at [t] (missile-fire.md §4.3; AttackAIModule.java
  * :807-952, RC7), [n] the shots its holds left it: limited launchers fire enough to kill only a target worth it; a
  * kinetic volley fires 1 s (0.5 s when the target's shield can't take it; one shot vs a low-flux target); anything
  * else until the plan's 3 s timeout. One shot per launcher = one step of trigger. [oneShot] ([strikeOneShot]) overrides
  * all of it with a single shot, as vanilla's one-shot flag sets the duration last (AttackAIModule.java:1666). Writes
  * the shots, the plan's duration and its maxShots to [VanillaSim.volleyOut] (0, 1, 2).
  */
-internal fun VanillaSim.missileVolley(t: Agent, ks: List<Int>, ws: List<SimWeapon>, n: Int, shieldNearUs: Boolean,
-                                      oneShot: Boolean) {
+internal fun VanillaSim.missileVolley(g: Gun, t: Agent, ks: List<Int>, n: Int, shieldNearUs: Boolean, oneShot: Boolean) {
+    val ws = g.shooter.weapons
     val w = ws[ks[0]]
     val st = t.stepper!!
     val tdef = t.def!!
@@ -332,7 +334,7 @@ internal fun VanillaSim.missileVolley(t: Agent, ks: List<Int>, ws: List<SimWeapo
     var shots = n
     var dur = PLAN_TIMEOUT
     var maxShots = Float.MAX_VALUE
-    if (ks.all { ws[it].ammo in 0..20 }) {
+    if (ks.all { g.volley.ammoLeft(it) in 0..20 }) {
         if (worth) {
             shots = ceil(st.hull / max(1f, w.damage)).toInt().coerceAtLeast(1)
             shots = volleyLessInFlight(shots, missileHeavyAt(t, 3500f), max(t.overloadLeft(), t.ventLeft()),
