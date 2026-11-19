@@ -373,8 +373,8 @@ class MissileSim(
             f.x += f.vx * DT; f.y += f.vy * DT
         } else {
             if (m.targetId != null) {
-                val lead = leadTime(f, info.maxSpeed, tx, ty, tvx, tvy)
-                turnToward(f, angleOf(tx + tvx * lead - f.x, ty + tvy * lead - f.y), info.maxTurnRate, info.turnAcceleration)
+                vanillaLead(f, info, tx, ty, tvx, tvy, dist)
+                turnToward(f, angleOf(leadX - f.x, leadY - f.y), info.maxTurnRate, info.turnAcceleration)
             } else {
                 dampTurn(f, info.turnAcceleration)
             }
@@ -500,31 +500,32 @@ class MissileSim(
         audit?.missileHit(m, hits[hits.size - 1])
     }
 
+    private var leadX = 0f
+    private var leadY = 0f
+
     /**
-     * Lead time for a missile's aim point: where it would meet the target if the target kept its velocity, solved with
-     * the missile's max speed and capped at 10 s ahead. Vanilla's MissileAI also aims at a lead point; its exact
-     * formula (decompiled helper) couldn't be read reliably, so this is the plain intercept.
+     * Vanilla MissileAI's aim point (MissileAI.java:214-222, OO0O.java:3103-3180, RC7; guidance bonus 1), into
+     * [leadX], [leadY]: the missile's own velocity damped by k / (T + k) (k = 2 x max speed / acceleration, T the gap
+     * over the closing speed), vM'; the gap to the target less 0.75 x both radii over (vM' 's closing speed on the
+     * target + half the max speed), capped at 10 s, is t; aim at target + (vT - vM') x t. Before v3.5 4b:
+     * the plain intercept at the max speed, the quickest path. (The 15-30 deg course offset is not
+     * ported.)
      */
-    private fun leadTime(f: Flight, speed: Float, tx: Float, ty: Float, tvx: Float, tvy: Float): Float {
-        val dx = tx - f.x; val dy = ty - f.y
-        val s = max(speed, 1f)
-        val a = tvx * tvx + tvy * tvy - s * s
-        val b = 2f * (dx * tvx + dy * tvy)
-        val c = dx * dx + dy * dy
-        var t = if (abs(a) < 1e-3f) (if (abs(b) > 1e-3f) -c / b else 0f) else {
-            val disc = b * b - 4f * a * c
-            if (disc < 0f) 0f else {
-                val r = sqrt(disc)
-                val t1 = (-b - r) / (2f * a); val t2 = (-b + r) / (2f * a)
-                when {
-                    t1 > 0f && t2 > 0f -> min(t1, t2)
-                    t1 > 0f -> t1
-                    t2 > 0f -> t2
-                    else -> 0f
-                }
-            }
-        }
-        return t.coerceIn(0f, 10f)
+    private fun vanillaLead(f: Flight, info: MissileInfo, tx: Float, ty: Float, tvx: Float, tvy: Float, dist: Float) {
+        val gap = max(0f, dist - 0.75f * (MISSILE_RADIUS + target.hitRadius))
+        val ux = if (dist > 1e-3f) (tx - f.x) / dist else 0f
+        val uy = if (dist > 1e-3f) (ty - f.y) / dist else 0f
+        val closing = max(100f, info.maxSpeed - (tvx * ux + tvy * uy))
+        val tGap = max(0.1f, gap / closing)
+        val k = 2f * info.maxSpeed / max(10f, info.acceleration)
+        val damp = k / (tGap + k)
+        val rx = tvx - f.vx * damp; val ry = tvy - f.vy * damp
+        // the closing speed of the damped missile on the target (OO0O.java:404-409), plus half the max speed
+        var s = -(rx * ux + ry * uy) + 0.5f * info.maxSpeed
+        if (s <= 10f) s = 20f
+        val t = (gap / s).coerceIn(0f, 10f)
+        leadX = tx + rx * t
+        leadY = ty + ry * t
     }
 
     private fun turnToward(f: Flight, desired: Float, maxRate: Float, accel: Float) {
