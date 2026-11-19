@@ -266,7 +266,6 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
                 if (!big || crossing > lat || d < 125f + 0.5f * r) continue
                 if (live in 0..5 && defenceless < travel) n = 1
             }
-            val oneShot = w.strike && strikeOneShot(live, w.conservative, useIt, defenceless, travel)
             var wt = 0f
             for (k in ks) wt += (sizeWeight(ws[k]) + 2f) * (if (ws[k].hardpoint) 2f else 1f)
             wt *= typeMod(w.kind)
@@ -274,7 +273,7 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
             if (t.phased && t.flux() < 0.97f) score -= 2f * wt
             if (w.kind != DamageKind.KINETIC && tdef.shield != ShieldKind.NONE && near &&
                 (t.flux() > 0.75f || (t.down() && defenceless > travel + 1f))) score += 2f * wt
-            missileVolley(g, t, ks, n, shieldNearUs, oneShot)
+            missileVolley(g, t, ks, n, shieldNearUs)
             val shots = volleyOut[0].toInt()
             val dur = volleyOut[1]
             // what is already flying at it kills it (vanilla: duration 0, no plan)
@@ -312,14 +311,13 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
 }
 
 /**
- * Vanilla's volley size for [g]'s missile group [ks] (one missile type; live ammo) at [t] (missile-fire.md §4.3; AttackAIModule.java
- * :807-952, RC7), [n] the shots its holds left it: limited launchers fire enough to kill only a target worth it; a
- * kinetic volley fires 1 s (0.5 s when the target's shield can't take it; one shot vs a low-flux target); anything
- * else until the plan's 3 s timeout. One shot per launcher = one step of trigger. [oneShot] ([strikeOneShot]) overrides
- * all of it with a single shot, as vanilla's one-shot flag sets the duration last (AttackAIModule.java:1666). Writes
- * the shots, the plan's duration and its maxShots to [VanillaSim.volleyOut] (0, 1, 2).
+ * Vanilla's volley size for [g]'s missile group [ks] (one missile type; live ammo) at [t] (missile-fire.md §4.3;
+ * AttackAIModule.java:807-952, RC7), [n] the shots its holds left it: limited launchers fire enough to kill only a
+ * target worth it; a kinetic volley fires 1 s (0.5 s when the target's shield can't take it; one shot vs a low-flux
+ * target); anything else until the plan's 3 s timeout. One shot per launcher = one step of trigger. Writes the shots,
+ * the plan's duration and its maxShots to [VanillaSim.volleyOut] (0, 1, 2).
  */
-internal fun VanillaSim.missileVolley(g: Gun, t: Agent, ks: List<Int>, n: Int, shieldNearUs: Boolean, oneShot: Boolean) {
+internal fun VanillaSim.missileVolley(g: Gun, t: Agent, ks: List<Int>, n: Int, shieldNearUs: Boolean) {
     val ws = g.shooter.weapons
     val w = ws[ks[0]]
     val st = t.stepper!!
@@ -345,7 +343,6 @@ internal fun VanillaSim.missileVolley(g: Gun, t: Agent, ks: List<Int>, n: Int, s
             dur = if (t.flux() < 0.25f) ONE_SHOT else if (freeFlux * 4f < w.damage) 0.5f else 1f
         }
     }
-    if (oneShot) { shots = 1; dur = ONE_SHOT; maxShots = Float.MAX_VALUE }
     volleyOut[0] = shots.toFloat()
     volleyOut[1] = dur
     volleyOut[2] = maxShots
@@ -364,15 +361,6 @@ internal fun volleyLessInFlight(shots: Int, heavy: Int, defenceless: Float, bare
     if (bareFrigate) s = min(2, s)
     return s
 }
-
-/**
- * Vanilla's one-shot torpedo (AttackAIModule.java:1477-1486, RC7): a STRIKE launcher that conserves ammo, with 5 or
- * fewer rounds, fires once at a target that won't still be defenceless when it lands ([defenceless] its vent or
- * overload time left, [travel] the missile's flight time), unless the ship is using its missiles up ([useIt]).
- * (The caller has already required a destroyer or larger target: vanilla's var100.)
- */
-internal fun strikeOneShot(ammo: Int, conservative: Boolean, useIt: Boolean, defenceless: Float, travel: Float): Boolean =
-    conservative && !useIt && ammo in 0..5 && defenceless < travel
 
 /** The ammo left in [g]'s plan launchers (the ones that use ammo): vanilla's count for a volley's maxShots. */
 internal fun planAmmo(g: Gun): Int {
