@@ -45,6 +45,38 @@ Pushing the other way (the sim under-forecasts): the EMP emitter lands one hit i
 flagged more often (sim ships back off more); missing killChance in the vent module; the sim keeps shields up at max
 flux where vanilla drops them.
 
+## Phase 4b results (2026-11-19)
+
+Each fix is its own commit on `v3.5`, recorded with `tools/golden/golden.py` and compared with
+`tools/golden/errors.py` against the recording before it (18 seeds of n65-n67). Start (`p4b-split`): enemy deaths sim
+1,326 / real 881 / both 591; enemy hull abs 166; plan dealt abs 605; fired sim/real 1.122; +10 s vanilla flux abs 0.146.
+
+| Fix | What | Recording | Effect (vs the one before) |
+|---|---|---|---|
+| 1 | missile volleys less the heavy missiles in flight; maxShots | p4b-missiles | deaths sim 1,326 -> 1,314, plan abs 605 -> 599: gain |
+| 2a | torpedo one-shot survives sizing | p4b-strike1 | slightly worse (deaths 1,314 -> 1,321); kept as a verified port |
+| 2b | the attack module reads live ammo | p4b-liveammo | fired 1.114 -> 1.110: small gain |
+| 2c | missile panic and use-it | p4b-useit | flat; kept |
+| 5 | autofire honours DO_NOT_USE_FLUX | p4b-nofluxfire | fired 1.110 -> 1.113; kept |
+| 6a | no shield upkeep on frames after a shield hit | p4b-upkeep | deaths sim 1,314 -> 1,298, plan abs 599 -> 594: gain |
+| (all) | 1-2c, 5, 6a together | p4b-all1 | deaths 1,303, both 592, flux abs 0.146 |
+| 6b | shield off when upkeep passes the max | p4b-shieldmax | neutral |
+| 3 | behaviour-module hard-flux bleed | p4b-bleed | flux abs 0.146 -> 0.152: regression (prefill) |
+| 3b | bleed starts from the captured flag, 5 s warm-up | p4b-bleed2 | flux abs 0.147, both 592: back within the band |
+| 4 | weapon-boost system AI gate (R.java) | p4b-boostgate | deaths 1,310 -> 1,282, plan abs 602 -> 583, fired 1.116 -> 1.111: the biggest gain |
+| 8a | vent danger filter (per-shot hit vs armor) | p4b-ventdanger | flux abs 0.147 -> 0.151: slightly worse |
+| 8b | omni shield kept up on a dying ship under threat | p4b-omnilow | deaths 1,285 -> 1,233 (both 594 -> 585), plan abs 585 -> 578: gain |
+| 8c | the danger fold as the decompile reads it (second threat zeroes it) | p4b-ventfold | flux abs 0.151 -> 0.149: small gain |
+| 9a | missiles aim at MissileAI's lead point | p4b-missilelead | deaths 1,229 -> 1,240, plan abs 578 -> 582: within the band |
+| 7c | stalled-outside-range back-off | p4b-stalled | flat (both 582 -> 585) |
+| 7b | the strafe's in-danger flag | p4b-indanger | deaths 1,241 -> 1,205, plan abs 580 -> 573, fired 1.113 -> 1.102: gain |
+| 9b | missile course offset (seeded per missile) | p4b-courseoff | deaths 1,205 -> 1,189, plan abs 573 -> 569, raw abs 1,214 -> 1,209: gain |
+| **4b total** | p4b-split -> p4b-courseoff | | enemy deaths sim 1,326 -> 1,189 (real 881: over-forecast 51 % -> 35 %), both 591 -> 580; plan dealt sim 641 -> 579 (real 550), abs 605 -> 569; enemy raw abs 1,228 -> 1,209; fired sim/real 1.122 -> 1.103; +10 s vanilla flux abs 0.146 -> 0.149 |
+
+Not ported yet: the far-branch pursuit (7a: the sim has no pursuit controller), lidar array's own AI and no-fire
+window, the omni flux timer's reset at every raise, DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS, and the bigger items in the
+refactor plan's 5c (weapon/engine damage and EMP, elite skills, hit geometry, displacer and disruptor).
+
 ## Module tables
 
 The agents' full tables follow (each with its own intro). Line numbers refer to the sim as of commit 4431184 and to
