@@ -62,7 +62,9 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
         anyDanger = true
         val tReach = if (gap <= 0f) 0f else if (v > 0f) gap / v else 900f
         val eDown = max(e.overloadLeft(), e.ventLeft())
-        safe = min(safe, tReach + eDown)
+        // as the decompile reads (new.java:318-326, RC7): a dangerous threat that isn't a new minimum, or is already
+        // in reach, zeroes it for good (so two dangerous threats in arrival order block the vent)
+        safe = if (tReach + eDown < safe && gap > 0f) tReach + eDown else 0f
     }
     // no dangerous enemy: safe for the vent and a second (new.java:331-334)
     if (!anyDanger) safe = ventT + 1f
