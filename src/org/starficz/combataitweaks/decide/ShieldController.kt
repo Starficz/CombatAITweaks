@@ -36,7 +36,14 @@ class ShieldController(private val ship: ShipAPI) {
      * [outlook] is the branch the ship is flying (or holding); null when there is no fresh one. [holdUp]: a shield
      * system CAT turned on (the fortress shield) needs the shield up.
      */
-    fun apply(now: Float, outlook: DamageOutlook?, holdUp: Boolean = false) {
+    /** Inside one of the plan's shield-drop windows this frame (Tuning.highFluxDefense). */
+    private var cycleDown = false
+
+    fun apply(now: Float, outlook: DamageOutlook?, holdUp: Boolean = false, backingOff: Boolean = false,
+              /** The commit plan's high-flux choice for this ship ("ON", "DROP", "VENT" + costs), or null. */
+              highFlux: String? = null,
+              /** Its shield-drop windows (seconds from [windowsFrom], the plan's snapshot), when the choice is DROP. */
+              windows: FloatArray? = null, windowsFrom: Float = 0f) {
         val shield = ship.shield
         val hard = ship.fluxTracker.hardFlux
         if (hard > lastHard + 1f) lastShieldHit = now
@@ -63,6 +70,24 @@ class ShieldController(private val ship: ShipAPI) {
             ship.aiFlags.unsetFlag(AIFlags.DO_NOT_USE_SHIELDS)
             if (shield != null && shield.isOff && !ship.fluxTracker.isOverloadedOrVenting) shield.toggleOn()
             dropping = false
+        }
+        // the plan's shield-drop windows (a DROP choice): down inside them, as the forecast that chose them had it
+        cycleDown = org.starficz.combataitweaks.sim.Tuning.highFluxDefense >= 0.5f && highFlux?.startsWith("DROP") == true &&
+            windows != null && !holdUp && !ship.fluxTracker.isOverloadedOrVenting &&
+            org.starficz.combataitweaks.sim.ShieldWindows.down(windows, now - windowsFrom)
+        if (cycleDown) {
+            ship.aiFlags.setFlag(AIFlags.DO_NOT_USE_SHIELDS, FLAG_DURATION)
+            ship.aiFlags.unsetFlag(AIFlags.KEEP_SHIELDS_ON)
+            if (shield != null && shield.isOn) shield.toggleOff()
+        }
+        ship.setCustomData(HIGH_FLUX_TRACE, highFlux)
+        // backing off (Tuning.backOffShields): the shield stays up unless CAT itself is dropping it
+        if (backingOff && !dropping && !cycleDown && org.starficz.combataitweaks.sim.Tuning.backOffShields >= 0.5f && shield != null &&
+            shield.type != ShieldAPI.ShieldType.NONE && shield.type != ShieldAPI.ShieldType.PHASE &&
+            !ship.fluxTracker.isOverloadedOrVenting && !ship.isPhased) {
+            ship.aiFlags.setFlag(AIFlags.KEEP_SHIELDS_ON, FLAG_DURATION)
+            ship.aiFlags.unsetFlag(AIFlags.DO_NOT_USE_SHIELDS)
+            if (shield.isOff) shield.toggleOn()
         }
         ship.setCustomData(TRACE, choice.reason)
         ship.setCustomData(DROPPING, dropping)
@@ -144,6 +169,8 @@ class ShieldController(private val ship: ShipAPI) {
         /** Custom-data keys: the latest decision's reason, and whether CAT holds the shield down. */
         const val TRACE = "CAT_SHIELD_TRACE"
         const val DROPPING = "CAT_SHIELD_DROPPING"
+        /** Custom data key: the commit plan's high-flux choice for the ship (trace `hf`). */
+        const val HIGH_FLUX_TRACE = "CAT_HIGH_FLUX"
         private const val FLAG_DURATION = 0.1f
         /** Prediction and reaction slack on top of the unfold time. */
         const val MARGIN = 0.4f

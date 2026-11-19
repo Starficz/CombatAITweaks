@@ -40,6 +40,16 @@ public final class Groups {
                 case "tunebattle4":
                 case "tunebattle5":
                 case "tunebattle6":
+                // tuning server: the same battle, kept open and fed rounds by tools/tune_queue.py until it sends stop
+                // (one per --shards game: tuneserver, tuneserver2 ...); see TuneBattleDriver
+                case "tuneserver":
+                case "tuneserver2":
+                case "tuneserver3":
+                case "tuneserver4":
+                case "tuneserver5":
+                case "tuneserver6":
+                case "tuneserver7":
+                case "tuneserver8":
                     all.addAll(TuneBattle.steps());
                     break;
                 default:

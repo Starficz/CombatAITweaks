@@ -126,7 +126,12 @@ class CombatAIv2(val ship: ShipAPI, val config: CombatAIConfig = CombatAIConfig(
         val flying = (ship.customData[MoveController.OPTION] as? String)?.let { latestResults[it] }
             ?: latestResults[PredictorManager.HOLD]
         val now = engine.getTotalElapsedTime(false)
-        shieldController.apply(now, flying?.outlook, holdUp = defenseController.holdsShield())
+        val backingOff = moveController.choice?.state.let {
+            it == org.starficz.combataitweaks.decide.MoveState.BACK_OFF || it == org.starficz.combataitweaks.decide.MoveState.DISENGAGE }
+        val fleetNow = org.starficz.combataitweaks.predictor.PredictorManager.getInstance(engine).fleetOutlook(now)
+        shieldController.apply(now, flying?.outlook, holdUp = defenseController.holdsShield(), backingOff = backingOff,
+            highFlux = fleetNow?.defenseChoice?.get(ship.id), windows = fleetNow?.shieldWindows?.get(ship.id),
+            windowsFrom = fleetNow?.startTime ?: 0f)
         // plan §11b: CAT decides the defensive system, used only while a +DEFENSE option is driven (or, standing down,
         // while HOLD+DEFENSE clearly beats HOLD)
         defenseController.apply(if (fallback) defendStandingDown else moveController.choice?.option?.defense == true, now)
@@ -171,14 +176,30 @@ class CombatAIv2(val ship: ShipAPI, val config: CombatAIConfig = CombatAIConfig(
      * The ship CAT advances on and backs off from: vanilla's attack target, else the ship target, else the nearest,
      * the first two only within [NEARBY]. Vanilla's first picker only looks within 2200 and its fallbacks go to the
      * nearest ship of a size class anywhere on the map, so its target can be a ship far away while another is close.
+     * With [Tuning.retargetOutOfRange], a target out of the guns' reach gives way to a closer nearest enemy: CAT hands
+     * its target back to vanilla every frame, so without this the first target sticks.
      */
     private fun pickTarget(): ShipAPI? {
         fun ShipAPI.usable() = isAlive && !isHulk && !isFighter && owner != ship.owner && owner != 100 &&
             MathUtils.isWithinRange(this, ship, NEARBY)
-        val vanilla = VanillaTarget.of(ship)
-        if (vanilla != null && vanilla.usable()) return vanilla
-        ship.shipTarget?.takeIf { it.usable() }?.let { return it }
         val engine = Global.getCombatEngine() ?: return null
-        return CombatScan.of(engine).nearestEnemy(ship.owner, ship.location.x, ship.location.y, NEARBY)
+        val nearest by lazy { CombatScan.of(engine).nearestEnemy(ship.owner, ship.location.x, ship.location.y, NEARBY) }
+        val held = VanillaTarget.of(ship)?.takeIf { it.usable() } ?: ship.shipTarget?.takeIf { it.usable() }
+            ?: return nearest
+        if (Tuning.retargetOutOfRange < 0.5f || inReach(held)) return held
+        val n = nearest ?: return held
+        return if (MathUtils.getDistanceSquared(n.location, ship.location) <
+            MathUtils.getDistanceSquared(held.location, ship.location)) n else held
+    }
+
+    /** Whether [target]'s edge is within the ship's longest non-missile weapon range of its centre. */
+    private fun inReach(target: ShipAPI): Boolean {
+        var reach = 0f
+        for (w in ship.allWeapons) {
+            if (w.isDecorative || w.slot.isDecorative || w.type == WeaponAPI.WeaponType.MISSILE) continue
+            if (w.range > reach) reach = w.range
+        }
+        val r = reach + target.collisionRadius
+        return MathUtils.getDistanceSquared(target.location, ship.location) <= r * r
     }
 }

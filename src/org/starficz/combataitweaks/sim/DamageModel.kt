@@ -217,6 +217,12 @@ class DemInfo(
      * the DEM is bomb-pumped (the missile is gone at once, the drone fires on): then false.
      */
     val payloadCutWithMissile: Boolean = true,
+    /**
+     * DEMScript's trigger angle (degrees; 0: none): once the DEM, seen from its target, is this far from where it was
+     * spawned, the minimum delay is skipped (DEMScript.java:232-245). Hydra warheads: 30-60, so they start their run
+     * ~1.5 s after the split in the game, not after the 5 s minimum delay (n56, agents/missiles56).
+     */
+    val triggerAngle: Float = 0f,
 )
 
 enum class DemState { WAIT, TURN_TO_TARGET, SIGNAL, FIRE, DONE }
@@ -279,6 +285,32 @@ class SimWeapon(
      * with the system off.
      */
     val boost: WeaponBoost? = null,
+    /**
+     * A PD weapon (PD or PD_ONLY, not PD_ALSO or STRIKE): vanilla's autofire gives it to missiles first
+     * (docs/vanilla-ai/gunnery.md §5); the vanilla sim holds it off ships while a hostile missile is in its range.
+     */
+    val pd: Boolean = false,
+    /** Mount size (1 small, 2 medium, 3 large; 0 unknown: older snapshots) and hardpoint: the attack module's weights. */
+    val size: Int = 0,
+    val hardpoint: Boolean = false,
+    /**
+     * Missiles: 0 aimable, 1 not (DO_NOT_AIM or GUIDED_POOR: vanilla never autofires such a group, missile-fire.md §1,
+     * only its attack module does), 2 unknown (older snapshots: a guided launcher with over 20 rounds counts as not).
+     */
+    val aimHint: Int = 2,
+    /** Its weapon group's index on the ship (-1: unknown, older snapshots): vanilla's autofire discipline is per group. */
+    val group: Int = -1,
+    /**
+     * Its shots can hit allies (collision class PROJECTILE_FF / MISSILE_FF, learned from live shots; true when not
+     * seen yet or in older snapshots): vanilla's friendly-fire hold applies to it (gunnery.md §6).
+     */
+    val friendlyFire: Boolean = true,
+    /**
+     * Vanilla's USE_LESS_VS_SHIELDS hint (IR Autolance, Voidblaster, Mining Blaster...): autofire holds it on a shield
+     * that covers the mount unless its regenerating ammo is over 75 % and then waits for a full magazine
+     * ([VanillaSimParams.lessVsShields], P.java:131-160, :559-575).
+     */
+    val lessVsShields: Boolean = false,
 )
 
 /** A ship or fighter that can shoot, with its flux budget (plan §5.6). */
@@ -326,7 +358,23 @@ class SystemThreat(
     val angle: Float,
     /** Travel speed of the damage; 10000 or more = instant. */
     val speed: Float,
+    // The system's own model where the sim has one (drone_strike); blank / defaults: older snapshots.
+    /** The system's spec id. */
+    val id: String = "",
+    /** Flux per use (vanilla's flux/use, this ship's). */
+    val fluxPerUse: Float = 0f,
+    /** drone_strike: Terminator drones alive now (-1: unknown), at most, engine seconds to rebuild one, the ship's fighter replacement rate. */
+    val drones: Int = -1,
+    val maxDrones: Int = 0,
+    val droneRefit: Float = 10f,
+    val replacementRate: Float = 1f,
+    /** Vanilla's AI type of the system (its .system aiType), "": unknown. */
+    val aiType: String = "",
 )
+
+/** The Tempest's / Apex's drone strike (Termination Sequence); older snapshots: by its hints (1,200 at 400). */
+fun SystemThreat.isDroneStrike() = aiType == "DRONE_STRIKE" || (aiType.isEmpty() &&
+    (id == "drone_strike" || (id.isEmpty() && damage == 1200f && speed == 400f)))
 
 /** A projectile already in flight (or a DEM drone's beam ticks, which wait [delay] seconds). */
 class InFlightShot(
@@ -364,6 +412,9 @@ class InFlightMissile(
     /** Hitpoints left (a missile in flight may be damaged already) and collision radius, for point defense. */
     val hitpoints: Float = info.hitpoints,
     val radius: Float = info.radius,
+    /** Where it was spawned (a DEM's trigger angle measures from it); NaN: unknown (older snapshots). */
+    val spawnX: Float = Float.NaN,
+    val spawnY: Float = Float.NaN,
 )
 
 const val IN_FLIGHT = "in flight"
@@ -484,12 +535,35 @@ class SimDefense(
     val owner: Int = 0,
     /** A system on at the snapshot (the damage-taken mults, upkeep and armor above are then its system-off values). */
     val system: DefenseSystem? = null,
+    /** What the ship is worth to its fleet (its fleet points): the fleet plan weighs each ship's loss by it. */
+    val value: Float = 1f,
+    /** Damage it took (hull + armor + shield) over the 10 s before the snapshot; -1: unknown (vanilla's ship statistics). */
+    val recentDamage: Float = -1f,
+    /**
+     * For each ray ([RAYS]) and lane ([LANES]): the armor cell a hit from that direction lands on when it comes in
+     * [LANE_OFFSETS] x the hull's half-width to the side of the centre line (-1 = the lane misses the hull). Empty in
+     * older snapshots (the sim then spreads over neighbouring rays). Real hits scatter across the cross-section:
+     * one cell per ray took ~31 % more hull than the same real hits at their real points (n54b, agents/vanillahull54).
+     */
+    val laneCells: IntArray = IntArray(0),
 ) {
     /** What the whole ship is worth in the cost unit (hull x 3 + armor): the base of its damage share (§13.3). */
     val worth: Float get() = maxHull * 3f + (armor?.rating ?: 0f)
 
+    /**
+     * Damage the shield can still take before the ship overloads (its free flux over the flux per point of damage), 0
+     * without a shield: the shield as one more layer of the ship's effective HP (the fleet plan's score).
+     */
+    val shieldHp: Float get() = if (shield == ShieldKind.NONE) 0f
+        else (maxFlux - flux).coerceAtLeast(0f) / (fluxPerDamage * shieldDamageTakenMult).coerceAtLeast(0.01f)
+
     companion object {
         const val RAY_STEP = 5
         const val RAYS = 360 / RAY_STEP
+        /** Lateral offsets of the lanes, in half-widths of the hull seen from the ray's direction. */
+        val LANE_OFFSETS = floatArrayOf(0f, -0.3f, 0.3f, -0.6f, 0.6f)
+        val LANES = LANE_OFFSETS.size
+        /** Older snapshots (no [laneCells]): the neighbouring rays a hit spreads over instead, in ray steps (15, 30 deg). */
+        val RAY_SPREAD = intArrayOf(0, -3, 3, -6, 6)
     }
 }

@@ -62,6 +62,14 @@ class PdFire(
     private val pd: PointDefense,
     private val timeline: Timeline,
     private val scratch: Scratch?,
+    /** Steps [offFrom, offUntil) the ship's PD is silent: venting (the fleet forecast's scheduled vents). */
+    private val offFrom: Int = Int.MAX_VALUE,
+    private val offUntil: Int = -1,
+    /**
+     * Whether the ship's PD is silent at the step being engaged now (step-wise sims: dead, venting, overloaded,
+     * phased); null: never.
+     */
+    private val silent: (() -> Boolean)? = null,
 ) {
     private val steps = timeline.steps
     private val n = pd.weapons.size
@@ -85,6 +93,9 @@ class PdFire(
         private var near = false
         private val out = FloatArray(1)
 
+        /** The damage this ship's PD lands on the missile in step [i] (fleet-wide PD sums it over the defenders). */
+        fun landingAt(i: Int): Float = if (pending.isEmpty()) 0f else pending[i]
+
         /** The hits landing in step [i]; true when the missile is destroyed by them. */
         fun destroyedAt(i: Int): Boolean {
             if (pending.isEmpty()) return false
@@ -96,6 +107,11 @@ class PdFire(
 
         /** Step [i]: the missile at (x, y) with velocity (vx, vy) and acceleration (ax, ay); free PD weapons shoot. */
         fun engage(i: Int, x: Float, y: Float, vx: Float, vy: Float, ax: Float, ay: Float) {
+            if ((i >= offFrom && i < offUntil) || silent?.invoke() == true) {
+                // venting: no weapon fires, and whatever was acquiring loses it
+                if (near) { java.util.Arrays.fill(inRange, 0f); java.util.Arrays.fill(firing, 0f); near = false }
+                return
+            }
             val sx = timeline.x[i]; val sy = timeline.y[i]
             val r = reach + radius
             val cdx = x - sx; val cdy = y - sy

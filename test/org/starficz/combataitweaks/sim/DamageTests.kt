@@ -28,6 +28,7 @@ private fun defense(
     venting: Boolean = false, overload: Float = 0f, upkeep: Float = 0f, armor: ArmorInfo? = armorInfo(),
     hull: Float = 1000f, hullClass: HullClass = HullClass.FRIGATE, modules: List<SimDefense> = emptyList(),
     id: String = "P", radius: Float = 50f, owner: Int = 0, system: DefenseSystem? = null,
+    laneCells: IntArray = IntArray(0),
 ) = SimDefense(
     shipId = id, hullClass = hullClass, isDrone = false, collisionRadius = radius, hitRadius = radius, timeMult = 1f,
     shield = shield, shieldArc = arc, shieldOffset = 0f, shieldOn = shieldOn, shieldActiveArc = if (shieldOn) arc else 0f,
@@ -37,7 +38,7 @@ private fun defense(
     ventRate = ventRate, isVenting = venting, overloadLeft = overload, overloadTimeMod = Bonus.NONE,
     kindMult = FloatArray(5) { 1f }, deliveryMult = FloatArray(3) { 1f },
     armor = armor, rayCells = DefenseResolver.rayCells(armor, squareBounds, 40f), hull = hull, maxHull = hull,
-    modules = modules, owner = owner, system = system,
+    modules = modules, owner = owner, system = system, laneCells = laneCells,
 )
 
 private fun still(steps: Int = 200, x: Float = 0f, y: Float = 0f, facing: Float = 0f) = Timeline(steps).apply {
@@ -232,6 +233,8 @@ internal fun damage() {
     standoffTrade()
     leanRuns()
     tradeScenarios()
+    fleetForecast()
+    commitPlan()
     ventPursuit()
     demPayload()
     systemBoosts()
@@ -346,6 +349,29 @@ private fun demPayload() {
     val cut = sum(payload(pd = pd))
     check(cut > 0f && cut < 700f, "DEM: point defense killing it while it fires cuts the payload") { "$cut" }
     near(sum(payload(pd = pd, bomb = true)), 800f, 1f, "DEM: a bomb-pumped payload isn't cut by killing the missile")
+
+    // the trigger angle (DEMScript, from n58): a DEM 53 deg (seen from the target) off where it spawned skips its 5 s
+    // minimum delay; without the angle setting, or without a known spawn point, it waits it out
+    fun firstHit(angle: Float, spawnX: Float, spawnY: Float): Float {
+        val dem = DemInfo(
+            minDelay = 5f, triggerDistance = 525f, preferredMin = 400f, preferredMax = 525f, turnRateBoost = 100f,
+            targetingArc = 10f, targetingTime = 0f, firingTime = 1.25f, allowedDriftFraction = 0.33f,
+            payloadIsBeam = true, payloadDamage = 800f, payloadEmp = 0f, payloadKind = DamageKind.ENERGY,
+            payloadSoftFlux = true, payloadDuration = 1f, triggerAngle = angle,
+        )
+        val info = MissileInfo(maxSpeed = 200f, acceleration = 600f, maxTurnRate = 200f, turnAcceleration = 800f,
+            launchSpeed = 75f, maxFlightTime = 10f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f,
+            noCollisionWhileFading = false, reduceDamageWhileFading = true, dem = dem, hitpoints = 250f)
+        val sim = MissileSim(defense(shieldOn = false), 0, still(200))
+        sim.run(listOf(InFlightMissile(300f, 400f, 0f, 0f, 233f, 0f, 1, 800f, 0f, DamageKind.ENERGY, true, info, 0.5f, "P",
+            spawnX = spawnX, spawnY = spawnY)))
+        return sim.hits.minOfOrNull { it.time } ?: Float.MAX_VALUE
+    }
+    val early = firstHit(30f, 900f, 0f)
+    val waits = firstHit(0f, 900f, 0f)
+    val unknown = firstHit(30f, Float.NaN, Float.NaN)
+    // (without the trigger the DEM, still waiting, flies into the target ~2.4 s later: no early payload)
+    check(early < 1f && waits > 2f && unknown > 2f, "DEM: the trigger angle skips the minimum delay") { "$early $waits $unknown" }
 }
 
 /**
@@ -385,6 +411,225 @@ private fun ventPursuit() {
 
 /** One side of a trade scenario: motion, guns and defences. */
 private class Side(val ship: SimShip, val shooter: SimShooter, val defense: SimDefense)
+
+/** The fleet forecast ([FleetSim]) for [sides]: everyone on their nearest enemy, owner 0 closing as CAT's ships do. */
+private fun fleetOf(vararg sides: Side): FleetResult {
+    val world = World(sides.map { it.ship }, SimParams(200))
+    val inputs = DamageInputs(sides.map { it.shooter }, emptyList(), emptyList(), sides.associate { it.ship.id to it.defense })
+    return FleetSim.run(world.fleet(sides.filter { it.ship.owner == 0 }.map { it.ship.id }.toSet()), inputs)
+}
+
+/**
+ * The fleet forecast (one joint simulation, everyone on their nearest enemy): each enemy's fire lands once, on whoever
+ * it shoots, and what a target loses is credited to its attackers by the raw damage each delivered.
+ */
+private fun fleetForecast() {
+    fun e() = side("E", 1, 1300f, hull = 3000f, maxFlux = 6000f, dissipation = 300f, guns = 2, gunDamage = 200f)
+    fun p() = side("P", 0, 0f, hull = 2000f, maxFlux = 3000f, dissipation = 150f, guns = 2, gunDamage = 200f)
+    // Q stands between P and E, so it's E's nearest
+    fun q() = side("Q", 0, 300f, hull = 2000f, maxFlux = 3000f, dissipation = 150f, guns = 2, gunDamage = 200f)
+
+    val alone = fleetOf(p(), e())
+    val pair = fleetOf(p(), q(), e())
+
+    // vanilla's targeting in the fleet forecast: an enemy capital E re-picks the nearest cruiser or capital (Q), not the
+    // nearer frigate (P); a live target is kept until its re-pick (1-3 s in), then the same rule
+    run {
+        fun targets(eLive: String?): Array<String?> {
+            val ships = listOf(ship("Q", 0, x = 0f, hull = HullClass.CAPITAL, radius = 200f),
+                ship("P", 0, x = 900f), ship("E", 1, x = 1600f, facing = 180f, hull = HullClass.CAPITAL, radius = 200f,
+                    maneuverTarget = eLive))
+            return World(ships, SimParams(200)).fleet(setOf("P", "Q")).targetOf["E"]!!
+        }
+        check(targets(null)[0] == "Q", "targets: a capital re-picks the nearest cruiser or capital, past a nearer frigate")
+        val live = targets("P")
+        check(live[10] == "P" && live[199] == "Q", "targets: a live target is kept until the re-pick, then the size rule") {
+            "${live[10]} ${live[199]}" }
+        Tuning.set("fleetVanillaTargets", 0f)
+        check(targets(null)[0] == "P", "targets: without vanilla's targeting, everyone's nearest")
+        Tuning.reset()
+    }
+
+    // systems in the fleet forecast (fleetSystems): E's damage system (1200, range 1500, every 20 s) lands on P, the
+    // ship it closes on; off, it doesn't
+    run {
+        val base = e()
+        val sysE = Side(base.ship, SimShooter("E", 1, 0f, 0f, 6000f, 300f, 1f, 0f, FloatArray(6) { 1f },
+            base.shooter.weapons, SystemThreat(0f, 20f, Int.MAX_VALUE, 1200f, 0f, DamageKind.ENERGY, 1500f, 360f, 0f, 10000f)),
+            base.defense)
+        fun rawOnP() = fleetOf(p(), sysE).ships["P"]!!.rawBySource["E"] ?: 0f
+        Tuning.set("fleetSystems", 0f)
+        val off = rawOnP()
+        Tuning.set("fleetSystems", 1f)
+        val on = rawOnP()
+        Tuning.reset()
+        near(on - off, 1200f, 1f, "fleet systems: a damage system is used once per cycle on the ship it closes on")
+    }
+
+    // a DEM already in flight at the snapshot, painting P (a Gazer-like continuous beam, 100 DPS for 10 s): the fleet
+    // forecast counts it on P, its target, and on no one else
+    run {
+        val dem = DemInfo(
+            minDelay = 0f, triggerDistance = 825f, preferredMin = 725f, preferredMax = 825f, turnRateBoost = 100f,
+            targetingArc = 10f, targetingTime = 1f, firingTime = 10.5f, allowedDriftFraction = 0.33f,
+            payloadIsBeam = true, payloadDamage = 100f, payloadEmp = 0f, payloadKind = DamageKind.ENERGY,
+            payloadSoftFlux = true, payloadStart = 0f, payloadDuration = 10f, payloadRange = 1000f,
+            payloadCutWithMissile = true,
+        )
+        val info = MissileInfo(maxSpeed = 300f, acceleration = 600f, maxTurnRate = 120f, turnAcceleration = 240f,
+            launchSpeed = 75f, maxFlightTime = 6f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f,
+            noCollisionWhileFading = false, reduceDamageWhileFading = true, dem = dem, hitpoints = 250f)
+        val gazer = InFlightMissile(0f, -780f, 0f, 0f, 90f, 0f, 1, 200f, 0f, DamageKind.ENERGY, true, info, 1f, "P",
+            demState = DemState.FIRE, demElapsed = 0f)
+        val sides = listOf(p(), q(), e())
+        val world = World(sides.map { it.ship }, SimParams(200))
+        fun withMissiles(ms: List<InFlightMissile>) = FleetSim.run(world.fleet(setOf("P", "Q")), DamageInputs(
+            sides.map { it.shooter }, emptyList(), ms, sides.associate { it.ship.id to it.defense }))
+        val without = withMissiles(emptyList())
+        val with = withMissiles(listOf(gazer))
+        fun total(r: FleetResult, id: String) = r.ships[id]!!.rawBySource.values.sum()
+        check(total(with, "P") - total(without, "P") > 500f,
+            "fleet: a DEM in flight painting P lands on P") { "${total(with, "P")} vs ${total(without, "P")}" }
+        check(kotlin.math.abs(total(with, "Q") - total(without, "Q")) < 1f, "fleet: and on no one else") {
+            "${total(with, "Q")} vs ${total(without, "Q")}" }
+
+        // snapshots (docs/vanilla-sim-plan.md): this batch through JSON and back replays to the same forecast
+        val inputs = DamageInputs(sides.map { it.shooter }, emptyList(), listOf(gazer), sides.associate { it.ship.id to it.defense })
+        val snap = Snapshot(12.5f, sides.map { it.ship }, SimParams(200), emptyMap(), emptyMap(), inputs, setOf("P", "Q"),
+            falling = setOf("Q"), schedules = mapOf("P" to Schedule(2f, 4f, 6.5f), "Q" to Schedule(0f)))
+        val text = snap.encode()
+        val back = Snapshot.decode(text)
+        check(back.encode() == text, "snapshot: encode, decode, encode gives the same text")
+        check(back.schedules["P"]?.ventEnd == 6.5f && back.schedules["Q"]?.ventAt == NEVER && back.falling == setOf("Q"),
+            "snapshot: schedules and the falling set survive")
+        val a = FleetSim.run(snap.world().fleet(snap.cat, schedules = snap.schedules), snap.inputs, schedules = snap.schedules)
+        val b = FleetSim.run(back.world().fleet(back.cat, schedules = back.schedules), back.inputs, schedules = back.schedules)
+        val same = a.ships.keys == b.ships.keys && a.ships.all { (id, s) ->
+            val o = b.ships[id]!!.outcome
+            s.outcome.hullLost.contentEquals(o.hullLost) && s.outcome.flux.contentEquals(o.flux) &&
+                s.rawBySource == b.ships[id]!!.rawBySource
+        }
+        check(same, "snapshot: the decoded batch replays to the same fleet forecast")
+
+        // shield windows: heavy fire 2-4 s and 8-10 s, a lull 4-8 s, overloading at 10 s -> the windows sit in the lull
+        run {
+            val n = 400
+            val shieldFlux = FloatArray(n); val fluxArr = FloatArray(n)
+            var acc = 0f
+            for (i in 0 until n) {
+                val t = (i + 1) * DT
+                if (t in 2f..4f || t in 8f..10f) acc += 40f
+                shieldFlux[i] = acc
+                fluxArr[i] = kotlin.math.min(10000f, acc)
+            }
+            val w = ShieldWindows.find(fluxArr, shieldFlux, overloadStart = 10f, maxFlux = 10000f, upkeep = 200f,
+                fluxPerDamage = 1f, unfoldTime = 0.5f)
+            check(w != null && w.isNotEmpty(), "shield windows: an overload ahead gets drop windows") { "$w" }
+            if (w != null) {
+                var allInLull = true
+                var k2 = 0
+                while (k2 + 1 < w.size) { if (w[k2] < 4f || w[k2 + 1] + 0.5f > 8.01f) allInLull = false; k2 += 2 }
+                check(allInLull, "shield windows: dropped in the lull, back up before the next burst") { w.joinToString() }
+                check(ShieldWindows.down(w, w[0] + 0.01f), "shield windows: down() inside a window")
+            }
+            check(ShieldWindows.find(fluxArr, shieldFlux, overloadStart = -1f, maxFlux = 10000f, upkeep = 200f,
+                fluxPerDamage = 1f, unfoldTime = 0.5f) == null, "shield windows: no overload, no windows")
+        }
+    }
+    fun rawFromE(r: FleetResult, id: String) = r.ships[id]?.rawBySource?.get("E") ?: 0f
+    val aloneP = rawFromE(alone, "P")
+    check(aloneP > 0f, "fleet: alone against E, P takes E's fire") { "raw $aloneP" }
+    // E has one set of guns: two targets split its fire, they don't double it (each ship's worst case counts all of it).
+    // Same geometry for the comparison: Q alone where it stands in the pair, so E is in range for as long
+    val aloneQ = rawFromE(fleetOf(q(), e()), "Q")
+    val pairTotal = rawFromE(pair, "P") + rawFromE(pair, "Q")
+    check(pairTotal <= aloneQ * 1.3f && pairTotal >= aloneQ * 0.7f,
+        "fleet: E's fire lands once, split over P and Q, not on each") { "Q alone $aloneQ, P + Q $pairTotal" }
+    check(rawFromE(pair, "P") < aloneP * 0.6f, "fleet: with Q in front (E's nearest), P takes much less than alone") {
+        "P with Q ${rawFromE(pair, "P")}, alone $aloneP" }
+
+    // credit: a hit ship's attackers' shares add up to the whole
+    for ((id, s) in pair.ships) {
+        if (s.rawBySource.isEmpty()) continue
+        val sum = s.rawBySource.keys.sumOf { s.creditOf(it).toDouble() }.toFloat()
+        near(sum, 1f, 1e-4f, "fleet: $id's loss is credited exactly once over its attackers")
+    }
+    // and P's and Q's dealt shares together are E's whole loss
+    val outlook = org.starficz.combataitweaks.predictor.FleetOutlook(0f, pair)
+    val dealt = (outlook.trade("P", 0f)?.dealtDamage ?: 0f) + (outlook.trade("Q", 0f)?.dealtDamage ?: 0f)
+    val eLoss = outlook.trade("E", 0f)?.takenDamage ?: 0f
+    near(dealt, eLoss, 1e-3f, "fleet: the two ships' dealt shares sum to E's loss (no double counting)")
+    val opt = outlook.advanceOption("P", 0f, 3000f)
+    check(opt != null && opt.kind == org.starficz.combataitweaks.decide.MoveKind.ADVANCE && opt.name == "ADVANCE(fleet)",
+        "fleet: each ship reads its forecast as an ADVANCE option") { "$opt" }
+
+    // the fleet plan's score: what the enemies lose minus (weight x) what the side loses; first in the cost unit
+    // (armor and hull only), then as shares of effective HP (shield HP from free flux, armor, hull) x fleet points
+    val pl = pair.ships["P"]!!; val ql = pair.ships["Q"]!!; val el = pair.ships["E"]!!
+    Tuning.set("fleetPlanScore", 0f)
+    near(FleetPlanner.score(pair, 0, 1f), FleetPlanner.lost(el) - FleetPlanner.lost(pl) - FleetPlanner.lost(ql), 1e-2f,
+        "plan: side 0's score is E's loss minus P's and Q's")
+    near(FleetPlanner.score(pair, 1, 2f), FleetPlanner.lost(pl) + FleetPlanner.lost(ql) - 2f * FleetPlanner.lost(el), 1e-2f,
+        "plan: the own-loss weight scales the side's own loss only")
+    Tuning.set("fleetPlanScore", 1f)
+    near(FleetPlanner.score(pair, 0, 1f), FleetPlanner.killShare(el) - FleetPlanner.killShare(pl) - FleetPlanner.killShare(ql),
+        1e-4f, "plan (effective HP): side 0's score is E's kill share minus P's and Q's (all worth 1)")
+    // the same shield hits (all blocked, no armor or hull lost) are a bigger share of a ship that's nearly out of flux
+    val fresh = defense(flux = 0f, maxFlux = 3000f, dissipation = 0f, id = "F", owner = 1)
+    val pressed = defense(flux = 2000f, maxFlux = 3000f, dissipation = 0f, id = "F", owner = 1)
+    check(pressed.shieldHp < fresh.shieldHp && defense(shield = ShieldKind.NONE).shieldHp == 0f,
+        "plan (effective HP): shield HP is the free flux; no shield, none") { "${fresh.shieldHp} ${pressed.shieldHp}" }
+    val blocked = List(5) { hit(0.5f + it * 0.5f, 100f, DamageKind.ENERGY) }
+    val freshOut = resolve(fresh, blocked); val pressedOut = resolve(pressed, blocked)
+    check(freshOut.shieldFluxEnd > 0f && freshOut.hullLost.last() == 0f && freshOut.armorLost.last() == 0f,
+        "plan (effective HP): the shield flux taken is kept in lean runs too") { "shield flux ${freshOut.shieldFluxEnd}" }
+    val freshShare = FleetPlanner.killShare(FleetShip(fresh, freshOut, emptyMap()))
+    val pressedShare = FleetPlanner.killShare(FleetShip(pressed, pressedOut, emptyMap()))
+    check(freshShare > 0f && pressedShare > freshShare,
+        "plan (effective HP): shield hits count, and count for more on a ship low on free flux") { "fresh $freshShare, pressed $pressedShare" }
+    Tuning.reset()
+    // the best move: the larger gain over the base, and only above the margin
+    val mp = PlanMove(0, mapOf("P" to FleetPlan.HOLD), "flip")
+    val mq = PlanMove(0, mapOf("Q" to FleetPlan.HOLD), "flip")
+    val gains = mapOf(mp to alone, mq to pair).mapValues { FleetPlanner.score(it.value, 0, 1f) - FleetPlanner.score(pair, 0, 1f) }
+    val pick = FleetPlanner.bestMove(pair, listOf(mp to alone, mq to pair), 1f, -1e9f)
+    check(pick?.first === gains.maxByOrNull { it.value }?.key, "plan: the move taken is the one that gains most") { "$pick $gains" }
+    check(FleetPlanner.bestMove(pair, listOf(mq to pair), 1f, 0f) == null,
+        "plan: a move that changes nothing isn't taken (margin)")
+
+    // the candidates: everyone holding (the trap single flips can't leave) -> each ship alone, and the group together;
+    // a ship far off isn't in the others' group, and moves already listed aren't repeated
+    val pos = mapOf("a" to (0f to 0f), "b" to (500f to 0f), "c" to (900f to 0f), "far" to (9000f to 0f))
+    val allHold = pos.keys.associateWith { FleetPlan.HOLD }
+    val cands = FleetPlanner.moves(allHold, pos.keys.toList(), { 0 }, { pos[it] }, 2000f)
+    check(cands.count { it.label == "flip" } == 4, "plan moves: every ship flipped alone") { cands.map { it.changes }.toString() }
+    check(cands.any { it.changes == mapOf("a" to FleetPlan.CLOSE, "b" to FleetPlan.CLOSE, "c" to FleetPlan.CLOSE) },
+        "plan moves: the nearby group advances together, without the far ship") { cands.map { it.changes }.toString() }
+    check(cands.any { it.label == "all" && it.changes.size == 4 }, "plan moves: the whole line advances") {
+        cands.map { it.changes }.toString() }
+    check(cands.map { it.changes }.toSet().size == cands.size, "plan moves: no move listed twice")
+    check(cands.none { m -> m.changes.all { (id, to) -> allHold[id] == to } }, "plan moves: none that changes nothing")
+    check(FleetPlanner.flip(FleetPlan.CLOSE) == FleetPlan.HOLD && FleetPlanner.flip(FleetPlan.HOLD) == FleetPlan.CLOSE,
+        "plan: a flip swaps advance and hold")
+
+    // the escape forecast (the danger call): P backs off, Q holds, E closes on its nearest
+    val sides = listOf(p(), q(), e())
+    val world = World(sides.map { it.ship }, SimParams(200))
+    val escapeMotion = world.fleet(setOf("P", "Q"), mapOf("P" to FleetPlan.BACK_OFF, "Q" to FleetPlan.HOLD))
+    val pTl = escapeMotion.timelines["P"]!!
+    val qTl = escapeMotion.timelines["Q"]!!
+    check(pTl.x[199] < -300f, "escape: the ship backing off moves away from the enemy") { "P x ${pTl.x[199]}" }
+    check(kotlin.math.abs(qTl.x[199] - 300f) < 60f, "escape: its friends hold where they are") { "Q x ${qTl.x[199]}" }
+    val inputs = DamageInputs(sides.map { it.shooter }, emptyList(), emptyList(), sides.associate { it.ship.id to it.defense })
+    val escape = FleetSim.run(escapeMotion, inputs, firing = setOf(1), resolve = setOf("P"))
+    check(escape.ships.keys == setOf("P"), "escape: only the ship backing off is resolved") { "${escape.ships.keys}" }
+    val escOpt = org.starficz.combataitweaks.predictor.FleetOutlook(0f, pair, mapOf("P" to escape)).escapeOption("P", 0f, 3000f)
+    check(escOpt != null && escOpt.kind == org.starficz.combataitweaks.decide.MoveKind.BACK_OFF,
+        "escape: each ship reads its danger call as a BACK_OFF option") { "$escOpt" }
+    check((escape.ships["P"]?.rawBySource?.get("E") ?: 0f) < rawFromE(alone, "P"),
+        "escape: backing off behind a holding friend takes less than facing E alone") {
+        "escape ${escape.ships["P"]?.rawBySource}, alone ${rawFromE(alone, "P")}" }
+}
 
 private fun side(
     id: String, owner: Int, x: Float, hull: Float, maxFlux: Float, dissipation: Float, guns: Int, gunDamage: Float,
@@ -850,6 +1095,21 @@ private fun armor() {
     check(front / 10 == 8 && back / 10 == 1, "armor: hits from the front land on front cells, from behind on rear ones") {
         "front $front back $back"
     }
+    // lanes (from n58): hits from the front spread across the front face, one row of cells, five different columns
+    val lanes = DefenseResolver.laneCells(armorInfo(), squareBounds)
+    val k0 = DefenseResolver.rayIndex(0f)
+    val frontLanes = (0 until SimDefense.LANES).map { lanes[k0 * SimDefense.LANES + it] }
+    check(frontLanes.all { it >= 0 && it / 10 == 8 } && frontLanes.map { it % 10 }.toSet().size == SimDefense.LANES,
+        "armor lanes: hits from the front spread over five front cells") { "$frontLanes" }
+    // in a run: ten hits from the front take less hull with the spread than piled on one cell
+    val thin = { spread: Boolean ->
+        val d = defense(shield = ShieldKind.NONE, armor = armorInfo(rating = 300f), hull = 5000f, laneCells = lanes)
+        val r = DefenseResolver(d, rules, still(200), FloatArray(200) { Float.NaN }, emptyMap(), spreadHits = spread)
+        val hits = (0 until 10).map { hit(0.05f + it * 0.1f, 400f, DamageKind.HIGH_EXPLOSIVE) }
+        r.resolve(hits, ShieldPlan.NORMAL).hullLost[199]
+    }
+    val piled = thin(false); val spreadOut = thin(true)
+    check(spreadOut < piled, "armor lanes: spreading the hits takes less hull than one cell") { "spread $spreadOut piled $piled" }
 }
 
 private fun shields() {
@@ -959,8 +1219,9 @@ private fun fireControl() {
     val launcher = fireAt(shooter(gun(mode = FireMode.GUIDED_MISSILE, missile = missileInfo(), ammo = 2, noAim = true)))
     check(launcher.launched.size == 2 && launcher.hits.isEmpty(), "fire: missile launchers launch missiles")
     val rockets = fireAt(shooter(gun(missile = missileInfo(), speed = 500f)))
-    check(rockets.launched.isEmpty() && rockets.hits.isNotEmpty() && rockets.hits.all { it.delivery == Delivery.MISSILE },
-        "fire: unguided rockets fly straight but hit as missiles")
+    // unguided rockets fly too (2026-11-17): launched into the missile simulation without turning, so they can miss
+    check(rockets.launched.isNotEmpty() && rockets.hits.isEmpty() && rockets.launched.all { it.info.maxTurnRate == 0f },
+        "fire: unguided rockets launch as straight-flying missiles")
 }
 
 private fun missiles() {
@@ -1076,6 +1337,11 @@ private fun pointDefense() {
     check(run(null, light).hits.size == 1, "pd: without PD the missile hits")
     val shot = run(beamPd, light)
     check(shot.hits.isEmpty() && shot.intercepted == 1, "pd: a light missile is shot down") { "${shot.hits.size} ${shot.intercepted}" }
+    // venting (the fleet forecast's vents): its PD is silent, so the same missile gets through
+    val venting = MissileSim(defense(), 0, still(400), pd = beamPd, pdOff = 0f to 20f).also { it.run(listOf(light)) }
+    check(venting.hits.size == 1, "pd: silent while the ship vents, the light missile gets through")
+    val after = MissileSim(defense(), 0, still(400), pd = beamPd, pdOff = 0f to 0.5f).also { it.run(listOf(light)) }
+    check(after.hits.isEmpty(), "pd: a vent over before the missile arrives doesn't matter")
     val torpedo = run(beamPd, missile(1500f, info = missileInfo(hp = 2000f)))
     check(torpedo.hits.size == 1, "pd: a heavy missile gets through")
     val behind = run(PointDefense(listOf(pdGun(speed = PdWeapon.BEAM_SPEED, slotAngle = 180f, arc = 90f)), 50f), light)
@@ -1083,6 +1349,33 @@ private fun pointDefense() {
     // one weapon, two missiles side by side: it engages one at a time, and the second gets through
     val pair = run(beamPd, missile(1500f, y = -40f, info = missileInfo(hp = 150f)), missile(1500f, y = 40f, info = missileInfo(hp = 150f)))
     check(pair.intercepted == 1 && pair.hits.size == 1, "pd: one weapon engages one missile at a time") { "${pair.intercepted} ${pair.hits.size}" }
+
+    // fleet-wide PD (the vanilla sim, from n57): a target with no PD of its own, an ally with a PD beam 300 off the path
+    val allyPd = PdFire(beamPd, still(400, x = 300f, y = 150f), null)
+    val covered = MissileSim(defense(), 0, still(400), fleetPd = listOf(allyPd)).also { it.run(listOf(light)) }
+    check(covered.hits.isEmpty() && covered.intercepted == 1, "pd fleet: an ally's PD shoots down a missile aimed at a ship without PD") {
+        "${covered.hits.size} ${covered.intercepted}" }
+    val bare = MissileSim(defense(), 0, still(400), fleetPd = emptyList()).also { it.run(listOf(light)) }
+    check(bare.hits.size == 1, "pd fleet: no defender with PD: the missile hits")
+    // its fire is shared: two ships' missile sims, one missile each, the same single-weapon ally between them
+    val sharedPd = PdFire(beamPd, still(400, x = 300f, y = 0f), null)
+    val a1 = MissileSim(defense(), 0, still(400, y = -40f), fleetPd = listOf(sharedPd)).also { it.run(listOf(missile(1500f, y = -40f, info = missileInfo(hp = 150f)))) }
+    val a2 = MissileSim(defense(), 0, still(400, y = 40f), fleetPd = listOf(sharedPd)).also { it.run(listOf(missile(1500f, y = 40f, info = missileInfo(hp = 150f)))) }
+    check(a1.intercepted + a2.intercepted == 1, "pd fleet: one ally weapon engages one missile at a time across targets") {
+        "${a1.intercepted} ${a2.intercepted}" }
+    // a defender that is down (dead, venting, overloaded, phased) is silent
+    val downPd = PdFire(beamPd, still(400, x = 300f, y = 150f), null, silent = { true })
+    val through = MissileSim(defense(), 0, still(400), fleetPd = listOf(downPd)).also { it.run(listOf(light)) }
+    check(through.hits.size == 1, "pd fleet: a silent defender doesn't fire")
+
+    // vanilla's heavy-missile count (the drone strike's missile term, from n58): damage >= 200 (frag x 0.33), closing
+    val counter = MissileSim(defense(), 0, still(400))
+    counter.launch(missile(1000f, info = missileInfo(hp = 100f), damage = 500f))
+    counter.launch(missile(1000f, y = 30f, info = missileInfo(hp = 100f), damage = 100f))
+    counter.launch(missile(2000f, y = -30f, info = missileInfo(hp = 100f), damage = 500f))
+    counter.advanceTo(0)
+    check(counter.heavyCount(0f, 0f, 1500f) == 1, "missiles: the heavy count takes only damage >= 200 within range") {
+        "${counter.heavyCount(0f, 0f, 1500f)}" }
 
     // in a damage run: P's PD stops the missile, except in the vent-now run (venting, nothing fires)
     val p = ship("P", owner = 0, maxSpeed = 0f, accel = 0f, decel = 0f, turnAccel = 0f, maxTurn = 0f)
@@ -1095,4 +1388,179 @@ private fun pointDefense() {
     check(withPd.hits.isEmpty() && noPd.hits.size == 1, "pd: the ship's PD stops the missile in its damage run")
     check(withPd.ventNow!!.armorLost[199] > 0f && withPd.ventNow!!.armorLost[199] == noPd.ventNow!!.armorLost[199],
         "pd: not while venting") { "${withPd.ventNow!!.armorLost[199]} ${noPd.ventNow!!.armorLost[199]}" }
+}
+
+
+/** The commit plan (sim/Commit.kt): the scheduled vent, the trouble test, the bisection and the orders. */
+private fun commitPlan() {
+    // a vent at 1 s: 500 flux, dissipation 100 -> 400 at 1 s, then 250/s -> empty about 1.6 s later
+    val def = defense(flux = 500f)
+    val v = DefenseResolver(def, rules, still(), FloatArray(200) { Float.NaN }, emptyMap())
+        .resolve(emptyList(), ShieldPlan.NORMAL, ventAt = 1f)
+    near(v.flux[v.at(0.9f)], 410f, 2f, "commit: before its vent the ship only dissipates")
+    near(v.ventStart, 1f, 0.06f, "commit: the scheduled vent starts on time")
+    near(v.ventEnd, 2.6f, 0.11f, "commit: and ends when the flux is gone")
+    check(!v.shieldUp[v.at(2f)] && v.shieldUp[v.at(3.5f)], "commit: shield down while venting, back up after")
+    near(v.flux[v.at(3f)], 0f, 1f, "commit: no flux after the vent")
+
+    // trouble: an overload, or hull lost over the limit, before the vent
+    val o = DefenseOutcome(200)
+    o.overloadStart = 5f
+    near(CommitPlanner.judge(o, Schedule(), 20f, 1f, 0.5f, 10f).trouble, 5f, 0.001f, "commit: an overload is trouble")
+    check(CommitPlanner.judge(o, Schedule(1f, 4f, 6f), 20f, 1f, 0.5f, 10f).trouble < 0f,
+        "commit: an overload after the vent starts isn't (the next plan's)")
+    val h = DefenseOutcome(200)
+    for (i in 59 until 200) h.hullLost[i] = 50f
+    near(CommitPlanner.judge(h, Schedule(), 20f, 1f, 0.5f, 10f).trouble, 3f, 0.001f, "commit: hull loss is trouble")
+    check(CommitPlanner.judge(h, Schedule(), 60f, 1f, 0.5f, 10f).trouble < 0f, "commit: within the hull limit isn't")
+    h.ventEnd = 3.2f
+    check(CommitPlanner.judge(h, Schedule(1f, 2f, 3.2f), 100f, 1f, 0.5f, 10f).ventSafe == false,
+        "commit: hull lost while venting -> the vent is unsafe")
+    h.ventEnd = 2f
+    check(CommitPlanner.judge(h, Schedule(0f, 0.5f, 2f), 100f, 1f, 0.5f, 10f).ventSafe == true,
+        "commit: a vent done (and the shield up) before the hit is safe")
+    val ah = DefenseOutcome(200)
+    for (i in 29 until 200) ah.armorLost[i] = 40f
+    ah.ventEnd = 2f
+    check(CommitPlanner.judge(ah, Schedule(0f, 1f, 2f), 100f, 1f, 0.5f, 10f).ventSafe == false,
+        "commit: armor lost while venting -> the vent is unsafe")
+    check(CommitPlanner.judge(ah, Schedule(0f, 1f, 2f), 100f, 1f, 0.5f, 10f, ventArmorLimit = 50f).ventSafe == true,
+        "commit: armor within the vent's armor limit is fine")
+
+    // the retreat bisection: overload at 5 -> retreat at 2.5; safe -> 3.75; trouble -> 3.125 ... settles on the safe
+    val a = CommitPlanner.Ship("A", false, NEVER, 0f)
+    CommitPlanner.update(a, CommitPlanner.Judged(5f, null), 0.25f, 10f)
+    near(a.rTry, 2.5f, 0.001f, "commit: overloads at 5 s advancing -> tries retreating at 2.5 s")
+    CommitPlanner.update(a, CommitPlanner.Judged(-1f, null), 0.25f, 10f)
+    near(a.rTry, 3.75f, 0.001f, "commit: safe at 2.5 -> tries later, 3.75")
+    CommitPlanner.update(a, CommitPlanner.Judged(4.5f, null), 0.25f, 10f)
+    near(a.rTry, 3.125f, 0.001f, "commit: trouble at 3.75 -> 3.125")
+    repeat(3) { CommitPlanner.update(a, CommitPlanner.Judged(-1f, null), 0.25f, 10f) }
+    check(CommitPlanner.settled(listOf(a), 0.25f), "commit: settles within the resolution") { "lo ${a.rLo} hi ${a.rHi}" }
+    check(a.retreat() >= 3.125f && a.retreat() < 3.75f, "commit: on the latest safe time") { "${a.retreat()}" }
+    // a neighbour's retreat moved the fire onto it: its safe time no longer is -> starts over below it
+    val b = CommitPlanner.Ship("B", false, 2f, 0f)
+    CommitPlanner.update(b, CommitPlanner.Judged(-1f, null), 0.25f, 10f)
+    near(b.rLo, 2f, 0.001f, "commit: a warm guess that's safe becomes the low end")
+    check(b.rTry >= NEVER, "commit: then tries advancing on")
+    CommitPlanner.update(b, CommitPlanner.Judged(4f, null), 0.25f, 10f)
+    near(b.rTry, 3f, 0.001f, "commit: trouble at 4 advancing -> between 2 and 4")
+    CommitPlanner.update(b, CommitPlanner.Judged(2.8f, null), 0.25f, 10f)
+    CommitPlanner.update(b, CommitPlanner.Judged(2.1f, null), 0.25f, 10f)
+    CommitPlanner.update(b, CommitPlanner.Judged(2.1f, null), 0.25f, 10f)
+    near(b.rTry, 2f, 0.001f, "commit: settled on its safe time")
+    CommitPlanner.update(b, CommitPlanner.Judged(1.9f, null), 0.25f, 10f)
+    check(b.rLo == 0f && b.rTry < 2f, "commit: its old safe time fails -> searches below it") { "lo ${b.rLo} try ${b.rTry}" }
+    // never in trouble: advances the whole horizon, one round
+    val c = CommitPlanner.Ship("C", false, NEVER, 0f)
+    CommitPlanner.update(c, CommitPlanner.Judged(-1f, null), 0.25f, 10f)
+    check(c.retreat() >= NEVER && CommitPlanner.settled(listOf(c), 0.25f), "commit: no trouble -> advances, settled")
+
+    // the vent bisection (a ship falling back: retreat now, vent as early as is safe)
+    val f = CommitPlanner.Ship("F", true, 3f, 0f)
+    check(f.rTry == 0f, "commit: a ship falling back retreats now")
+    CommitPlanner.update(f, CommitPlanner.Judged(-1f, false), 0.25f, 10f)
+    near(f.vTry, 5f, 0.001f, "commit: venting at once unsafe -> tries halfway to the horizon")
+    CommitPlanner.update(f, CommitPlanner.Judged(-1f, true), 0.25f, 10f)
+    near(f.vTry, 2.5f, 0.001f, "commit: safe at 5 -> tries earlier, 2.5")
+    repeat(5) { CommitPlanner.update(f, CommitPlanner.Judged(-1f, f.vTry >= 1.6f), 0.25f, 10f) }
+    check(f.ventOffset() >= 1.6f && f.ventOffset() < 1.9f, "commit: settles on the earliest safe vent") {
+        "${f.ventOffset()}" }
+    Tuning.set("commitMinVentSeconds", 2f)
+    val sch = CommitPlanner.schedule(f, 600f, 300f, final = true)
+    near(sch.ventEnd - sch.ventAt, 2f, 0.001f, "commit: the vent lasts flux / vent rate")
+    check(CommitPlanner.schedule(f, 300f, 300f, final = true).ventAt >= NEVER,
+        "commit: no vent shorter than commitMinVentSeconds (1 s of flux here)")
+    Tuning.reset()
+
+    // orders, with the margin for the plan being late
+    val plan = Schedule(0.3f, 2f, 4f)
+    check(CommitPlanner.order(plan, 0.05f, 0.2f, false) == CommitOrder.ADVANCE, "commit: retreat not due yet -> advance")
+    check(CommitPlanner.order(plan, 0.15f, 0.2f, false) == CommitOrder.RETREAT, "commit: due within the margin -> retreat")
+    check(CommitPlanner.order(Schedule(), 0.1f, 0.2f, true) == CommitOrder.RETREAT, "commit: falling back is sticky")
+    check(CommitPlanner.order(plan, 1.9f, 0.2f, true) == CommitOrder.VENT, "commit: vent due -> vent")
+    check(CommitPlanner.order(plan, 1.9f, 0.2f, true, ventMargin = 0f) == CommitOrder.RETREAT,
+        "commit: no vent margin -> not due until its forecast time, still falling back")
+    check(CommitPlanner.order(plan, 2.0f, 0.2f, true, ventMargin = 0f) == CommitOrder.VENT, "commit: due at its time -> vent")
+    check(plan.plan(1f) == FleetPlan.BACK_OFF && plan.plan(5f) == FleetPlan.CLOSE && plan.plan(0.1f) == FleetPlan.CLOSE,
+        "commit: the schedule closes, backs off through the vent, then closes again")
+
+    // the trade rule: armor lost beyond what it stripped from them (plus slack) is trouble
+    val ar = DefenseOutcome(200)
+    for (i in 49 until 200) ar.armorLost[i] = 200f
+    near(CommitPlanner.judge(ar, Schedule(), 1000f, 1f, 0.5f, 10f, FloatArray(200), 50f).trouble, 2.5f, 0.001f,
+        "trade: armor lost for nothing is trouble")
+    check(CommitPlanner.judge(ar, Schedule(), 1000f, 1f, 0.5f, 10f, FloatArray(200) { 180f }, 50f).trouble < 0f,
+        "trade: armor for (nearly) as much of theirs isn't")
+    check(CommitPlanner.judge(ar, Schedule(), 1000f, 1f, 0.5f, 10f).trouble < 0f, "trade: off -> armor doesn't count")
+    // dealt: an armorless enemy with 100 hull left that dies at 2 s, all of it ours -> hull and the kill count
+    val mine = FleetShip(defense(id = "P", owner = 0), DefenseOutcome(200), emptyMap())
+    val wreck = DefenseOutcome(200).also { o -> for (i in 39 until 200) o.hullLost[i] = 100f }
+    val foe = FleetShip(defense(id = "E", owner = 1, hull = 100f, armor = null), wreck, mapOf("P" to 500f))
+    val dl = CommitPlanner.dealt(mapOf("P" to mine, "E" to foe), "P")!!
+    check(dl[10] == 0f && dl[60] >= 100f + foe.defense.worth - 1f, "trade: hull and a kill count as dealt, no armor needed") {
+        "${dl[10]} ${dl[60]}" }
+    check(CommitPlanner.judge(ar, Schedule(), 1000f, 1f, 0.5f, 10f, dl, 50f).trouble < 0f,
+        "trade: armor spent on that kill isn't trouble")
+
+    // the retreat field: out of reach, behind allies
+    fun field(vararg ships: FloatArray): RetreatField.Ships {
+        val f = RetreatField.Ships(ships.size)
+        for ((k, v) in ships.withIndex()) {
+            f.x[k] = v[0]; f.y[k] = v[1]; f.owner[k] = v[2].toInt(); f.reach[k] = v[3]; f.weight[k] = v[4]
+        }
+        return f
+    }
+    // self (0) at 500 east of an enemy (1) with 600 reach: retreats east
+    val away = field(floatArrayOf(500f, 0f, 0f, 500f, 1f), floatArrayOf(0f, 0f, 1f, 600f, 1f))
+    val ha = RetreatField.heading(away, 0, 200f, 50f)!!
+    check(ha[0] > 0.9f, "field: inside an enemy's reach -> straight away from it") { "${ha.toList()}" }
+    // cover: the same point is worth more with an ally between it and the enemy
+    val covered = field(floatArrayOf(0f, 1200f, 0f, 500f, 1f), floatArrayOf(0f, 0f, 1f, 300f, 1f),
+        floatArrayOf(0f, 700f, 0f, 500f, 1f))
+    val bare = field(floatArrayOf(0f, 1200f, 0f, 500f, 1f), floatArrayOf(0f, 0f, 1f, 300f, 1f),
+        floatArrayOf(0f, 700f, 0f, 500f, 0f))
+    check(RetreatField.value(covered, 0, 0f, 1200f, 50f) > RetreatField.value(bare, 0, 0f, 1200f, 50f) + 0.5f,
+        "field: behind an ally (it is nearer the enemy) is safer")
+    // two enemies (A west, B east), an ally close to A: covered against A already, it retreats away from B (up and
+    // west) rather than straight up, to get behind the ally against B too
+    val side = field(floatArrayOf(500f, 600f, 0f, 500f, 1f), floatArrayOf(0f, 0f, 1f, 300f, 1f),
+        floatArrayOf(1000f, 0f, 1f, 300f, 1f), floatArrayOf(100f, 500f, 0f, 500f, 1f))
+    val hs = RetreatField.heading(side, 0, 300f, 50f)!!
+    check(hs[0] < -0.2f && hs[1] > 0.2f, "field: away from the uncovered enemy, into the ally's cover") { "${hs.toList()}" }
+    check(RetreatField.heading(field(floatArrayOf(0f, 0f, 0f, 500f, 1f)), 0, 200f, 50f) == null,
+        "field: no enemies -> no direction")
+    // an ally that is itself falling back gives no cover: the same point is worth no more than with no ally
+    val fallingBack = field(floatArrayOf(0f, 1200f, 0f, 500f, 1f), floatArrayOf(0f, 0f, 1f, 300f, 1f),
+        floatArrayOf(0f, 700f, 0f, 500f, 1f)).also { it.cover[2] = false }
+    near(RetreatField.value(fallingBack, 0, 0f, 1200f, 50f), RetreatField.value(bare, 0, 0f, 1200f, 50f), 1e-4f,
+        "field: an ally backing off covers no one")
+    // the retreat buffer: an enemy with 600 reach at 100 speed, 5 s -> 600 + 50 + 500 = 1150 from it is far enough
+    fun lone(dist: Float) = field(floatArrayOf(dist, 0f, 0f, 500f, 1f), floatArrayOf(0f, 0f, 1f, 600f, 1f))
+        .also { it.closing[1] = RetreatField.closing(100f, null, 5f) }
+    check(!RetreatField.beyondBuffer(lone(1000f), 0, 50f, 5f), "buffer: inside reach + 5 s of its speed -> keep falling back")
+    check(RetreatField.beyondBuffer(lone(1200f), 0, 50f, 5f), "buffer: beyond it -> hold there")
+    check(!RetreatField.beyondBuffer(lone(5000f), 0, 50f, 0f), "buffer: 0 turns it off")
+    // collisions: retreating east from an enemy west, with an ally parked right behind (east): it goes around
+    val blockedEast = field(floatArrayOf(0f, 0f, 0f, 500f, 1f), floatArrayOf(-600f, 0f, 1f, 700f, 1f),
+        floatArrayOf(250f, 0f, 0f, 500f, 1f)).also { f -> for (k in 0 until f.n) f.radius[k] = 80f }
+    val around = RetreatField.heading(blockedEast, 0, 200f, 80f)!!
+    check(RetreatField.overlap(blockedEast, 0, around[0] * 200f, around[1] * 200f, 80f) <= 0f && kotlin.math.abs(around[1]) > 0.3f,
+        "field: never retreats into an ally behind it, goes around") { "${around.toList()}" }
+    // a wreck (weight 0, no side) blocks too
+    val hulk = field(floatArrayOf(0f, 0f, 0f, 500f, 1f), floatArrayOf(-600f, 0f, 1f, 700f, 1f),
+        floatArrayOf(250f, 0f, -1f, 0f, 0f)).also { f -> for (k in 0 until f.n) f.radius[k] = 80f }
+    check(RetreatField.overlap(hulk, 0, 200f, 0f, 80f) > 0f, "field: a wreck in the way blocks")
+    // spacing: an ally 600 away is clear for a healthy ship, too close for a damaged one with a 700 explosion radius
+    val spaced = field(floatArrayOf(0f, 0f, 0f, 500f, 1f), floatArrayOf(-3000f, 0f, 1f, 700f, 1f),
+        floatArrayOf(0f, 600f, 0f, 500f, 1f)).also { f -> for (k in 0 until f.n) { f.radius[k] = 80f; f.explosion[k] = 700f } }
+    check(RetreatField.overlap(spaced, 0, 0f, 0f, 80f) <= 0f, "spacing: a healthy ship can sit 600 from an ally")
+    spaced.hullLevel[0] = 0.2f
+    check(RetreatField.overlap(spaced, 0, 0f, 0f, 80f) > 0f, "spacing: a damaged one keeps its explosion radius from allies")
+    check(RetreatField.overlap(spaced, 0, 0f, -400f, 80f) <= 0f, "spacing: moving out of it clears")
+    // its mobility system counts: a burn (+300 speed for 3 s, ready in 1 s) closes 500 + 900 more; a burst of 800 too
+    near(RetreatField.closing(100f, SystemInfo(1f, 3f, 10f, 0f, 300f), 5f), 1400f, 0.1f, "buffer: a speed system ready in time adds its boost")
+    near(RetreatField.closing(100f, SystemInfo(4f, 3f, 10f, 0f, 300f), 5f), 800f, 0.1f, "buffer: only the part of it within the time")
+    near(RetreatField.closing(100f, SystemInfo(0f, 1f, 10f, 800f, 0f), 5f), 1300f, 0.1f, "buffer: a burst system adds its jump")
+    near(RetreatField.closing(100f, SystemInfo(9f, 3f, 10f, 800f, 300f), 5f), 500f, 0.1f, "buffer: not ready within the time: nothing")
 }

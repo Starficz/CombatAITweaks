@@ -30,6 +30,12 @@ class VentInputs(
     val maxHullDamageLevelToVent: Float,
     val stopVentingBelowHullLevel: Float,
     val options: List<VentOption>,
+    /** An enemy ship is within the ship's guns' reach: venting now costs firing time. */
+    val inContact: Boolean = false,
+    /** How long venting now would take (flux / vent rate), game seconds. */
+    val ventSeconds: Float = 0f,
+    /** An enemy ship is within either side's gun reach (Tuning.ventLevelOutOfFight). */
+    val inFight: Boolean = true,
 )
 
 class VentChoice(
@@ -63,7 +69,7 @@ object VentRule {
      */
     const val SAFE_MARGIN = 0.8f
     /** Cost weights (plan §8.2): hull counts triple. */
-    val HULL_WEIGHT = org.starficz.combataitweaks.sim.Tuning.hullWeight
+    val HULL_WEIGHT get() = org.starficz.combataitweaks.sim.Tuning.hullWeight
     /** Hull loss treated as none: a stray fragment shouldn't forbid a vent. */
     const val HULL_EPSILON = 1f
 
@@ -71,9 +77,18 @@ object VentRule {
 
     fun decide(i: VentInputs): VentChoice {
         if (i.blockedBy != null) return VentChoice(false, false, null, "no vent: ${i.blockedBy}")
-        if (i.fluxLevel <= i.minVentLevel) {
+        val outOfFight = org.starficz.combataitweaks.sim.Tuning.ventLevelOutOfFight
+        val floor = if (!i.inFight && outOfFight > 0f) outOfFight else if (i.inContact) maxOf(i.minVentLevel, org.starficz.combataitweaks.sim.Tuning.ventLevelInContact)
+            else i.minVentLevel
+        if (i.fluxLevel <= floor) {
             return VentChoice(false, false, null, if (!Explain.enabled) "no vent: low flux"
-                else "no vent: flux %.2f <= %.2f".format(i.fluxLevel, i.minVentLevel))
+                else "no vent: flux %.2f <= %.2f%s".format(i.fluxLevel, floor,
+                    if (!i.inFight && outOfFight > 0f) " out of fight" else if (i.inContact) " in contact" else ""))
+        }
+        val minSeconds = org.starficz.combataitweaks.sim.Tuning.minVentSeconds
+        if (minSeconds > 0f && i.ventSeconds < minSeconds && (i.inFight || outOfFight <= 0f)) {
+            return VentChoice(false, false, null, if (!Explain.enabled) "no vent: short vent"
+                else "no vent: vent %.1fs < %.1fs".format(i.ventSeconds, minSeconds))
         }
         if (i.options.isEmpty()) return VentChoice(false, false, null, "no vent: no prediction")
 
@@ -94,7 +109,9 @@ object VentRule {
             val pick = safeOptions.minBy { it.ventCost }
             return VentChoice(true, true, pick, "VENT safe ($numbers)", i.window, armorLimit, hullLimit)
         }
-        if (!lowHull && bestVent.ventCost <= BETTER_FACTOR * bestStay.stayCost) {
+        // unsafe but better than staying: only when vents aren't required to be safe (ventSafeOnly off)
+        if (org.starficz.combataitweaks.sim.Tuning.ventSafeOnly < 0.5f && !lowHull &&
+            bestVent.ventCost <= BETTER_FACTOR * bestStay.stayCost) {
             return VentChoice(true, false, bestVent, "VENT better than staying ($numbers)", i.window, armorLimit, hullLimit)
         }
         return VentChoice(false, false, null, "no vent: unsafe ($numbers)", i.window, armorLimit, hullLimit)

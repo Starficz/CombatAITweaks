@@ -10,8 +10,8 @@ import kotlin.math.ceil
 object Constants {
     const val TIME_STEP = DT
     /** Horizon H (plan §7): every branch is simulated this far ahead. */
-    val PREDICTION_DURATION = org.starficz.combataitweaks.sim.Tuning.horizon
-    val TOTAL_FUTURE_STATES = ceil(PREDICTION_DURATION / TIME_STEP).toInt()
+    val PREDICTION_DURATION get() = org.starficz.combataitweaks.sim.Tuning.horizon
+    val TOTAL_FUTURE_STATES get() = ceil(PREDICTION_DURATION / TIME_STEP).toInt()
 }
 
 /**
@@ -46,4 +46,6 @@ class SimulationOutput(
     val enemyTimelines: Map<String, Timeline>,
     /** Per CAT ship, its options by name. */
     val results: Map<String, Map<String, RequestResult>>,
+    /** The fleet forecast of this batch (everyone on their nearest enemy), when it was run. */
+    val fleet: FleetOutlook? = null,
 )

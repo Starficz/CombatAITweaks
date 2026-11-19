@@ -1,0 +1,1177 @@
+package org.starficz.combataitweaks.replay
+
+// The detached runner (docs/vanilla-sim-plan.md): replays traced games' forecast snapshots outside the game and scores
+// each model's forecast against what the trace shows happened next. Build and run with tools/replay.ps1.
+
+import org.starficz.combataitweaks.sim.*
+import org.starficz.combataitweaks.sim.v3.Search
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** One ship's forecast from a snapshot, per sim step (DT). Arrays a model doesn't forecast are null. */
+class ShipForecast(
+    val owner: Int,
+    val x: FloatArray, val y: FloatArray,
+    val flux: FloatArray? = null, val maxFlux: Float = 1f,
+    val hullLost: FloatArray? = null, val armorLost: FloatArray? = null,
+    /** Seconds from the snapshot to its first overload (-1: none). */
+    val overloadStart: Float = -1f,
+    /** Raw damage landed on it by each step, before shields and armor. */
+    val raw: FloatArray? = null,
+    /** As a shooter: projectile and missile damage fired per step, and what landed on ships. */
+    val fired: FloatArray? = null, val landed: FloatArray? = null,
+    /** Facing per step (degrees), for the pair printout. */
+    val facing: FloatArray? = null,
+    /** Seconds from the snapshot of each ship-system use (the system tally). */
+    val sysStarts: List<Float> = emptyList(),
+    /** The sim's defence outcome (v3plan models; REPLAY_OVLDUMP reads its flux accounting). */
+    val outcome: DefenseOutcome? = null,
+)
+
+/** A forecast model under test. */
+interface Model {
+    val name: String
+    fun run(s: Snapshot): Map<String, ShipForecast>
+}
+
+/** The fleet forecast as the game runs it now: [World.fleet] with CAT's schedules, then [FleetSim.run]. */
+object CurrentFleet : Model {
+    override val name = "current"
+    override fun run(s: Snapshot): Map<String, ShipForecast> {
+        Tuning.apply(s.settings)
+        val motion = s.world().fleet(s.cat, schedules = s.schedules)
+        val r = FleetSim.run(motion, s.inputs, schedules = s.schedules)
+        val owners = s.ships.associate { it.id to it.owner }
+        val out = HashMap<String, ShipForecast>()
+        for ((id, tl) in motion.timelines) {
+            val owner = owners[id] ?: continue
+            val fs = r.ships[id]
+            out[id] = ShipForecast(owner, tl.x, tl.y, fs?.outcome?.flux, fs?.defense?.maxFlux ?: 1f,
+                fs?.outcome?.hullLost, fs?.outcome?.armorLost, fs?.outcome?.overloadStart ?: -1f)
+        }
+        return out
+    }
+}
+
+/**
+ * The vanilla-mimic sim ([VanillaSim]); only for snapshots with vanilla AI inputs. With [oracle], CAT ships fly their
+ * real paths from the trace ([Reality.path]).
+ */
+class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), override val name: String = "vanilla",
+              private val oracle: Boolean = false, private val oracleAll: Boolean = false,
+              /** v3 (docs/v3-design.md): CAT ships steered in the loop on their closest enemy, advancing. */
+              private val v3: Boolean = false) : Model {
+    var reality: Reality? = null
+    /** The per-shot fire audit's CSV writer (REPLAY_AUDIT), and the trace folder being replayed. */
+    var auditOut: AuditWriter? = null
+    var folder = ""
+    override fun run(s: Snapshot): Map<String, ShipForecast> {
+        if (s.vanilla.isEmpty()) return emptyMap()
+        val ids = if (oracleAll) s.ships.filter { !it.isFighter && !it.isModule }.map { it.id } else s.cat.toList()
+        val paths = if (!oracle && !oracleAll) null
+            else reality?.let { r -> ids.mapNotNull { id -> r.path(id, s.time, s.params.steps)?.let { id to it } }.toMap() }
+        val audit = auditOut?.let { FireAudit() }
+        val results = VanillaSim(s, params, paths, audit = audit,
+            catPolicy = if (v3) org.starficz.combataitweaks.sim.v3.CatPolicy() else null).run()
+        if (audit != null) auditOut!!.write(folder, s, audit, results)
+        return results.mapValues { (_, r) ->
+            ShipForecast(r.owner, r.timeline.x, r.timeline.y, r.outcome?.flux, r.maxFlux, r.outcome?.hullLost,
+                r.outcome?.armorLost, r.outcome?.overloadStart ?: -1f, r.raw, r.fired, r.landed, r.timeline.facing, r.sysStarts)
+        }
+    }
+}
+
+/**
+ * v3's planner replayed (docs/v3-design.md §7, [org.starficz.combataitweaks.sim.v3.Search]): per snapshot a cold
+ * search (no carried plan: stored snapshots are seconds apart) run until every ship settles or [maxSims] sims, then the
+ * published plan's own sim is the forecast. Stability per snapshot is kept for [report]: sims to settle, whether it
+ * settled, and per ship how often its published retreat time changed by more than 0.5 s between sims.
+ */
+class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30,
+             private val params: VanillaSimParams = VanillaSimParams(friendlyFireHold = true),
+             private val useMargin: Boolean = true,
+             /**
+              * Re-sims of the published plan under other roll salts ([VanillaSimParams.rollSalt]) for the dealt audit's
+              * winner's-curse check (0: none).
+              */
+             private val resims: Int = 0,
+             /**
+              * Tuning overrides for this model's search (`-Dcat.tune.<name>` while it runs, so every sim's
+              * [Tuning.apply] keeps them; a snapshot's own setting of the same name still wins), e.g. the old branch
+              * search with v3ClusterSearch 0.
+              */
+             private val tune: Map<String, Float> = emptyMap(),
+             /** The sim-budget study this model's plans go to ([BudgetStudy]); null: none. */
+             private val study: BudgetStudy? = null) : Model {
+    private val simsHist = java.util.TreeMap<Int, Int>()
+    private var unsettled = 0
+    private var snaps = 0
+    private var flips = 0
+    private var shipSnaps = 0
+    private var retreatNow = 0
+    private var retreatSoon = 0
+    /** Set by main per folder: what really happened, for the trouble check. */
+    var reality: Reality? = null
+    /** Set by main per folder: its name (the dealt audit's dump). */
+    var folder = ""
+    /** The planner's dealt against the trace ([DealtAudit]). */
+    private val dealtAudit = DealtAudit()
+    // the first sim's trouble (advance all along) against real overloads within 10 s, ships not overloaded at the snapshot
+    private var hit = 0; private var miss = 0; private var falseAlarm = 0; private var quiet = 0
+    // every search sim of the hold branch ("bis"), per CAT ship not overloaded at the snapshot: an overload predicted
+    // within 10 s, against a real one (the in-game audit agents/drop59 q9 counts the same on the v3s records); and the
+    // vent branch's sims likewise
+    private val branchOvl = java.util.TreeMap<String, IntArray>()
+    private val leads = ArrayList<Float>()
+    // the branch search (docs/v3-design.md §14): ship-snapshots per number of branches, where the search's numbers
+    // favour a switch, the switches verification confirmed (by branch), each with every branch's loss; wall time
+    private val branchCount = java.util.TreeMap<Int, Int>()
+    private val favoured = java.util.TreeMap<String, Int>()
+    private val confirmed = java.util.TreeMap<String, Int>()
+    private val switchRows = ArrayList<String>()
+    private var wallNs = 0L
+    private var verifySims = 0
+    // the final unsaveable check (Tuning.v3FinalUCheck): ship-snapshots marked unsaveable after the search, re-checked,
+    // cleared; drop-branch ship-snapshots of the published plan: count, the plan sim's armor (cell points) + hull
+    // lost by +10 s against the real, |error|, flux level error at +5 s, overloads within 10 s sim / real; the overload
+    // cost: plan-sim CAT ship-snapshots with an overload tail past the horizon, their tail seconds and cost
+    private var uMarked = 0; private var uChecked = 0; private var uCleared = 0
+    private val dropAcc = DoubleArray(8)
+    private val ovlAcc = DoubleArray(3)
+    /** REPLAY_WORKERS (default 1): sims a round runs at once, as v3Workers in the game. */
+    private val pool = (System.getenv("REPLAY_WORKERS")?.toIntOrNull() ?: 1).let { w ->
+        if (w <= 1) null else java.util.concurrent.Executors.newFixedThreadPool(w - 1) { r -> Thread(r).apply { isDaemon = true } }
+    }
+
+    // the branch search's evidence (docs/v3-design.md §14 "Branch search: one deviation per cluster"): search and
+    // verification sims; (ship, branch) pairs and those done (validated and settled) when the search ended; rows of a
+    // branch's net value under -2 x the ship's worth while the published plan's own sim has it alive, after the search
+    // and after verification, all branches and the flown one; per cluster size (1, 2-3, 4-6, 7+) the ship-snapshots'
+    // other branches (ship, branch), their search tries, and the tries with no cluster-mate off its own chosen branch
+    private var simsSearch = 0L; private var simsVerify = 0L
+    private var pairsAll = 0; private var pairsDone = 0
+    private val deathRows = IntArray(4)
+    private val altPairs = IntArray(4); private val altTries = IntArray(4); private val altClean = IntArray(4)
+    private val sizeHist = Array(5) { IntArray(4) }
+    private val clustersPerSnap = DoubleArray(5)
+    private fun bucket(size: Int) = if (size <= 1) 0 else if (size <= 3) 1 else if (size <= 6) 2 else 3
+
+    override fun run(s: Snapshot): Map<String, ShipForecast> {
+        if (tune.isEmpty()) return runSearch(s)
+        for ((k, v) in tune) System.setProperty("cat.tune.$k", v.toString())
+        try {
+            Tuning.apply(s.settings)
+            return runSearch(s)
+        } finally {
+            for (k in tune.keys) System.clearProperty("cat.tune.$k")
+            Tuning.apply(s.settings)
+        }
+    }
+
+    private fun runSearch(s: Snapshot): Map<String, ShipForecast> {
+        if (s.vanilla.isEmpty() || s.cat.isEmpty()) return emptyMap()
+        val search = org.starficz.combataitweaks.sim.v3.Search(params, useMargin, pool)
+        val byIdS = s.ships.associateBy { it.id }
+        val allyIds = search.clusters(s, byIdS)
+        // the search's own deviation clusters (set when its run starts); the ally-radius ones when it has none (rr)
+        var clusterIds: Map<String, Int> = allyIds
+        var clusterSize: Map<Int, Int> = allyIds.values.groupingBy { it }.eachCount()
+        var clustersRead = false
+        // cluster sizes per CAT ship-snapshot: ally radius (v3ClusterRange), fight clusters at 0 / 3 / 6 s of closing
+        // (cold: no previous targets), and the search's own
+        for ((k, c) in listOf(allyIds, search.fightClusters(s, byIdS, 0f, emptyMap()), search.fightClusters(s, byIdS, 3f, emptyMap()),
+                search.fightClusters(s, byIdS, 6f, emptyMap())).withIndex()) {
+            val size = c.values.groupingBy { it }.eachCount()
+            for (id in c.keys) sizeHist[k][bucket(size[c[id]] ?: 1)]++
+            clustersPerSnap[k] += size.size.toDouble()
+        }
+        val altBy = HashMap<String, IntArray>()
+        var last: Map<String, Float>? = null
+        val started = System.nanoTime()
+        val watch = System.getenv("REPLAY_SHIP")?.let { pre -> s.cat.firstOrNull { it.startsWith(pre) } }
+        val lastRaw = HashMap<org.starficz.combataitweaks.sim.v3.Branch, Map<String, Float>>()
+        // REPLAY_VENTRAW=1: every CAT ship's last vent-branch sim: raw landed on it by source, and its hull lost
+        val ventRaw = if (System.getenv("REPLAY_VENTRAW") == "1") HashMap<String, Pair<Map<String, Float>, FloatArray>>() else null
+        // REPLAY_VENTTL=<id prefix>: that ship's last vent-branch sim, per 0.5 s: raw landed (all deliveries), hull and armor lost, flux
+        val ventTl = System.getenv("REPLAY_VENTTL")?.takeIf { it.isNotBlank() }
+        val ventTlLast = HashMap<String, org.starficz.combataitweaks.sim.VanillaSim.Result>()
+        // REPLAY_DEATHDEBUG=1: the search sims behind each flown-branch death-sized row at decision time (printed below)
+        val deathDbg = if (System.getenv("REPLAY_DEATHDEBUG") == "1") ArrayList<Search.Step>() else null
+        val n = search.run(s, maxSims) { st ->
+            if (st.kind == "bis") deathDbg?.add(st)
+            if (!clustersRead) {
+                clustersRead = true
+                search.clusterMap().takeIf { it.isNotEmpty() }?.let { m -> clusterIds = m; clusterSize = m.values.groupingBy { it }.eachCount() }
+            }
+            if (st.kind == "bis") {
+                val off = st.branch.filter { (o, ob) -> ob != st.chosen[o] }.keys
+                for (id in off) {
+                    val acc = altBy.getOrPut(id + st.branch[id]!!.code) { IntArray(2) }
+                    acc[0]++
+                    // clean by the search's own rule when it has one, else by the ally radius
+                    val clean = if (search.clusterMap().isNotEmpty()) search.isClean(id, off)
+                        else clusterIds[id].let { c -> off.none { o -> o != id && c != null && clusterIds[o] == c } }
+                    if (clean) acc[1]++
+                }
+            }
+            if (watch != null) st.branch[watch]?.let { b -> st.results[watch]?.let { lastRaw[b] = it.rawBy } }
+            ventTl?.let { pre -> for ((id, b) in st.branch) if (b == org.starficz.combataitweaks.sim.v3.Branch.VENT && id.startsWith(pre))
+                st.results[id]?.let { r -> ventTlLast[id] = r } }
+            if (ventRaw != null) for ((id, b) in st.branch) if (b == org.starficz.combataitweaks.sim.v3.Branch.VENT) st.results[id]?.let { r ->
+                ventRaw[id] = r.rawBy to (r.outcome?.let { o -> floatArrayOf(o.hullLost[o.steps - 1], o.armorLost[o.steps - 1],
+                    o.shieldFluxEnd, o.ventEnd, (r.rawAll?.last() ?: 0f), o.potentialFluxEnd) } ?: FloatArray(6)) }
+            if (st.kind == "bis") reality?.let { real ->
+                for ((id, b) in st.branch) {
+                    if (b == org.starficz.combataitweaks.sim.v3.Branch.DROP) continue
+                    val r0 = real.at(id, s.time) ?: continue
+                    if (r0.ovl) continue
+                    val o = st.results[id]?.outcome ?: continue
+                    val pred = o.overloadStart in 0f..10f
+                    val ro = real.ships[id]!!.any { it.ovl && it.t > s.time && it.t <= s.time + 10f }
+                    // by the ship's try: advancing all along (retreat never) or retreating at some time
+                    val key = b.code + if ((st.tries[id] ?: org.starficz.combataitweaks.sim.NEVER) >= org.starficz.combataitweaks.sim.NEVER) " never" else " retreat"
+                    val acc = branchOvl.getOrPut(key) { IntArray(4) }
+                    acc[0]++; if (pred) acc[1]++; if (ro) acc[2]++; if (pred && ro) acc[3]++
+                }
+            }
+            if (st.sim == 1) reality?.let { real ->
+                for ((id, tr) in st.troubles) {
+                    if (st.branch[id] != org.starficz.combataitweaks.sim.v3.Branch.HOLD) continue
+                    val rs = real.ships[id] ?: continue
+                    val r0 = real.at(id, s.time) ?: continue
+                    if (r0.ovl) continue
+                    val onset = rs.firstOrNull { it.ovl && it.t > s.time && it.t <= s.time + 10f }?.t
+                    when {
+                        tr >= 0f && onset != null -> { hit++; leads += onset - (s.time + tr) }
+                        tr < 0f && onset != null -> miss++
+                        tr >= 0f -> falseAlarm++
+                        else -> quiet++
+                    }
+                }
+            }
+            val now = search.published()
+            last?.let { prev -> for ((id, v) in now) { val p = prev[id] ?: continue
+                if ((p >= org.starficz.combataitweaks.sim.NEVER) != (v >= org.starficz.combataitweaks.sim.NEVER) ||
+                    (v < org.starficz.combataitweaks.sim.NEVER && kotlin.math.abs(v - p) > 0.5f)) flips++ } }
+            last = now
+        }
+        snaps++; simsHist.merge(n, 1, Int::plus)
+        simsSearch += n
+        // the search's own: the ships a deviation reaches (its cluster, or its coupled ships + itself)
+        for (id in s.cat) sizeHist[4][bucket(if (search.clusterMap().isNotEmpty()) search.reachOf(id) else clusterSize[clusterIds[id]] ?: 1)]++
+        clustersPerSnap[4] += clusterSize.size.toDouble()
+        val defsAt = s.fullInputs().defenses
+        val netAfterSearch = HashMap<String, Float>()
+        for (id in s.cat) for (b in org.starficz.combataitweaks.sim.v3.Branch.entries) {
+            if (search.bracket(id, b) == null) continue
+            pairsAll++; if (search.done(id, b)) pairsDone++
+            search.netOf(id, b)?.let { netAfterSearch[id + b.code] = it }
+            if (b != search.chosenOf(id)) {
+                val k = bucket(if (search.clusterMap().isNotEmpty()) search.reachOf(id) else clusterSize[clusterIds[id]] ?: 1)
+                altPairs[k]++
+                altBy[id + b.code]?.let { altTries[k] += it[0]; altClean[k] += it[1] }
+            }
+        }
+        val chosenAfterSearch = s.cat.associateWith { search.chosenOf(it) }
+        val pubAfterSearch = search.published()
+        if (!search.brackets.values.all { it.settled() }) unsettled++
+        for (v in search.published().values) { shipSnaps++; if (v < 0.25f) retreatNow++ else if (v < 2f) retreatSoon++ }
+        for ((id, r) in ventTlLast) r.outcome?.let { o ->
+            val per = (0.5f / DT).roundToInt()
+            val sb = StringBuilder("venttl %.2f %s".format(s.time, id.take(8)))
+            var k = per
+            while (k <= o.steps) {
+                val i = k - 1
+                sb.append("\n  t+%.1f raw %.0f hull %.0f armor %.0f flux %.0f hard %.0f shUp %s shFlux %.0f".format(k * DT, r.rawAll?.get(minOf(i, (r.rawAll?.size ?: 1) - 1)) ?: 0f,
+                    o.hullLost[i], o.armorLost[i], o.flux[i], o.hardFlux[i], if (o.shieldUp.isEmpty()) "?" else if (o.shieldUp[i]) "1" else "0",
+                    if (o.shieldFlux.isEmpty()) 0f else o.shieldFlux[i]))
+                k += per
+            }
+            println(sb)
+        }
+        ventRaw?.forEach { (id, v) -> println("ventraw %.2f %s hull %.0f armor %.0f shieldflux %.0f ventend %.2f rawall %.0f potential %.0f %s".format(s.time, id,
+            v.second[0], v.second[1], v.second[2], v.second[3], v.second[4], v.second[5],
+            v.first.entries.joinToString(" ") { "${it.key}=%.0f".format(it.value) })) }
+        val favouredNow = s.cat.associateWith { search.bestOf(it) }
+        // REPLAY_SHIP=<id prefix>: that ship's branch losses on every snapshot
+        System.getenv("REPLAY_SHIP")?.let { pre -> s.cat.firstOrNull { it.startsWith(pre) }?.let { id ->
+            println("ship $name t=%.1f %s: ".format(s.time, id.take(8)) + org.starficz.combataitweaks.sim.v3.Branch.entries
+                .filter { search.bracket(id, it) != null }.joinToString("  ") { b -> "${b.code} %.0f".format(search.lossOf(id, b) ?: Float.NaN) } +
+                "  favoured ${search.bestOf(id)?.code ?: "?"}")
+            // who hit it in each branch's last sim (raw damage landed, all deliveries), largest first
+            val hulls = s.ships.associate { it.id to it.hullClass.name.take(5).lowercase() }
+            for ((b, by) in lastRaw) println("    ${b.code} raw by source: " + by.entries.sortedByDescending { it.value }.take(5)
+                .joinToString(", ") { "${hulls[it.key] ?: "?"} ${it.key.take(8)} %.0f".format(it.value) })
+        } }
+        uMarked += s.cat.count { search.unsaveable(it) }
+        val nv = search.verify(s, n + 1)
+        verifySims += nv; simsVerify += nv
+        uChecked += search.finalChecked; uCleared += search.finalCleared
+        wallNs += System.nanoTime() - started
+        val defs = s.fullInputs().defenses
+        for (id in s.cat) {
+            val opts = org.starficz.combataitweaks.sim.v3.Branch.entries.filter { search.bracket(id, it) != null }
+            branchCount.merge(opts.size, 1, Int::plus)
+            val fav = favouredNow[id] ?: continue
+            if (fav == org.starficz.combataitweaks.sim.v3.Branch.HOLD) continue
+            favoured.merge(fav.name, 1, Int::plus)
+            val ok = search.chosenOf(id) == fav
+            if (ok) confirmed.merge(fav.name, 1, Int::plus)
+            val d = defs[id] ?: continue
+            fun pub(b: org.starficz.combataitweaks.sim.v3.Branch) = search.bracket(id, b)?.published()?.let {
+                if (it >= org.starficz.combataitweaks.sim.NEVER) "never" else "%.2f".format(it) } ?: "-"
+            switchRows += "  t=%.1f %s %s flux %.2f hard %.2f -> %s %s: ".format(s.time, id.take(8),
+                s.ships.firstOrNull { it.id == id }?.hullClass ?: "?", d.flux / d.maxFlux, d.hardFlux / d.maxFlux, fav.code,
+                if (ok) "CONFIRMED" else "rejected") + opts.joinToString("  ") { b ->
+                "${b.code} %.0f (retreat %s)".format(search.lossOf(id, b) ?: Float.NaN, pub(b)) }
+        }
+        val r = search.planSim(s).results
+        study?.add(name, s, folder, search)
+        for (id in s.cat) {
+            val worth = defsAt[id]?.worth ?: continue
+            val o = r[id]?.outcome ?: continue
+            val d = r[id]?.defense ?: continue
+            if (o.hullLost[o.steps - 1] >= d.hull - 1f) continue
+            for (b in org.starficz.combataitweaks.sim.v3.Branch.entries) {
+                if (netAfterSearch[id + b.code]?.let { it < -2f * worth } == true) {
+                    deathRows[0]++; if (b == chosenAfterSearch[id]) deathRows[1]++
+                    if (b == chosenAfterSearch[id] && deathDbg != null) {
+                        val t = pubAfterSearch[id] ?: NEVER
+                        fun ft(x: Float) = if (x >= NEVER) "inf" else "%.2f".format(x)
+                        println("deathrow %s %s t=%.2f %s %s pub %s net %.0f worth %.0f; plan sim net %.0f".format(name, folder, s.time, id.take(8), b.code, ft(t),
+                            netAfterSearch[id + b.code], worth, org.starficz.combataitweaks.sim.v3.Judge.net(id, r)))
+                        for (st in deathDbg) {
+                            if (st.branch[id] != b) continue
+                            val tt = st.tries[id] ?: NEVER
+                            val atPub = tt == t || (t < org.starficz.combataitweaks.sim.v3.Bracket.NOW && tt < org.starficz.combataitweaks.sim.v3.Bracket.NOW)
+                            val offTry = s.cat.count { o -> o != id && (st.tries[o] ?: NEVER) != (pubAfterSearch[o] ?: NEVER) }
+                            val offBr = st.branch.count { (o, ob) -> o != id && ob != st.chosen[o] }
+                            val nt = org.starficz.combataitweaks.sim.v3.Judge.net(id, st.results)
+                            println("    sim %2d try %s%s net %.0f lost %.0f trouble %.2f | others off published try %d, off chosen branch %d (clean %s) %s".format(st.sim, ft(tt),
+                                if (atPub) "*" else " ", nt, org.starficz.combataitweaks.sim.v3.Judge.lostAtEnd(id, st.results), st.troubles[id] ?: -1f,
+                                offTry, offBr, search.isClean(id, st.branch.filter { (o, ob) -> ob != st.chosen[o] }.keys), st.deviators.joinToString(",") { it.take(4) }))
+                        }
+                    }
+                }
+                if (search.netOf(id, b)?.let { it < -2f * worth } == true) {
+                    deathRows[2]++; if (b == search.chosenOf(id)) deathRows[3]++
+                }
+            }
+        }
+        for (id in s.cat) {
+            val tail = org.starficz.combataitweaks.sim.v3.Judge.overloadTail(id, r)
+            if (tail > 0f) { ovlAcc[0]++; ovlAcc[1] += tail; ovlAcc[2] += org.starficz.combataitweaks.sim.v3.Judge.overloadCost(id, r) }
+        }
+        reality?.let { real ->
+            for (id in s.cat) {
+                if (search.chosenOf(id) != org.starficz.combataitweaks.sim.v3.Branch.DROP) continue
+                val o = r[id]?.outcome ?: continue
+                val r0 = real.at(id, s.time) ?: continue
+                val k = (10f / DT).roundToInt() - 1
+                if (k >= o.steps) continue
+                val (h1, a1) = real.lost(id, s.time, s.time + 10f)
+                val f = o.armorHpLost[k] + o.hullLost[k]
+                dropAcc[0]++; dropAcc[1] += f; dropAcc[2] += h1 + a1; dropAcc[3] += abs(f - h1 - a1)
+                real.at(id, s.time + 5f)?.let { r5 ->
+                    val i5 = (5f / DT).roundToInt() - 1
+                    dropAcc[4] += abs(o.flux[i5] / maxOf(1f, r[id]!!.maxFlux) - r5.flux / maxOf(1f, r5.maxFlux)); dropAcc[7]++
+                }
+                if (!r0.ovl) {
+                    if (o.overloadStart in 0f..10f) dropAcc[5]++
+                    if (real.ships[id]!!.any { it.ovl && it.t > s.time && it.t <= s.time + 10f }) dropAcc[6]++
+                }
+            }
+        }
+        val again = (1..resims).map { k ->
+            params.rollSalt = k
+            try { search.planSim(s).results } finally { params.rollSalt = 0 }
+        }
+        reality?.let { dealtAudit.add(name, s, r, it, search, folder, again) }
+        return r.mapValues { (_, x) ->
+            ShipForecast(x.owner, x.timeline.x, x.timeline.y, x.outcome?.flux, x.maxFlux, x.outcome?.hullLost,
+                x.outcome?.armorLost, x.outcome?.overloadStart ?: -1f, x.raw, x.fired, x.landed, x.timeline.facing, x.sysStarts,
+                x.outcome)
+        }
+    }
+
+    fun report() {
+        dealtAudit.print(name)
+        val sn = maxOf(1, snaps).toDouble()
+        System.err.println(("cluster search $name (v3ClusterSearch ${tune["v3ClusterSearch"] ?: "default"}): sims per snapshot %.2f (search %.2f, verify %.2f); " +
+            "branches done when the search ended %d of %d (%.1f%%); death-sized rows (net < -2 x worth, plan sim alive) after the search %d (flown branch %d), " +
+            "after verification %d (flown %d)").format((simsSearch + simsVerify) / sn, simsSearch / sn, simsVerify / sn, pairsDone, pairsAll,
+            100.0 * pairsDone / maxOf(1, pairsAll), deathRows[0], deathRows[1], deathRows[2], deathRows[3]))
+        System.err.println("  other-branch search tries per (ship, branch) a snapshot by cluster size: " + listOf("1", "2-3", "4-6", "7+").indices.joinToString("  ") { k ->
+            "%s: n %d tries %.2f clean %.2f".format(listOf("1", "2-3", "4-6", "7+")[k], altPairs[k], altTries[k].toDouble() / maxOf(1, altPairs[k]),
+                altClean[k].toDouble() / maxOf(1, altPairs[k])) })
+        System.err.println("  CAT ship-snapshots by cluster size (1 / 2-3 / 4-6 / 7+) and clusters a snapshot: " +
+            listOf("ally radius", "fight 0 s", "fight 3 s", "fight 6 s", "this search's").indices.joinToString("; ") { k ->
+                listOf("ally radius", "fight 0 s", "fight 3 s", "fight 6 s", "this search's")[k] + " " + sizeHist[k].joinToString("/") +
+                    " %.2f".format(clustersPerSnap[k] / sn) })
+        System.err.println("final unsaveable check $name: ship-snapshots unsaveable after the search $uMarked, re-checked $uChecked, cleared $uCleared")
+        val dn = maxOf(1.0, dropAcc[0])
+        System.err.println("drop branch $name: %.0f ship-snapshots flying d; armor + hull lost by +10 s sim %.0f real %.0f abs %.0f; flux abs err +5 s %.3f; overloads within 10 s sim %.0f real %.0f"
+            .format(dropAcc[0], dropAcc[1] / dn, dropAcc[2] / dn, dropAcc[3] / dn, dropAcc[4] / maxOf(1.0, dropAcc[7]), dropAcc[5], dropAcc[6]))
+        System.err.println("overload tail $name: %.0f plan-sim CAT ship-snapshots overload past the horizon, mean tail %.1f s, mean cost %.0f"
+            .format(ovlAcc[0], ovlAcc[1] / maxOf(1.0, ovlAcc[0]), ovlAcc[2] / maxOf(1.0, ovlAcc[0])))
+        System.err.println("stability $name: $snaps snapshots, $unsettled not settled within $maxSims sims; sims to settle " +
+            simsHist.entries.joinToString(" ") { "${it.key}:${it.value}" } + "; published retreat time changed > 0.5 s " +
+            "$flips times over $shipSnaps ship-snapshots; plan: retreat now ${retreatNow}, within 2 s ${retreatSoon}")
+        System.err.println("branches $name: ship-snapshots by branch count $branchCount; favoured switches $favoured, " +
+            "confirmed by verification $confirmed; verification sims $verifySims; search + verify wall %.1f ms per snapshot (REPLAY_WORKERS=%s)"
+                .format(wallNs / 1e6 / maxOf(1, snaps), System.getenv("REPLAY_WORKERS") ?: "1"))
+        for (row in switchRows) System.err.println(row)
+        for ((b, acc) in branchOvl) System.err.println("branch sims $name $b: %d ship-sims, overload predicted within 10 s %d (%.1f%%), real %d (%.1f%%), both %d"
+            .format(acc[0], acc[1], 100.0 * acc[1] / maxOf(1, acc[0]), acc[2], 100.0 * acc[2] / maxOf(1, acc[0]), acc[3]))
+        if (hit + miss + falseAlarm + quiet > 0) {
+            val l = leads.sorted()
+            System.err.println("trouble $name (first sim, advancing): real overloads within 10 s flagged $hit, missed $miss; " +
+                "flagged without one $falseAlarm, quiet $quiet; median flag lead before the real overload " +
+                (if (l.isEmpty()) "-" else "%.1f s".format(l[l.size / 2])))
+        }
+    }
+}
+
+/**
+ * Cluster estimators compared, no sims (docs/v3-design.md §14 "Fight clusters"): per snapshot each estimator's
+ * clusters of CAT ships, as the share of CAT ship-snapshots by cluster size (1 / 2-3 / 4-6 / 7+) and clusters a
+ * snapshot: the ally radius ([Tuning.v3ClusterRange]); fight clusters by any weapon's reach or the guns', at 0 / 1.5 / 3 s
+ * of closing (cold: no previous plan's targets, the vanilla maneuver targets only).
+ */
+class ClusterSizes : Model {
+    override val name = "clusters"
+    private val labels = ArrayList<String>()
+    private val hist = HashMap<String, IntArray>()
+    private val per = HashMap<String, Double>()
+    private var snaps = 0
+    override fun run(s: Snapshot): Map<String, ShipForecast> {
+        if (s.cat.isEmpty()) return emptyMap()
+        snaps++
+        val search = org.starficz.combataitweaks.sim.v3.Search()
+        val byId = s.ships.associateBy { it.id }
+        val est = LinkedHashMap<String, Map<String, Int>>()
+        est["ally"] = search.clusters(s, byId)
+        for (guns in listOf(false, true)) for (t in listOf(0f, 1.5f, 3f))
+            est["%s %.1fs".format(if (guns) "guns" else "any", t)] = search.fightClusters(s, byId, t, emptyMap(), guns)
+        // the coupling graph (v3DevCoupling): the ships a deviation reaches (coupled + itself) as the "size", and the
+        // deviations one sim can hold (a greedy independent set in id order) as "clusters a snapshot"
+        for (guns in listOf(false, true)) for (t in listOf(0f, 1.5f, 3f)) {
+            val nb = search.couplings(search.fightSets(s, byId, t, emptyMap(), guns))
+            val k = "%s %.1fs coupled".format(if (guns) "guns" else "any", t)
+            if (k !in labels) labels += k
+            val h = hist.getOrPut(k) { IntArray(4) }
+            for ((_, o) in nb) { val n = o.size + 1; h[if (n <= 1) 0 else if (n <= 3) 1 else if (n <= 6) 2 else 3]++ }
+            val pick = ArrayList<String>()
+            for (id in nb.keys.sorted()) if (pick.none { it in nb[id]!! }) pick += id
+            per[k] = (per[k] ?: 0.0) + pick.size
+        }
+        for ((k, c) in est) {
+            if (k !in labels) labels += k
+            val size = c.values.groupingBy { it }.eachCount()
+            val h = hist.getOrPut(k) { IntArray(4) }
+            for (id in c.keys) { val n = size[c[id]] ?: 1; h[if (n <= 1) 0 else if (n <= 3) 1 else if (n <= 6) 2 else 3]++ }
+            per[k] = (per[k] ?: 0.0) + size.size
+        }
+        return emptyMap()
+    }
+    fun report() {
+        for (k in labels) { val h = hist[k]!!; val n = maxOf(1, h.sum()).toDouble()
+            System.err.println("clusters %-9s CAT ship-snapshots %d: size 1 %.1f%%, 2-3 %.1f%%, 4-6 %.1f%%, 7+ %.1f%%; clusters a snapshot %.2f"
+                .format(k, h.sum(), 100 * h[0] / n, 100 * h[1] / n, 100 * h[2] / n, 100 * h[3] / n, per[k]!! / maxOf(1, snaps))) }
+    }
+}
+
+/**
+ * The sim-budget study (the user, 2026-11-19: "let's just assume we can get a lot of speed up. how much better if we do
+ * more sims?"): the same snapshot's search at several sim budgets (models run in order, the [reference] last), each
+ * lower budget's published plan per CAT ship against the reference's: the flown branch, the target rule, the
+ * published retreat time (agreeing within the bracket's resolution, max([Bracket.MIN_RESOLUTION], 25 % of the
+ * earlier), or both never) and the unsaveable mark; and the regret, the reference search's own net value
+ * ([org.starficz.combataitweaks.sim.v3.Search.netAt]) of its choice less that of the lower budget's (branch at its
+ * retreat time; a try the reference didn't sim: the reference's value of that branch at its own published time,
+ * counted as approximate; a target rule can't be valued from the records, so rules count in agreement only).
+ */
+class BudgetStudy(private val reference: String) {
+    private class Pick(val branch: org.starficz.combataitweaks.sim.v3.Branch, val rule: org.starficz.combataitweaks.sim.v3.TargetRule,
+                       val retreat: Float, val unsaveable: Boolean)
+    private class Acc {
+        var n = 0; var branch = 0; var rule = 0; var retreat = 0; var unsave = 0; var approx = 0; var unknown = 0
+        val regrets = ArrayList<Float>()
+    }
+    private var key = ""
+    /** REPLAY_BUDGETDUMP=<file>: one line per lower-budget CAT ship-snapshot (model, agreements, regret) for pooling. */
+    private val dump = System.getenv("REPLAY_BUDGETDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
+    private val lows = LinkedHashMap<String, Map<String, Pick>>()
+    private val acc = LinkedHashMap<String, Acc>()
+
+    fun add(name: String, s: Snapshot, folder: String, search: org.starficz.combataitweaks.sim.v3.Search) {
+        val k = folder + "@" + s.time
+        if (k != key) { key = k; lows.clear() }
+        val pub = search.published()
+        val picks = s.cat.associateWith { id ->
+            Pick(search.chosenOf(id), search.ruleOf(id), pub[id] ?: NEVER, search.unsaveable(id)) }
+        if (name != reference) { lows[name] = picks; return }
+        for ((m, low) in lows) {
+            val a = acc.getOrPut(m) { Acc() }
+            for (id in s.cat) {
+                val rf = picks[id] ?: continue; val lw = low[id] ?: continue
+                a.n++
+                if (rf.branch == lw.branch) a.branch++
+                if (rf.rule == lw.rule) a.rule++
+                if (rf.unsaveable == lw.unsaveable) a.unsave++
+                val same = if (rf.retreat >= NEVER || lw.retreat >= NEVER) rf.retreat >= NEVER && lw.retreat >= NEVER
+                    else abs(rf.retreat - lw.retreat) <= maxOf(org.starficz.combataitweaks.sim.v3.Bracket.MIN_RESOLUTION,
+                        org.starficz.combataitweaks.sim.v3.Bracket.REL_RESOLUTION * minOf(rf.retreat, lw.retreat))
+                if (same) a.retreat++
+                var regret: Float? = 0f
+                var approx = false
+                if (!(rf.branch == lw.branch && same)) {
+                    val vr = search.netAt(id, rf.branch, rf.retreat) ?: search.netOf(id, rf.branch)
+                    var vl = search.netAt(id, lw.branch, lw.retreat)
+                    if (vl == null) { vl = search.netOf(id, lw.branch); approx = vl != null }
+                    regret = if (vr == null || vl == null || !vr.isFinite() || !vl.isFinite()) null else vr - vl
+                }
+                if (approx) a.approx++
+                if (regret == null) a.unknown++ else a.regrets += regret
+                dump?.println("%s %s %.2f %s %d %d %d %d %s %d".format(m, folder, s.time, id, if (rf.branch == lw.branch) 1 else 0,
+                    if (rf.rule == lw.rule) 1 else 0, if (same) 1 else 0, if (rf.unsaveable == lw.unsaveable) 1 else 0,
+                    regret?.let { "%.0f".format(it) } ?: "nan", if (approx) 1 else 0))
+            }
+        }
+    }
+
+    fun print() {
+        dump?.close()
+        for ((m, a) in acc) {
+            val n = maxOf(1, a.n).toDouble()
+            val r = a.regrets.sorted()
+            fun q(p: Double) = if (r.isEmpty()) Float.NaN else r[minOf(r.size - 1, (p * r.size).toInt())]
+            System.err.println(("budget study %s vs %s: %d CAT ship-snapshots; agree branch %.1f%% rule %.1f%% retreat %.1f%% unsaveable %.1f%%; " +
+                "regret (reference's net) mean %.0f, p90 %.0f, p99 %.0f, max %.0f, > 0 %.1f%%, > 500 %.1f%%, < 0 %.1f%% (n %d, approximate %d, unknown %d)")
+                .format(m, reference, a.n, 100 * a.branch / n, 100 * a.rule / n, 100 * a.retreat / n, 100 * a.unsave / n,
+                    r.map { it.toDouble() }.average(), q(0.9), q(0.99), r.lastOrNull() ?: Float.NaN,
+                    100.0 * r.count { it > 0f } / maxOf(1, r.size), 100.0 * r.count { it > 500f } / maxOf(1, r.size),
+                    100.0 * r.count { it < 0f } / maxOf(1, r.size), r.size, a.approx, a.unknown))
+        }
+    }
+}
+
+/**
+ * Writes the per-shot fire audit (docs/vanilla-ai/fire-gap-report.md) as CSVs into [dir]: ships, weapons, shots
+ * (fired in the 1-10 s window, by shooter, weapon, target and 100-unit distance bin, with their fates) and per-second
+ * fire and landing per shooter.
+ */
+class AuditWriter(dir: File) {
+    private val made = dir.mkdirs()
+    private val ships = File(dir, "ships.csv").printWriter()
+    private val weapons = File(dir, "weapons.csv").printWriter()
+    private val shots = File(dir, "shots.csv").printWriter()
+    private val persec = File(dir, "persec.csv").printWriter()
+
+    init {
+        ships.println("folder,snap,id,owner,cat,hull,collR,hitR,maxRange,fighter")
+        weapons.println("folder,snap,shooter,k,mode,kind,wclass,size,hardpoint,damage,range,speed,spread,pd,strike,missile,mirv,dem,ammo,maxAmmo,fluxCost,perSec,burst,cooldown,turnRate,arc")
+        shots.println("folder,snap,shooter,k,target,dbin,n,fired,onTarget,expected,landed,landedShield,leadMiss,pdLost,expired,unresolved")
+        persec.println("folder,snap,id,sec,fired,landed,untracked,fG,fR,fP,fD,flux,down,tgt,lM,lG,lEarly,lOn")
+    }
+
+    private fun f(v: Float) = if (v == 0f) "0" else "%.1f".format(v)
+
+    fun write(folder: String, s: Snapshot, audit: FireAudit, results: Map<String, VanillaSim.Result>) {
+        val snap = "%.2f".format(s.time)
+        val inputs = s.fullInputs()
+        for (sh in s.ships) {
+            val d = inputs.defenses[sh.id]
+            ships.println("$folder,$snap,${sh.id},${sh.owner},${if (sh.id in s.cat) 1 else 0},${sh.hullClass},${f(sh.collisionRadius)}," +
+                "${f(d?.hitRadius ?: 0f)},${f(inputs.shooterById[sh.id]?.maxRange ?: 0f)},${if (sh.isFighter) 1 else 0}")
+        }
+        val windowFrom = (1f / DT).roundToInt(); val windowTo = (10f / DT).roundToInt() - 1
+        // weapons
+        for (sh in inputs.shooters) {
+            val infos = s.vanilla[sh.shipId]?.weapons ?: emptyList()
+            for ((k, w) in sh.weapons.withIndex()) {
+                val info = infos.filter { abs(it.slotAngle - w.slotAngle) < 0.5f && abs(it.arc - w.arc) < 0.5f && abs(it.slotForward - w.mountX) < 1f }
+                    .minByOrNull { abs(it.range - w.range) }
+                val missile = when { w.missile == null -> "-"; w.mode == FireMode.GUIDED_MISSILE -> "G"; else -> "U" }
+                weapons.println("$folder,$snap,${sh.shipId},$k,${w.mode},${w.kind},${w.weaponClass},${info?.size ?: "?"},${info?.isHardpoint ?: "?"}," +
+                    "${f(w.damage)},${f(w.range)},${f(w.speed)},${f(w.spread)},${if (w.pd) 1 else 0},${if (w.strike) 1 else 0},$missile," +
+                    "${w.missile?.mirv?.numShots ?: 0},${if (w.missile?.dem != null) 1 else 0},${w.ammo},${w.maxAmmo},${f(w.fluxCost)}," +
+                    "${f(FireDiscipline.perSecond(w))},${w.burstSize},${f(w.cooldown)},${f(w.turnRate)},${f(w.arc)}")
+            }
+        }
+        // shots fired in the window, aggregated
+        class Agg { var n = 0; var fired = 0f; var on = 0f; var exp = 0f; var landed = 0f; var shield = 0f; var lead = 0f
+            var pd = 0f; var expired = 0f; var unres = 0f }
+        val agg = LinkedHashMap<String, Agg>()
+        val kOf = HashMap<SimWeapon, Int>()
+        for (sh in inputs.shooters) for ((k, w) in sh.weapons.withIndex()) kOf[w] = k
+        // per shooter per second: fired by category (guided, unguided missile, projectile, PD projectile)
+        val steps = s.params.steps
+        val secs = (steps * DT).roundToInt()
+        val cat = HashMap<String, Array<FloatArray>>()
+        for (sh in audit.shots) {
+            val sec = (sh.step * DT).toInt().coerceIn(0, secs - 1)
+            val w = sh.weapon
+            val c = when { w.mode == FireMode.GUIDED_MISSILE -> 0; w.missile != null -> 1; w.pd -> 3; else -> 2 }
+            cat.getOrPut(sh.shooter) { Array(4) { FloatArray(secs) } }[c][sec] += sh.damage
+            if (sh.step < windowFrom || sh.step > windowTo) continue
+            val key = "${sh.shooter},${kOf[w] ?: -1},${sh.target},${(sh.dist / 100f).toInt()}"
+            val a = agg.getOrPut(key) { Agg() }
+            a.n++; a.fired += sh.damage
+            if (sh.onTarget) { a.on += sh.damage; a.exp += if (w.mode == FireMode.GUIDED_MISSILE) sh.damage else sh.damage * sh.chance }
+            a.landed += sh.landed; a.shield += sh.landedShield; a.lead += sh.leadMiss
+            when (sh.fate) {
+                FireAudit.Fate.PD -> a.pd += sh.lost
+                FireAudit.Fate.EXPIRED -> a.expired += sh.lost
+                FireAudit.Fate.NONE -> if (sh.onTarget) a.unres += sh.damage
+                else -> {}
+            }
+        }
+        for ((key, a) in agg) shots.println("$folder,$snap,$key,${a.n},${f(a.fired)},${f(a.on)},${f(a.exp)},${f(a.landed)},${f(a.shield)}," +
+            "${f(a.lead)},${f(a.pd)},${f(a.expired)},${f(a.unres)}")
+        // per second, per ship
+        val perStep = (1f / DT).roundToInt()
+        for ((id, r) in results) {
+            val fl = audit.flux[id]; val dn = audit.down[id]; val un = audit.untracked[id]; val c = cat[id]
+            val lm = audit.landedMissile[id]; val lg = audit.landedGun[id]; val le = audit.landedEarly[id]; val lo = audit.landedOn[id]
+            if (r.fired == null && r.landed == null && fl == null) continue
+            for (sec in 0 until secs) {
+                var fired = 0f; var landed = 0f; var untr = 0f; var flux = 0f; var down = 0; var lM = 0f; var lG = 0f; var lE = 0f; var lO = 0f
+                for (j in sec * perStep until minOf(steps, (sec + 1) * perStep)) {
+                    fired += r.fired?.get(j) ?: 0f; landed += r.landed?.get(j) ?: 0f; untr += un?.get(j) ?: 0f
+                    flux += fl?.get(j) ?: 0f; if (dn?.get(j) == true) down++
+                    lM += lm?.get(j) ?: 0f; lG += lg?.get(j) ?: 0f; lE += le?.get(j) ?: 0f; lO += lo?.get(j) ?: 0f
+                }
+                val tgt = r.targets?.getOrNull(sec * perStep) ?: ""
+                persec.println("$folder,$snap,$id,$sec,${f(fired)},${f(landed)},${f(untr)},${f(c?.get(0)?.get(sec) ?: 0f)}," +
+                    "${f(c?.get(1)?.get(sec) ?: 0f)},${f(c?.get(2)?.get(sec) ?: 0f)},${f(c?.get(3)?.get(sec) ?: 0f)}," +
+                    "${"%.3f".format(flux / perStep)},${"%.2f".format(down.toFloat() / perStep)},$tgt,${f(lM)},${f(lG)},${f(lE)},${f(lO)}")
+            }
+        }
+    }
+
+    fun close() { ships.close(); weapons.close(); shots.close(); persec.close() }
+}
+
+/** Reference: every ship keeps its velocity (no decisions at all). */
+object Coast : Model {
+    override val name = "coast"
+    override fun run(s: Snapshot): Map<String, ShipForecast> = s.ships.filter { !it.isFighter && !it.isModule }.associate { sh ->
+        val n = s.params.steps
+        val x = FloatArray(n) { sh.x + sh.vx * (it + 1) * DT }
+        val y = FloatArray(n) { sh.y + sh.vy * (it + 1) * DT }
+        sh.id to ShipForecast(sh.owner, x, y)
+    }
+}
+
+/** What happened: ship records and damage taken, from a trace folder's part files. */
+class Reality(folder: File) {
+    class Rec(val t: Float, val x: Float, val y: Float, val facing: Float, val flux: Float, val maxFlux: Float, val ovl: Boolean,
+              val vent: Boolean, val owner: Int, val st: String?, val fighter: Boolean, val sys: Boolean = false,
+              /** Hull points (the dealt audit's deaths). */
+              val hp: Float = 0f)
+
+    val ships = HashMap<String, ArrayList<Rec>>()
+    /** Per shooter: (time, projectile damage fired over the second before) per fire record. */
+    val fireRec = HashMap<String, ArrayList<FloatArray>>()
+    /** Per shooter: (time, raw landed on ships) per non-beam hit record. */
+    val landRec = HashMap<String, ArrayList<FloatArray>>()
+    /** Per target: (time, raw) per hit record. */
+    val hitRaw = HashMap<String, ArrayList<FloatArray>>()
+    /** Per target: (time, hull lost, armor lost) per damage record, in time order. */
+    val dmg = HashMap<String, ArrayList<FloatArray>>()
+    /** Per target: every hit record, all deliveries (beams too): the dealt audit's raw shares. */
+    class HitRec(val t: Float, val src: String?, val raw: Float, val del: String? = null)
+    val hitAll = HashMap<String, ArrayList<HitRec>>()
+    /** In-game plan records: snapshot time -> ship id -> (px, py). */
+    val plans = HashMap<Int, Map<String, Pair<FloatArray, FloatArray>>>()
+
+    init {
+        val parts = folder.listFiles { f -> f.name.startsWith("part_") && f.name.endsWith(".data") }!!.sortedBy { it.name }
+        for (p in parts) p.forEachLine { line ->
+            when {
+                line.startsWith("{\"k\":\"ship\"") -> runCatching {
+                    val o = JsonR(line).parseObj()
+                    ships.getOrPut(o.s("id")) { ArrayList() } += Rec(o.f("t"), o.f("x"), o.f("y"), o.fOr("f", 0f), o.fOr("flux", 0f),
+                        o.fOr("maxFlux", 1f), o.has("ovl") && o.b("ovl"), o.has("vent") && o.b("vent"), o.i("own"),
+                        if (o.has("st")) o.sOrNull("st") else null, o.has("ftr") && o.map["ftr"] == true, o.has("sys") && o.map["sys"] == true,
+                        o.fOr("hp", 0f))
+                }
+                line.startsWith("{\"k\":\"dmg\"") -> runCatching {
+                    val o = JsonR(line).parseObj()
+                    dmg.getOrPut(o.s("tgt")) { ArrayList() } += floatArrayOf(o.f("t"), o.fOr("hl", 0f), o.fOr("ar", 0f))
+                }
+                line.startsWith("{\"k\":\"hit\"") -> runCatching {
+                    val o = JsonR(line).parseObj()
+                    hitAll.getOrPut(o.s("tgt")) { ArrayList() } += HitRec(o.f("t"), o.sOrNull("src"), o.fOr("raw", 0f), o.sOrNull("del"))
+                    if (o.sOrNull("del") != "B") {
+                        hitRaw.getOrPut(o.s("tgt")) { ArrayList() } += floatArrayOf(o.f("t"), o.fOr("raw", 0f))
+                        o.sOrNull("src")?.let { s -> landRec.getOrPut(s) { ArrayList() } += floatArrayOf(o.f("t"), o.fOr("raw", 0f)) }
+                    }
+                }
+                line.startsWith("{\"k\":\"fire\"") -> runCatching {
+                    val o = JsonR(line).parseObj()
+                    fireRec.getOrPut(o.s("id")) { ArrayList() } += floatArrayOf(o.f("t"), o.fOr("proj", 0f))
+                }
+                line.startsWith("{\"k\":\"plan\"") -> runCatching {
+                    val o = JsonR(line).parseObj()
+                    val m = HashMap<String, Pair<FloatArray, FloatArray>>()
+                    for (sh in o.objs("ships")) if (sh.has("px")) m[sh.s("id")] = sh.floats("px") to sh.floats("py")
+                    plans[(o.f("snap") * 100f).roundToInt()] = m
+                }
+            }
+        }
+    }
+
+    /** The record nearest [t] within 0.3 s. */
+    fun at(id: String, t: Float): Rec? {
+        val l = ships[id] ?: return null
+        var lo = 0; var hi = l.size - 1
+        while (lo < hi) { val mid = (lo + hi) / 2; if (l[mid].t < t) lo = mid + 1 else hi = mid }
+        val cands = listOfNotNull(l.getOrNull(lo), l.getOrNull(lo - 1))
+        return cands.minByOrNull { abs(it.t - t) }?.takeIf { abs(it.t - t) <= 0.3f }
+    }
+
+    /** [id]'s real path from [t0], per sim step (linear between records; held after the last), or null. */
+    fun path(id: String, t0: Float, steps: Int): Timeline? {
+        val l = ships[id] ?: return null
+        if (l.isEmpty() || l.last().t < t0) return null
+        val tl = Timeline(steps)
+        var k = 0
+        for (i in 0 until steps) {
+            val t = t0 + (i + 1) * DT
+            while (k + 1 < l.size && l[k + 1].t < t) k++
+            val a = l[k]; val b = l.getOrElse(k + 1) { a }
+            val f = if (b.t > a.t) ((t - a.t) / (b.t - a.t)).coerceIn(0f, 1f) else 0f
+            tl.x[i] = a.x + (b.x - a.x) * f; tl.y[i] = a.y + (b.y - a.y) * f
+            tl.facing[i] = a.facing
+        }
+        return tl
+    }
+
+    /** Hull and armor [id] lost in (t0, t1]. */
+    fun lost(id: String, t0: Float, t1: Float): Pair<Float, Float> {
+        var h = 0f; var a = 0f
+        // older traces record damage to the dead ship (its death explosion, the wreck): only up to its last record
+        val end = min(t1, (ships[id]?.lastOrNull()?.t ?: Float.MAX_VALUE) + 0.05f)
+        for (d in dmg[id] ?: return 0f to 0f) if (d[0] > t0 && d[0] <= end) { h += d[1]; a += d[2] }
+        return h to a
+    }
+}
+
+/** Ships beyond this on both axes sit in a map corner: the tuning harness's parked tugs (PARK 9,000). */
+const val PARKED = 8500f
+
+/**
+ * One table cell's sums. Every stat keeps both the means (sim vs real: is the sim off one way) and the mean absolute
+ * error per ship-snapshot (|sim - real|: how wrong one forecast is; the user, 2026-11-18: "we really should be doing
+ * average error for everything" — errors either way cancel in the means).
+ */
+class Acc {
+    var n = 0; var pos = 0.0
+    var nearN = 0; var nearBias = 0.0; var nearAbs = 0.0
+    var fluxN = 0; var fluxBias = 0.0; var fluxAbs = 0.0
+    var hullN = 0; var hullF = 0.0; var hullR = 0.0; var hullAbs = 0.0
+    var armorN = 0; var armorF = 0.0; var armorR = 0.0; var armorAbs = 0.0
+    /** New overloads (ships not overloaded at the snapshot): sim, real, and disagreements (one says yes, the other no). */
+    var ovlN = 0; var ovlF = 0; var ovlR = 0; var ovlMiss = 0
+    var rawN = 0; var rawF = 0.0; var rawR = 0.0; var rawAbs = 0.0
+    var fireN = 0; var firedF = 0.0; var firedR = 0.0; var firedAbs = 0.0; var landF = 0.0; var landR = 0.0; var landAbs = 0.0
+}
+
+fun loadSnapshots(folder: File): List<Snapshot> {
+    val files = folder.listFiles { f -> f.name.startsWith("snap_") && f.name.endsWith(".data") } ?: return emptyList()
+    val groups = files.groupBy { it.name.split('_')[1] }
+    return groups.toSortedMap().mapNotNull { (_, fs) ->
+        val text = fs.sortedBy { it.name.substringAfterLast('_').substringBefore('.').toInt() }.joinToString("") { it.readText() }
+        runCatching { Snapshot.decode(text) }.onFailure { System.err.println("skip ${fs.first().name}: $it") }.getOrNull()
+    }
+}
+
+val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)
+
+fun main(args: Array<String>) {
+    // the sim-budget study (BudgetStudy): the cluster search at 12 / 24 / 48 / 96 sims, the last the reference
+    val budget = BudgetStudy("v3plan96s")
+    val allModels = listOf<Model>(CurrentFleet, Coast, ClusterSizes(), Vanilla(),
+        Vanilla(VanillaSimParams(badTargetBackOff = false), "v-nobad"),
+        Vanilla(VanillaSimParams(shieldAi = false), "v-noshieldai"),
+        Vanilla(VanillaSimParams(safeVentHold = false), "v-nosafevent"),
+        Vanilla(VanillaSimParams(shieldCovers = false), "v-nocovers"),
+        Vanilla(VanillaSimParams(aheadOfFriends = false), "v-noahead"),
+        Vanilla(VanillaSimParams(leadMiss = false), "v-nomiss"),
+        Vanilla(VanillaSimParams(pdMissilesFirst = false), "v-nopd"),
+        Vanilla(VanillaSimParams(shotsInFlight = false), "v-noshots"),
+        Vanilla(VanillaSimParams(phaseAi = false), "v-nophase"),
+        Vanilla(VanillaSimParams(pdMissilesFirst = false), "v-oracle-all-nopd", oracleAll = true),
+        Vanilla(name = "v-oracle", oracle = true),
+        Vanilla(VanillaSimParams(friendlyFireHold = true), "v3", v3 = true), V3Plan(), V3Plan("v3plan12", maxSims = 12),
+        V3Plan("v3plan12-ownmsl", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { missileAnyTarget = false }),
+        V3Plan("v3plan12-nolive", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { firstPickLive = false }),
+        V3Plan("v3plan12-noboost", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { modelZeroFluxBoost = false }),
+        V3Plan("v3plan12-old", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply {
+            stickyRetreat = false; burnVetoes = false; modelDisplacer = false; captureBackingOff = false; phaseDilation = false
+            chasingFar = false; burnRules = false }),
+        V3Plan("v3plan12-noburnrules", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { burnRules = false }),
+        V3Plan("v3plan12-nodronestrike", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { genericDroneStrike = false; droneStrikeAI = false }),
+        V3Plan("v3plan12-nomicro", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { microburnRules = false }),
+        V3Plan("v3plan12-noshadow", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { catShadowHeading = false }),
+        V3Plan("v3plan12-noemp", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { empAI = false }),
+        V3Plan("v3plan12-nopursue", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { displacerPursuing = false }),
+        V3Plan("v3plan12-oldomni", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { vanillaOmniAim = false }),
+        V3Plan("v3plan12-ownpd", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { fleetPd = false }),
+        // the n58 sim changes off: missile candidates' cooldown, armor-hit lanes, missile friendly-fire hold, drone strike filter
+        V3Plan("v3plan12-pre58", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply {
+            missileCandidateCooldown = false; spreadHits = false; missileFfHold = false; droneStrikeMissileFilter = false }),
+        V3Plan("v3plan12-nocand", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { missileCandidateCooldown = false }),
+        V3Plan("v3plan12-nospread", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { spreadHits = false }),
+        V3Plan("v3plan12-nothreat", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { threatEval = false }),
+        V3Plan("v3plan12-threatnohull", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { threatHullDrop = false }),
+        V3Plan("v3plan12-nofighter", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { fighterTargets = false }),
+        V3Plan("v3plan12-resim", maxSims = 12, resims = 3),
+        // the branch search before one deviation per cluster (docs/v3-design.md §14): the round-robin
+        V3Plan("v3plan12-rr", maxSims = 12, tune = mapOf("v3ClusterSearch" to 0f)),
+        // the cluster search's clusters and deviation tries (docs/v3-design.md §14 "Fight clusters"): ally radius with
+        // the bisection tries in deviation sims (the first cluster search), fight clusters for deviations, also for
+        // verification, and the deviation sims' others on their published retreat times
+        V3Plan("v3plan12-ally", maxSims = 12, tune = mapOf("v3FightClusters" to 0f, "v3DevPublished" to 0f)),
+        V3Plan("v3plan12-fight", maxSims = 12, tune = mapOf("v3FightClusters" to 1f, "v3DevPublished" to 0f)),
+        V3Plan("v3plan12-fightv", maxSims = 12, tune = mapOf("v3FightClusters" to 2f, "v3DevPublished" to 0f)),
+        V3Plan("v3plan12-fightp", maxSims = 12, tune = mapOf("v3FightClusters" to 1f, "v3DevPublished" to 1f)),
+        V3Plan("v3plan12-fightvp", maxSims = 12, tune = mapOf("v3FightClusters" to 2f, "v3DevPublished" to 1f)),
+        V3Plan("v3plan12-allyp", maxSims = 12, tune = mapOf("v3FightClusters" to 0f, "v3DevPublished" to 1f)),
+        // the coupling graph (no two deviators sharing an enemy) by any weapon / guns, 0 / 3 s of closing, published others
+        V3Plan("v3plan12-cpl", maxSims = 12, tune = mapOf("v3DevCoupling" to 1f, "v3DevPublished" to 1f, "v3FightGuns" to 0f, "v3FightTime" to 3f)),
+        V3Plan("v3plan12-cplg", maxSims = 12, tune = mapOf("v3DevCoupling" to 1f, "v3DevPublished" to 1f, "v3FightGuns" to 1f, "v3FightTime" to 0f)),
+        V3Plan("v3plan12-cplg3", maxSims = 12, tune = mapOf("v3DevCoupling" to 1f, "v3DevPublished" to 1f, "v3FightGuns" to 1f, "v3FightTime" to 3f)),
+        V3Plan("v3plan12-cplgb", maxSims = 12, tune = mapOf("v3DevCoupling" to 1f, "v3DevPublished" to 0f, "v3FightGuns" to 1f, "v3FightTime" to 0f)),
+        // the sim-budget study (BudgetStudy), shipped settings, the reference last
+        V3Plan("v3plan12s", maxSims = 12, study = budget), V3Plan("v3plan24s", maxSims = 24, study = budget),
+        V3Plan("v3plan48s", maxSims = 48, study = budget), V3Plan("v3plan96s", maxSims = 96, study = budget),
+        // the 2026-11-19 damage-dealt fixes off (docs/v3-design.md §14 "Damage dealt over-forecast")
+        V3Plan("v3plan12-nobbammo", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { burstBeamAmmo = false }),
+        V3Plan("v3plan12-nolvs", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { lessVsShields = false }),
+        V3Plan("v3plan12-pre-dmg", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { burstBeamAmmo = false; lessVsShields = false }),
+        V3Plan("v3plan12-emptyvent", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { emptyVentKeepsRetreat = false }),
+        V3Plan("v3plan12-cshield", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { catShieldRule = true }),
+        V3Plan("v3plan12-cshieldtgt", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { catShieldRule = true; catShieldTargetOnly = true }),
+        V3Plan("v3plan12-nochase", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { chasingFar = false }),
+        V3Plan("v3plan12-nosticky", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { stickyRetreat = false }),
+        V3Plan("v3plan12-noburnveto", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { burnVetoes = false }),
+        V3Plan("v3plan12-nodisp", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { modelDisplacer = false }),
+        V3Plan("v3plan12-nobackcap", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { captureBackingOff = false }),
+        V3Plan("v3plan12-nophasetm", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { phaseDilation = false }),
+        // the 2026-11-19 drop rule off: CAT drop ships on vanilla's looser evalDrop (docs/v3-design.md §14)
+        V3Plan("v3plan12-olddrop", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { catDropRule = false }), V3Plan("v3plan-noff", params = VanillaSimParams(friendlyFireHold = false)), V3Plan("v3plan-nomargin", useMargin = false),
+        Vanilla(VanillaSimParams(friendlyFireHold = true, manualGuns = false), "v3-noguns", v3 = true),
+        Vanilla(name = "v-oracle-all", oracleAll = true),
+        Vanilla(VanillaSimParams().apply { fleetPd = false }, name = "v-oracle-all-ownpd", oracleAll = true),
+        // the fire-gap experiments (docs/vanilla-ai/fire-gap-report.md): no missiles; no flux discipline; neither
+        Vanilla(VanillaSimParams(fireMissiles = false), "v-oracle-all-nomsl", oracleAll = true),
+        Vanilla(VanillaSimParams(fireDiscipline = false), "v-oracle-all-nodisc", oracleAll = true),
+        Vanilla(VanillaSimParams(fireMissiles = false, fireDiscipline = false), "v-oracle-all-nomsl-nodisc", oracleAll = true))
+    // REPLAY_MODELS=name,name runs only those models
+    val only = System.getenv("REPLAY_MODELS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+    val models = if (only == null) allModels else allModels.filter { it.name in only }
+    // REPLAY_AUDIT=<dir>: the per-shot fire audit of the v-oracle-all model as CSVs there (REPLAY_AUDIT_MODEL to pick another)
+    val auditWriter = System.getenv("REPLAY_AUDIT")?.takeIf { it.isNotBlank() }?.let { AuditWriter(File(it)) }
+    if (auditWriter != null) {
+        val am = System.getenv("REPLAY_AUDIT_MODEL") ?: "v-oracle-all"
+        for (m in models) if (m is Vanilla && m.name == am) m.auditOut = auditWriter
+    }
+    // model -> group -> horizon index -> sums
+    val table = HashMap<String, HashMap<String, Array<Acc>>>()
+    var snaps = 0
+    // time inside each model's run (CPU of this thread, and wall), reported on stderr so stdout stays comparable
+    val cpu = java.lang.management.ManagementFactory.getThreadMXBean()
+    val runCpu = HashMap<String, Long>(); val runWall = HashMap<String, Long>()
+    var replayChecked = 0; var replayMaxErr = 0f
+    val worstN = System.getenv("REPLAY_WORST")?.toIntOrNull() ?: 0
+    val worstModel = System.getenv("REPLAY_WORST_MODEL") ?: "v3plan"
+    val worst = ArrayList<Array<Any>>()
+    // REPLAY_WORST_GROUP=<group prefix> (default CAT), REPLAY_WORST_HULL=1: rank by hull lost by +10 s instead
+    val worstGroup = System.getenv("REPLAY_WORST_GROUP") ?: "CAT"
+    val worstHull = System.getenv("REPLAY_WORST_HULL") == "1"
+    val fireBy = HashMap<String, DoubleArray>(); val fireHull = HashMap<String, String>()
+    val sysBy = java.util.TreeMap<String, DoubleArray>()
+    val threatIds = java.util.IdentityHashMap<Any, Map<String, String>>()
+    val closing = java.util.TreeMap<String, DoubleArray>()
+    val ovlDump = System.getenv("REPLAY_OVLDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
+    // REPLAY_FROM=<s>: skip snapshots taken before this game time (the deploy fly-in, controls locked)
+    val from = System.getenv("REPLAY_FROM")?.toFloatOrNull() ?: 0f
+    // REPLAY_TO=<s>: stop after this game time
+    val until = System.getenv("REPLAY_TO")?.toFloatOrNull() ?: Float.MAX_VALUE
+    for (arg in args) {
+        val folder = File(arg)
+        val snapshots = loadSnapshots(folder)
+        if (snapshots.isEmpty()) { System.err.println("no snapshots in $arg"); continue }
+        val real = Reality(folder)
+        for (m in models) if (m is Vanilla) { m.reality = real; m.folder = folder.name }
+        for (m in models) if (m is V3Plan) { m.reality = real; m.folder = folder.name }
+        for (s in snapshots) {
+            if (s.time < from) continue
+            if (s.time > until) break
+            snaps++
+            // REPLAY_DEBUG_SHIP=<id prefix> (+ REPLAY_DEBUG_SNAP=<time>): that ship's weapon states during the sims of
+            // that snapshot (SimDebug)
+            val dbgSnap = System.getenv("REPLAY_DEBUG_SNAP")?.toFloatOrNull()
+            org.starficz.combataitweaks.sim.SimDebug.ship = System.getenv("REPLAY_DEBUG_SHIP")
+                ?.takeIf { dbgSnap == null || kotlin.math.abs(s.time - dbgSnap) < 0.05f }
+            if (org.starficz.combataitweaks.sim.SimDebug.ship != null) println("debug snapshot %.2f".format(s.time))
+            val forecasts = models.associate { m ->
+                val c0 = cpu.currentThreadCpuTime; val w0 = System.nanoTime()
+                val r = m.run(s)
+                runCpu[m.name] = (runCpu[m.name] ?: 0L) + (cpu.currentThreadCpuTime - c0)
+                runWall[m.name] = (runWall[m.name] ?: 0L) + (System.nanoTime() - w0)
+                m.name to r
+            }
+            // REPLAY_PAIR=<shooter prefix>,<target prefix>: the two ships' sim distance and flux every 0.5 s against
+            // the real ones, per model (a debugging aid for one exchange of fire)
+            System.getenv("REPLAY_PAIR")?.split(',')?.takeIf { it.size == 2 }?.let { (pa, pb) ->
+                val ia = s.ships.firstOrNull { it.id.startsWith(pa) }?.id
+                val ib = s.ships.firstOrNull { it.id.startsWith(pb) }?.id
+                if (ia != null && ib != null) for ((mname, fc) in forecasts) {
+                    val fa = fc[ia] ?: continue; val fb = fc[ib] ?: continue
+                    println("pair $mname snap %.2f: t | sim dist, real dist | sim flux A, real | sim flux B, real | A's facing off the bearing to B, sim / real".format(s.time))
+                    var k = 9
+                    while (k < fa.x.size) {
+                        val t = s.time + (k + 1) * DT
+                        val ra = real.at(ia, t); val rb = real.at(ib, t)
+                        val sd = hypot(fa.x[k] - fb.x[k], fa.y[k] - fb.y[k])
+                        val rd = if (ra != null && rb != null) hypot(ra.x - rb.x, ra.y - rb.y) else Float.NaN
+                        fun lv(f: ShipForecast) = f.flux?.get(k)?.let { it / f.maxFlux } ?: Float.NaN
+                        fun off(fx: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+                            var d = (Math.toDegrees(kotlin.math.atan2((by - ay).toDouble(), (bx - ax).toDouble())).toFloat() - fx) % 360f
+                            if (d > 180f) d -= 360f; if (d < -180f) d += 360f; return d
+                        }
+                        val so = fa.facing?.let { off(it[k], fa.x[k], fa.y[k], fb.x[k], fb.y[k]) } ?: Float.NaN
+                        val ro = if (ra != null && rb != null) off(ra.facing, ra.x, ra.y, rb.x, rb.y) else Float.NaN
+                        // each ship's position error, and how far its error lies along the line to the other (+: closer)
+                        fun err(fx: Float, fy: Float, r: Reality.Rec?, ox: Float, oy: Float): String {
+                            if (r == null) return "   ?    ?"
+                            val ex = fx - r.x; val ey = fy - r.y
+                            val lx = ox - r.x; val ly = oy - r.y; val ll = kotlin.math.max(1f, hypot(lx, ly))
+                            return "%4.0f %+5.0f".format(hypot(ex, ey), (ex * lx + ey * ly) / ll)
+                        }
+                        val ea = err(fa.x[k], fa.y[k], ra, rb?.x ?: 0f, rb?.y ?: 0f)
+                        val eb = err(fb.x[k], fb.y[k], rb, ra?.x ?: 0f, ra?.y ?: 0f)
+                        println("  %.1f | %5.0f %5.0f | %.2f %.2f | %.2f %.2f | %4.0f %4.0f | err A %s  B %s".format(t, sd, rd, lv(fa),
+                            ra?.let { it.flux / it.maxFlux } ?: Float.NaN, lv(fb), rb?.let { it.flux / it.maxFlux } ?: Float.NaN, so, ro, ea, eb))
+                        k += 10
+                    }
+                }
+            }
+            // REPLAY_OVLDUMP=<file>: per CAT ship-snapshot, the sim's flux accounting per second (level, hard, shield up,
+            // shield flux, own fire, upkeep, raw landed, position) for offline joins against the trace
+            ovlDump?.let { w ->
+                for ((mname, fc) in forecasts) for (id in s.cat) {
+                    val f = fc[id] ?: continue
+                    val o = f.outcome ?: continue
+                    if (o.shieldUp.isEmpty()) continue
+                    val per = (1f / DT).roundToInt()
+                    fun sec(a: FloatArray, scale: Float = 1f) = (1..10).joinToString(",") { k -> "%.3f".format(a[minOf(a.size - 1, k * per - 1)] / scale) }
+                    val up = (1..10).joinToString(",") { k -> "%.2f".format((((k - 1) * per) until minOf(o.steps, k * per)).count { o.shieldUp[it] }.toFloat() / per) }
+                    val xy = (1..10).joinToString(",") { k -> val i = minOf(f.x.size - 1, k * per - 1); "%.0f,%.0f".format(f.x[i], f.y[i]) }
+                    w.println("{\"m\":\"$mname\",\"f\":\"${folder.name}\",\"s\":%.2f,\"id\":\"$id\",\"ov\":%.2f,\"mx\":%.0f,\"fx\":[${sec(o.flux, f.maxFlux)}],\"hx\":[${sec(o.hardFlux, f.maxFlux)}],\"up\":[$up],\"sf\":[${sec(o.shieldFlux)}],\"ff\":[${sec(o.fireFlux)}],\"uk\":[${sec(o.upkeepFlux)}],\"raw\":[${f.raw?.let { sec(it) } ?: ""}],\"hl\":[${sec(o.hullLost)}],\"xy\":[$xy]}"
+                        .format(s.time, o.overloadStart, f.maxFlux))
+                }
+                w.flush()
+            }
+            // the pipeline check: the replayed current forecast against the game's own plan record of this batch
+            val cur0 = forecasts["current"]
+            if (cur0 != null) real.plans[(s.time * 100f).roundToInt()]?.let { plan ->
+                val cur = cur0
+                for ((id, xy) in plan) {
+                    val f = cur[id] ?: continue
+                    for (k in xy.first.indices) {
+                        val i = (k + 1) * 5 - 1
+                        if (i >= f.x.size) break
+                        replayMaxErr = maxOf(replayMaxErr, hypot(f.x[i] - xy.first[k], f.y[i] - xy.second[k]))
+                    }
+                }
+                replayChecked++
+            }
+            for ((mname, fc) in forecasts) {
+                for ((id, f) in fc) {
+                    val r0 = real.at(id, s.time) ?: continue
+                    if (r0.fighter) continue
+                    // the tuning harness's parked tugs (TuneBattleDriver pins them at (+-PARK, +-PARK) every frame; the sim
+                    // doesn't, so they drift ~130 su/s): not part of any battle, left out of every score (n54b: 71 % of
+                    // the vanilla closing bias)
+                    if (abs(r0.x) > PARKED && abs(r0.y) > PARKED) continue
+                    // CAT: the ships CAT flies (the snapshot's own set); other owner-0 ships (phase hulls, dummies)
+                    // are flown by vanilla's AI in the game and by the vanilla rules in the sim
+                    val group = if (id in s.cat) "CAT " + (r0.st ?: "?") else if (f.owner == 0) "own-vanilla" else "vanilla"
+                    val cells = table.getOrPut(mname) { HashMap() }.getOrPut(group) { Array(HORIZONS.size) { Acc() } }
+                    val all = table[mname]!!.getOrPut("CAT all") { Array(HORIZONS.size) { Acc() } }
+                    for ((hi, h) in HORIZONS.withIndex()) {
+                        val i = (h / DT).roundToInt() - 1
+                        if (i >= f.x.size) continue
+                        val r1 = real.at(id, s.time + h) ?: continue
+                        // closing: the sim's position error along the line to the nearest REAL enemy at t + h (+: the sim
+                        // ship is that much closer to it), by side, hull class and personality
+                        if (kotlin.math.abs(h - 10f) < 0.01f || kotlin.math.abs(h - 5f) < 0.01f) {
+                            var best: Reality.Rec? = null; var bd = Float.MAX_VALUE
+                            for (oid in fc.keys) {
+                                val o = fc[oid]!!; if (o.owner == f.owner || o.owner !in 0..1) continue
+                                val ro = real.at(oid, s.time + h) ?: continue
+                                if (ro.fighter || (abs(ro.x) > PARKED && abs(ro.y) > PARKED)) continue
+                                val dd = hypot(ro.x - r1.x, ro.y - r1.y); if (dd < bd) { bd = dd; best = ro }
+                            }
+                            best?.let { e ->
+                                val lx = e.x - r1.x; val ly = e.y - r1.y; val ll = kotlin.math.max(1f, hypot(lx, ly))
+                                val along = ((f.x[i] - r1.x) * lx + (f.y[i] - r1.y) * ly) / ll
+                                val cls = s.ships.firstOrNull { it.id == id }?.hullClass?.name ?: "?"
+                                val who = if (id in s.cat) "CAT" else if (f.owner == 0) "own-vanilla" else "vanilla " + (s.vanilla[id]?.personality ?: "?")
+                                val key = "$mname|${h.toInt()}|$who $cls"
+                                val acc = closing.getOrPut(key) { DoubleArray(3) }
+                                acc[0] += along.toDouble(); acc[1] += kotlin.math.abs(along).toDouble(); acc[2] += 1.0
+                            }
+                        }
+                        for (c in if (!group.startsWith("CAT")) listOf(cells[hi]) else listOf(cells[hi], all[hi])) {
+                            c.n++
+                            c.pos += hypot(f.x[i] - r1.x, f.y[i] - r1.y)
+                            // nearest enemy, forecast vs real
+                            var nf = Float.MAX_VALUE; var nr = Float.MAX_VALUE
+                            for ((oid, o) in fc) {
+                                if (o.owner == f.owner || o.owner !in 0..1) continue
+                                val ro = real.at(oid, s.time + h) ?: continue
+                                if (ro.fighter || (abs(ro.x) > PARKED && abs(ro.y) > PARKED)) continue
+                                nf = minOf(nf, hypot(o.x[i] - f.x[i], o.y[i] - f.y[i]))
+                                nr = minOf(nr, hypot(ro.x - r1.x, ro.y - r1.y))
+                            }
+                            if (nf < Float.MAX_VALUE) { c.nearN++; c.nearBias += nf - nr; c.nearAbs += abs(nf - nr) }
+                            f.flux?.let { fl ->
+                                val ff = fl[i] / f.maxFlux; val fr = r1.flux / maxOf(r1.maxFlux, 1f)
+                                c.fluxN++; c.fluxBias += ff - fr; c.fluxAbs += abs(ff - fr)
+                            }
+                            f.hullLost?.let { hl ->
+                                val (h1, _) = real.lost(id, s.time, s.time + h)
+                                c.hullN++; c.hullF += hl[i]; c.hullR += h1; c.hullAbs += abs(hl[i] - h1)
+                                f.armorLost?.let { al ->
+                                    val a1 = real.lost(id, s.time, s.time + h).second
+                                    c.armorN++; c.armorF += al[i]; c.armorR += a1; c.armorAbs += abs(al[i] - a1)
+                                }
+                                if (worstN > 0 && worstHull && group.startsWith(worstGroup) && kotlin.math.abs(h - 10f) < 0.01f && mname == worstModel)
+                                    worst += arrayOf<Any>(folder.name.substringBefore('-'), s.time, id, hl[i], h1, 0f, 0f)
+                            }
+                            f.raw?.let { rw ->
+                                var rr = 0f
+                                for (e in real.hitRaw[id] ?: emptyList<FloatArray>()) if (e[0] > s.time && e[0] <= s.time + h) rr += e[1]
+                                c.rawN++; c.rawF += rw[i]; c.rawR += rr; c.rawAbs += abs(rw[i] - rr)
+                                // REPLAY_WORST=<n>: the n CAT ship-snapshots whose raw landed by +5 s is most over-predicted
+                                if (worstN > 0 && !worstHull && group.startsWith(worstGroup) && kotlin.math.abs(h - 5f) < 0.01f && mname == worstModel)
+                                    worst += arrayOf<Any>(folder.name.substringBefore('-'), s.time, id, rw[i], rr, nf, nr)
+                            }
+                            if (f.fired != null) {
+                                var fr = 0f; var lr = 0f
+                                // fire records sum the second before them: those inside (t, t + h]
+                                for (e in real.fireRec[id] ?: emptyList<FloatArray>()) if (e[0] > s.time + 1f && e[0] <= s.time + h) fr += e[1]
+                                for (e in real.landRec[id] ?: emptyList<FloatArray>()) if (e[0] > s.time + 1f && e[0] <= s.time + h) lr += e[1]
+                                val from = (1f / DT).roundToInt()
+                                var ff = 0f; var lf = 0f
+                                for (k in from..i) { ff += f.fired[k]; lf += f.landed?.get(k) ?: 0f }
+                                c.fireN++; c.firedF += ff; c.firedR += fr; c.landF += lf; c.landR += lr
+                                c.firedAbs += abs(ff - fr); c.landAbs += abs(lf - lr)
+                                // per shooter at +10 s: what it fired in the sim and really, and how often (REPLAY_FIREBY)
+                                if (kotlin.math.abs(h - 10f) < 0.01f) {
+                                    // system uses in (0, 10]: the sim's vs the real off -> on switches
+                                    val sysId = s.ships.firstOrNull { it.id == id }?.system?.id?.takeIf { it.isNotEmpty() }
+                                        ?: threatIds.getOrPut(s) { s.fullInputs().shooters.associate { sh -> sh.shipId to (sh.systemThreat?.id ?: "") } }[id]
+                                    if (!sysId.isNullOrEmpty()) {
+                                        val recs = real.ships[id]!!
+                                        var ru = 0; var prev: Boolean? = null
+                                        for (q in recs) {
+                                            if (q.t <= s.time) { prev = q.sys; continue }
+                                            if (q.t > s.time + h) break
+                                            if (q.sys && prev == false) ru++
+                                            prev = q.sys
+                                        }
+                                        // from t = 0: a sim use on the first step is a use (the real side counts switches
+                                        // after the snapshot; n54b: the drone strike's step-0 uses were dropped)
+                                        val su = f.sysStarts.count { it >= 0f && it <= h }
+                                        val acc = sysBy.getOrPut("$mname|$sysId own ${f.owner}${if (id in s.cat) " CAT" else ""}") { DoubleArray(4) }
+                                        acc[0] += su.toDouble(); acc[1] += ru.toDouble(); acc[2] += 1.0; acc[3] += abs(su - ru).toDouble()
+                                    }
+                                    val k = "$mname|$id"
+                                    val acc = fireBy.getOrPut(k) { DoubleArray(5) }
+                                    acc[0] += ff.toDouble(); acc[1] += fr.toDouble(); acc[2] += 1.0; acc[3] += (r0.flux / kotlin.math.max(1f, r0.maxFlux)).toDouble()
+                                    acc[4] += abs(ff - fr).toDouble()
+                                    fireHull[id] = (s.ships.firstOrNull { it.id == id }?.hullClass?.name ?: "?") + " own " + f.owner
+                                }
+                            }
+                            // new overloads only: a ship already overloaded at the snapshot counts on neither side
+                            // (the sim's overloadStart is a new overload; it used to count in reality)
+                            if (!r0.ovl) {
+                                val so = f.overloadStart in 0f..h
+                                val ro = real.ships[id]!!.any { it.ovl && it.t > s.time && it.t <= s.time + h }
+                                c.ovlN++
+                                if (so) c.ovlF++
+                                if (ro) c.ovlR++
+                                if (so != ro) c.ovlMiss++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    auditWriter?.close()
+    ovlDump?.close()
+    for (m in models) if (m is V3Plan) m.report()
+    budget.print()
+    for (m in models) if (m is ClusterSizes) m.report()
+    if (closing.isNotEmpty()) {
+        println("closing: the sim's position error along the line to the nearest real enemy (+ = closer), mean / mean abs, n")
+        for ((k, v) in closing) println("  %-44s %+6.0f / %5.0f  n %5.0f".format(k, v[0] / v[2], v[1] / v[2], v[2]))
+    }
+    // per shooter: mean fired over (t+1, t+10] in the sim vs really, the excess summed over its snapshots, largest first
+    if (fireBy.isNotEmpty()) for (mname in fireBy.keys.map { it.substringBefore('|') }.distinct()) {
+        val rows = fireBy.filterKeys { it.startsWith("$mname|") }.map { (k, v) -> k.substringAfter('|') to v }
+        val totF = rows.sumOf { it.second[0] }; val totR = rows.sumOf { it.second[1] }
+        val totA = rows.sumOf { it.second[4] }; val totN = rows.sumOf { it.second[2] }
+        println("fire by shooter $mname (+10 s window): sim %.0f vs real %.0f total; mean abs error %.0f per ship-snapshot; largest excess first".format(totF, totR, totA / maxOf(1.0, totN)))
+        for ((id, v) in rows.sortedByDescending { it.second[0] - it.second[1] }.take(20)) println("  %s %-18s n %4.0f  sim %6.0f real %6.0f per snapshot  abs err %6.0f  excess %7.0f  flux@snap %.2f".format(
+            id.take(8), fireHull[id] ?: "?", v[2], v[0] / v[2], v[1] / v[2], v[4] / v[2], v[0] - v[1], v[3] / v[2]))
+    }
+    if (sysBy.isNotEmpty()) {
+        println("system uses within 10 s per ship-snapshot: sim vs real, mean abs error (model|system own side)")
+        for ((k, v) in sysBy) println("  %-44s sim %5.2f real %5.2f  n %5.0f  abs %5.2f".format(k, v[0] / v[2], v[1] / v[2], v[2], v[3] / v[2]))
+    }
+    if (worstN > 0) {
+        println(if (worstHull) "worst over-predicted hull lost by +10 s ($worstModel, $worstGroup): folder, snapshot, ship, sim, real"
+            else "worst over-predicted raw landed by +5 s ($worstModel, $worstGroup): folder, snapshot, ship, sim, real, sim nearest enemy, real")
+        for (w in worst.sortedByDescending { (it[3] as Float) - (it[4] as Float) }.take(worstN))
+            println("  %s %.2f %s %.0f %.0f %.0f %.0f".format(w[0], w[1], (w[2] as String).take(8), w[3], w[4], w[5], w[6]))
+    }
+    for (m in models) runCpu[m.name]?.let { c ->
+        System.err.println("timing %s: %d ms cpu, %d ms wall in run, %.2f ms cpu per snapshot".format(
+            m.name, c / 1_000_000, (runWall[m.name] ?: 0L) / 1_000_000, c / 1e6 / maxOf(1, snaps)))
+    }
+    println("$snaps snapshots; replay check on $replayChecked: max position difference from the game's own plan record %.1f".format(replayMaxErr))
+    for ((mname, groups) in table.toSortedMap()) {
+        println()
+        println("== model $mname")
+        for ((g, cells) in groups.toSortedMap()) {
+            println("  $g")
+            for ((hi, h) in HORIZONS.withIndex()) {
+                val c = cells[hi]
+                if (c.n == 0) continue
+                val sb = StringBuilder("    +%4.1fs n=%5d pos err %5.0f".format(h, c.n, c.pos / c.n))
+                if (c.nearN > 0) sb.append(" | nearest enemy bias %+5.0f abs %4.0f".format(c.nearBias / c.nearN, c.nearAbs / c.nearN))
+                if (c.fluxN > 0) sb.append(" | flux bias %+.2f abs %.2f".format(c.fluxBias / c.fluxN, c.fluxAbs / c.fluxN))
+                if (c.hullN > 0) sb.append(" | hull lost f %5.0f r %5.0f abs %5.0f".format(c.hullF / c.hullN, c.hullR / c.hullN, c.hullAbs / c.hullN))
+                if (c.armorN > 0) sb.append(" | armor lost f %5.0f r %5.0f abs %5.0f".format(c.armorF / c.armorN, c.armorR / c.armorN, c.armorAbs / c.armorN))
+                if (c.rawN > 0) sb.append(" | raw landed f %6.0f r %6.0f abs %6.0f".format(c.rawF / c.rawN, c.rawR / c.rawN, c.rawAbs / c.rawN))
+                if (c.fireN > 0) sb.append(" | as shooter: fired f %6.0f r %6.0f abs %6.0f, landed f %6.0f r %6.0f abs %6.0f".format(
+                    c.firedF / c.fireN, c.firedR / c.fireN, c.firedAbs / c.fireN, c.landF / c.fireN, c.landR / c.fireN, c.landAbs / c.fireN))
+                val on = maxOf(1, c.ovlN)
+                sb.append(" | new overload by then f %4.1f%% r %4.1f%% wrong %4.1f%%".format(100.0 * c.ovlF / on, 100.0 * c.ovlR / on, 100.0 * c.ovlMiss / on))
+                println(sb)
+            }
+        }
+    }
+}

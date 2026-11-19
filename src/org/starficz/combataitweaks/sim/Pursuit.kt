@@ -12,6 +12,8 @@ object Pursuit {
 
     /** Vanilla presses up to 200 units closer when the target has more flux; the worst case always does. */
     const val PRESS_IN = 200f
+    /** Inside the main group's fire reach by this much: drift doesn't take it out of range. */
+    const val HOLD_MARGIN = 50f
     /** Within this distance of its hold point an enemy matches the target's velocity instead of chasing the point. */
     const val HOLD_BAND = 50f
 
@@ -91,7 +93,11 @@ object Pursuit {
      */
     fun approachDistance(ship: SimShip, targetRadius: Float): Float {
         val radii = ship.collisionRadius + targetRadius
-        return max(200f + radii, ship.engagementRange + radii - PRESS_IN)
+        val hold = ship.engagementRange + radii - PRESS_IN
+        // no farther than where its main group really fires (vanilla's fire test), less a margin for drift
+        val fires = if (ship.fireRange > 0f) ship.fireRange + targetRadius * (if (ship.fireBeam) 0.6f else 1f) - HOLD_MARGIN
+            else Float.MAX_VALUE
+        return max(200f + radii, min(hold, fires))
     }
 
     /**
@@ -148,6 +154,28 @@ object Pursuit {
             if (ship.isPhaseShip && ship.hardFluxLevel < 0.2f) maxSpeed *= 2f
             return EngineLimits(maxSpeed, base.acceleration * accelMult, base.deceleration * accelMult,
                 base.strafeFactor, base.turnAcceleration, base.maxTurnRate)
+        }
+
+        /**
+         * Backing off (the fleet forecast, [Tuning.fleetSystems]): fires a mobility system (a speed or a burst one,
+         * as vanilla's AI uses them to back off) while still in danger ([danger]: inside an enemy's reach). Returns
+         * the limits to fly with.
+         */
+        fun retreatLimits(t: Float, danger: Boolean): EngineLimits {
+            val sys = ship.system
+            if (useSystem && danger && sys != null && !isSystemActive(t) && t >= systemReadyAt && t >= ship.silenceTime &&
+                (sys.burstPotential > 0f || sys.activeSpeedIncrease > 0f)) {
+                systemActiveUntil = t + sys.activeTime
+                systemReadyAt = t + sys.activeTime + sys.cooldown
+            }
+            return limitsAt(t)
+        }
+
+        /** A burst system's jump this step while it is on (spread over its active time), else 0. */
+        fun burstStep(t: Float, dt: Float): Float {
+            val sys = ship.system ?: return 0f
+            if (!isSystemActive(t) || sys.burstPotential <= 0f) return 0f
+            return sys.burstPotential / max(sys.activeTime, DT) * dt
         }
 
         /** Engine limits at time [t], with the mobility system and phase speed applied. */

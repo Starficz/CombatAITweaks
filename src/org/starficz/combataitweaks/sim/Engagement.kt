@@ -27,6 +27,8 @@ class WeaponInfo(
     val pd: Boolean,
     val pdOnly: Boolean,
     val dps: Float,
+    /** A beam (no fade: vanilla's fire test cuts 0.4 x the target's radius off its range when over 300). */
+    val beam: Boolean = false,
 )
 
 /**
@@ -106,6 +108,41 @@ object Engagement {
         if (gunRange == Float.MAX_VALUE) gunRange = 2000f
         if (primaryRange == Float.MAX_VALUE) primaryRange = gunRange
         return min(primaryRange, gunRange)
+    }
+
+    /**
+     * Where the group [baseRange] picks really fires, centre to centre before the target's radius: the shortest of its
+     * weapons' range + mount offset along the facing; [1] is 1 when any of them is a beam over 300 range. Vanilla's
+     * fire test (P.java:618-632) is dist(mount, target) <= range + effR, range - 0.4 effR for a fade-less weapon:
+     * CAT's hold (engagement range + both radii - press-in) sat past it, so a CAT Executor held at 1,940 from its
+     * target and its beams never fired (n51 seed 6). (0, 0) without such a group.
+     */
+    fun fireRange(weapons: List<WeaponInfo>, collisionRadius: Float): FloatArray {
+        var bestScore = 0f; var primary = -1; var primaryRange = Float.MAX_VALUE
+        var bestGunScore = 0f; var gun = -1; var gunRange = Float.MAX_VALUE
+        val groups = weapons.filter { it.usable && it.group >= 0 }.groupBy { it.group }
+        for ((g, group) in groups) {
+            var score = 0f; var range = 10000f; var missilesOnly = true
+            for (w in group) {
+                var weight = weight(w)
+                if (w.kind == WeaponKind.MISSILE && w.lowAmmoMissile) weight -= weight * 2f
+                score += weight
+                if (w.kind != WeaponKind.MISSILE) missilesOnly = false
+                range = min(range, groupRangeOf(w, collisionRadius))
+            }
+            if (score > bestScore || (score == bestScore && range < primaryRange)) { bestScore = score; primary = g; primaryRange = range }
+            if (!missilesOnly && score > bestGunScore) { bestGunScore = score; gun = g; gunRange = range }
+        }
+        val pick = if (gun >= 0 && (primary < 0 || gunRange < primaryRange)) gun else primary
+        val members = groups[pick] ?: return floatArrayOf(0f, 0f)
+        var reach = Float.MAX_VALUE; var beam = false
+        for (w in members) {
+            if (w.kind == WeaponKind.MISSILE) continue
+            reach = min(reach, w.range + w.slotForward)
+            if (w.beam && w.range > 300f) beam = true
+        }
+        if (reach == Float.MAX_VALUE) return floatArrayOf(0f, 0f)
+        return floatArrayOf(reach, if (beam) 1f else 0f)
     }
 
     /** Longest range of a non-missile weapon that can fire at ships; [weaponReach] when it has only missiles. */

@@ -67,10 +67,14 @@ private class Geometry(
     val originX: Float, val originY: Float,
     val axisIX: Float, val axisIY: Float, val axisJX: Float, val axisJY: Float,
     var rayCells: IntArray? = null,
+    var laneCells: IntArray? = null,
 )
 
 /** Enemy ships this close to a protected ship get their defences captured: its fire is resolved on them (§13.2). */
 private const val TARGET_CAPTURE_RANGE = 4000f
+
+/** Each weapon's live/spec refire ratio, last seen out of a burst (see the capture's fire rate). Main thread only. */
+private val refireRatios = java.util.WeakHashMap<WeaponAPI, Float>()
 
 fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
     val rules = captureRules()
@@ -88,12 +92,12 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
             protectedShips += ship
         }
     }
-    // the enemies near protected ships, as targets of their fire
+    // the ships near protected ships: enemies as targets of their fire (§13.2), and friendly ships without CAT for the
+    // fleet forecast (FleetSim), where enemies shoot their nearest ship whoever controls it. Each ship's own branches
+    // only read the other side's defences, so the friendly ones change nothing there
     for (ship in ships) {
         if (ship.id in defenses || ship.isFighter || ship.isStationModule || !ship.isCapturedForPrediction()) continue
-        val near = protectedShips.any { p ->
-            p.owner != ship.owner && org.lazywizard.lazylib.MathUtils.isWithinRange(p, ship, TARGET_CAPTURE_RANGE)
-        }
+        val near = protectedShips.any { p -> org.lazywizard.lazylib.MathUtils.isWithinRange(p, ship, TARGET_CAPTURE_RANGE) }
         if (near) defenses[ship.id] = ship.toDefense(withModules = true)
     }
 
@@ -107,6 +111,7 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
 
     val missiles = ArrayList<InFlightMissile>()
     for (proj in projectiles) {
+        WeaponCollision.learn(proj)
         if (proj.isFading || proj.isExpired) continue
         if (proj is MissileAPI) {
             if (!proj.isFlare) proj.toInFlight()?.let { missiles += it }
@@ -213,6 +218,20 @@ private fun ShipAPI.captureSystemThreat(): SystemThreat? {
         else -> sys.getOnTimeRemaining() + sys.cooldown
     }
     val tm = mutableStats.timeMult.modifiedValue.coerceAtLeast(0.01f)
+    // a drone strike (AI type DRONE_STRIKE: DroneStrikeStats and mods' scripts like it): each use turns one drone of
+    // the launch bays' wing into the missile; its AI info provider gives the drones, their limit, the range and speed
+    val aiType = SystemAiType.of(spec)
+    val provider = sys.script as? com.fs.starfarer.api.impl.combat.DroneStrikeStatsAIInfoProvider
+    val droneStrike = aiType == "DRONE_STRIKE" || (aiType.isEmpty() && spec.id == "drone_strike")
+    var drones = -1
+    var refit = 10f
+    var maxDrones = 0
+    if (droneStrike) {
+        drones = provider?.let { runCatching { it.getDrones(this).size }.getOrNull() } ?: -1
+        if (drones < 0) { drones = 0; for (bay in launchBaysCopy) { val w = bay.wing ?: continue; drones += w.wingMembers.size } }
+        for (bay in launchBaysCopy) { val w = bay.wing ?: continue; refit = w.spec.refitTime }
+        maxDrones = provider?.let { runCatching { it.maxDrones }.getOrNull() } ?: 2
+    }
     return SystemThreat(
         readyIn = max(readyIn, reload) / tm,
         cycle = ((sys.chargeUpDur + sys.chargeActiveDur + sys.chargeDownDur + sys.cooldown) / tm).coerceAtLeast(1f),
@@ -220,10 +239,17 @@ private fun ShipAPI.captureSystemThreat(): SystemThreat? {
         damage = hints.threatDamage,
         emp = spec.empDamage.coerceAtLeast(0f),
         kind = (spec.damageType ?: DamageType.ENERGY).toKind(),
-        range = spec.getThreatRange(mutableStats),
+        range = provider?.takeIf { droneStrike }?.let { runCatching { it.getMaxRange(this) }.getOrNull() } ?: spec.getThreatRange(mutableStats),
         arc = spec.threatArc.takeIf { it > 0f } ?: 360f,
         angle = spec.threatAngle,
-        speed = hints.threatSpeed,
+        speed = provider?.takeIf { droneStrike }?.let { runCatching { it.missileSpeed }.getOrNull() }?.takeIf { it > 0f } ?: hints.threatSpeed,
+        id = spec.id,
+        fluxPerUse = sys.fluxPerUse,
+        drones = drones,
+        maxDrones = maxDrones,
+        droneRefit = refit,
+        replacementRate = sharedFighterReplacementRate,
+        aiType = aiType,
     )
 }
 
@@ -271,7 +297,13 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
     val projSpec = spec as? ProjectileWeaponSpecAPI
     val beamSpec = spec as? BeamWeaponSpecAPI
     val specRefire = projSpec?.refireDelay ?: 0f
-    val refireRatio = if (specRefire > 0f && w.refireDelay > 0f) w.refireDelay / specRefire else 1f
+    // the live refire delay is the weapon's current one: mid-burst it is the burst delay (n41: a Locust launcher caught
+    // mid-burst read 0.1 s for its 5 s cooldown, and the ratio shrank its burst delay to nothing, so the sim fired 414
+    // missiles per launcher in 10 s against ~37 real). Mid-burst: the spec's delay x the ratio last seen out of a burst.
+    val inBurst = runCatching { w.isInBurst }.getOrDefault(false)
+    val refireRatio = if (inBurst) refireRatios[w] ?: 1f
+        else (if (specRefire > 0f && w.refireDelay > 0f) w.refireDelay / specRefire else 1f).also { refireRatios[w] = it }
+    val liveRefire = if (inBurst && specRefire > 0f) specRefire * refireRatio else w.refireDelay
     // fire rate (translation of obfuscated code: the projectile and burst beam weapon trackers, combat.entities.ship.A.J
     // and A.G): the ship's fire-rate stat for the weapon's type isn't in getRefireDelay(); it runs the weapon's clock
     // faster (projectile weapons: charge, burst delay and cooldown; burst beams: the cooldown), never below
@@ -300,7 +332,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
     val cooldown = when (mode) {
         FireMode.BEAM -> 0f
         FireMode.BURST_BEAM -> refireDelay((w.cooldown - rampDown / 3f).coerceAtLeast(0f), rof)
-        else -> refireDelay(w.refireDelay, rof)
+        else -> refireDelay(liveRefire, rof)
     }
     val burstDuration = if (w.isBurstBeam) (beamSpec?.burstDuration ?: 1f) + (rampUp + rampDown) / 3f else 0f
 
@@ -370,6 +402,14 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         noAim = guided, missile = missile, sustainedDps = sustained,
         strike = w.hasAIHint(WeaponAPI.AIHints.STRIKE), vsFrigates = w.hasAIHint(WeaponAPI.AIHints.USE_VS_FRIGATES),
         weaponClass = sys.weaponClass, boost = sys.boost(),
+        pd = (w.hasAIHint(WeaponAPI.AIHints.PD) || w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)) &&
+            !w.hasAIHint(WeaponAPI.AIHints.PD_ALSO) && !w.hasAIHint(WeaponAPI.AIHints.STRIKE),
+        size = when (w.size) { WeaponAPI.WeaponSize.SMALL -> 1; WeaponAPI.WeaponSize.MEDIUM -> 2; WeaponAPI.WeaponSize.LARGE -> 3; else -> 0 },
+        hardpoint = w.slot.isHardpoint,
+        aimHint = if (w.hasAIHint(WeaponAPI.AIHints.DO_NOT_AIM) || w.hasAIHint(WeaponAPI.AIHints.GUIDED_POOR)) 1 else 0,
+        group = getWeaponGroupFor(w)?.let { g -> weaponGroupsCopy.indexOf(g) } ?: -1,
+        friendlyFire = WeaponCollision.canHitFriends(w.id) ?: true,
+        lessVsShields = w.hasAIHint(WeaponAPI.AIHints.USE_LESS_VS_SHIELDS),
     )
 }
 
@@ -482,6 +522,7 @@ private fun parseDem(b: JSONObject, script: DEMScript? = null): DemInfo? {
         payloadDuration = duration,
         payloadRange = payload?.maxRange?.takeIf { it > 0f } ?: Float.MAX_VALUE,
         payloadCutWithMissile = !b.optBoolean("bombPumped", false),
+        triggerAngle = if (b.has("triggerAngle")) f("triggerAngle", b.rolled("triggerAngle", 0f)) else 0f,
     )
 }
 
@@ -522,6 +563,7 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
         angularVelocity = angularVelocity, owner = owner, damage = damageAmount, emp = empAmount,
         kind = damageType.toKind(), softFlux = false, info = info, flightTime = flightTime, targetId = targetId,
         demState = demState, demElapsed = demElapsed, hitpoints = hitpoints, radius = collisionRadius,
+        spawnX = spawnLocation?.x ?: Float.NaN, spawnY = spawnLocation?.y ?: Float.NaN,
     )
 }
 
@@ -529,6 +571,30 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
  * This ship's point defense (plan §14): its PD and PD_ONLY weapons (not STRIKE, not disabled, with ammo), aimed as
  * vanilla's autofire aims them (see [PdFire]). PD_ALSO weapons shoot ships first and are left out.
  */
+/**
+ * Defences and point defense of every ship [inputs] left out (fighters and station modules aside): a snapshot's full
+ * fleet for the vanilla sim (docs/vanilla-sim-plan.md). Main thread.
+ */
+fun CombatEngineAPI.captureMissingDefenses(inputs: DamageInputs): Pair<Map<String, SimDefense>, Map<String, PointDefense>> {
+    val defenses = HashMap<String, SimDefense>()
+    val pd = HashMap<String, PointDefense>()
+    for (ship in ships) {
+        if (ship.id in inputs.defenses || ship.isFighter || ship.isStationModule || !ship.isCapturedForPrediction()) continue
+        defenses[ship.id] = ship.toDefense(withModules = true)
+        if (System.getProperty("cat.pd") != "false") ship.capturePointDefense()?.let { pd[ship.id] = it }
+    }
+    return defenses to pd
+}
+
+/** The hull's mean width / 2 from its bounds (perimeter / 2π), or null without bounds. */
+private fun ShipAPI.hullWidthRadius(): Float? {
+    val segs = exactBounds?.origSegments ?: return null
+    if (segs.isEmpty()) return null
+    var p = 0f
+    for (seg in segs) p += org.lazywizard.lazylib.MathUtils.getDistance(seg.p1, seg.p2)
+    return (p / (2f * Math.PI.toFloat())).takeIf { it > 1f }
+}
+
 private fun ShipAPI.capturePointDefense(): PointDefense? {
     val stats = mutableStats
     val bestLeading = stats.dynamic.getValue(Stats.PD_BEST_TARGET_LEADING, 0f) >= 1f
@@ -620,7 +686,11 @@ private fun ShipAPI.toDefense(withModules: Boolean): SimDefense {
         },
         isDrone = isDrone,
         collisionRadius = collisionRadius,
-        hitRadius = shieldRadiusEvenIfNoShield,
+        // a shield's circle when it has one; else the hull's mean width (bounds perimeter / 2π, Cauchy's formula for
+        // a convex outline): the shield radius overstates what a shot can hit on a bare hull (2026-11-17)
+        hitRadius = if (s == null || s.type == com.fs.starfarer.api.combat.ShieldAPI.ShieldType.NONE ||
+            s.type == com.fs.starfarer.api.combat.ShieldAPI.ShieldType.PHASE) hullWidthRadius() ?: shieldRadiusEvenIfNoShield
+            else shieldRadiusEvenIfNoShield,
         timeMult = stats.timeMult.modifiedValue.coerceAtLeast(0.01f),
         shield = shieldKind,
         shieldArc = s?.arc ?: 0f,
@@ -658,11 +728,14 @@ private fun ShipAPI.toDefense(withModules: Boolean): SimDefense {
         ),
         armor = armor,
         rayCells = rayCellsFor(armor),
+        laneCells = laneCellsFor(armor),
         hull = hitpoints,
         maxHull = maxHitpoints,
         modules = modules,
         owner = owner,
         system = activeSystem?.let { captureDefenseSystem(it) },
+        value = (fleetMember?.fleetPointCost ?: hullSpec?.fleetPoints ?: 1).toFloat().coerceAtLeast(1f),
+        recentDamage = DamageHistory.recent(this),
     )
 }
 
@@ -700,6 +773,19 @@ private fun ShipAPI.captureArmor(effectId: String? = null): ArmorInfo? {
         hullDamageTakenMult = effectId?.let { stats.hullDamageTakenMult.valueWithout(it) }
             ?: stats.hullDamageTakenMult.value(),
     )
+}
+
+private fun ShipAPI.laneCellsFor(armor: ArmorInfo?): IntArray {
+    val g = geometry() ?: return IntArray(0)
+    g.laneCells?.let { return it }
+    val segments = exactBounds?.origSegments ?: emptyList()
+    val quads = FloatArray(segments.size * 4)
+    for ((k, seg) in segments.withIndex()) {
+        quads[k * 4] = seg.p1.x; quads[k * 4 + 1] = seg.p1.y; quads[k * 4 + 2] = seg.p2.x; quads[k * 4 + 3] = seg.p2.y
+    }
+    val cells = DefenseResolver.laneCells(armor, quads)
+    g.laneCells = cells
+    return cells
 }
 
 private fun ShipAPI.rayCellsFor(armor: ArmorInfo?): IntArray {

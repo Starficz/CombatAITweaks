@@ -1,0 +1,66 @@
+package org.starficz.combataitweaks.sim
+
+// Unit tests for the ship-statistics history (sim/StatHistory.kt) and the displacer's state (sim/DisplacerSystem.kt).
+
+internal fun statHistoryTests() {
+    val h = StatHistory(20)
+    check(h.mean(5f) == 0f && h.slope(5f) == 0f, "stats: empty -> mean 0, slope 0")
+    for (k in 0 until 10) h.add(if (k < 4) 0f else 1f, 1f)
+    // the window takes samples back from the newest until the durations pass it (6 samples for 5 s)
+    near(h.mean(5f), 1f, 1e-4f, "stats: backing off the last 6 s -> mean over 5 s is 1")
+    near(h.mean(20f), 0.6f, 1e-4f, "stats: 6 of 10 samples -> mean 0.6")
+    val g = StatHistory(20)
+    for (k in 0 until 12) g.add(100f + 50f * k, 1f)
+    near(g.slope(10f), 50f, 1e-2f, "stats: distance opening 50/s -> slope 50")
+    near(g.slope(2f), 50f, 1e-2f, "stats: the 2 s slope too")
+    val c = StatHistory(20)
+    for (k in 0 until 12) c.add(1000f - 30f * k, 1f)
+    check(c.slope(10f) < 0f, "stats: closing -> negative slope")
+    // the ring keeps the newest [cap]
+    val r = StatHistory(3)
+    for (k in 0 until 5) r.add(k.toFloat(), 1f)
+    near(r.mean(10f), 3f, 1e-4f, "stats: a full ring keeps the newest 3 (2, 3, 4)")
+
+    val info = SystemInfo(0f, 0.25f, 0f, 300f, 0f, id = "displacer", charges = 2, maxCharges = 3, regen = 0.1f, regenProgress = 0.5f)
+    check(isDisplacer("displacer") && !isDisplacer("burndrive"), "displacer: ids")
+    val d = Displacer(info, 0f)
+    near(d.charges, 2.5f, 1e-4f, "displacer: charges include the regen progress")
+    d.use(1f, 0f, 0f, 1f, 0f)
+    near(d.destX, 300f, 1e-4f, "displacer: the destination is 300 along the direction")
+    near(d.jumpAt, 1.25f, 1e-4f, "displacer: the jump lands after IN (0.25 s)")
+    check(!d.ready, "displacer: not ready while a jump is pending")
+    d.jumpAt = -1f
+    check(d.ready, "displacer: 1.5 charges left -> ready")
+    d.use(2f, 0f, 0f, 1f, 0f); d.jumpAt = -1f
+    check(!d.ready, "displacer: 0.5 charges -> not ready")
+    d.regen(5f)
+    check(d.ready, "displacer: 5 s of regen at 0.1/s -> a charge back")
+
+    // systems by vanilla AI type: a mod's system with a vanilla AI type gets that model
+    fun sys(id: String, ai: String, mods: FloatArray? = null, state: Int = 0) =
+        SystemInfo(0f, 1f, 1f, 0f, 0f, id = id, aiType = ai, engineMods = mods, state = state, inTime = 1f, activeDur = 5f, outTime = 1f)
+    check(mobilityKind(sys("modded_burn", "BURN_DRIVE_TOGGLE")) == MobilityKind.BURN, "systems: BURN_DRIVE_TOGGLE -> burn drive model")
+    check(mobilityKind(sys("modded_blink", "BURN_DRIVE")) == MobilityKind.MICROBURN, "systems: BURN_DRIVE -> microburn model")
+    check(mobilityKind(sys("modded_jets", "MANEUVERING_JETS")) == MobilityKind.JETS, "systems: MANEUVERING_JETS -> jets model")
+    check(mobilityKind(sys("modded_thing", "CUSTOM")) == null, "systems: own AI script -> no vanilla model")
+    check(mobilityKind(sys("burndrive", "")) == MobilityKind.BURN, "systems: older snapshot -> by vanilla id")
+    check(isDisplacer(sys("modded_hop", "PHASE_DISPLACER")) && !isDisplacer(sys("displacer", "CUSTOM")), "systems: displacer by AI type")
+    val ds = SystemThreat(0f, 1f, 1, 900f, 0f, DamageKind.HIGH_EXPLOSIVE, 1000f, 360f, 0f, 300f, id = "modded_strike", aiType = "DRONE_STRIKE")
+    check(ds.isDroneStrike(), "systems: drone strike by AI type, whatever its hints")
+    // learned engine modifiers: applied at the effect level, and undone exactly
+    val mods = FloatArray(15) { k -> if (k % 3 == 2) 1f else 0f }.also { it[0] = 300f; it[4] = 100f }   // +300 speed, +100% accel
+    val run = MobilityRun(sys("modded_burn", "BURN_DRIVE_TOGGLE", mods, state = 2), MobilityKind.BURN, 0f)
+    val baseLim = EngineLimits(100f, 50f, 50f, 1f, 20f, 30f)
+    val on = run.limits(baseLim)
+    near(on.maxSpeed, 400f, 1e-3f, "systems: learned +300 speed while fully on")
+    near(on.acceleration, 100f, 1e-3f, "systems: learned +100% acceleration")
+    near(run.unapply(on).maxSpeed, 100f, 1e-3f, "systems: a capture with it on is undone exactly")
+    near(run.activeSpeed(100f), 400f, 1e-3f, "systems: the dash speed from the learned effect")
+
+    // the main group's real fire reach (vanilla's fire test): range + mount offset; beams flagged for the 0.4 r cut
+    fun wi(group: Int, range: Float, fwd: Float, beam: Boolean, kind: WeaponKind = WeaponKind.ENERGY) = WeaponInfo(group, WeaponSize.LARGE, kind,
+        true, 0f, 10f, range, fwd, true, false, false, false, 500f, beam)
+    val fr = Engagement.fireRange(listOf(wi(0, 1733f, 61f, true), wi(0, 1733f, 97f, true), wi(1, 800f, 0f, false, WeaponKind.BALLISTIC)), 200f)
+    near(fr[0], 1794f, 1e-3f, "fire reach: the main group's shortest range + its mount offset")
+    check(fr[1] == 1f, "fire reach: a beam group is flagged")
+}

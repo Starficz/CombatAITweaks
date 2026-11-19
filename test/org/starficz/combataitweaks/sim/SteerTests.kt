@@ -1,0 +1,273 @@
+package org.starficz.combataitweaks.sim
+
+import org.starficz.combataitweaks.sim.v3.Steer
+import org.starficz.combataitweaks.sim.v3.SteerMode
+import org.starficz.combataitweaks.sim.v3.SteerView
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+// Unit tests for v3's steering (docs/v3-design.md §6).
+
+internal fun steerTests() {
+    val out = FloatArray(3)
+
+    // a retreating ally's path: a ship holding at its goal right in it steps aside (no collision within the look-ahead)
+    run {
+        val v = SteerView(8)
+        val me = v.add(700f, 0f, 0f, 0f, 50f, 0)
+        val ally = v.add(0f, 0f, 200f, 0f, 50f, 0)
+        val enemy = v.add(700f, 3000f, 0f, 0f, 50f, 1)
+        v.retreating[ally] = true
+        Steer.velocity(v, me, SteerMode.ADVANCE, enemy, 3000f, 150f, out)
+        check(abs(out[1]) > 30f, "steer: steps out of a retreating ally's path") { "v=(${out[0]}, ${out[1]})" }
+        v.retreating[ally] = false
+        Tuning.set("v3Strafe", 0f)
+        Steer.velocity(v, me, SteerMode.ADVANCE, enemy, 3000f, 150f, out)
+        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer: stays put when that ally isn't retreating (no strafing)") { "v=(${out[0]}, ${out[1]})" }
+        Tuning.reset()
+    }
+
+    // advancing on a target far to the east: full speed east, facing it
+    run {
+        val v = SteerView(8)
+        val me = v.add(0f, 0f, 0f, 0f, 50f, 0)
+        val t = v.add(3000f, 0f, 0f, 0f, 50f, 1)
+        v.target[me] = t
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(out[0] > 140f && abs(out[1]) < 20f, "steer: advance closes on the target") { "v=(${out[0]}, ${out[1]})" }
+        near(out[2], 0f, 1f, "steer: advance faces the target")
+    }
+
+    // a wreck (an obstacle) dead ahead: goes around it, not through it
+    run {
+        val v = SteerView(8)
+        val me = v.add(0f, 0f, 0f, 0f, 50f, 0)
+        val t = v.add(3000f, 0f, 0f, 0f, 50f, 1)
+        v.add(200f, 0f, 0f, 0f, 80f, SteerView.OBSTACLE)
+        v.target[me] = t
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(abs(out[1]) > 20f, "steer: a wreck ahead is steered around") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    // retreating with an asteroid close by and an enemy to the east: flees the enemy, not the asteroid
+    run {
+        val v = SteerView(8)
+        val me = v.add(0f, 0f, 0f, 0f, 50f, 0)
+        v.add(1000f, 0f, 0f, 0f, 50f, 1)
+        v.add(0f, 400f, 0f, 0f, 60f, SteerView.OBSTACLE)
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(out[0] < -100f, "steer: a retreat runs from the enemy, not from an asteroid") { "v=(${out[0]}, ${out[1]})" }
+        near(out[2], 0f, 1f, "steer: a retreat faces the enemy, not the asteroid")
+    }
+
+    // already on the range ring: without strafing it stays roughly put; with it, it moves along the ring
+    run {
+        val v = SteerView(8)
+        val me = v.add(2300f, 0f, 0f, 0f, 50f, 0)
+        val t = v.add(3000f, 0f, 0f, 0f, 50f, 1)
+        v.target[me] = t
+        Tuning.set("v3Strafe", 0f)
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(sqrt(out[0] * out[0] + out[1] * out[1]) < 40f, "steer: on the ring it holds (no strafing)") { "v=(${out[0]}, ${out[1]})" }
+        Tuning.reset()
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(abs(out[1]) > 60f && abs(out[0]) < 60f, "steer strafe: on the ring it strafes sideways") { "v=(${out[0]}, ${out[1]})" }
+        near(out[2], 0f, 1f, "steer strafe: still faces the target")
+        // already strafing clockwise (-y here): keeps that way
+        v.vy[me] = -80f
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(out[1] < -60f, "steer strafe: keeps strafing the way it goes") { "v=(${out[0]}, ${out[1]})" }
+        v.vy[me] = 80f
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(out[1] > 60f, "steer strafe: either way") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    // strafing picks the side away from an ally near the target, and flips when that side is blocked
+    run {
+        val v = SteerView(8)
+        val me = v.add(2300f, 0f, 0f, 0f, 50f, 0)
+        val t = v.add(3000f, 0f, 0f, 0f, 50f, 1)
+        v.add(2350f, 600f, 0f, 0f, 50f, 0)   // an ally on the +y side
+        v.target[me] = t
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(out[1] < -60f, "steer strafe: goes the side away from an ally") { "v=(${out[0]}, ${out[1]})" }
+        val v2 = SteerView(8)
+        val me2 = v2.add(2300f, 0f, 0f, 0f, 50f, 0)
+        val t2 = v2.add(3000f, 0f, 0f, 0f, 50f, 1)
+        v2.add(2330f, -140f, 0f, 0f, 60f, SteerView.OBSTACLE)   // a wreck right on the clockwise side
+        v2.target[me2] = t2
+        v2.vy[me2] = -30f   // heading clockwise, into it
+        Steer.velocity(v2, me2, SteerMode.ADVANCE, t2, 700f, 150f, out)
+        check(out[1] > 20f, "steer strafe: blocked one way, it strafes the other") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    // far from the ring: no strafing, a straight approach
+    run {
+        check(Steer.strafeWeight(3000f, 700f) == 0f, "steer strafe: none far off the ring")
+        check(Steer.strafeWeight(760f, 700f) == 1f, "steer strafe: full on the ring")
+        val w = Steer.strafeWeight(1000f, 700f)
+        check(w > 0f && w < 1f, "steer strafe: fades in near the ring") { "w=$w" }
+    }
+
+    // an ally parked dead ahead: goes around it, not through it
+    run {
+        val v = SteerView(8)
+        val me = v.add(0f, 0f, 0f, 0f, 100f, 0)
+        v.add(300f, 0f, 0f, 0f, 100f, 0)
+        val t = v.add(3000f, 0f, 0f, 0f, 50f, 1)
+        v.target[me] = t
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(abs(out[1]) > 40f, "steer: sidesteps an ally in the way") { "v=(${out[0]}, ${out[1]})" }
+        check(out[0] >= -20f, "steer: still heads toward the target while sidestepping") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    // an ally firing east at y = 0 from behind us: we leave its line of fire
+    run {
+        val v = SteerView(8)
+        val me = v.add(1500f, 0f, 0f, 0f, 60f, 0)
+        val ally = v.add(0f, 0f, 0f, 0f, 60f, 0)
+        val t = v.add(3000f, 0f, 0f, 0f, 60f, 1)
+        v.target[me] = t; v.target[ally] = t
+        val clear = Steer.score(v, me, 0f, 150f, 3000f, 0f)
+        val blocking = Steer.score(v, me, 0f, 0f, 3000f, 0f)
+        check(clear > blocking, "steer: stepping out of an ally's line of fire is worth the detour") {
+            "clear $clear, blocking $blocking" }
+    }
+
+    // retreating: away from the enemies, facing the nearest
+    run {
+        val v = SteerView(8)
+        val me = v.add(0f, 0f, 0f, 0f, 50f, 0)
+        v.add(1000f, 0f, 0f, 0f, 50f, 1)
+        v.add(1200f, 300f, 0f, 0f, 50f, 1)
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(out[0] < -100f, "steer: retreat moves away from the enemies") { "v=(${out[0]}, ${out[1]})" }
+        near(abs(out[2]), 0f, 1f, "steer: retreat faces the nearest enemy")
+    }
+
+    // a head-on enemy rushing in: a candidate on a collision course scores below a clear one
+    run {
+        val v = SteerView(8)
+        val me = v.add(0f, 0f, 0f, 0f, 50f, 0)
+        v.add(400f, 0f, -200f, 0f, 50f, 1)
+        val into = Steer.score(v, me, 150f, 0f, 3000f, 0f)
+        val aside = Steer.score(v, me, 0f, 150f, 3000f, 0f)
+        check(aside > into, "steer: a collision ranks below a clear path") { "into $into, aside $aside" }
+    }
+
+    // the retreat field (RetreatField ported to v3): leaves an enemy's reach, holds once beyond the buffer
+    run {
+        val v = SteerView(8)
+        val me = v.add(-500f, 0f, 0f, 0f, 50f, 0)
+        val e = v.add(0f, 0f, 0f, 0f, 50f, 1)
+        v.retreating[me] = true
+        v.field(me, 650f, 2f, 300f, false, 1f, 0f)
+        v.field(e, 650f, 2f, 300f, true, 1f, 0f)
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(out[0] < -140f && abs(out[1]) < 20f, "steer field: a retreat inside an enemy's reach heads straight out") { "v=(${out[0]}, ${out[1]})" }
+        near(out[2], 0f, 1f, "steer field: a retreat faces the enemy")
+        v.x[me] = -1500f   // reach 650 + radius 50 + closing 300 = 1,000: beyond the buffer
+        check(Steer.beyondBuffer(v, me), "steer field: 1,500 out is beyond the buffer")
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer field: beyond the buffer it holds") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    // an enemy's guns don't count behind an ally in their way, but do beside it
+    run {
+        val v = SteerView(8)
+        val me = v.add(-700f, 0f, 0f, 0f, 50f, 0)
+        val ally = v.add(-300f, 0f, 0f, 0f, 80f, 0)
+        val e = v.add(0f, 0f, 0f, 0f, 50f, 1)
+        v.field(me, 650f, 1f, 2000f, false, 1f, 0f)
+        v.field(ally, 650f, 1f, 2000f, true, 1f, 0f)
+        v.field(e, 650f, 1f, 2000f, true, 1f, 0f)
+        val behind = Steer.fieldValue(v, me, -700f, 0f)
+        val beside = Steer.fieldValue(v, me, 0f, -700f)
+        near(behind, 1e-4f * 700f, 1e-3f, "steer field: no pit behind an ally in the enemy's line of fire")
+        near(beside, 1e-4f * 700f - 200f / 900f, 1e-3f, "steer field: the full pit beside it")
+        v.cover[ally] = false
+        near(Steer.fieldValue(v, me, -700f, 0f), Steer.fieldValue(v, me, 0f, -700f), 1e-3f, "steer field: an ally not holding the line shadows nothing")
+    }
+
+    // retreating inside an enemy's reach with an ally holding the line off to one side: it slips into the ally's shadow
+    run {
+        val v = SteerView(8)
+        val me = v.add(-500f, 0f, 0f, 0f, 50f, 0)
+        val ally = v.add(-300f, -150f, 0f, 0f, 100f, 0)
+        val e = v.add(0f, 0f, 0f, 0f, 50f, 1)
+        v.retreating[me] = true
+        v.field(me, 650f, 1f, 2000f, false, 1f, 0f)
+        v.field(ally, 650f, 1f, 2000f, true, 1f, 0f)
+        v.field(e, 650f, 1f, 2000f, true, 1f, 0f)
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(out[1] < -20f, "steer field: a retreat bends into a covering ally's shadow") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    // a moving pack: the ship at the back keeps flying (the crowding cost of n55 froze it)
+    run {
+        val v = SteerView(8)
+        val me = v.add(0f, 0f, 100f, 0f, 50f, 0)
+        val ally = v.add(160f, 60f, 100f, 0f, 50f, 0)
+        val t = v.add(4000f, 0f, 0f, 0f, 50f, 1)
+        v.target[me] = t; v.target[ally] = t
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 1000f, 100f, out)
+        check(out[0] > 50f, "steer lane: the ship behind an advancing ally keeps coming") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    // the ship in front, holding near its goal in an advancing ally's lane (off its line of fire), steps further aside
+    run {
+        val v = SteerView(8)
+        val me = v.add(300f, 110f, 0f, 0f, 50f, 0)
+        val ally = v.add(0f, 0f, 100f, 0f, 50f, 0)
+        val t = v.add(1300f, 110f, 0f, 0f, 50f, 1)
+        v.target[me] = t; v.target[ally] = t
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 1000f, 150f, out)
+        check(out[1] > 20f, "steer lane: the ship in front steps out of an advancing ally's lane") { "v=(${out[0]}, ${out[1]})" }
+        v.target[ally] = -1
+        Tuning.set("v3Strafe", 0f)
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 1000f, 150f, out)
+        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer lane: no lane without a target: it holds (no strafing)") { "v=(${out[0]}, ${out[1]})" }
+        Tuning.reset()
+    }
+
+    // the map edge: beyond the buffer near an edge, a retreating cruiser moves off it instead of holding
+    run {
+        val v = SteerView(8)
+        val me = v.add(3700f, 0f, 0f, 0f, 80f, 0)
+        val e = v.add(2200f, 0f, 0f, 0f, 50f, 1)
+        v.retreating[me] = true
+        v.field(me, 650f, 3f, 300f, false, 1f, 0f)
+        v.field(e, 650f, 2f, 300f, true, 1f, 0f)
+        check(Steer.beyondBuffer(v, me), "steer edge: the setup is beyond the buffer")
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer edge: map size unknown: it holds") { "v=(${out[0]}, ${out[1]})" }
+        v.halfW = 5000f; v.halfH = 5000f   // 1,300 from the east edge: inside the ramp
+        check(Steer.edgePit(v, me, 3700f, 0f) > 0f, "steer edge: 1,300 from the edge is in the pit's ramp")
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(out[0] < -20f, "steer edge: near the edge it moves off it") { "v=(${out[0]}, ${out[1]})" }
+        v.weight[me] = 1f   // a frigate: never flagged by the engine
+        near(Steer.edgePit(v, me, 4500f, 0f), 0f, 1e-6f, "steer edge: no pit for frigates")
+        v.weight[me] = 4f
+        near(Steer.edgePit(v, me, 3000f, 2500f), 1f, 1e-6f, "steer edge: a capital in a corner zone is fully in the pit")
+    }
+
+    // a damaged retreating ship keeps its death explosion's radius from its allies
+    run {
+        val v = SteerView(8)
+        val me = v.add(0f, 0f, 0f, 0f, 50f, 0)
+        val ally = v.add(-500f, 0f, 0f, 0f, 50f, 0)
+        val e = v.add(700f, 0f, 0f, 0f, 50f, 1)
+        v.retreating[me] = true
+        v.field(me, 650f, 1f, 300f, false, 1f, 400f)
+        v.field(ally, 650f, 1f, 300f, true, 1f, 0f)
+        v.field(e, 650f, 1f, 300f, true, 1f, 0f)
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(out[0] < -140f && abs(out[1]) < 20f, "steer field: healthy, it retreats straight past the ally's side") { "v=(${out[0]}, ${out[1]})" }
+        v.field(me, 650f, 1f, 300f, false, 0.2f, 400f)
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(!(out[0] < -140f && abs(out[1]) < 20f), "steer field: damaged, it doesn't run into its explosion's reach of the ally") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    near(Steer.segmentDist2(5f, 3f, 0f, 0f, 10f, 0f), 9f, 1e-3f, "steer: segment distance, middle")
+    near(Steer.segmentDist2(-4f, 3f, 0f, 0f, 10f, 0f), 25f, 1e-3f, "steer: segment distance, past an end")
+}

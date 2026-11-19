@@ -1,0 +1,40 @@
+# The detached runner (docs/vanilla-sim-plan.md): compiles the pure sim package with tools/replay/*.kt, then replays
+# the forecast snapshots in the given trace folders and scores each model against what happened.
+#
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tools\replay.ps1 <trace folder> [<trace folder> ...]
+#        (-NoBuild to reuse the last build)
+[CmdletBinding(PositionalBinding = $false)]
+param(
+    [switch]$NoBuild,
+    [string]$OutDir = "$env:TEMP\cat-replay",
+    [Parameter(ValueFromRemainingArguments = $true)][string[]]$Folders
+)
+$ErrorActionPreference = 'Stop'
+# the build wipes OutDir: never let it be anything but a previous build (a trace folder was once taken for it)
+if ((Test-Path -LiteralPath $OutDir) -and -not (Test-Path -LiteralPath (Join-Path $OutDir 'kotlinc.args')) -and
+        (Get-ChildItem -LiteralPath $OutDir -Force | Select-Object -First 1)) {
+    throw "OutDir $OutDir is not empty and not a replay build; refusing to wipe it"
+}
+$Project = Split-Path -Parent $PSScriptRoot
+$Mods = Split-Path -Parent $Project
+. (Join-Path $Project 'tools\toolchain.ps1')
+$JdkBin = Find-JdkBin
+$KotlinHome = Find-KotlinHome
+[void](Assert-Kotlin23 $KotlinHome)
+$Stdlib = Join-Path (Find-Mod 'lw_lazylib') 'jars\internal\Kotlin-Runtime.jar'
+$Java = Join-Path $JdkBin 'java.exe'
+
+if (-not $NoBuild) {
+    if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path "$OutDir\classes" | Out-Null
+    $sources = @((Join-Path $Project 'src\org\starficz\combataitweaks\sim'), (Join-Path $Project 'tools\replay')) |
+        ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Filter *.kt -File } | ForEach-Object { $_.FullName }
+    $argFile = Join-Path $OutDir 'kotlinc.args'
+    $ktArgs = @('-no-stdlib', '-no-reflect', '-jvm-target', '17', '-api-version', '2.1', '-language-version', '2.2',
+        '-cp', $Stdlib, '-d', "$OutDir\classes") + $sources
+    ($ktArgs | ForEach-Object { '"' + ($_ -replace '\\', '/') + '"' }) | Set-Content -Encoding ASCII -LiteralPath $argFile
+    Write-Host "kotlinc sim + replay ($($sources.Count) files)"
+    if (Invoke-Kotlinc $Java $KotlinHome $argFile '1g') { throw 'kotlinc failed' }
+}
+& $Java -Xmx4g -cp "$OutDir\classes;$Stdlib" org.starficz.combataitweaks.replay.ReplayKt @Folders
+exit $LASTEXITCODE

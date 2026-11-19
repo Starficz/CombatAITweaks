@@ -14,9 +14,6 @@ import org.starficz.combataitweaks.sim.DefenseOutcome
  */
 class DamageOutlook(val startTime: Float, val result: DamageResult?) {
 
-    private fun cumulative(values: FloatArray, outcome: DefenseOutcome, relative: Float): Float =
-        if (relative < 0f) 0f else values[outcome.at(relative)]
-
     /**
      * This branch as a vent option: armor and hull lost over [window] seconds from now if the ship vents now, and if
      * it doesn't. Null without a prediction.
@@ -68,28 +65,45 @@ class DamageOutlook(val startTime: Float, val result: DamageResult?) {
         )
     }
 
-    /**
-     * Seconds from [from] (after the snapshot) until the ship first loses armor or hull, or overloads, in [o];
-     * Float.MAX_VALUE when it doesn't within the horizon.
-     */
-    private fun troubleIn(o: DefenseOutcome, from: Float): Float {
-        val start = if (from < org.starficz.combataitweaks.sim.DT) -1 else o.at(from)
-        val armor0 = if (start < 0) 0f else o.armorLost[start]
-        val hull0 = if (start < 0) 0f else o.hullLost[start]
-        var t = Float.MAX_VALUE
-        for (i in (start + 1) until o.steps) {
-            if (o.armorLost[i] > armor0 + TROUBLE_EPS || o.hullLost[i] > hull0 + TROUBLE_EPS) {
-                t = (i + 1) * org.starficz.combataitweaks.sim.DT - from
-                break
-            }
-        }
-        if (o.overloadStart >= from) t = minOf(t, o.overloadStart - from)
-        return t.coerceAtLeast(0f)
-    }
-
     companion object {
         /** Armor or hull lost below this is nothing (rounding, a stray fragment). */
         private const val TROUBLE_EPS = 1f
+
+        internal fun cumulative(values: FloatArray, outcome: DefenseOutcome, relative: Float): Float =
+            if (relative < 0f) 0f else values[outcome.at(relative)]
+
+        /**
+         * Seconds from [from] (after the snapshot) until the ship first loses armor or hull, or overloads, in [o];
+         * Float.MAX_VALUE when it doesn't within the horizon.
+         */
+        internal fun troubleIn(o: DefenseOutcome, from: Float): Float {
+            val start = if (from < org.starficz.combataitweaks.sim.DT) -1 else o.at(from)
+            val armor0 = if (start < 0) 0f else o.armorLost[start]
+            val hull0 = if (start < 0) 0f else o.hullLost[start]
+            var t = Float.MAX_VALUE
+            for (i in (start + 1) until o.steps) {
+                if (o.armorLost[i] > armor0 + TROUBLE_EPS || o.hullLost[i] > hull0 + TROUBLE_EPS) {
+                    t = (i + 1) * org.starficz.combataitweaks.sim.DT - from
+                    break
+                }
+            }
+            if (o.overloadStart >= from) t = minOf(t, o.overloadStart - from)
+            return t.coerceAtLeast(0f)
+        }
+
+        /** Armor and hull (permanent) lost from [from] to the end, as a share of the ship's worth (plan §13.3). */
+        internal fun damageShare(def: org.starficz.combataitweaks.sim.SimDefense, o: DefenseOutcome, from: Float): Float {
+            val end = o.steps - 1
+            val hull = o.hullLost[end] - cumulative(o.hullLost, o, from)
+            return MoveRule.cost(o.armorLost[end], hull) / def.worth.coerceAtLeast(1f)
+        }
+
+        /** Net flux gained from [from] to the end, over max flux; an overload within the horizon counts as 1. */
+        internal fun fluxShare(def: org.starficz.combataitweaks.sim.SimDefense, o: DefenseOutcome, from: Float): Float {
+            if (o.overloadStart >= 0f && o.overloadStart >= from) return 1f
+            val start = if (from < org.starficz.combataitweaks.sim.DT) def.flux else o.flux[o.at(from)]
+            return (o.flux[o.steps - 1] - start) / def.maxFlux.coerceAtLeast(1f)
+        }
     }
 
     /**
@@ -114,18 +128,5 @@ class DamageOutlook(val startTime: Float, val result: DamageResult?) {
             dealtFlux += fluxShare(t.defense, t.outcome, from)
         }
         return Trade(dealtDamage, damageShare(r.defense, r.normal, from), dealtFlux, fluxShare(r.defense, r.normal, from))
-    }
-
-    private fun damageShare(def: org.starficz.combataitweaks.sim.SimDefense, o: DefenseOutcome, from: Float): Float {
-        val end = o.steps - 1
-        val hull = o.hullLost[end] - cumulative(o.hullLost, o, from)
-        return MoveRule.cost(o.armorLost[end], hull) / def.worth.coerceAtLeast(1f)
-    }
-
-    /** Net flux gained from [from] to the end, over max flux; an overload within the horizon counts as 1. */
-    private fun fluxShare(def: org.starficz.combataitweaks.sim.SimDefense, o: DefenseOutcome, from: Float): Float {
-        if (o.overloadStart >= 0f && o.overloadStart >= from) return 1f
-        val start = if (from < org.starficz.combataitweaks.sim.DT) def.flux else o.flux[o.at(from)]
-        return (o.flux[o.steps - 1] - start) / def.maxFlux.coerceAtLeast(1f)
     }
 }

@@ -89,3 +89,8 @@ gradle-app.setting
 Knights\ of\ Ludd.iml
 /.run
 .aider*
+
+# CAT
+CombatAITweaks.iml
+__pycache__/
+jars/cat-build/

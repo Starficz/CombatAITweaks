@@ -62,7 +62,38 @@ Written 2026-11-15 on the laptop, for continuing milestone 6 (tuning) on the des
 
   It also shows the spread of repeats.
 
-## Running it
+## Running it: persistent servers (desktop, 2026-11-15; use this)
+
+Six games stay open in their battle and take one round per job, so there's no boot per run and no JIT-cold first round.
+From Git Bash, in the mods folder:
+
+```
+# once: start the servers (each plays one unreported 60 s CAT warm-up round, then waits for jobs)
+CAT_TRACE=false bash ~/.claude/skills/starsector-native-smoke/scripts/smoke.sh checks CombatAITweaks \
+  tuneserver,tuneserver2,tuneserver3,tuneserver4,tuneserver5,tuneserver6 --shards 6 --limit 86400
+
+# as often as needed (from CombatAITweaks/): baseline, then knobs against it (vanilla rounds don't depend on --set)
+python tools/tune_queue.py run --seeds 1-24 --modes cat,vanilla --label baseline
+python tools/tune_queue.py run --seeds 1-24 --modes cat --set "horizon=6" --set "horizon=8" --set "horizon=12" --label horizon
+python tools/tune_report.py <baseline run folder> <knob run folder>
+
+python tools/tune_queue.py stop     # each server ends its run (COMPLETE) after its current round
+```
+
+- `tune_queue.py run` never starts two rounds within `--gap` s (15): battle starts are the CPU spike, and spread out all
+  six games keep full pace. Run folders: `work_root/combataitweaks/tune-runs/<time>-<label>/results.txt`.
+- A job carries its own CAT settings (`Tuning.apply`: launch values, then the job's on top), fleet points and cap.
+  `sim/Tuning` is runtime-settable for this; everything reads it live.
+- **Speed**: x3 with `"fps":180` and `"vsync":false` in `starsector-core/data/config/settings.json` (the engine steps
+  `1/fps x speed` game seconds per frame, so this keeps normal play's 1/60 s frames). The runs log the frame size and
+  warn when it isn't 1/60. A hidden game reaches ~155 fps (Starsector's main thread): ~2.6x real time per game.
+- **Windows 11** caps a hidden window's timer at 15.6 ms (about 64 fps) unless the process opts out of power throttling:
+  both skills' `gamectl nothrottle` does it at launch (a local edit to the installed skills, not upstream yet).
+- Each CAT round's `TUNE` line has `batches=` (decision batches per game second; 1/60 s frames make 8.6 the full rate)
+  and `batchms=`; the report prints the mean. Well below 8, CAT decided less often than in play.
+- Never use the game's `combatStepsPerFrame` setting to speed things up (buggy).
+
+## Running it: one run per command (laptop)
 
 From Git Bash, in the mods folder:
 
@@ -88,13 +119,17 @@ python "Combat AI Tweaks/tools/tune_report.py" <baseline run folders> <setting r
 ## Setting up the desktop
 
 - **The `starsector-native-smoke` skill**: `smoke.sh setup` once per machine. The base save is made on the first run.
-- **`native-smoke/live/build-jar.ps1` hardcodes paths**: the game at `C:\Program Files (x86)\Fractal Softworks\Starsector`,
-  JDK 17 at `C:\Program Files\Java\jdk-17`, and IntelliJ Ultimate's bundled kotlinc. Edit the params if the desktop
-  differs.
-- **StarUIFramework**: CAT compiles against `mods/StarUIFramework/jars/StarUIFramework.jar`. On the laptop that
+- **Build and unit tests find their tools** (`tools/toolchain.ps1`, used by `native-smoke/live/build-jar.ps1` and
+  `test/run-unit-tests.ps1`): the newest Kotlin 2.3+ kotlinc IntelliJ has (bundled, or the `kotlin-dist-for-ide` it
+  downloads for the project's compiler version; `CAT_KOTLIN_HOME` overrides), a JDK with `jar.exe`, and mods by id
+  (highest version). LazyLib 3.1 and StarUILib need kotlinc 2.3+ (Kotlin 2.4 metadata).
+- **Desktop specifics found 2026-11-15**: Windows display scaling must be 100% (the skills' `gamectl` isn't DPI-aware);
+  this Windows account needed one campaign save in the real game (`canSkipTutorial`) before the runner's base save
+  worked; `smoke-slot.sh config slots=6`.
+- **StarUILib** (formerly StarUIFramework): CAT compiles against `mods/StarUILib/jars/StarUILib.jar`. On the laptop that
   committed jar lagged the StarUI source, so runs passed `CAT_STARUI_JAR=<a jar built from StarUI source>`. On the
-  desktop, build StarUIFramework from its repo first, and set `CAT_STARUI_JAR` if the committed jar is older.
-- **Mods needed** in `mods/`: LazyLib, PatchLib, StarUIFramework. The runner adds dependencies from `mod_info.json`.
+  desktop, build StarUILib from its repo first, and set `CAT_STARUI_JAR` if the committed jar is older.
+- **Mods needed** in `mods/`: LazyLib, PatchLib, StarUILib. The runner adds dependencies from `mod_info.json`.
 
 ## Plan for the tuning
 

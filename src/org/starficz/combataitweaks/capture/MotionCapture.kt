@@ -20,6 +20,7 @@ import org.starficz.combataitweaks.sim.Engagement
 import org.starficz.combataitweaks.sim.HullClass
 import org.starficz.combataitweaks.sim.SimShip
 import org.starficz.combataitweaks.sim.SystemInfo
+import org.starficz.combataitweaks.sim.mobilityKind
 import org.starficz.combataitweaks.sim.WeaponInfo
 import org.starficz.combataitweaks.sim.WeaponKind
 import org.starficz.combataitweaks.sim.WeaponSize
@@ -79,7 +80,27 @@ private fun ShipAPI.toSimShip(): SimShip {
         fluxTracker.isVenting -> fluxTracker.timeToVent
         else -> 0f
     }
-    val cruise = if (isEngineBoostActive) maxSpeed - mutableStats.zeroFluxSpeedBoost.modifiedValue else maxSpeed
+    // the engine stats without the ship's own system's effect (a speed system on at the capture used to be kept as the
+    // ship's top speed for the whole forecast and then added again: n49 seed 8, an Odyssey captured mid-microburn at
+    // 670 cruise flew ~460 su/s in the sim)
+    val ownEffect = system?.takeIf { it.isOn || it.effectLevel > 0f }?.specAPI?.id?.let { SystemProfiles.effectId(it) }
+    // the travel drive too (deployment's fly-in: +600 top speed and acceleration, TravelDriveStats): kept at the first
+    // snapshots, the sim flew the fleets together at fly-in speed, forecast contact ~15 s early and seeded the retreat
+    // search with a false failing time (2026-11-19, agents/freeze57: the start-of-battle freezes)
+    val travelEffect = travelDrive?.takeIf { it.isOn || it.effectLevel > 0f }?.specAPI?.id?.let { SystemProfiles.effectId(it) }
+    val sysEffect = ownEffect ?: travelEffect
+    fun com.fs.starfarer.api.combat.MutableStat.noSys(): Float {
+        if (ownEffect == null && travelEffect == null) return modifiedValue
+        val view = StatView.of(this)
+        var (flat, percent, mult) = view.sumsWithout(ownEffect ?: travelEffect!!, null)
+        if (ownEffect != null && travelEffect != null) {
+            val t = view.modifierOf(travelEffect)
+            flat -= t.flat; percent -= t.percent; if (t.mult != 0f) mult /= t.mult
+        }
+        return (view.base + view.base * percent / 100f + flat) * mult
+    }
+    val topSpeed = if (sysEffect == null) maxSpeed else mutableStats.maxSpeed.noSys()
+    val cruise = if (isEngineBoostActive) topSpeed - mutableStats.zeroFluxSpeedBoost.modifiedValue else topSpeed
 
     return SimShip(
         id = id,
@@ -97,13 +118,17 @@ private fun ShipAPI.toSimShip(): SimShip {
         vx = velocity.x, vy = velocity.y,
         facing = facing,
         angularVelocity = angularVelocity,
-        maxSpeed = maxSpeed,
-        acceleration = acceleration,
-        deceleration = deceleration,
-        turnAcceleration = turnAcceleration,
-        maxTurnRate = maxTurnRate,
+        maxSpeed = topSpeed,
+        acceleration = if (sysEffect == null) acceleration else mutableStats.acceleration.noSys(),
+        deceleration = if (sysEffect == null) deceleration else mutableStats.deceleration.noSys(),
+        turnAcceleration = if (sysEffect == null) turnAcceleration else mutableStats.turnAcceleration.noSys(),
+        maxTurnRate = if (sysEffect == null) maxTurnRate else mutableStats.maxTurnRate.noSys(),
         timeMult = mutableStats.timeMult.modifiedValue,
         cruiseSpeed = cruise.coerceAtLeast(0f),
+        engineClean = true,
+        fireRange = Engagement.fireRange(weapons, collisionRadius).let { if (it[0] > 0f) it[0] else -1f },
+        fireBeam = Engagement.fireRange(weapons, collisionRadius)[1] > 0f,
+        hitpoints = hitpoints,
         engineForward = engineController?.isAccelerating == true,
         engineBack = engineController?.isAcceleratingBackwards == true,
         engineLeft = engineController?.isStrafingLeft == true,
@@ -111,7 +136,7 @@ private fun ShipAPI.toSimShip(): SimShip {
         silenceTime = silence,
         hardFluxLevel = hardFluxLevel,
         isPhaseShip = phaseCloak != null,
-        system = system?.toSystemInfo(),
+        system = system?.let { EngineEffects.learn(this); it.toSystemInfo(this) },
         weaponReach = Engagement.weaponReach(weapons),
         engagementRange = Engagement.baseRange(weapons, collisionRadius),
         bestFacingOffset = Engagement.bestFacingOffset(weapons),
@@ -125,6 +150,10 @@ private fun ShipAPI.toSimShip(): SimShip {
         moduleFacingOffset = parent?.let { Misc.normalizeAngle(facing - it.facing) } ?: 0f,
         backOff = backOffTraits(),
         gunReach = Engagement.gunReach(weapons),
+        hullLevel = hullLevel,
+        explosionRadius = shipExplosionRadius,
+        zeroFluxBoost = mutableStats.zeroFluxSpeedBoost.modifiedValue,
+        zeroFluxLevel = mutableStats.zeroFluxMinimumFluxLevel.modifiedValue,
     )
 }
 
@@ -171,11 +200,17 @@ private fun ShipAPI.backOffTraits(): BackOffTraits? {
  * Only systems whose AI hints say they move the ship matter to the movement model. Vanilla's hints are averages
  * (burn drive says +100 where its script gives up to +200); they're what vanilla's own threat evaluator uses.
  */
-private fun ShipSystemAPI.toSystemInfo(): SystemInfo? {
+/** A ship's mobility system as the movement model sees it (also the retreat buffer in MoveController). */
+internal fun mobilityInfo(system: ShipSystemAPI): SystemInfo? = system.toSystemInfo(null)
+
+private fun ShipSystemAPI.toSystemInfo(ship: ShipAPI?): SystemInfo? {
     val hints = specAPI.getAIHints2() ?: return null
     val burst = hints.burstMovementPotential
     val speed = hints.activeSpeedIncrease
-    if (burst <= 0f && speed <= 0f) return null
+    // the per-system models go by vanilla's AI type (a mod's system with a vanilla AI type runs that AI)
+    val aiType = SystemAiType.of(specAPI)
+    val modelled = aiType in MODELLED_AI_TYPES || mobilityKind(id) != null
+    if (burst <= 0f && speed <= 0f && !modelled) return null
     // out of charges: usable again when the next one regenerates (as the damage capture's system threats); a burn
     // on its last charge is out of ammo while it runs, and used to read as never usable, the burn itself unseen
     val reload = if (isOutOfAmmo) {
@@ -196,8 +231,40 @@ private fun ShipSystemAPI.toSystemInfo(): SystemInfo? {
         activeSpeedIncrease = speed,
         // already on at the snapshot: the charge-up and active time still to come (the charge-down doesn't move it)
         activeLeft = if (on) (getOnTimeRemaining() - chargeDownDur).coerceIn(0f, activeTime) else 0f,
+        // the per-system model (sim/MobilitySystems.kt)
+        id = id,
+        inTime = chargeUpDur, activeDur = chargeActiveDur, outTime = chargeDownDur, cooldownDur = cooldown,
+        toggle = specAPI.isToggle,
+        charges = if (maxAmmo in 1..1000) ammo else Int.MAX_VALUE,
+        maxCharges = if (maxAmmo in 1..1000) maxAmmo else Int.MAX_VALUE,
+        regen = if (maxAmmo in 1..1000) ammoPerSecond else 0f,
+        regenProgress = if (maxAmmo in 1..1000) ammoReloadProgress else 0f,
+        state = when (state) {
+            ShipSystemAPI.SystemState.IN -> 1
+            ShipSystemAPI.SystemState.ACTIVE -> 2
+            ShipSystemAPI.SystemState.OUT -> 3
+            ShipSystemAPI.SystemState.COOLDOWN -> 4
+            else -> 0
+        },
+        // effect level ramps linearly over the charge-up and charge-down
+        stateLeft = when (state) {
+            ShipSystemAPI.SystemState.IN -> chargeUpDur * (1f - effectLevel)
+            ShipSystemAPI.SystemState.ACTIVE -> (getOnTimeRemaining() - chargeDownDur).coerceAtLeast(0f)
+            ShipSystemAPI.SystemState.OUT -> chargeDownDur * effectLevel
+            ShipSystemAPI.SystemState.COOLDOWN -> cooldownRemaining
+            else -> 0f
+        },
+        fluxPerUse = fluxPerUse, fluxPerSecond = fluxPerSecond,
+        aiType = aiType,
+        // the quantum disruptor's reach is its stats' 500 through the system range bonus (AcausalDisruptorStats.getMaxRange)
+        range = ship?.let { s -> if (aiType == "ACAUSAL_DISRUPTOR") s.mutableStats.systemRangeBonus.computeEffective(500f)
+            else runCatching { specAPI.getRange(s.mutableStats) }.getOrNull() } ?: 0f,
+        engineMods = EngineEffects.of(id),
     )
 }
+
+/** The AI types the sim has a model for (sim/MobilitySystems.kt, DisplacerSystem.kt). */
+private val MODELLED_AI_TYPES = setOf("BURN_DRIVE", "BURN_DRIVE_TOGGLE", "MANEUVERING_JETS", "PHASE_DISPLACER", "DAMPER_FIELD", "ACAUSAL_DISRUPTOR")
 
 /** Weapons as the engagement-range and facing rules see them (weapon groups only, as vanilla's scan does). */
 private fun ShipAPI.captureWeaponInfo(): List<WeaponInfo> {
@@ -233,8 +300,63 @@ private fun ShipAPI.captureWeaponInfo(): List<WeaponInfo> {
                 pd = w.hasAIHint(WeaponAPI.AIHints.PD),
                 pdOnly = w.hasAIHint(WeaponAPI.AIHints.PD_ONLY),
                 dps = w.derivedStats.dps,
+                beam = w.isBeam,
             )
         }
     }
     return result
+}
+
+/**
+ * Every ship's vanilla AI inputs ([org.starficz.combataitweaks.sim.VanillaInfo]) for snapshots: the vanilla-mimic sim
+ * runs each AI ship's decisions from them (docs/vanilla-sim-plan.md). Fighters and station modules are left out.
+ * Main thread.
+ */
+fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.sim.VanillaInfo> {
+    val out = HashMap<String, org.starficz.combataitweaks.sim.VanillaInfo>()
+    val flagNames = AIFlags.values()
+    for (ship in ships) {
+        if (ship.isFighter || ship.isStationModule || !ship.isAlive || ship.isHulk || !ship.isCapturedForPrediction()) continue
+        val ai = ship.shipAI
+        val config = ai?.let { runCatching { it.config }.getOrNull() }
+        // the officer's personality, raw (the hard-flux threshold reads only this; decisions.md §4.4)
+        val personality = config?.personalityOverride ?: ship.captain?.personalityAPI?.id ?: "steady"
+        val tasks = getFleetManager(ship.owner)?.getTaskManager(ship.isAlly)
+        val order = tasks?.getAssignmentFor(ship)?.type
+        val reckless = (tasks?.isFullAssault == true || order == CombatAssignmentType.INTERCEPT ||
+            (order == CombatAssignmentType.STRIKE && ship.variant?.isCarrier != true) || personality == "reckless")
+        // threat range as the threat evaluator sees it: weapon range + projectile fade, guided-poor missiles aside
+        var threat = 300f
+        var speedSum = 0f; var speedN = 0
+        for (w in ship.allWeapons) {
+            if (w.isDecorative) continue
+            val poor = w.type == WeaponAPI.WeaponType.MISSILE &&
+                (w.hasAIHint(WeaponAPI.AIHints.GUIDED_POOR) || w.hasAIHint(WeaponAPI.AIHints.DO_NOT_AIM))
+            if (!poor) threat = max(threat, w.range + if (w.isBeam) 0f else w.projectileFadeRange)
+            if (w.type != WeaponAPI.WeaponType.MISSILE) {
+                speedSum += if (w.isBeam) 10000f else w.projectileSpeed.coerceAtLeast(1f)
+                speedN++
+            }
+        }
+        out[ship.id] = org.starficz.combataitweaks.sim.VanillaInfo(
+            personality = personality,
+            recklessMode = reckless && ship.variant?.hasHullMod("civgrade") != true,
+            weapons = ship.captureWeaponInfo(),
+            threatRange = threat,
+            projectileSpeed = if (speedN > 0) speedSum / speedN else 10000f,
+            automated = config?.backingOffWhileNotVentingAllowed == false,
+            flags = ai?.aiFlags?.let { f -> flagNames.filter { f.hasFlag(it) }.map { it.name } } ?: emptyList(),
+            phase = ship.phaseCloak?.let { c ->
+                // the cloak's own time-mult modifier (PhaseCloakStats.apply: timeMult.modifyMult(id, ...)), divided out
+                val tm = ship.mutableStats.timeMult
+                var cloakMult = 1f
+                for ((key, mod) in tm.multMods) if (key.contains(c.id, ignoreCase = true) || key.contains("phase", ignoreCase = true)) cloakMult *= mod.value
+                val baseTm = tm.modifiedValue / cloakMult.coerceAtLeast(0.01f)
+                val maxMult = com.fs.starfarer.api.impl.combat.PhaseCloakStats.getMaxTimeMult(ship.mutableStats)
+                org.starficz.combataitweaks.sim.PhaseInfo(c.fluxPerSecond, c.fluxPerUse, c.cooldown, c.cooldownRemaining, ship.isPhased,
+                    baseTimeMult = baseTm, phasedTimeMult = baseTm * maxMult)
+            },
+        )
+    }
+    return out
 }

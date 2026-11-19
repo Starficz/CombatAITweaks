@@ -27,8 +27,21 @@ class MissileSim(
     private val pool: Scratch? = null,
     /** The target's point defense (plan §14); null: none modelled (venting, or not captured). */
     pd: PointDefense? = null,
+    /** Seconds [from, until) the target's PD is silent (venting), or null: always on. */
+    pdOff: Pair<Float, Float>? = null,
+    /**
+     * Point defense fleet-wide (the vanilla sim, from n57): every ship of the target's side that has PD, the target's
+     * own included, each shared by all the missile sims of the run (a weapon engages one missile per step, whichever
+     * it is aimed at); replaces [pd]. n56: real guided missiles lost 14-55 % on the way, the sim (own PD only) 2-24 %;
+     * of the real missiles damaged on the way, 27 % were only in allies' PD range at the time (agents/missiles56).
+     */
+    private val fleetPd: List<PdFire>? = null,
 ) {
-    private val pdFire = pd?.takeIf { it.weapons.isNotEmpty() }?.let { PdFire(it, timeline, pool) }
+    private val pdFire = pd?.takeIf { it.weapons.isNotEmpty() }?.let {
+        if (pdOff == null) PdFire(it, timeline, pool)
+        else PdFire(it, timeline, pool, (pdOff.first / DT).toInt(),
+            if (pdOff.second >= NEVER) Int.MAX_VALUE else kotlin.math.ceil(pdOff.second / DT).toInt())
+    }
 
     /**
      * Missiles point defense destroyed before they arrived, and missiles that hit, in this run (tests, trace); DEMs
@@ -42,6 +55,9 @@ class MissileSim(
     private val steps = timeline.steps
 
     val hits = ArrayList<Hit>()
+
+    /** The detached runner's per-shot audit ([FireAudit]); null in the game. */
+    var audit: FireAudit? = null
 
     /** Per step: bearing from the target to the nearest powered missile within 600 units closing on it, or NaN. */
     /** Only for omni shields ([FireControl.omniFacing] combines them); empty otherwise. */
@@ -60,6 +76,11 @@ class MissileSim(
         var dem = m.demState
         var demElapsed = m.demElapsed
         var pvx = m.vx; var pvy = m.vy
+        /** The PD tracking it (one per defending ship), and its hitpoints left. */
+        var tracks: Array<PdFire.Track>? = null
+        var hp = m.hitpoints
+        /** Step-wise flights: the next step to fly. */
+        var next = 0
     }
 
     fun run(missiles: List<InFlightMissile>) {
@@ -83,50 +104,207 @@ class MissileSim(
     }
 
     private fun simulate(f: Flight, queue: ArrayDeque<InFlightMissile>, subShots: MutableList<InFlightShot>) {
+        f.tracks = tracksFor(f.m)
+        for (i in 0 until steps) if (stepFlight(f, i, queue, subShots)) return
+    }
+
+    /** The PD trackers for missile [m]: every defender's (fleet-wide) or the target's own; null when none. */
+    private fun tracksFor(m: InFlightMissile): Array<PdFire.Track>? {
+        val list = fleetPd?.mapNotNull { it.track(m.hitpoints, m.radius) } ?: listOfNotNull(pdFire?.track(m.hitpoints, m.radius))
+        return if (list.isEmpty()) null else list.toTypedArray()
+    }
+
+    /** One step of [f]'s flight; true when it is over (hit, intercepted, split, expired). */
+    private fun stepFlight(f: Flight, i: Int, queue: ArrayDeque<InFlightMissile>, subShots: MutableList<InFlightShot>): Boolean {
         val m = f.m
         val info = m.info
         val lifespan = info.maxFlightTime + info.flameoutTime
-        val track = pdFire?.track(m.hitpoints, m.radius)
-        for (i in 0 until steps) {
-            if (f.flight < 0f) { f.flight += DT; continue }
-            // a triggered DEM flies on until its sequence ends (DEMScript sets its flight time to 10000)
-            if (f.flight >= lifespan && f.dem == DemState.WAIT) return
-            if (track != null && track.destroyedAt(i)) { intercepted++; return }
-            f.pvx = f.vx; f.pvy = f.vy
-            val tx = timeline.x[i]; val ty = timeline.y[i]
-            val tvx = FireControl.velocityX(timeline, i)
-            val tvy = FireControl.velocityY(timeline, i)
-            val dx = tx - f.x; val dy = ty - f.y
-            val dist = sqrt(dx * dx + dy * dy)
-            val time = (i + 1) * DT
-            val powered = f.flight <= info.maxFlightTime
-
-            val mirv = info.mirv
-            if (mirv != null && powered && f.flight >= mirv.minTimeToSplit &&
-                dist < mirv.splitRange + target.collisionRadius && facingWithinSplit(f, mirv, dx, dy, dist)) {
-                split(f, mirv, i, tx, ty, queue, subShots)
-                return
+        val tracks = f.tracks
+        if (f.flight < 0f) { f.flight += DT; return false }
+        // a triggered DEM flies on until its sequence ends (DEMScript sets its flight time to 10000)
+        if (f.flight >= lifespan && f.dem == DemState.WAIT) { audit?.missileEnd(m, FireAudit.Fate.EXPIRED); return true }
+        if (tracks != null) {
+            var d = 0f
+            for (t in tracks) d += t.landingAt(i)
+            if (d > 0f) {
+                f.hp -= d
+                if (f.hp <= 0f) { intercepted++; audit?.missileEnd(m, FireAudit.Fate.PD); return true }
             }
-
-            val done = when {
-                info.isMine -> mine(f, dist, time)
-                info.dem != null && f.dem != DemState.WAIT -> dem(f, info.dem, dist, dx, dy, time, i)
-                else -> {
-                    if (info.dem != null && f.flight >= info.dem.minDelay &&
-                        dist - target.hitRadius < info.dem.triggerDistance) {
-                        f.dem = DemState.TURN_TO_TARGET
-                        false
-                    } else guided(f, powered, tx, ty, tvx, tvy, dist, time)
-                }
-            }
-            if (done) return
-            track?.engage(i, f.x, f.y, f.vx, f.vy, (f.vx - f.pvx) / DT, (f.vy - f.pvy) / DT)
-            if (tracksMissiles && powered && dist < 600f && dist < missileDistance[i]) {
-                missileDistance[i] = dist
-                missileBearing[i] = angleOf(f.x - tx, f.y - ty)
-            }
-            f.flight += DT
         }
+        f.pvx = f.vx; f.pvy = f.vy
+        val tx = timeline.x[i]; val ty = timeline.y[i]
+        val tvx = FireControl.velocityX(timeline, i)
+        val tvy = FireControl.velocityY(timeline, i)
+        val dx = tx - f.x; val dy = ty - f.y
+        val dist = sqrt(dx * dx + dy * dy)
+        val time = (i + 1) * DT
+        val powered = f.flight <= info.maxFlightTime
+
+        val mirv = info.mirv
+        if (mirv != null && powered && f.flight >= mirv.minTimeToSplit &&
+            dist < mirv.splitRange + target.collisionRadius && facingWithinSplit(f, mirv, dx, dy, dist)) {
+            split(f, mirv, i, tx, ty, queue, subShots)
+            return true
+        }
+
+        val done = when {
+            info.isMine -> mine(f, dist, time)
+            info.dem != null && f.dem != DemState.WAIT -> dem(f, info.dem, dist, dx, dy, time, i)
+            else -> {
+                if (info.dem != null && (f.flight >= info.dem.minDelay || angleTriggered(f, info.dem, tx, ty)) &&
+                    dist - target.hitRadius < info.dem.triggerDistance) {
+                    f.dem = DemState.TURN_TO_TARGET
+                    false
+                } else guided(f, powered, tx, ty, tvx, tvy, dist, time)
+            }
+        }
+        if (done) return true
+        if (tracks != null) {
+            val ax = (f.vx - f.pvx) / DT; val ay = (f.vy - f.pvy) / DT
+            for (t in tracks) t.engage(i, f.x, f.y, f.vx, f.vy, ax, ay)
+        }
+        if (tracksMissiles && powered && dist < 600f && dist < missileDistance[i]) {
+            missileDistance[i] = dist
+            missileBearing[i] = angleOf(f.x - tx, f.y - ty)
+        }
+        f.flight += DT
+        return false
+    }
+
+    // ------------------------------------------------------------------ step-wise (the vanilla sim, VanillaSim.kt)
+
+    private val live = ArrayList<Flight>()
+    private val liveQueue = ArrayDeque<InFlightMissile>()
+    private val liveSubShots = ArrayList<InFlightShot>()
+
+    /**
+     * Vanilla's missile-threat count (N.java:2761-2808) over this sim's live missiles, for a ship at (x, y) moving at
+     * (vx, vy) with [armor] rating and [hull] left: within 2,500, damage >= 5 % of the armor rating and (>= hull / 20 or
+     * >= 25 % of the armor), arriving within [within] s, ETA = distance / (closing speed + max(0, max speed - speed)).
+     */
+    fun threatCount(x: Float, y: Float, vx: Float, vy: Float, armor: Float, hull: Float, within: Float): Int {
+        var n = 0
+        for (k in live.indices) {
+            val f = live[k]
+            if (!(f.flight >= 0f)) continue
+            val dmg = f.m.damage
+            if (dmg < armor * 0.05f || (dmg * 20f < hull && dmg < armor * 0.25f)) continue
+            if (etaOf(f, x, y, vx, vy) <= within) n++
+        }
+        return n
+    }
+
+    /**
+     * Vanilla's heavy-missile count (N.java Ô00000(ship, 0, 360, range), RC4 :2858-2890) over this sim's live
+     * missiles, for a ship at (x, y): within [range], damage >= 200 (fragmentation x 0.33), and not receding from the
+     * ship (closing speed >= 0) unless it has no engines (unpowered: mines).
+     */
+    fun heavyCount(x: Float, y: Float, range: Float): Int {
+        var n = 0
+        for (k in live.indices) {
+            val f = live[k]
+            if (!(f.flight >= 0f)) continue
+            val dmg = f.m.damage * (if (f.m.kind == DamageKind.FRAGMENTATION) 0.33f else 1f)
+            if (dmg < 200f) continue
+            val dx = x - f.x; val dy = y - f.y
+            val d2 = dx * dx + dy * dy
+            if (d2 > range * range) continue
+            val d = sqrt(d2)
+            val closing = if (d > 1e-3f) (f.vx * dx + f.vy * dy) / d else 0f
+            if (closing >= 0f || f.m.info.isMine) n++
+        }
+        return n
+    }
+
+    /** The soonest live missile's ETA at (x, y) (vanilla's ETA, as [threatCount]), or Float.MAX_VALUE. */
+    fun minEta(x: Float, y: Float, vx: Float, vy: Float): Float {
+        var best = Float.MAX_VALUE
+        for (k in live.indices) { val f = live[k]; if (f.flight >= 0f) best = min(best, etaOf(f, x, y, vx, vy)) }
+        return best
+    }
+
+    private fun etaOf(f: Flight, x: Float, y: Float, vx: Float, vy: Float): Float {
+        val dx = x - f.x; val dy = y - f.y
+        val d = sqrt(dx * dx + dy * dy)
+        if (d > 2500f) return Float.MAX_VALUE
+        val closing = if (d > 1e-3f) ((f.vx - vx) * dx + (f.vy - vy) * dy) / d else 0f
+        val speed = sqrt(f.vx * f.vx + f.vy * f.vy)
+        val v = closing + max(0f, f.m.info.maxSpeed - speed)
+        return if (v > 1f) d / v else 1000f
+    }
+
+    /** The distance from (x, y) to the nearest live step-wise missile in flight (launched, not yet over). */
+    fun nearestLive(x: Float, y: Float): Float {
+        // the nearest by squared distance, one sqrt (sqrt is monotonic: the same value as the min of the lengths)
+        var best2 = Float.POSITIVE_INFINITY
+        for (k in live.indices) {
+            val f = live[k]
+            if (!(f.flight >= 0f)) continue
+            val dx = f.x - x; val dy = f.y - y
+            best2 = min(best2, dx * dx + dy * dy)
+        }
+        return if (best2 == Float.POSITIVE_INFINITY) Float.MAX_VALUE else sqrt(best2)
+    }
+
+    /** Appends the positions of the missiles [nearestLive] measures to [out], as x, y pairs. */
+    fun liveTo(out: FloatList) {
+        for (k in live.indices) {
+            val f = live[k]
+            if (f.flight >= 0f) { out += f.x; out += f.y }
+        }
+    }
+
+    /**
+     * Adds [m] to the missiles flown step by step ([advanceTo]): the vanilla sim launches them as it goes, so the
+     * target's path is only known up to the current step. Hostile missiles aimed at this target (or mines) only.
+     */
+    fun launch(m: InFlightMissile) {
+        if (m.owner == targetOwner) return
+        if (!m.info.isMine && m.targetId != null && m.targetId != target.shipId) return
+        live += Flight(m).also { it.tracks = tracksFor(m) }
+    }
+
+    /**
+     * Flies every launched missile through step [i] (the target's path is known through it); new hits go to [hits].
+     * Missile submunitions join at once; projectile submunitions land as one hit after their straight travel.
+     */
+    fun advanceTo(i: Int) {
+        var k = 0
+        while (k < live.size) {
+            val f = live[k]
+            var done = false
+            while (f.next <= i && !done) { done = stepFlight(f, f.next, liveQueue, liveSubShots); f.next++ }
+            if (done) {
+                if (f.m.info.dem == null && hits.isNotEmpty() && hits[hits.size - 1].sourceId == f.m.sourceId) arrived++
+                live[k] = live[live.size - 1]; live.removeAt(live.size - 1)
+            } else k++
+            while (liveQueue.isNotEmpty()) launch(liveQueue.removeFirst())
+        }
+        // indexed (perf): a for-in here allocated an iterator per target per step, almost always over an empty list
+        for (sk in liveSubShots.indices) {
+            val shot = liveSubShots[sk]
+            val d = length(timeline.x[i] - shot.x, timeline.y[i] - shot.y)
+            val speed = max(1f, length(shot.vx, shot.vy))
+            hits += pool.hit(
+                time = shot.delay + d / speed, damage = shot.damage, hitStrength = shot.hitStrength, emp = shot.emp,
+                kind = shot.kind, delivery = shot.delivery, softFlux = shot.softFlux, conservative = false,
+                fromX = shot.x, fromY = shot.y, sourceId = IN_FLIGHT,
+            )
+            audit?.subShotHit(shot, hits[hits.size - 1])
+        }
+        liveSubShots.clear()
+    }
+
+    /**
+     * DEMScript's trigger angle: seen from the target at (tx, ty), the DEM is at least [DemInfo.triggerAngle] from
+     * where it was spawned, so its minimum delay is skipped (DEMScript.java:232-245). False without the angle or the
+     * spawn point (older snapshots).
+     */
+    private fun angleTriggered(f: Flight, dem: DemInfo, tx: Float, ty: Float): Boolean {
+        if (dem.triggerAngle <= 0f || f.m.spawnX.isNaN()) return false
+        val toSpawn = angleOf(f.m.spawnX - tx, f.m.spawnY - ty)
+        val toMissile = angleOf(f.x - tx, f.y - ty)
+        return abs(shortestRotation(toSpawn, toMissile)) >= dem.triggerAngle
     }
 
     /** MirvAI's facing tolerance: 0.1 x the target's angular size in degrees, plus max(0, arc - 1.5). */
@@ -159,8 +337,9 @@ class MissileSim(
                     facing = normalizeAngle(angleOf(tx - f.x, ty - f.y)), angularVelocity = 0f,
                     owner = f.m.owner, damage = sub.damage, emp = sub.emp, kind = sub.kind, softFlux = false,
                     info = subMissile, flightTime = start, targetId = target.shipId,
-                    conservative = f.m.conservative, sourceId = f.m.sourceId,
+                    conservative = f.m.conservative, sourceId = f.m.sourceId, spawnX = f.x, spawnY = f.y,
                 )
+                audit?.missileChild(f.m, queue.last())
             } else {
                 val speed = if (sub.speed > 0f) sub.speed else mirv.spreadSpeed
                 subShots += InFlightShot(
@@ -169,6 +348,7 @@ class MissileSim(
                     kind = sub.kind, delivery = Delivery.PROJECTILE, softFlux = false,
                     timeLeft = SUBMUNITION_LIFE, delay = (i + 1) * DT,
                 )
+                audit?.missileSubShot(f.m, subShots[subShots.size - 1])
             }
         }
     }
@@ -218,7 +398,7 @@ class MissileSim(
             val sinceFlameout = f.flight - info.maxFlightTime
             if (sinceFlameout > info.flameoutTime - info.fadeTime && info.fadeTime > 0f) {
                 val fade = ((info.flameoutTime - sinceFlameout) / info.fadeTime).coerceIn(0f, 1f)
-                if (info.noCollisionWhileFading && fade < 1f) return true
+                if (info.noCollisionWhileFading && fade < 1f) { audit?.missileEnd(m, FireAudit.Fate.EXPIRED); return true }
                 if (info.reduceDamageWhileFading) scale = fade
             }
         }
@@ -261,11 +441,14 @@ class MissileSim(
         val m = f.m
         if (surface > p.payloadRange) return
         if (!p.payloadIsBeam) {
-            if (from <= 0f) hits += pool.hit(
-                time = time, damage = p.payloadDamage, hitStrength = p.payloadDamage, emp = p.payloadEmp,
-                kind = p.payloadKind, delivery = Delivery.PROJECTILE, softFlux = false,
-                conservative = m.conservative, fromX = f.x, fromY = f.y, sourceId = m.sourceId,
-            )
+            if (from <= 0f) {
+                hits += pool.hit(
+                    time = time, damage = p.payloadDamage, hitStrength = p.payloadDamage, emp = p.payloadEmp,
+                    kind = p.payloadKind, delivery = Delivery.PROJECTILE, softFlux = false,
+                    conservative = m.conservative, fromX = f.x, fromY = f.y, sourceId = m.sourceId,
+                )
+                audit?.missileHit(m, hits[hits.size - 1])
+            }
             return
         }
         // beam payload: DPS over its full-power time, in beam ticks; the ones already fired are skipped
@@ -273,12 +456,15 @@ class MissileSim(
         var t = p.payloadStart
         while (t < end - 1e-4f) {
             val tick = min(FireControl.BEAM_TICK, p.payloadStart + p.payloadDuration - t)
-            if (t >= from - 1e-4f) hits += pool.hit(
-                time = time + (t - from), damage = p.payloadDamage * tick, hitStrength = p.payloadDamage,
-                emp = p.payloadEmp * tick, kind = p.payloadKind, delivery = Delivery.BEAM,
-                softFlux = p.payloadSoftFlux, conservative = m.conservative, fromX = f.x, fromY = f.y,
-                sourceId = m.sourceId,
-            )
+            if (t >= from - 1e-4f) {
+                hits += pool.hit(
+                    time = time + (t - from), damage = p.payloadDamage * tick, hitStrength = p.payloadDamage,
+                    emp = p.payloadEmp * tick, kind = p.payloadKind, delivery = Delivery.BEAM,
+                    softFlux = p.payloadSoftFlux, conservative = m.conservative, fromX = f.x, fromY = f.y,
+                    sourceId = m.sourceId,
+                )
+                audit?.missileHit(m, hits[hits.size - 1])
+            }
             t += tick
         }
     }
@@ -309,6 +495,7 @@ class MissileSim(
             kind = m.kind, delivery = delivery, softFlux = m.softFlux, conservative = m.conservative,
             fromX = f.x, fromY = f.y, sourceId = m.sourceId,
         )
+        audit?.missileHit(m, hits[hits.size - 1])
     }
 
     /**

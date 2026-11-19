@@ -49,6 +49,8 @@ class MoveController(
     var choice: MoveChoice? = null
         private set
     private var driven: RequestResult? = null
+    /** The commit plan's order at the last decision (null: off or stale). */
+    private var commitOrder: org.starficz.combataitweaks.sim.CommitOrder? = null
     private var target: ShipAPI? = null
     private var holdRange = -1f
     private var lastHoldOk = true
@@ -78,6 +80,15 @@ class MoveController(
         val off = defense.plainPlan()
         val on = defense.defensePlan()
         val list = ArrayList<OptionRequest>(14)
+        // the commit plan decides the movement: the one single-ship branch left is the vent check's, venting while
+        // backing off; none while it is venting already (the user: the rest is wasted CPU). ADVANCE's approach range
+        // comes with the plan; with no target, vanilla keeps its own vent logic
+        if (org.starficz.combataitweaks.sim.Tuning.commitPlan()) {
+            if (target != null && !ship.fluxTracker.isVenting) {
+                list += OptionRequest(BACK_OFF, OwnPlan.BackAway(target.id, plain), withVent = true)
+            }
+            return list
+        }
         list += OptionRequest(HOLD, OwnPlan.Hold(plain), withVent = true)
         if (on != null) list += OptionRequest(HOLD + DEFENSE_SUFFIX, OwnPlan.Hold(plain), withVent = false, on)
         if (target != null) {
@@ -100,7 +111,11 @@ class MoveController(
                 list += OptionRequest(BACK_OFF + DEFENSE_SUFFIX, OwnPlan.BackAway(target.id, plain), withVent = false, on)
             }
             if (advanceMatters) {
-                list += OptionRequest(ADVANCE + ESCAPE, thenEscape(OwnPlan.Approach(target.id, plain)), withVent = false)
+                // with the fleet plan deciding and the worst case not counting for this officer, the "then escape"
+                // branch answers nothing (the danger call is the safety): the plain ADVANCE is flown instead
+                if (!planDecides()) {
+                    list += OptionRequest(ADVANCE + ESCAPE, thenEscape(OwnPlan.Approach(target.id, plain)), withVent = false)
+                }
                 // keeping it up (close to range and stay): the flux it builds, for the advance flux limit
                 list += OptionRequest(ADVANCE, OwnPlan.Approach(target.id, plain), withVent = false)
             }
@@ -207,13 +222,23 @@ class MoveController(
         val hullLimit = hullLimit()
         lastHoldOk = options.firstOrNull { it.name == STANDOFF }?.let { MoveRule.ok(it, hullLimit) } ?: true
         lastVanillaBackOffFree = options.firstOrNull { it.name == BACK_OFF }?.let { MoveRule.ok(it, hullLimit) && it.cost <= 0f } ?: false
-        if (options.none { it.kind == MoveKind.HOLD }) {
+        // without the commit plan every decision needs HOLD; the plan's orders don't (only the vent branch is predicted)
+        if (options.none { it.kind == MoveKind.HOLD } && !org.starficz.combataitweaks.sim.Tuning.commitPlan()) {
             standDown()
             return null
         }
-        val advance = fresh.firstOrNull { it.name == ADVANCE + ESCAPE }
+        val advance = fresh.firstOrNull { it.name == ADVANCE + ESCAPE } ?: fresh.firstOrNull { it.name == ADVANCE }
         val gap = advance?.let { MathUtils.getDistance(ship.location, target.location) - it.approachRange } ?: 0f
-        val c = decider.decide(now, inputs(options, vent.activeVent?.option?.name, hullLimit, gap.coerceAtLeast(0f)))
+        // the fleet forecast (everyone on their nearest enemy), blended into the ADVANCE tests by personality
+        val engine = Global.getCombatEngine()
+        val outlook = engine?.let { org.starficz.combataitweaks.predictor.PredictorManager.getInstance(it).fleetOutlook(now) }
+        val c = decider.decide(now, inputs(options, vent.activeVent?.option?.name, hullLimit, gap.coerceAtLeast(0f),
+            outlook?.advanceOption(ship.id, now, ship.maxFlux), outlook?.escapeOption(ship.id, now, ship.maxFlux),
+            org.starficz.combataitweaks.sim.Tuning.worstCaseWeight(personality()),
+            fleetPlanAdvance = outlook?.let { engine?.let { e -> org.starficz.combataitweaks.predictor.PredictorManager
+                .getInstance(e).fleetPlanOf(ship.id) } }?.let { it == org.starficz.combataitweaks.sim.FleetPlan.CLOSE },
+            commit = engine?.let { org.starficz.combataitweaks.predictor.PredictorManager.getInstance(it)
+                .commitOrderOf(ship, now) }.also { commitOrder = it }))
         choice = c
         driven = c.option?.let { o -> fresh.firstOrNull { it.name == o.name } } ?: fresh.firstOrNull { it.name == HOLD }
         this.target = target
@@ -224,10 +249,28 @@ class MoveController(
     }
 
     /** Hull lost over the horizon above this makes an option not ok (the vent's limit). */
-    private fun hullLimit() = if (ship.hullLevel < config.stopVentingBelowHullLevel) VentRule.HULL_EPSILON
+    private fun hullLimit(): Float {
+        // movement's own limit when set (sim/Tuning); else the vent's, as before
+        val move = org.starficz.combataitweaks.sim.Tuning.maxHullDamageLevelToMove
+        if (move >= 0f) return ship.maxHitpoints * move
+        return if (ship.hullLevel < config.stopVentingBelowHullLevel) VentRule.HULL_EPSILON
         else ship.maxHitpoints * config.maxHullDamageLevelToVent
+    }
 
-    private fun inputs(options: List<MoveOption>, ventOption: String?, hullLimit: Float, gap: Float) = MoveInputs(
+    /** The ship's personality as its AI uses it: the AI config's override, else its captain's (null: none). */
+    private fun personality(): String? =
+        runCatching { ship.shipAI?.config?.personalityOverride }.getOrNull() ?: ship.captain?.personalityAPI?.id
+
+    /** The fleet plan decides advance or hold, and this ship's officer doesn't lean on the worst case. */
+    private fun planDecides(): Boolean = org.starficz.combataitweaks.sim.Tuning.commitPlan() ||
+        (org.starficz.combataitweaks.sim.Tuning.planSearch() &&
+            org.starficz.combataitweaks.sim.Tuning.worstCaseWeight(personality()) < 0.5f)
+
+    private fun inputs(
+        options: List<MoveOption>, ventOption: String?, hullLimit: Float, gap: Float,
+        fleetAdvance: MoveOption? = null, fleetEscape: MoveOption? = null, worstCaseWeight: Float = 1f,
+        fleetPlanAdvance: Boolean? = null, commit: org.starficz.combataitweaks.sim.CommitOrder? = null,
+    ) = MoveInputs(
         options = options,
         venting = ship.fluxTracker.isVenting,
         ventOption = ventOption,
@@ -241,6 +284,11 @@ class MoveController(
         reengageIfFluxDropsBelowLevel = config.reengageIfFluxDropsBelowLevel,
         maxFluxLevelRaiseToHarass = config.maxFluxLevelRaiseToHarass,
         defenseLead = defense.lead(),
+        fleetAdvance = fleetAdvance,
+        fleetEscape = fleetEscape,
+        worstCaseWeight = worstCaseWeight,
+        fleetPlanAdvance = fleetPlanAdvance,
+        commit = commit,
     )
 
     /**
@@ -295,7 +343,7 @@ class MoveController(
             // ADVANCE and HOLD: hand vanilla the strafe maneuver itself (the override doesn't count while an order
             // brings its own maneuver, e.g. escorting the flagship), re-issued before it runs out
             val centre = when (c.state) {
-                MoveState.ADVANCE -> driven?.approachRange?.takeIf { it > 0f }
+                MoveState.ADVANCE -> advanceRange(target)
                 MoveState.HOLD -> holdRange.takeIf { it > 0f }
                 else -> null
             }
@@ -308,6 +356,9 @@ class MoveController(
             }
         } else { issuedTarget = null; issuedManeuver = null }
         val flags = ship.aiFlags
+        if (c.state == MoveState.ADVANCE && target != null && org.starficz.combataitweaks.sim.Tuning.advanceSpacing >= 0.5f) {
+            advanceSpacing(Global.getCombatEngine()?.getTotalElapsedTime(false) ?: 0f, target)
+        }
         when (c.state) {
             MoveState.ADVANCE -> {
                 flags.setFlag(AIFlags.DO_NOT_BACK_OFF, FLAG_DURATION)
@@ -317,7 +368,7 @@ class MoveController(
                 flags.unsetFlag(AIFlags.DO_NOT_PURSUE)
                 flags.unsetFlag(AIFlags.BACK_OFF_MIN_RANGE)
                 // the lever that actually brings it closer: cap the range vanilla holds at its engagement range
-                val range = driven?.approachRange ?: 0f
+                val range = target?.let { advanceRange(it) } ?: 0f
                 if (range > 0f) flags.setFlag(AIFlags.BACK_OFF_MAX_RANGE, FLAG_DURATION, range + Pursuit.PRESS_IN)
             }
             MoveState.HOLD -> {
@@ -347,7 +398,10 @@ class MoveController(
                 // a 4b direction is flown directly; vanilla's own direction too for automated ships, which ignore
                 // BACK_OFF unless venting (plan §8.4)
                 val plan = driven?.plan
-                if (plan is OwnPlan.Thrust) thrust(plan.dirX, plan.dirY)
+                val field = fieldHeading()
+                if (field != null && field.isEmpty()) holdPosition()
+                else if (field != null) thrust(field[0], field[1])
+                else if (plan is OwnPlan.Thrust) thrust(plan.dirX, plan.dirY)
                 else if (target != null && !vanillaBacksOff()) {
                     thrust(ship.location.x - target.location.x, ship.location.y - target.location.y)
                 }
@@ -368,6 +422,8 @@ class MoveController(
                     flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF)
                     flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF_EVEN_WHILE_VENTING)
                     flags.unsetFlag(AIFlags.BACK_OFF_MAX_RANGE)
+                    // falling back under the commit plan: the vent's way back climbs the field too
+                    fieldHeading()?.let { if (it.isEmpty()) holdPosition() else thrust(it[0], it[1]) }
                 }
             }
         }
@@ -390,6 +446,18 @@ class MoveController(
         return true
     }
 
+    /**
+     * The range ADVANCE closes to on [target]: the driven branch's, or under the commit plan (no ADVANCE branch) the
+     * plan's approach range; null without either.
+     */
+    private fun advanceRange(target: ShipAPI): Float? {
+        driven?.approachRange?.takeIf { it > 0f }?.let { return it }
+        val engine = Global.getCombatEngine() ?: return null
+        val now = engine.getTotalElapsedTime(false)
+        return org.starficz.combataitweaks.predictor.PredictorManager.getInstance(engine).fleetOutlook(now)
+            ?.approachRange(ship.id, target.id)?.takeIf { it > 0f }
+    }
+
     /** Vanilla backs off on the BACK_OFF flag unless its AI config forbids it outside a vent (automated ships). */
     private fun vanillaBacksOff(): Boolean = ship.shipAI?.config?.backingOffWhileNotVentingAllowed != false
 
@@ -398,6 +466,160 @@ class MoveController(
      * Only the movement commands are touched (vanilla keeps turning, shielding and firing). Blocks remove every
      * command of a type, ours included, so a type we give is never blocked.
      */
+    /**
+     * The commit plan's retreat ([org.starficz.combataitweaks.sim.RetreatField]): the direction out of the enemies'
+     * reach and behind the allies, from the ships as they are now; null unless the plan has this ship falling back
+     * and the field is on.
+     */
+    private fun fieldHeading(): FloatArray? {
+        val order = commitOrder ?: return null
+        if (order == org.starficz.combataitweaks.sim.CommitOrder.ADVANCE ||
+            org.starficz.combataitweaks.sim.Tuning.fieldRetreat < 0.5f) return null
+        val engine = Global.getCombatEngine() ?: return null
+        // live ships make the field; wrecks only block (weight 0, owner -1: no side's threat or cover)
+        val ships = engine.ships.filter { s ->
+            !s.isFighter && !s.isStationModule && (s.isHulk || (s.isAlive && s.owner in 0..1))
+        }
+        val self = ships.indexOf(ship).takeIf { it >= 0 } ?: return null
+        val f = org.starficz.combataitweaks.sim.RetreatField.Ships(ships.size)
+        for ((k, s) in ships.withIndex()) {
+            f.x[k] = s.location.x; f.y[k] = s.location.y
+            f.vx[k] = s.velocity.x; f.vy[k] = s.velocity.y; f.radius[k] = s.collisionRadius
+            f.hullLevel[k] = s.hullLevel; f.explosion[k] = s.shipExplosionRadius
+            if (s.isHulk) { f.owner[k] = -1; continue }
+            f.owner[k] = s.owner
+            // only ships holding the line cover: not backing off (CAT's state, or vanilla's flag), venting,
+            // overloaded or retreating from the battle
+            val state = s.customData[org.starficz.combataitweaks.CombatAIv2.BEHAVIOR_STATE]?.toString()
+            f.cover[k] = state != "BACK_OFF" && state != "VENTING" && !s.fluxTracker.isVenting &&
+                !s.fluxTracker.isOverloaded && !s.isRetreating &&
+                s.aiFlags?.hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.BACKING_OFF) != true
+            var reach = 0f
+            for (w in s.allWeapons) {
+                if (w.isDecorative || w.slot.isDecorative ||
+                    w.type == com.fs.starfarer.api.combat.WeaponAPI.WeaponType.MISSILE) continue
+                if (w.range > reach) reach = w.range
+            }
+            f.reach[k] = reach + s.collisionRadius
+            f.closing[k] = org.starficz.combataitweaks.sim.RetreatField.closing(s.maxSpeed,
+                s.system?.let { org.starficz.combataitweaks.capture.mobilityInfo(it) },
+                org.starficz.combataitweaks.sim.Tuning.retreatBufferSeconds)
+            f.weight[k] = org.starficz.combataitweaks.sim.RetreatField.weight(when (s.hullSize) {
+                com.fs.starfarer.api.combat.ShipAPI.HullSize.FRIGATE -> org.starficz.combataitweaks.sim.HullClass.FRIGATE
+                com.fs.starfarer.api.combat.ShipAPI.HullSize.DESTROYER -> org.starficz.combataitweaks.sim.HullClass.DESTROYER
+                com.fs.starfarer.api.combat.ShipAPI.HullSize.CRUISER -> org.starficz.combataitweaks.sim.HullClass.CRUISER
+                com.fs.starfarer.api.combat.ShipAPI.HullSize.CAPITAL_SHIP -> org.starficz.combataitweaks.sim.HullClass.CAPITAL
+                else -> org.starficz.combataitweaks.sim.HullClass.OTHER
+            })
+        }
+        // far enough back (every enemy ship the buffer out of reach): hold there (an empty direction)
+        if (org.starficz.combataitweaks.sim.RetreatField.beyondBuffer(f, self, ship.collisionRadius)) return FloatArray(0)
+        return org.starficz.combataitweaks.sim.RetreatField.heading(f, self, ship.maxSpeed, ship.collisionRadius)
+    }
+
+    // advance spacing (Tuning.advanceSpacing): the side to strafe (+1 left, -1 right, 0 none), whether forward thrust
+    // is held, and when they were last worked out
+    private var spacingSide = 0
+    private var spacingHoldForward = false
+    private var spacingAt = -99f
+    /** Why the last spacing correction was made, for the trace. */
+    var spacingReason: String? = null
+        private set
+
+    /**
+     * Keeps an advancing ship out of its allies' way, on top of vanilla's strafe: every [SPACING_EVERY] s it works out
+     * a sideways strafe, applied every frame. First match:
+     * 1. an ally within both radii + [SPACING_GAP] and closing: strafe away from it (and no forward thrust while it is
+     *    ahead);
+     * 2. an ally or a wreck on the line to the target, nearer than the target: strafe to the side away from it;
+     * 3. in an ally's line of fire to its target (any size; vanilla only steps out for allies its own size or bigger):
+     *    strafe out of the lane.
+     */
+    private fun advanceSpacing(now: Float, target: ShipAPI) {
+        if (now - spacingAt >= SPACING_EVERY) {
+            spacingAt = now
+            spacingSide = 0; spacingHoldForward = false; spacingReason = null
+            val engine = Global.getCombatEngine()
+            if (engine != null) workOutSpacing(engine, target)
+            ship.setCustomData(SPACING_TRACE, spacingReason)
+        }
+        if (spacingSide != 0) {
+            val (go, stop) = if (spacingSide > 0) ShipCommand.STRAFE_LEFT to ShipCommand.STRAFE_RIGHT
+                else ShipCommand.STRAFE_RIGHT to ShipCommand.STRAFE_LEFT
+            ship.giveCommand(go, null, 0)
+            ship.blockCommandForOneFrame(stop)
+        }
+        if (spacingHoldForward) ship.blockCommandForOneFrame(ShipCommand.ACCELERATE)
+    }
+
+    private fun workOutSpacing(engine: com.fs.starfarer.api.combat.CombatEngineAPI, target: ShipAPI) {
+        val px = ship.location.x; val py = ship.location.y
+        val rad = Math.toRadians(ship.facing.toDouble())
+        val fx = cos(rad).toFloat(); val fy = sin(rad).toFloat()
+        val lx = -fy; val ly = fx   // left of facing
+        // the side (+1 left) that moves along the world direction (wx, wy)
+        fun sideOf(wx: Float, wy: Float) = if (wx * lx + wy * ly >= 0f) 1 else -1
+        val others = engine.ships.filter { it !== ship && !it.isFighter && !it.isShuttlePod && !it.isStationModule &&
+            (it.isHulk || (it.owner == ship.owner && it.isAlive)) }
+        // 1. too close and closing
+        for (o in others) {
+            if (o.isHulk) continue
+            val dx = o.location.x - px; val dy = o.location.y - py
+            val d = sqrt(dx * dx + dy * dy).coerceAtLeast(1e-3f)
+            if (d > ship.collisionRadius + o.collisionRadius + SPACING_GAP) continue
+            val closing = ((ship.velocity.x - o.velocity.x) * dx + (ship.velocity.y - o.velocity.y) * dy) / d
+            if (closing <= 0f) continue
+            spacingSide = sideOf(-dx, -dy)
+            spacingHoldForward = dx * fx + dy * fy > 0f
+            spacingReason = "too close to ${o.hullSpec.hullId}"
+            return
+        }
+        // 2. in the path to the target
+        val tx = target.location.x - px; val ty = target.location.y - py
+        val tl = sqrt(tx * tx + ty * ty).coerceAtLeast(1e-3f)
+        val ux = tx / tl; val uy = ty / tl
+        var nearest = Float.MAX_VALUE
+        for (o in others) {
+            val ox = o.location.x - px; val oy = o.location.y - py
+            val along = ox * ux + oy * uy
+            if (along <= 0f || along >= tl - target.collisionRadius) continue
+            val across = ox * -uy + oy * ux
+            if (kotlin.math.abs(across) > ship.collisionRadius + o.collisionRadius + PATH_PAD) continue
+            if (along < nearest) {
+                nearest = along
+                // away from the obstacle, across the path
+                val s = if (across >= 0f) -1f else 1f
+                spacingSide = sideOf(-uy * s, ux * s)
+                spacingReason = (if (o.isHulk) "wreck " else "ally ") + "${o.hullSpec.hullId} in the path"
+            }
+        }
+        if (spacingSide != 0) return
+        // 3. in an ally's line of fire
+        for (o in others) {
+            if (o.isHulk) continue
+            val t = o.shipTarget?.takeIf { it.isAlive && it.owner != o.owner } ?: continue
+            val ax = t.location.x - o.location.x; val ay = t.location.y - o.location.y
+            val al = sqrt(ax * ax + ay * ay).coerceAtLeast(1e-3f)
+            val vx = ax / al; val vy = ay / al
+            val sx = px - o.location.x; val sy = py - o.location.y
+            val along = sx * vx + sy * vy
+            if (along <= o.collisionRadius || along >= al - t.collisionRadius) continue
+            val across = sx * -vy + sy * vx
+            if (kotlin.math.abs(across) > ship.collisionRadius + LANE_PAD) continue
+            val s = if (across >= 0f) 1f else -1f
+            spacingSide = sideOf(-vy * s, vx * s)
+            spacingReason = "in ${o.hullSpec.hullId}'s line of fire"
+            return
+        }
+    }
+
+    /** Holds position (the retreat buffer): brakes, no thrust or strafe; vanilla keeps turning, shielding and firing. */
+    private fun holdPosition() {
+        ship.giveCommand(ShipCommand.DECELERATE, null, 0)
+        for (cmd in arrayOf(ShipCommand.ACCELERATE, ShipCommand.ACCELERATE_BACKWARDS, ShipCommand.STRAFE_LEFT,
+                ShipCommand.STRAFE_RIGHT)) ship.blockCommandForOneFrame(cmd)
+    }
+
     private fun thrust(dx: Float, dy: Float) {
         val len = sqrt(dx * dx + dy * dy).coerceAtLeast(1e-3f)
         val rad = Math.toRadians(ship.facing.toDouble())
@@ -430,6 +652,13 @@ class MoveController(
     }
 
     companion object {
+        /** Advance spacing (Tuning.advanceSpacing): how often it is worked out, and its distances. */
+        const val SPACING_EVERY = 0.25f
+        /** Custom data key: why the last spacing correction was made (null: none), for the trace. */
+        const val SPACING_TRACE = "CAT_ADVANCE_SPACING"
+        const val SPACING_GAP = 150f
+        const val PATH_PAD = 50f
+        const val LANE_PAD = 50f
         /** Custom-data keys: the latest decision's reason line, and the option it drives. */
         const val TRACE = "CAT_MOVE_TRACE"
         const val OPTION = "CAT_MOVE_OPTION"
@@ -464,7 +693,7 @@ class MoveController(
          * How long the ship keeps doing an option before it can turn around: the decision's 0.5 s hysteresis plus
          * about 0.2 s of decision tick and prediction age. The "then escape" options switch to the escape here.
          */
-        val REACTION_TIME = org.starficz.combataitweaks.sim.Tuning.reactionTime
+        val REACTION_TIME get() = org.starficz.combataitweaks.sim.Tuning.reactionTime
 
         /** Turns the ship's system on ([use]) or keeps it off: toggles flip to match, others fire or are blocked. */
         fun useSystem(ship: ShipAPI, use: Boolean) {

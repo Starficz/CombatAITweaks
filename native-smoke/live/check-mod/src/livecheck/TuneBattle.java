@@ -1,5 +1,7 @@
 package livecheck;
 
+import com.fs.starfarer.api.EveryFrameScript;
+import com.fs.starfarer.api.GameState;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.combat.BattleCreationContext;
@@ -25,7 +27,51 @@ public final class TuneBattle {
         return List.of(TuneBattle::start);
     }
 
+    /** Set by TuneBattleDriver when it ended the battle for a fresh one; the restarter below starts it. */
+    static volatile boolean restartPending = false;
+    private static CampaignFleetAPI enemyFleet;
+
     static void start(Ctx c) {
+        c.note("tuning battle: rounds " + TuneBattleDriver.describeRounds());
+        battle();
+        c.note("battle started");
+        // server mode: start a fresh battle whenever the driver ended one (back in the campaign, no dialog up)
+        Global.getSector().addTransientScript(new EveryFrameScript() {
+            private int wait = 0;
+
+            @Override
+            public boolean isDone() {
+                return false;
+            }
+
+            @Override
+            public boolean runWhilePaused() {
+                return true;
+            }
+
+            @Override
+            public void advance(float amount) {
+                if (!restartPending || Global.getCurrentState() != GameState.CAMPAIGN) {
+                    wait = 0;
+                    return;
+                }
+                if (Global.getSector().getCampaignUI().getCurrentInteractionDialog() != null) return;
+                if (++wait < 10) return;
+                restartPending = false;
+                wait = 0;
+                battle();
+            }
+        });
+        c.frames(10000000);
+    }
+
+    /** Fresh fleets (a parked ox each) and a fresh battle: a new combat engine, with a new TuneBattleDriver. */
+    static void battle() {
+        // The base save was started on Easy, where the player's side takes easyPlayerDamageTakenMult (0.75) damage:
+        // mirrors went 0.20 own hull against 0.57 enemy for vanilla vs vanilla (run 15). Normal for every battle.
+        Global.getSector().setDifficulty("normal");
+        Global.getSettings().setFloat("easyPlayerDamageTakenMult", 1f);
+        Global.getSettings().setFloat("easyPlayerDamageDealtMult", 1f);
         CampaignFleetAPI player = Global.getSector().getPlayerFleet();
         player.getCargo().addCrew(20000);
         player.getCargo().addSupplies(5000);
@@ -41,13 +87,21 @@ public final class TuneBattle {
             f.getFleetData().setSyncNeeded();
             f.getFleetData().syncIfNeeded();
         }
+        if (enemyFleet != null && enemyFleet.getContainingLocation() != null) {
+            enemyFleet.getContainingLocation().removeEntity(enemyFleet);
+        }
+        enemyFleet = enemy;
         player.getContainingLocation().addEntity(enemy);
         enemy.setLocation(player.getLocation().x + 150f, player.getLocation().y);
-        c.note("tuning battle: rounds " + TuneBattleDriver.describeRounds());
 
         ((CombatEngine) CombatEngine.getInstance()).setShowDeploymentDialog(false);
-        Global.getSector().getCampaignUI().startBattle(new BattleCreationContext(player, FleetGoal.ATTACK, enemy, FleetGoal.ATTACK));
-        c.note("battle started");
-        c.frames(10000000);
+        BattleCreationContext context = new BattleCreationContext(player, FleetGoal.ATTACK, enemy, FleetGoal.ATTACK);
+        // Rounds share one battle, so nothing battle-wide may carry from round to round: the admirals' full retreat
+        // (BaseBattleStrategy orders it from the side's losses so far, which pile up over rounds) and the map
+        // objectives (nav buoys, sensor arrays, comm relays: their bonuses stay with whoever took them).
+        context.aiRetreatAllowed = false;
+        context.fightToTheLast = true;
+        context.objectivesAllowed = false;
+        Global.getSector().getCampaignUI().startBattle(context);
     }
 }

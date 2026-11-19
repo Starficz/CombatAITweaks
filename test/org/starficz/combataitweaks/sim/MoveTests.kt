@@ -143,6 +143,101 @@ internal fun moveRule() {
     val pelted = kiteCase(Trade(0.10f, 0.05f, 0.30f, 0.10f), Trade(0.10f, 0.08f, 0.30f, 0.30f))
     check(pelted.state == MoveState.ADVANCE, "move: a standoff that takes damage isn't kiting (the trade rule decides)") { pelted.reason }
 
+    // "advance unless unsafe" (sim/Tuning switches): the worst-case trade and flux tests can be switched off
+    val losing = Trade(0.02f, 0.10f, 0.05f, 0.30f)
+    fun losingFight(flux: Float, advEsc: MoveOption = opt("ADVANCE~")) = MoveRule.decide(moveInputs(
+        opt("STANDOFF"), opt("HOLD"), advEsc, opt("ADVANCE", trade = losing, flux = 0.8f), opt("BACK_OFF"), flux = flux))
+    check(losingFight(0.3f).state == MoveState.HOLD, "move: by default a losing worst-case trade keeps it at the standoff") {
+        losingFight(0.3f).reason }
+    try {
+        Tuning.apply("advanceNeedsTrade=0 advanceNeedsFlux=0")
+        val goes = losingFight(0.3f)
+        check(goes.state == MoveState.ADVANCE, "move: trade and flux tests off -> advances while it's safe") { goes.reason }
+        val hot = losingFight(0.9f)
+        check(hot.state != MoveState.ADVANCE, "move: tests off, current flux over the back-off level -> no advance") { hot.reason }
+        val caught = losingFight(0.3f, advEsc = opt("ADVANCE~", overloadsIn = 3f))
+        check(caught.state != MoveState.ADVANCE, "move: tests off, an unsafe advance still doesn't happen") { caught.reason }
+        val kitesOn = kiteCase(Trade(0.10f, 0f, 0.30f, 0.10f), Trade(0.12f, 0.05f, 0.35f, 0.30f))
+        check(kitesOn.state == MoveState.HOLD, "move: tests off, kiting for free still beats closing in") { kitesOn.reason }
+        Tuning.apply("advanceNeedsTrade=0")
+        check(losingFight(0.3f).state == MoveState.HOLD, "move: trade test off alone, the flux test still holds it back") {
+            losingFight(0.3f).reason }
+    } finally {
+        Tuning.reset()
+    }
+    check(Tuning.advanceNeedsTrade == 1f && Tuning.maxHullDamageLevelToMove < 0f, "tuning: reset restores the shipped values") {
+        Tuning.describe() }
+
+    // the danger call blended by personality: the worst case's ADVANCE~ overloads, the escape forecast (back off now,
+    // friends holding, each enemy on its nearest ship) is fine
+    fun blended(w: Float, worst: MoveOption = opt("ADVANCE~", overloadsIn = 4f), fleet: MoveOption = opt("BACK_OFF(fleet)", hull = 20f)) =
+        MoveRule.decide(MoveInputs(
+            options = listOf(opt("STANDOFF"), opt("HOLD"), worst, opt("BACK_OFF")), venting = false, ventOption = null,
+            fluxLevel = 0.3f, hullLimit = 100f, previous = null, advanceGap = 0f,
+            forceAdvanceIfFluxBelowLevel = 0.7f, backoffIfFluxAboveLevel = 0.85f, backoffIfHardfluxAboveLevel = 0.75f,
+            reengageIfFluxDropsBelowLevel = 0.4f, maxFluxLevelRaiseToHarass = 0.3f, fleetEscape = fleet, worstCaseWeight = w))
+    check(blended(1f).state != MoveState.ADVANCE, "blend: timid (worst case only) doesn't advance into an overload") { blended(1f).reason }
+    check(blended(0f).state == MoveState.ADVANCE, "blend: reckless (fleet forecast only) advances when the fleet is fine") { blended(0f).reason }
+    check(blended(0.5f).state != MoveState.ADVANCE, "blend: steady stays out when either forecast overloads") { blended(0.5f).reason }
+    check(blended(0.25f).state == MoveState.ADVANCE, "blend: aggressive goes in when only the worst case overloads") { blended(0.25f).reason }
+    // hull: 300 worst, 20 fleet, limit 100 -> 160 at steady (out), 90 at aggressive (in)
+    val heavy = opt("ADVANCE~", hull = 300f)
+    check(blended(0.5f, worst = heavy).state != MoveState.ADVANCE, "blend: steady weighs the hull lost half and half (160 > 100)") {
+        blended(0.5f, worst = heavy).reason }
+    check(blended(0.25f, worst = heavy).state == MoveState.ADVANCE, "blend: aggressive leans on the fleet forecast (90 <= 100)") {
+        blended(0.25f, worst = heavy).reason }
+    val noFleet = MoveRule.decide(moveInputs(opt("STANDOFF"), opt("HOLD"), opt("ADVANCE~", overloadsIn = 4f), opt("BACK_OFF")))
+    check(noFleet.state != MoveState.ADVANCE, "blend: without a fleet forecast the worst case decides, whatever the personality") {
+        noFleet.reason }
+    check(Tuning.worstCaseWeight("timid") == 1f && Tuning.worstCaseWeight(null) == Tuning.worstCaseSteady &&
+        Tuning.worstCaseWeight("reckless") == 0f, "tuning: personalities map to their worst-case weights, none to steady") {
+        Tuning.describe() }
+
+    // the oscillation the traces showed: at the edge of enemy reach the worst case has every option overloading ~8 s
+    // out, so every ship ran, came back, ran. The danger call asks instead whether backing off now gets out
+    fun edge(w: Float, escape: MoveOption) = MoveRule.decide(MoveInputs(
+        options = listOf(opt("STANDOFF", overloadsIn = 8f), opt("HOLD", overloadsIn = 8f), opt("ADVANCE~", overloadsIn = 8f),
+            opt("ADVANCE", overloadsIn = 8f), opt("BACK_OFF", overloadsIn = 8.5f)),
+        venting = false, ventOption = null, fluxLevel = 0.04f, hullLimit = 100f, previous = null, advanceGap = 0f,
+        forceAdvanceIfFluxBelowLevel = 0.7f, backoffIfFluxAboveLevel = 0.85f, backoffIfHardfluxAboveLevel = 0.75f,
+        reengageIfFluxDropsBelowLevel = 0.4f, maxFluxLevelRaiseToHarass = 0.3f,
+        fleetAdvance = opt("ADVANCE(fleet)", hull = 0f, flux = 0.4f, trade = Trade(0.05f, 0.02f, 0.30f, 0.25f)),
+        fleetEscape = escape, worstCaseWeight = w))
+    val getsOut = opt("BACK_OFF(fleet)", flux = 0.2f)
+    check(edge(1f, getsOut).state == MoveState.DISENGAGE, "danger: worst case only, every option overloads 8 s out -> runs (as before)") {
+        edge(1f, getsOut).reason }
+    check(edge(0f, getsOut).state == MoveState.ADVANCE, "danger: fleet forecasts, backing off would still get out -> stays in and advances") {
+        edge(0f, getsOut).reason }
+    val caught = opt("BACK_OFF(fleet)", overloadsIn = 3f)
+    check(edge(0f, caught).state in setOf(MoveState.BACK_OFF, MoveState.DISENGAGE),
+        "danger: fleet forecasts, even backing off now overloads -> it backs off, neither advancing nor holding") { edge(0f, caught).reason }
+    val bleeds = opt("BACK_OFF(fleet)", hull = 400f)
+    check(edge(0f, bleeds).state != MoveState.ADVANCE && edge(0f, bleeds).state != MoveState.HOLD,
+        "danger: fleet forecasts, backing off loses too much hull -> danger") { edge(0f, bleeds).reason }
+
+    // the fleet plan (one-flip search over the fleet): it replaces the trade test and the kiting check, but not the
+    // danger call. Unfavourable own trade (the tank: takes the fire, the friend deals the damage)
+    fun planned(plan: Boolean?, escape: MoveOption = getsOut) = MoveRule.decide(MoveInputs(
+        options = listOf(opt("STANDOFF"), opt("HOLD"), opt("ADVANCE"), opt("BACK_OFF")),
+        venting = false, ventOption = null, fluxLevel = 0.2f, hullLimit = 100f, previous = null, advanceGap = 0f,
+        forceAdvanceIfFluxBelowLevel = 0.7f, backoffIfFluxAboveLevel = 0.85f, backoffIfHardfluxAboveLevel = 0.75f,
+        reengageIfFluxDropsBelowLevel = 0.4f, maxFluxLevelRaiseToHarass = 0.3f,
+        fleetAdvance = opt("ADVANCE(fleet)", hull = 10f, flux = 0.4f, trade = Trade(0.01f, 0.08f, 0.10f, 0.40f)),
+        fleetEscape = escape, worstCaseWeight = 0f, fleetPlanAdvance = plan))
+    check(planned(null).state != MoveState.ADVANCE, "plan: without a plan the tank's own bad trade keeps it from advancing") {
+        planned(null).reason }
+    check(planned(true).state == MoveState.ADVANCE, "plan: the plan says advance (the fleet gains) -> the tank advances") {
+        planned(true).reason }
+    check(planned(false).state == MoveState.HOLD, "plan: the plan says hold -> holds") { planned(false).reason }
+    check(planned(false).option?.name == "HOLD", "plan: holding by the plan holds in place (plain HOLD), as forecast") {
+        planned(false).reason }
+    Tuning.set("fleetPlanHoldInPlace", 0f)
+    check(planned(false).option?.name == "STANDOFF", "plan: with hold-in-place off, it flies the standoff") {
+        planned(false).reason }
+    Tuning.reset()
+    check(planned(true, caught).state != MoveState.ADVANCE, "plan: the danger call still overrules the plan") {
+        planned(true, caught).reason }
+
     // +DEFENSE (plan §11b): the defensive system is used only when it is the ok one, or clearly saves something
     val holdHurts = moveInputs(opt("STANDOFF", armor = 400f), opt("STANDOFF+DEFENSE", armor = 120f), opt("HOLD"),
         opt("ADVANCE~", overloadsIn = 4f), opt("BACK_OFF", armor = 500f))

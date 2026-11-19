@@ -77,6 +77,30 @@ class MoveInputs(
      * buffer against mispredicted timing, and the decision's latency ([MoveRule.withDefense]). 0: as soon as it saves.
      */
     val defenseLead: Float = 0f,
+    /**
+     * The ship's own outcome in the fleet forecast (everyone advancing on their nearest enemy, each enemy's fire
+     * landing once), as an `ADVANCE` option; null without one (then only the worst case counts).
+     */
+    val fleetAdvance: MoveOption? = null,
+    /**
+     * The danger call: the ship's own outcome backing off now while its friends hold and each enemy fires at its
+     * nearest ship, as a `BACK_OFF` option; null without one. When it is ok the ship isn't in danger (it can still
+     * get out), so it may advance or hold; when it isn't, it backs off.
+     */
+    val fleetEscape: MoveOption? = null,
+    /**
+     * How much the worst case counts against the fleet forecasts ([fleetEscape] for safety, [fleetAdvance] for flux
+     * and trade), by the officer's personality: 1 is the worst case only (today's CAT), 0 the fleet forecasts only.
+     */
+    val worstCaseWeight: Float = 1f,
+    /**
+     * The fleet plan's choice for this ship ([org.starficz.combataitweaks.sim.FleetPlanner]): true advance, false
+     * hold, null without a plan (then the ship's own trade test decides). It replaces the trade test and the kiting
+     * check; the danger call and the flux limit still apply.
+     */
+    val fleetPlanAdvance: Boolean? = null,
+    /** The commit plan's order for this ship now (null: off): advance, or fall back (retreat, vent). */
+    val commit: org.starficz.combataitweaks.sim.CommitOrder? = null,
 )
 
 class MoveChoice(
@@ -111,8 +135,8 @@ class MoveChoice(
  */
 object MoveRule {
     /** A system variant must cost at most this fraction of the plain option, and save [SYSTEM_MIN_SAVING]. */
-    val SYSTEM_GAIN = org.starficz.combataitweaks.sim.Tuning.systemGain
-    val SYSTEM_MIN_SAVING = org.starficz.combataitweaks.sim.Tuning.systemMinSaving
+    val SYSTEM_GAIN get() = org.starficz.combataitweaks.sim.Tuning.systemGain
+    val SYSTEM_MIN_SAVING get() = org.starficz.combataitweaks.sim.Tuning.systemMinSaving
     /** The system is used to advance only from this far outside the advance range. */
     const val ADVANCE_SYSTEM_GAP = 300f
     /** The back-off flown by vanilla's flags; the 4b directions are named `BACK_OFF@<degrees>`. */
@@ -165,6 +189,13 @@ object MoveRule {
 
     private fun wanted(i: MoveInputs): MoveState {
         if (i.venting) return MoveState.VENTING
+        // the commit plan decides: advance, or back off (to vent on the way)
+        when (i.commit) {
+            org.starficz.combataitweaks.sim.CommitOrder.ADVANCE -> return MoveState.ADVANCE
+            org.starficz.combataitweaks.sim.CommitOrder.RETREAT, org.starficz.combataitweaks.sim.CommitOrder.VENT ->
+                return MoveState.BACK_OFF
+            null -> {}
+        }
         if (i.previous == MoveState.DISENGAGE && i.fluxLevel > i.reengageIfFluxDropsBelowLevel) return MoveState.DISENGAGE
         val stand = stand(i)
         val advance = judged(i, MoveKind.ADVANCE)
@@ -172,11 +203,37 @@ object MoveRule {
         val hold = judged(i, MoveKind.HOLD)
         val holdFlux = if (hold?.standoff == true) hold else stand ?: hold
         val holdDefense = hold?.let { defenseOf(i, it) }
-        val holdOk = (hold != null && ok(hold, i.hullLimit) && fluxBelow(holdFlux!!, i.backoffIfFluxAboveLevel, i)) ||
+        val fleet = i.fleetAdvance
+        val escape = i.fleetEscape
+        // the officer's personality: how much the worst case counts against the fleet forecasts (worstCaseWeight w:
+        // 1 = worst case only, as before; 0 = fleet forecasts only)
+        val w = if (fleet == null && escape == null) 1f else i.worstCaseWeight.coerceIn(0f, 1f)
+        // the danger call: is it still safe to stay in the fight? On the worst case, the option's own branch; on the
+        // fleet forecast, the escape (backing off now, friends holding, each enemy on its nearest ship): while that
+        // gets out fine, nothing forces the ship back yet. Blended by w.
+        fun safeOn(worst: MoveOption?): Boolean = when {
+            escape == null -> worst != null && ok(worst, i.hullLimit)
+            worst == null -> w < 0.5f && ok(escape, i.hullLimit)
+            else -> blendedOk(worst, escape, w, i.hullLimit)
+        }
+        val holdOk = (safeOn(hold) && blendedFluxBelow(holdFlux ?: escape, escape, w, i.backoffIfFluxAboveLevel, i)) ||
             (holdDefense != null && ok(holdDefense, i.hullLimit) && fluxBelow(holdDefense, i.backoffIfFluxAboveLevel, i))
         val fullAdvance = keepingOn(i, MoveKind.ADVANCE)
-        if (advance != null && ok(advance, i.hullLimit) && fluxBelow(advanceFlux!!, i.forceAdvanceIfFluxBelowLevel, i) &&
-            favourable(fullAdvance?.trade) && !(holdOk && kitesBetter(hold!!, fullAdvance))) {
+        val safe = advance != null && safeOn(advance)
+        // the flux and trade tests can be switched off (sim/Tuning, the "advance unless unsafe" experiment): then the
+        // ship advances whenever it is safe and its current flux is under the back-off level, and backs off to vent
+        // from there. Kiting (a standoff that deals damage for free) still wins over closing in.
+        val fluxOk = if (org.starficz.combataitweaks.sim.Tuning.advanceNeedsFlux >= 0.5f) {
+            val worst = advanceFlux
+            if (worst == null) fleet != null && fluxBelow(fleet, i.forceAdvanceIfFluxBelowLevel, i)
+            else blendedFluxBelow(worst, fleet, w, i.forceAdvanceIfFluxBelowLevel, i)
+        } else i.fluxLevel <= i.backoffIfFluxAboveLevel
+        val tradeOk = org.starficz.combataitweaks.sim.Tuning.advanceNeedsTrade < 0.5f ||
+            favourable(blendTrade(fullAdvance?.trade, fleet?.trade, w))
+        val planned = i.fleetPlanAdvance
+        if (planned != null) {
+            if (planned && safe && fluxOk) return MoveState.ADVANCE
+        } else if (safe && fluxOk && tradeOk && !(holdOk && kitesBetter(hold!!, fullAdvance))) {
             return MoveState.ADVANCE
         }
         if (holdOk) return MoveState.HOLD
@@ -186,6 +243,34 @@ object MoveRule {
 
     private fun fluxBelow(o: MoveOption, level: Float, i: MoveInputs) =
         o.endFlux <= level && o.endHardFlux <= i.backoffIfHardfluxAboveLevel
+
+    /**
+     * Advancing is safe on the blend of [worst] (its "then escape" branch) and [fleet] at worst-case weight [w]: the
+     * hull lost, weighted, within [hullLimit], and an overload as a weighted vote (blocked at half or more). At w = 1
+     * this is [ok] on the worst case; at 0, on the fleet forecast; in between an overload in either blocks it.
+     */
+    fun blendedOk(worst: MoveOption, fleet: MoveOption, w: Float, hullLimit: Float): Boolean {
+        val hull = w * worst.hullLost + (1f - w) * fleet.hullLost
+        val overloadVote = w * (if (worst.overloadsIn >= 0f) 1f else 0f) + (1f - w) * (if (fleet.overloadsIn >= 0f) 1f else 0f)
+        return hull <= hullLimit && overloadVote < 0.5f
+    }
+
+    private fun blendedFluxBelow(worst: MoveOption?, fleet: MoveOption?, w: Float, level: Float, i: MoveInputs): Boolean {
+        if (worst == null) return fleet != null && fluxBelow(fleet, level, i)
+        if (fleet == null) return fluxBelow(worst, level, i)
+        val flux = w * worst.endFlux + (1f - w) * fleet.endFlux
+        val hard = w * worst.endHardFlux + (1f - w) * fleet.endHardFlux
+        return flux <= level && hard <= i.backoffIfHardfluxAboveLevel
+    }
+
+    /** The trade blended at worst-case weight [w]; either alone when the other is missing. */
+    fun blendTrade(worst: Trade?, fleet: Trade?, w: Float): Trade? {
+        if (fleet == null) return worst
+        if (worst == null) return fleet
+        fun mix(a: Float, b: Float) = w * a + (1f - w) * b
+        return Trade(mix(worst.dealtDamage, fleet.dealtDamage), mix(worst.takenDamage, fleet.takenDamage),
+            mix(worst.dealtFlux, fleet.dealtFlux), mix(worst.takenFlux, fleet.takenFlux))
+    }
 
     /** Plain `HOLD`: keeping still for the whole horizon. */
     private fun stand(i: MoveInputs) = keepingOn(i, MoveKind.HOLD)
@@ -242,7 +327,12 @@ object MoveRule {
                 // the option HOLD is judged by with its defensive system first: that may be what makes HOLD ok
                 val held = judged(i, MoveKind.HOLD)
                 val d = held?.let { defenseOf(i, it) }
+                // the fleet plan said hold: hold where it is and fight from there, as the plan's forecast had it
+                // (World.fleet's HOLD), not the standoff out of every enemy's reach
+                val inPlace = if (i.fleetPlanAdvance == false &&
+                    org.starficz.combataitweaks.sim.Tuning.fleetPlanHoldInPlace >= 0.5f) stand(i) else null
                 when {
+                    inPlace != null -> withDefense(i, inPlace)
                     held != null && d != null && better(d, held, i.hullLimit) -> if (due(held, i)) d else held
                     else -> withDefense(i, held?.takeIf { ok(it, i.hullLimit) } ?: stand(i) ?: held)
                 }
@@ -303,7 +393,9 @@ object MoveRule {
      * Every option in a few numbers: "ADVANCE ovl 4.2s, HOLD hull 310>80, BACK_OFF cost 85 flux 0.62", with the trade
      * where predicted: "trade d 0.05/0.01 f 0.62/0.40" (damage and flux shares, dealt/taken).
      */
-    fun table(i: MoveInputs): String = i.options.joinToString(", ") { o ->
+    fun table(i: MoveInputs): String = (if (i.fleetPlanAdvance == null) "" else
+        "plan " + (if (i.fleetPlanAdvance) "ADVANCE" else "HOLD") + ", ") +
+        (i.options + listOfNotNull(i.fleetAdvance, i.fleetEscape)).joinToString(", ") { o ->
         val head = when {
             o.overloadsIn >= 0f -> "%s ovl %.1fs".format(o.name, o.overloadsIn)
             o.hullLost > i.hullLimit -> "%s hull %.0f>%.0f".format(o.name, o.hullLost, i.hullLimit)
@@ -327,7 +419,9 @@ class MoveDecider(private val delay: Float = 0.5f) {
     fun decide(now: Float, i: MoveInputs): MoveChoice {
         val wanted = MoveRule.decide(i)
         val current = state
+        // the commit plan's orders already carry their margin: no extra delay
         val immediate = current == null || wanted.state == current || wanted.state == MoveState.DISENGAGE ||
+            i.commit != null ||
             wanted.state == MoveState.VENTING || current == MoveState.VENTING
         if (immediate) {
             state = wanted.state

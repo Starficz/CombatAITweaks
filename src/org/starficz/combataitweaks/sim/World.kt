@@ -31,6 +31,13 @@ class World(
 
     val base: Map<String, Timeline> = simulateBase()
 
+    /** The range ship [id] closes to on [otherId] advancing (its engagement range, as the pursuit flies it). */
+    fun approachRange(id: String, otherId: String): Float? {
+        val p = byId[id] ?: return null
+        val o = byId[otherId] ?: return null
+        return Pursuit.approachDistance(p, ownTargetRadius[p.id]?.get(o.id) ?: o.collisionRadius)
+    }
+
     private companion object {
         const val NEAREST_EVERY = 4
         /** P counts as an enemy's possible target when at most this much farther than its nearest other choice. */
@@ -42,6 +49,33 @@ class World(
          * ship) keeps the target's range instead: no point on the line is out of reach, so the sim shows the cost.
          */
         const val MAX_STANDOFF_PUSH = 1000f
+        /** The fleet forecast re-picks every ship's nearest hostile this often (steps; 20 = 1 s). */
+        const val FLEET_RETARGET_EVERY = 20
+        /** The fleet forecast's nearest hostile per ship (its guns' preference) is refreshed this often (steps). */
+        const val NEAREST_FIRE_EVERY = 5
+    }
+
+    /** A stable pseudo-random share in [0, 1) from [key]: staggers ships' re-picks the same way every batch. */
+    private fun phase(key: String): Float = ((key.hashCode().toLong() and 0x7fffffffL) % 1000L) / 1000f
+
+    /**
+     * The hostile mover [k] picks: the nearest; with [sizePreference] (vanilla's pickers), a cruiser or capital takes
+     * the nearest cruiser or capital when there is one. -1 when there is no hostile.
+     */
+    private fun nearestHostile(k: Int, movers: List<SimShip>, px: FloatArray, py: FloatArray, sizePreference: Boolean): Int {
+        val big = sizePreference && (movers[k].hullClass == HullClass.CRUISER || movers[k].hullClass == HullClass.CAPITAL)
+        var best = Float.MAX_VALUE; var pick = -1
+        var bestBig = Float.MAX_VALUE; var pickBig = -1
+        for (j in movers.indices) {
+            if (movers[j].owner == movers[k].owner) continue
+            val dx = px[j] - px[k]; val dy = py[j] - py[k]
+            val d = dx * dx + dy * dy
+            if (d < best) { best = d; pick = j }
+            if (big && (movers[j].hullClass == HullClass.CRUISER || movers[j].hullClass == HullClass.CAPITAL) && d < bestBig) {
+                bestBig = d; pickBig = j
+            }
+        }
+        return if (pickBig >= 0) pickBig else pick
     }
 
     fun targetingRadius(protectedShip: SimShip, other: SimShip): Float =
@@ -120,6 +154,167 @@ class World(
                 tl.facing[i] = normalizeAngle(p.facing[i] + module.moduleFacingOffset)
             }
         }
+    }
+
+    // -------------------------------------------------------------------------------------------------------- fleet
+
+    /**
+     * The fleet forecast's movement (the "typical" case, next to each ship's worst case): every non-fighter ship, on
+     * both sides, closes on its nearest hostile non-fighter, re-picked every [FLEET_RETARGET_EVERY] steps, as vanilla's
+     * ships do when nothing else holds them. Each ship steps toward where its target was at the previous step, so the
+     * order ships are moved in doesn't matter. Fighters keep their base paths; modules ride their parents.
+     *
+     * @param closingIds ships that close to their own engagement range ([Pursuit.approachDistance]: CAT's ships, whose
+     * live maneuver range CAT's range flags distort); the rest close as vanilla does ([Pursuit.holdDistance]).
+     * @param plans what a ship does instead of closing in: [FleetPlan.HOLD] brakes and keeps facing its nearest
+     * hostile, [FleetPlan.BACK_OFF] backs straight away from it at full speed, facing it (as vanilla backs off). The
+     * escape forecast (the danger call) has one ship backing off and its friends holding.
+     */
+    fun fleet(
+        closingIds: Set<String>, plans: Map<String, FleetPlan> = emptyMap(),
+        /** The commit plan's timelines (they override [plans] for their ships). */
+        schedules: Map<String, Schedule> = emptyMap(),
+    ): FleetMotion {
+        val steps = params.steps
+        val timelines = HashMap<String, Timeline>(base)
+        val movers = roots.filter { !it.isFighter }
+        val n = movers.size
+        val pursuers = Array(n) { Pursuit.Pursuer(movers[it], 0f) }
+        val brakes = Array(n) { EngineLimits(movers[it]) }
+        val tls = Array(n) { Timeline(steps).also { t -> timelines[movers[it].id] = t } }
+        val target = IntArray(n) { -1 }
+        val indexOf = HashMap<String, Int>(n * 2).also { m -> for (k in 0 until n) m[movers[k].id] = k }
+        // vanilla's targeting (fleetVanillaTargets): the step of each ship's next re-pick
+        val nextPick = IntArray(n)
+        val targetIds = HashMap<String, Array<String?>>(n * 2)
+        for (k in 0 until n) targetIds[movers[k].id] = arrayOfNulls(steps)
+        // each ship's nearest hostile, refreshed every NEAREST_FIRE_EVERY steps: whom its guns prefer
+        val nearestIds = HashMap<String, Array<String?>>(n * 2)
+        for (k in 0 until n) nearestIds[movers[k].id] = arrayOfNulls(steps)
+        val nearestNow = IntArray(n) { -1 }
+        // per ship, looked up once: its schedule, its plan, its target and nearest arrays
+        val schOf = Array(n) { schedules[movers[it].id] }
+        val planOf = Array(n) { plans[movers[it].id] }
+        val targetArr = Array(n) { targetIds[movers[it].id]!! }
+        val nearestArr = Array(n) { nearestIds[movers[it].id]!! }
+        // where every ship was at the end of the previous step
+        val px = FloatArray(n); val py = FloatArray(n); val pvx = FloatArray(n); val pvy = FloatArray(n)
+        // the retreat field's ships (owners, reach and weights fixed; positions each step)
+        val field = if (Tuning.fieldRetreat >= 0.5f) RetreatField.Ships(n).also { f ->
+            for (k in 0 until n) {
+                f.owner[k] = movers[k].owner
+                f.reach[k] = movers[k].gunReach + movers[k].collisionRadius
+                f.weight[k] = RetreatField.weight(movers[k].hullClass)
+                f.closing[k] = RetreatField.closing(brakes[k].maxSpeed, movers[k].system, Tuning.retreatBufferSeconds)
+                f.radius[k] = movers[k].collisionRadius
+                f.hullLevel[k] = movers[k].hullLevel
+                f.explosion[k] = movers[k].explosionRadius
+            }
+        } else null
+        var fieldStep = -1
+
+        for (i in 0 until steps) {
+            val t = i * DT
+            for (k in 0 until n) {
+                val b = pursuers[k].body
+                px[k] = b.x; py[k] = b.y; pvx[k] = b.vx; pvy[k] = b.vy
+            }
+            // who each ship targets. Vanilla (fleetVanillaTargets; BasicShipAI.pickManeuver, plan section 5.1, and the
+            // 2026-11-16 traces: enemies kept shooting the ships the forecast had them drop): each ship starts on its
+            // live target and keeps it until its next re-pick, every 2-4 s, staggered (vanilla re-picks when a
+            // maneuver ends); a re-pick takes the nearest ship, cruisers and capitals the nearest cruiser or capital.
+            // Otherwise: everyone's nearest hostile, re-picked every FLEET_RETARGET_EVERY steps
+            val vanillaTargets = Tuning.fleetVanillaTargets >= 0.5f
+            for (k in 0 until n) {
+                val pick = if (vanillaTargets) {
+                    if (i == 0) {
+                        val live = movers[k].maneuverTargetId?.let { indexOf[it] }
+                            ?.takeIf { movers[it].owner != movers[k].owner }
+                        // on a live target it is partway through a maneuver: its first re-pick comes sooner
+                        nextPick[k] = ((if (live != null) 1f + 2f * phase(movers[k].id) else 0f) / DT).toInt()
+                        live ?: -2
+                    } else -2
+                } else if (i % FLEET_RETARGET_EVERY == 0) -3 else continue
+                val chosen = when {
+                    pick >= 0 -> pick
+                    pick == -3 -> nearestHostile(k, movers, px, py, sizePreference = false)
+                    i >= nextPick[k] -> {
+                        nextPick[k] = i + ((2f + 2f * phase(movers[k].id + i)) / DT).toInt()
+                        nearestHostile(k, movers, px, py, sizePreference = true)
+                    }
+                    else -> continue
+                }
+                run {
+                    val pick = chosen
+                    if (pick != target[k] && pick >= 0) {
+                        val ship = movers[k]
+                        val other = movers[pick]
+                        pursuers[k].hold = if (ship.id in closingIds) {
+                            Pursuit.approachDistance(ship, ownTargetRadius[ship.id]?.get(other.id) ?: other.collisionRadius)
+                        } else {
+                            Pursuit.holdDistance(ship, other, targetingRadius(other, ship))
+                        }
+                    }
+                    if (pick >= 0) target[k] = pick
+                }
+            }
+            for (k in 0 until n) {
+                val j = target[k]
+                val dt = DT * movers[k].timeMult
+                val body = pursuers[k].body
+                val sch = schOf[k]
+                when (if (j < 0) null else sch?.plan(t) ?: planOf[k] ?: FleetPlan.CLOSE) {
+                    FleetPlan.CLOSE -> pursuers[k].step(t, px[j], py[j], pvx[j], pvy[j])
+                    FleetPlan.HOLD -> {
+                        Motion.step(body, brakes[k], 0f, 0f, true, dt)
+                        Motion.turnToward(body, brakes[k], angleOf(px[j] - body.x, py[j] - body.y) + movers[k].bestFacingOffset, dt)
+                    }
+                    FleetPlan.BACK_OFF -> {
+                        // mobility systems (fleetSystems): fired to get clear while still inside the nearest enemy's reach
+                        val lim = if (Tuning.fleetSystems >= 0.5f) {
+                            val ddx = body.x - px[j]; val ddy = body.y - py[j]
+                            val reach = movers[j].gunReach + movers[j].collisionRadius + movers[k].collisionRadius
+                            pursuers[k].retreatLimits(t, ddx * ddx + ddy * ddy < reach * reach)
+                        } else brakes[k]
+                        val v = lim.maxSpeed
+                        // positions for the field this step (and who covers), once per step
+                        if (field != null && fieldStep != i) {
+                            fieldStep = i
+                            System.arraycopy(px, 0, field.x, 0, n); System.arraycopy(py, 0, field.y, 0, n)
+                            System.arraycopy(pvx, 0, field.vx, 0, n); System.arraycopy(pvy, 0, field.vy, 0, n)
+                            for (m in 0 until n) {
+                                field.cover[m] = (schOf[m]?.plan(t) ?: planOf[m] ?: FleetPlan.CLOSE) != FleetPlan.BACK_OFF
+                            }
+                        }
+                        // far enough (every enemy ship the buffer out of reach): hold there, facing its nearest
+                        if (field != null && RetreatField.beyondBuffer(field, k, movers[k].collisionRadius)) {
+                            Motion.step(body, brakes[k], 0f, 0f, true, dt)
+                            Motion.turnToward(body, brakes[k], angleOf(px[j] - body.x, py[j] - body.y) + movers[k].bestFacingOffset, dt)
+                        } else {
+                        val dir = field?.let { f -> RetreatField.heading(f, k, v, movers[k].collisionRadius) }
+                        val dx = dir?.get(0) ?: (body.x - px[j])
+                        val dy = dir?.get(1) ?: (body.y - py[j])
+                        val d = max(length(dx, dy), 1e-3f)
+                        Motion.steerToVelocity(body, lim, dx / d * v, dy / d * v, dt)
+                        Motion.turnToward(body, lim, angleOf(-dx, -dy) + movers[k].bestFacingOffset, dt)
+                        if (Tuning.fleetSystems >= 0.5f) {
+                            val jump = pursuers[k].burstStep(t, dt)
+                            if (jump > 0f) { body.x += dx / d * jump; body.y += dy / d * jump }
+                        }
+                        }
+                    }
+                    null -> Motion.step(body, brakes[k], 0f, 0f, true, dt)
+                }
+                val b = pursuers[k].body
+                val tl = tls[k]
+                tl.x[i] = b.x; tl.y[i] = b.y; tl.facing[i] = b.facing
+                targetArr[k][i] = if (j >= 0) movers[j].id else null
+                if (i % NEAREST_FIRE_EVERY == 0) nearestNow[k] = nearestHostile(k, movers, px, py, sizePreference = false)
+                nearestArr[k][i] = nearestNow[k].let { if (it >= 0) movers[it].id else null }
+            }
+        }
+        for (root in movers) placeModules(root, timelines)
+        return FleetMotion(timelines, targetIds, nearestIds)
     }
 
     // ------------------------------------------------------------------------------------------------------- branch

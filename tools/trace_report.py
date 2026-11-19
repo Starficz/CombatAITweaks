@@ -50,6 +50,9 @@ class Trace:
         self.hulls = {r["id"]: r["hull"] for r in self.by_kind["ship"]}
         self.cat = sorted({r["id"] for r in self.by_kind["ship"] if "st" in r})
         self.hits = defaultdict(list)  # target -> hit records sorted by time
+        # hits after a ship's last record are its own death explosion hitting its wreck: left out
+        last_seen = {sid: times[-1] for sid, times in self.ship_times.items() if times}
+        self.by_kind["hit"] = [r for r in self.by_kind["hit"] if r["t"] <= last_seen.get(r["tgt"], 1e9) + 0.05]
         for r in self.by_kind["hit"]:
             self.hits[r["tgt"]].append(r)
         self.hit_times = {k: [h["t"] for h in v] for k, v in self.hits.items()}
@@ -362,6 +365,159 @@ def shield_report(tr, ships):
               f"raw damage off the shield while down (+1 s) {exposed:.0f}{w}")
 
 
+def fleet_report(tr, worst_n):
+    """The fleet forecast (the commit plan's, `plan` records) against what happened: positions, hull, overloads."""
+    plans = tr.by_kind.get("plan", [])
+    print("\n== Fleet forecast (commit plan) vs reality ==")
+    if not plans:
+        print("  no plan records (traces before 2026-11-16 21:30 don't have them)")
+        return
+    STEP = 0.25  # series sample spacing
+    own = {}
+    for r in tr.by_kind["ship"]:
+        own[r["id"]] = r["own"]
+    # positions: error at +1, +2, +5 s per side; CAT ships' nearest enemy, forecast vs real
+    horizons = (1.0, 2.0, 5.0)
+    err = {(side, h): [] for side in (0, 1) for h in horizons}
+    near_diff = {h: [] for h in horizons}
+    for p in plans:
+        ships = [x for x in p["ships"] if "px" in x]
+        for h in horizons:
+            i = int(round(h / STEP)) - 1
+            t = p["snap"] + h
+            pred = {}
+            real = {}
+            for x in ships:
+                if i >= len(x["px"]):
+                    continue
+                pred[x["id"]] = (x["px"][i], x["py"][i], x["own"])
+                a = tr.ship_at(x["id"], t)
+                if a is not None and a.get("hp", 1) > 0:
+                    real[x["id"]] = (a["x"], a["y"])
+            for sid, (px, py, o) in pred.items():
+                if sid in real:
+                    err[(o, h)].append(math.hypot(px - real[sid][0], py - real[sid][1]))
+            for sid in tr.cat:
+                if sid not in pred or sid not in real:
+                    continue
+                o = pred[sid][2]
+                pe = min((math.hypot(pred[sid][0] - v[0], pred[sid][1] - v[1]) for k, v in pred.items() if v[2] != o), default=None)
+                re_ = min((math.hypot(real[sid][0] - v[0], real[sid][1] - v[1]) for k, v in real.items()
+                           if pred.get(k, (0, 0, o))[2] != o), default=None)
+                if pe is not None and re_ is not None:
+                    near_diff[h].append(re_ - pe)
+    for side, name in ((0, "player side"), (1, "enemy")):
+        print(f"  position error, {name}: " + "; ".join(
+            f"+{h:.0f} s median {pct(err[(side, h)], .5):.0f} p90 {pct(err[(side, h)], .9):.0f}" for h in horizons if err[(side, h)]))
+    for h in horizons:
+        d = near_diff[h]
+        if d:
+            closer = sum(1 for v in d if v < -200) / len(d)
+            print(f"  CAT ships' nearest enemy at +{h:.0f} s, real - forecast: median {pct(d, .5):+.0f}, p10 {pct(d, .1):+.0f}; "
+                  f">200 closer than forecast {closer:.0%}")
+    # hull and overloads over 3 s windows (non-overlapping), per side
+    W = 3.0
+    iw = int(round(W / STEP)) - 1
+    tot = {side: [0.0, 0.0, 0.0, 0, 0, 0] for side in (0, 1)}  # pred, actual, under, ov pred, ov actual, ov unforecast
+    rows = []
+    last = -1e9
+    for p in plans:
+        if p["snap"] < last + W:
+            continue
+        last = p["snap"]
+        t0, t1 = p["snap"], p["snap"] + W
+        for x in p["ships"]:
+            a0, a1 = tr.ship_at(x["id"], t0), tr.ship_at(x["id"], t1)
+            if a0 is None:
+                continue
+            hp0 = a0.get("hp", 0)
+            hp1 = a1.get("hp", 0) if a1 is not None else 0.0
+            hl = x.get("hl") or []
+            ph = hl[min(iw, len(hl) - 1)] if hl else 0.0
+            ah = max(0.0, hp0 - hp1)
+            o = x["own"]
+            tot[o][0] += ph; tot[o][1] += ah; tot[o][2] += max(0.0, ah - ph)
+            pov = 0 <= x.get("ov", -1) <= W
+            aov = any(r.get("ovl") for r in tr.ship_recs.get(x["id"], []) if t0 < r["t"] <= t1) and not a0.get("ovl")
+            tot[o][3] += pov; tot[o][4] += aov; tot[o][5] += aov and not pov
+            if x["id"] in tr.cat and ah - ph > 0:
+                rows.append((ah - ph, x, p, ph, ah, t0, t1))
+    for side, name in ((0, "player side"), (1, "enemy")):
+        pr, ac, un, op, oa, ou = tot[side]
+        print(f"  hull per 3 s window, {name}: forecast {pr:.0f}, actual {ac:.0f}, never forecast {un:.0f}; "
+              f"overloads forecast {op}, actual {oa} ({ou} not forecast)")
+    # who hits CAT's ships: raw damage the forecast had each shooter put on them over the horizon, against what landed,
+    # by shooter hull (non-overlapping 10 s windows; plan records with "src" only)
+    H = 10.0
+    pred_by, act_by = defaultdict(float), defaultdict(float)
+    last = -1e9
+    for p in plans:
+        if p["snap"] < last + H:
+            continue
+        mine = [x for x in p["ships"] if x["id"] in tr.cat and "src" in x]
+        if not mine:
+            continue
+        last = p["snap"]
+        for x in mine:
+            for sid, v in x["src"].items():
+                pred_by[tr.hulls.get(sid, sid)] += v
+            for hh in tr.actual_hits(x["id"], p["snap"], p["snap"] + H):
+                act_by[(tr.hulls.get(hh.get("src"), "?"), hh["del"])] += hh["raw"]
+    if pred_by or act_by:
+        print("  damage on CAT ships by shooter (10 s windows), forecast vs actual raw:")
+        hulls = defaultdict(float)
+        for (hull, dl), v in act_by.items():
+            hulls[hull] += v
+        for hull in sorted(set(hulls) | set(pred_by), key=lambda h: -(hulls.get(h, 0) + pred_by.get(h, 0)))[:12]:
+            parts = ", ".join(f"{dl} {v:.0f}" for (hh_, dl), v in sorted(act_by.items(), key=lambda kv: -kv[1]) if hh_ == hull)
+            print(f"    {hull:24s} forecast {pred_by.get(hull, 0):8.0f}  actual {hulls.get(hull, 0):8.0f}  ({parts})")
+    rows.sort(key=lambda r: -r[0])
+    for gap, x, p, ph, ah, t0, t1 in rows[:worst_n]:
+        print(f"  {tr.name(x['id'])} {t0:.1f}-{t1:.1f}: hull forecast {ph:.0f}, actual {ah:.0f} "
+              f"(plan from {p['snap']:.1f}: retreat {x.get('r', -1)}, vent {x.get('vent', -1)}, overload {x.get('ov', -1)})")
+        by = defaultdict(float)
+        for hh in tr.actual_hits(x["id"], t0, t1):
+            by[(hh.get("src"), hh["del"], hh["type"])] += hh["raw"]
+        for (src, dl, ty), v in sorted(by.items(), key=lambda kv: -kv[1])[:4]:
+            print(f"      {tr.name(src):28s} {dl} {ty:15s} {v:7.0f}")
+
+
+def fire_report(tr):
+    """Damage fired (`fire` records) against damage that landed on ships (`hit`), per side and delivery."""
+    fires = tr.by_kind.get("fire", [])
+    print("\n== Fired vs landed (on ships) ==")
+    if not fires:
+        print("  no fire records (traces before 2026-11-16 23:20 don't have them)")
+        return
+    cat = set(tr.cat)
+    own = {}
+    for r in tr.by_kind["ship"]:
+        own[r["id"]] = r["own"]
+    side_of = lambda sid: "CAT" if sid in cat else ("vanilla" if sid in own else "?")
+    fired = defaultdict(float)
+    for f in fires:
+        sd = side_of(f["id"])
+        fired[(sd, "proj")] += f.get("proj", 0)
+        fired[(sd, "beam")] += f.get("beam", 0)
+    landed = defaultdict(float)
+    for h in tr.by_kind["hit"]:
+        src = h.get("src")
+        if not src or src not in own:
+            continue
+        kind = "beam" if h["del"] == "B" else ("proj" if h["del"] in ("P", "M") else None)
+        if kind is None:
+            continue
+        friendly = own.get(h["tgt"]) == own.get(src)
+        landed[(side_of(src), kind, "own side" if friendly else "enemy")] += h["raw"]
+    for sd in ("CAT", "vanilla"):
+        for kind in ("proj", "beam"):
+            fr = fired[(sd, kind)]
+            le = landed[(sd, kind, "enemy")]; lf = landed[(sd, kind, "own side")]
+            if fr <= 0:
+                continue
+            print(f"  {sd:8s} {kind:4s}: fired {fr:9.0f}, landed on enemy ships {le:9.0f} ({le / fr:4.0%}), on own side {lf:7.0f} ({lf / fr:4.0%})")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("folder")
@@ -375,6 +531,8 @@ def main():
     counts = {k: len(v) for k, v in tr.by_kind.items()}
     end = max((r["t"] for r in tr.by_kind["ship"]), default=0)
     print(f"trace {a.folder}: {end:.0f} s, CAT ships {[tr.name(s) for s in tr.cat]}, records {counts}")
+    fleet_report(tr, a.worst)
+    fire_report(tr)
     damage_report(tr, ships, a.window, a.worst)
     position_report(tr, ships)
     missile_report(tr, ships)
