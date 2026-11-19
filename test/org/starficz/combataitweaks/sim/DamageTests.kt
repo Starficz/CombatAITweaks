@@ -207,6 +207,7 @@ private fun systemThreats() {
 
 internal fun damage() {
     systemThreats()
+    noFluxDiscipline()
     upkeepAfterHits()
     defenseSystems()
     var worst = 0.0
@@ -715,6 +716,27 @@ private fun pointDefense() {
     counter.advanceTo(0)
     check(counter.heavyCount(0f, 0f, 1500f) == 1, "missiles: the heavy count takes only damage >= 200 within range") {
         "${counter.heavyCount(0f, 0f, 1500f)}" }
+}
+
+/** Vanilla autofire under DO_NOT_USE_FLUX (AutofireManagerV2.java:88, :231): flux-using groups off, others untouched. */
+private fun noFluxDiscipline() {
+    val ws = listOf(gun(fluxCost = 50f), gun(fluxCost = 0f))
+    val gate = object : FluxGate {
+        override fun silenced() = false
+        override fun affords(cost: Float) = true
+        override fun spend(cost: Float) {}
+        override fun level() = 0.1f
+        override fun available() = 9000f
+    }
+    val on = BooleanArray(2) { true }
+    FireDiscipline(HullClass.DESTROYER, 500f, 0f, vanilla = true).toggle(ws, gate, null, on, noFlux = true)
+    check(!on[0] && on[1], "discipline: DO_NOT_USE_FLUX switches a flux-using group off, keeps a free one on")
+    val off = BooleanArray(2) { false }
+    FireDiscipline(HullClass.DESTROYER, 500f, 0f, vanilla = true).toggle(ws, gate, null, off, noFlux = true)
+    check(!off[0] && !off[1], "discipline: DO_NOT_USE_FLUX turns nothing on")
+    val normal = BooleanArray(2) { false }
+    FireDiscipline(HullClass.DESTROYER, 500f, 0f, vanilla = true).toggle(ws, gate, null, normal)
+    check(normal[0], "discipline: without it, low flux turns the flux-using group on")
 }
 
 /** Vanilla charges no shield upkeep on a frame after a shield hit (G.java:613-615): 3 hit frames waive 3/60 s. */
