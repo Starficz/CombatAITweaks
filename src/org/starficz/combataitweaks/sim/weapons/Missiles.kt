@@ -83,6 +83,15 @@ class MissileSim(
         var hp = m.hitpoints
         /** Step-wise flights: the next step to fly. */
         var next = 0
+        /**
+         * MissileAI's course offset (updateCourseOffset): +-15-30 deg, re-rolled every 1-3 s of flight, from a
+         * per-missile seed (its launch state: vanilla's roll is random, the sim's must replay the same).
+         */
+        var rng = (java.lang.Float.floatToIntBits(m.x) * 31 + java.lang.Float.floatToIntBits(m.y)) * 31 +
+            java.lang.Float.floatToIntBits(m.flightTime) xor 0x5DEECE66
+        var offset = 0f
+        var nextRoll = -1f
+        fun roll(): Float { rng = rng * 1103515245 + 12345; return ((rng ushr 8) and 0xFFFF) / 65535f }
     }
 
     fun run(missiles: List<InFlightMissile>) {
@@ -374,7 +383,9 @@ class MissileSim(
         } else {
             if (m.targetId != null) {
                 vanillaLead(f, info, tx, ty, tvx, tvy, dist)
-                turnToward(f, angleOf(leadX - f.x, leadY - f.y), info.maxTurnRate, info.turnAcceleration)
+                val bearing = angleOf(leadX - f.x, leadY - f.y)
+                turnToward(f, bearing + courseOffset(f, info, bearing, tx, ty, tvx, tvy, dist), info.maxTurnRate,
+                    info.turnAcceleration)
             } else {
                 dampTurn(f, info.turnAcceleration)
             }
@@ -502,6 +513,35 @@ class MissileSim(
 
     private var leadX = 0f
     private var leadY = 0f
+
+    /**
+     * MissileAI's course offset (MissileAI.java:137-167, 258-269, RC7): +-(15 + 15 x rand) deg, re-rolled every 1-3 s
+     * (zero when the roll comes inside the missile's stopping distance + 300, or a MIRV's split range; never for
+     * mines); applied while the lead bearing is within maxTurnRate x dist / maxSpeed of the facing and the missile is
+     * farther than v^2 / 2a + 300 + the target's radius, faded in up to 2 v^2 / a + 300 (v: max speed + the target's
+     * approach speed).
+     */
+    private fun courseOffset(f: Flight, info: MissileInfo, bearing: Float, tx: Float, ty: Float, tvx: Float, tvy: Float,
+                             dist: Float): Float {
+        if (info.isMine) return 0f
+        val acc = max(10f, info.acceleration)
+        val zero = info.mirv?.splitRange ?: 300f
+        if (f.flight >= f.nextRoll) {
+            f.nextRoll = f.flight + 1f + 2f * f.roll()
+            val mag = 15f + 15f * f.roll()
+            val sign = if (f.roll() < 0.5f) -1f else 1f
+            f.offset = if (dist + target.hitRadius < info.maxSpeed * info.maxSpeed / acc / 2f + zero) 0f else sign * mag
+        }
+        if (f.offset == 0f) return 0f
+        val ux = if (dist > 1e-3f) (f.x - tx) / dist else 0f
+        val uy = if (dist > 1e-3f) (f.y - ty) / dist else 0f
+        val v = info.maxSpeed + max(0f, tvx * ux + tvy * uy)
+        val near = v * v / acc / 2f + zero
+        val far = 2f * v * v / acc + zero
+        if (abs(shortestRotation(f.facing, bearing)) > info.maxTurnRate * dist / max(1f, info.maxSpeed)) return 0f
+        if (dist <= near + target.hitRadius) return 0f
+        return f.offset * min(1f, (dist - near) / max(1f, far - near))
+    }
 
     /**
      * Vanilla MissileAI's aim point (MissileAI.java:214-222, OO0O.java:3103-3180, RC7; guidance bonus 1), into
