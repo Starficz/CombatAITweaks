@@ -1,9 +1,5 @@
 package org.starficz.combataitweaks.sim
 
-import org.starficz.combataitweaks.decide.MoveRule
-import org.starficz.combataitweaks.decide.ShieldInputs
-import org.starficz.combataitweaks.decide.ShieldRule
-import org.starficz.combataitweaks.decide.Trade
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -227,13 +223,10 @@ internal fun damage() {
     endToEnd()
     autofire()
     ownFire()
-    tradeRule()
     reactions()
     shieldFlicker()
     standoffTrade()
     leanRuns()
-    tradeScenarios()
-    fleetForecast()
     commitPlan()
     ventPursuit()
     demPayload()
@@ -409,310 +402,6 @@ private fun ventPursuit() {
     check(burning > 300f, "vent pursuit: a burn already on at the snapshot catches it too") { "$burning" }
 }
 
-/** One side of a trade scenario: motion, guns and defences. */
-private class Side(val ship: SimShip, val shooter: SimShooter, val defense: SimDefense)
-
-/** The fleet forecast ([FleetSim]) for [sides]: everyone on their nearest enemy, owner 0 closing as CAT's ships do. */
-private fun fleetOf(vararg sides: Side): FleetResult {
-    val world = World(sides.map { it.ship }, SimParams(200))
-    val inputs = DamageInputs(sides.map { it.shooter }, emptyList(), emptyList(), sides.associate { it.ship.id to it.defense })
-    return FleetSim.run(world.fleet(sides.filter { it.ship.owner == 0 }.map { it.ship.id }.toSet()), inputs)
-}
-
-/**
- * The fleet forecast (one joint simulation, everyone on their nearest enemy): each enemy's fire lands once, on whoever
- * it shoots, and what a target loses is credited to its attackers by the raw damage each delivered.
- */
-private fun fleetForecast() {
-    fun e() = side("E", 1, 1300f, hull = 3000f, maxFlux = 6000f, dissipation = 300f, guns = 2, gunDamage = 200f)
-    fun p() = side("P", 0, 0f, hull = 2000f, maxFlux = 3000f, dissipation = 150f, guns = 2, gunDamage = 200f)
-    // Q stands between P and E, so it's E's nearest
-    fun q() = side("Q", 0, 300f, hull = 2000f, maxFlux = 3000f, dissipation = 150f, guns = 2, gunDamage = 200f)
-
-    val alone = fleetOf(p(), e())
-    val pair = fleetOf(p(), q(), e())
-
-    // vanilla's targeting in the fleet forecast: an enemy capital E re-picks the nearest cruiser or capital (Q), not the
-    // nearer frigate (P); a live target is kept until its re-pick (1-3 s in), then the same rule
-    run {
-        fun targets(eLive: String?): Array<String?> {
-            val ships = listOf(ship("Q", 0, x = 0f, hull = HullClass.CAPITAL, radius = 200f),
-                ship("P", 0, x = 900f), ship("E", 1, x = 1600f, facing = 180f, hull = HullClass.CAPITAL, radius = 200f,
-                    maneuverTarget = eLive))
-            return World(ships, SimParams(200)).fleet(setOf("P", "Q")).targetOf["E"]!!
-        }
-        check(targets(null)[0] == "Q", "targets: a capital re-picks the nearest cruiser or capital, past a nearer frigate")
-        val live = targets("P")
-        check(live[10] == "P" && live[199] == "Q", "targets: a live target is kept until the re-pick, then the size rule") {
-            "${live[10]} ${live[199]}" }
-        Tuning.set("fleetVanillaTargets", 0f)
-        check(targets(null)[0] == "P", "targets: without vanilla's targeting, everyone's nearest")
-        Tuning.reset()
-    }
-
-    // systems in the fleet forecast (fleetSystems): E's damage system (1200, range 1500, every 20 s) lands on P, the
-    // ship it closes on; off, it doesn't
-    run {
-        val base = e()
-        val sysE = Side(base.ship, SimShooter("E", 1, 0f, 0f, 6000f, 300f, 1f, 0f, FloatArray(6) { 1f },
-            base.shooter.weapons, SystemThreat(0f, 20f, Int.MAX_VALUE, 1200f, 0f, DamageKind.ENERGY, 1500f, 360f, 0f, 10000f)),
-            base.defense)
-        fun rawOnP() = fleetOf(p(), sysE).ships["P"]!!.rawBySource["E"] ?: 0f
-        Tuning.set("fleetSystems", 0f)
-        val off = rawOnP()
-        Tuning.set("fleetSystems", 1f)
-        val on = rawOnP()
-        Tuning.reset()
-        near(on - off, 1200f, 1f, "fleet systems: a damage system is used once per cycle on the ship it closes on")
-    }
-
-    // a DEM already in flight at the snapshot, painting P (a Gazer-like continuous beam, 100 DPS for 10 s): the fleet
-    // forecast counts it on P, its target, and on no one else
-    run {
-        val dem = DemInfo(
-            minDelay = 0f, triggerDistance = 825f, preferredMin = 725f, preferredMax = 825f, turnRateBoost = 100f,
-            targetingArc = 10f, targetingTime = 1f, firingTime = 10.5f, allowedDriftFraction = 0.33f,
-            payloadIsBeam = true, payloadDamage = 100f, payloadEmp = 0f, payloadKind = DamageKind.ENERGY,
-            payloadSoftFlux = true, payloadStart = 0f, payloadDuration = 10f, payloadRange = 1000f,
-            payloadCutWithMissile = true,
-        )
-        val info = MissileInfo(maxSpeed = 300f, acceleration = 600f, maxTurnRate = 120f, turnAcceleration = 240f,
-            launchSpeed = 75f, maxFlightTime = 6f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f,
-            noCollisionWhileFading = false, reduceDamageWhileFading = true, dem = dem, hitpoints = 250f)
-        val gazer = InFlightMissile(0f, -780f, 0f, 0f, 90f, 0f, 1, 200f, 0f, DamageKind.ENERGY, true, info, 1f, "P",
-            demState = DemState.FIRE, demElapsed = 0f)
-        val sides = listOf(p(), q(), e())
-        val world = World(sides.map { it.ship }, SimParams(200))
-        fun withMissiles(ms: List<InFlightMissile>) = FleetSim.run(world.fleet(setOf("P", "Q")), DamageInputs(
-            sides.map { it.shooter }, emptyList(), ms, sides.associate { it.ship.id to it.defense }))
-        val without = withMissiles(emptyList())
-        val with = withMissiles(listOf(gazer))
-        fun total(r: FleetResult, id: String) = r.ships[id]!!.rawBySource.values.sum()
-        check(total(with, "P") - total(without, "P") > 500f,
-            "fleet: a DEM in flight painting P lands on P") { "${total(with, "P")} vs ${total(without, "P")}" }
-        check(kotlin.math.abs(total(with, "Q") - total(without, "Q")) < 1f, "fleet: and on no one else") {
-            "${total(with, "Q")} vs ${total(without, "Q")}" }
-
-        // snapshots (docs/vanilla-sim-plan.md): this batch through JSON and back replays to the same forecast
-        val inputs = DamageInputs(sides.map { it.shooter }, emptyList(), listOf(gazer), sides.associate { it.ship.id to it.defense })
-        val snap = Snapshot(12.5f, sides.map { it.ship }, SimParams(200), emptyMap(), emptyMap(), inputs, setOf("P", "Q"),
-            falling = setOf("Q"), schedules = mapOf("P" to Schedule(2f, 4f, 6.5f), "Q" to Schedule(0f)))
-        val text = snap.encode()
-        val back = Snapshot.decode(text)
-        check(back.encode() == text, "snapshot: encode, decode, encode gives the same text")
-        check(back.schedules["P"]?.ventEnd == 6.5f && back.schedules["Q"]?.ventAt == NEVER && back.falling == setOf("Q"),
-            "snapshot: schedules and the falling set survive")
-        val a = FleetSim.run(snap.world().fleet(snap.cat, schedules = snap.schedules), snap.inputs, schedules = snap.schedules)
-        val b = FleetSim.run(back.world().fleet(back.cat, schedules = back.schedules), back.inputs, schedules = back.schedules)
-        val same = a.ships.keys == b.ships.keys && a.ships.all { (id, s) ->
-            val o = b.ships[id]!!.outcome
-            s.outcome.hullLost.contentEquals(o.hullLost) && s.outcome.flux.contentEquals(o.flux) &&
-                s.rawBySource == b.ships[id]!!.rawBySource
-        }
-        check(same, "snapshot: the decoded batch replays to the same fleet forecast")
-
-        // shield windows: heavy fire 2-4 s and 8-10 s, a lull 4-8 s, overloading at 10 s -> the windows sit in the lull
-        run {
-            val n = 400
-            val shieldFlux = FloatArray(n); val fluxArr = FloatArray(n)
-            var acc = 0f
-            for (i in 0 until n) {
-                val t = (i + 1) * DT
-                if (t in 2f..4f || t in 8f..10f) acc += 40f
-                shieldFlux[i] = acc
-                fluxArr[i] = kotlin.math.min(10000f, acc)
-            }
-            val w = ShieldWindows.find(fluxArr, shieldFlux, overloadStart = 10f, maxFlux = 10000f, upkeep = 200f,
-                fluxPerDamage = 1f, unfoldTime = 0.5f)
-            check(w != null && w.isNotEmpty(), "shield windows: an overload ahead gets drop windows") { "$w" }
-            if (w != null) {
-                var allInLull = true
-                var k2 = 0
-                while (k2 + 1 < w.size) { if (w[k2] < 4f || w[k2 + 1] + 0.5f > 8.01f) allInLull = false; k2 += 2 }
-                check(allInLull, "shield windows: dropped in the lull, back up before the next burst") { w.joinToString() }
-                check(ShieldWindows.down(w, w[0] + 0.01f), "shield windows: down() inside a window")
-            }
-            check(ShieldWindows.find(fluxArr, shieldFlux, overloadStart = -1f, maxFlux = 10000f, upkeep = 200f,
-                fluxPerDamage = 1f, unfoldTime = 0.5f) == null, "shield windows: no overload, no windows")
-        }
-    }
-    fun rawFromE(r: FleetResult, id: String) = r.ships[id]?.rawBySource?.get("E") ?: 0f
-    val aloneP = rawFromE(alone, "P")
-    check(aloneP > 0f, "fleet: alone against E, P takes E's fire") { "raw $aloneP" }
-    // E has one set of guns: two targets split its fire, they don't double it (each ship's worst case counts all of it).
-    // Same geometry for the comparison: Q alone where it stands in the pair, so E is in range for as long
-    val aloneQ = rawFromE(fleetOf(q(), e()), "Q")
-    val pairTotal = rawFromE(pair, "P") + rawFromE(pair, "Q")
-    check(pairTotal <= aloneQ * 1.3f && pairTotal >= aloneQ * 0.7f,
-        "fleet: E's fire lands once, split over P and Q, not on each") { "Q alone $aloneQ, P + Q $pairTotal" }
-    check(rawFromE(pair, "P") < aloneP * 0.6f, "fleet: with Q in front (E's nearest), P takes much less than alone") {
-        "P with Q ${rawFromE(pair, "P")}, alone $aloneP" }
-
-    // credit: a hit ship's attackers' shares add up to the whole
-    for ((id, s) in pair.ships) {
-        if (s.rawBySource.isEmpty()) continue
-        val sum = s.rawBySource.keys.sumOf { s.creditOf(it).toDouble() }.toFloat()
-        near(sum, 1f, 1e-4f, "fleet: $id's loss is credited exactly once over its attackers")
-    }
-    // and P's and Q's dealt shares together are E's whole loss
-    val outlook = org.starficz.combataitweaks.predictor.FleetOutlook(0f, pair)
-    val dealt = (outlook.trade("P", 0f)?.dealtDamage ?: 0f) + (outlook.trade("Q", 0f)?.dealtDamage ?: 0f)
-    val eLoss = outlook.trade("E", 0f)?.takenDamage ?: 0f
-    near(dealt, eLoss, 1e-3f, "fleet: the two ships' dealt shares sum to E's loss (no double counting)")
-    val opt = outlook.advanceOption("P", 0f, 3000f)
-    check(opt != null && opt.kind == org.starficz.combataitweaks.decide.MoveKind.ADVANCE && opt.name == "ADVANCE(fleet)",
-        "fleet: each ship reads its forecast as an ADVANCE option") { "$opt" }
-
-    // the fleet plan's score: what the enemies lose minus (weight x) what the side loses; first in the cost unit
-    // (armor and hull only), then as shares of effective HP (shield HP from free flux, armor, hull) x fleet points
-    val pl = pair.ships["P"]!!; val ql = pair.ships["Q"]!!; val el = pair.ships["E"]!!
-    Tuning.set("fleetPlanScore", 0f)
-    near(FleetPlanner.score(pair, 0, 1f), FleetPlanner.lost(el) - FleetPlanner.lost(pl) - FleetPlanner.lost(ql), 1e-2f,
-        "plan: side 0's score is E's loss minus P's and Q's")
-    near(FleetPlanner.score(pair, 1, 2f), FleetPlanner.lost(pl) + FleetPlanner.lost(ql) - 2f * FleetPlanner.lost(el), 1e-2f,
-        "plan: the own-loss weight scales the side's own loss only")
-    Tuning.set("fleetPlanScore", 1f)
-    near(FleetPlanner.score(pair, 0, 1f), FleetPlanner.killShare(el) - FleetPlanner.killShare(pl) - FleetPlanner.killShare(ql),
-        1e-4f, "plan (effective HP): side 0's score is E's kill share minus P's and Q's (all worth 1)")
-    // the same shield hits (all blocked, no armor or hull lost) are a bigger share of a ship that's nearly out of flux
-    val fresh = defense(flux = 0f, maxFlux = 3000f, dissipation = 0f, id = "F", owner = 1)
-    val pressed = defense(flux = 2000f, maxFlux = 3000f, dissipation = 0f, id = "F", owner = 1)
-    check(pressed.shieldHp < fresh.shieldHp && defense(shield = ShieldKind.NONE).shieldHp == 0f,
-        "plan (effective HP): shield HP is the free flux; no shield, none") { "${fresh.shieldHp} ${pressed.shieldHp}" }
-    val blocked = List(5) { hit(0.5f + it * 0.5f, 100f, DamageKind.ENERGY) }
-    val freshOut = resolve(fresh, blocked); val pressedOut = resolve(pressed, blocked)
-    check(freshOut.shieldFluxEnd > 0f && freshOut.hullLost.last() == 0f && freshOut.armorLost.last() == 0f,
-        "plan (effective HP): the shield flux taken is kept in lean runs too") { "shield flux ${freshOut.shieldFluxEnd}" }
-    val freshShare = FleetPlanner.killShare(FleetShip(fresh, freshOut, emptyMap()))
-    val pressedShare = FleetPlanner.killShare(FleetShip(pressed, pressedOut, emptyMap()))
-    check(freshShare > 0f && pressedShare > freshShare,
-        "plan (effective HP): shield hits count, and count for more on a ship low on free flux") { "fresh $freshShare, pressed $pressedShare" }
-    Tuning.reset()
-    // the best move: the larger gain over the base, and only above the margin
-    val mp = PlanMove(0, mapOf("P" to FleetPlan.HOLD), "flip")
-    val mq = PlanMove(0, mapOf("Q" to FleetPlan.HOLD), "flip")
-    val gains = mapOf(mp to alone, mq to pair).mapValues { FleetPlanner.score(it.value, 0, 1f) - FleetPlanner.score(pair, 0, 1f) }
-    val pick = FleetPlanner.bestMove(pair, listOf(mp to alone, mq to pair), 1f, -1e9f)
-    check(pick?.first === gains.maxByOrNull { it.value }?.key, "plan: the move taken is the one that gains most") { "$pick $gains" }
-    check(FleetPlanner.bestMove(pair, listOf(mq to pair), 1f, 0f) == null,
-        "plan: a move that changes nothing isn't taken (margin)")
-
-    // the candidates: everyone holding (the trap single flips can't leave) -> each ship alone, and the group together;
-    // a ship far off isn't in the others' group, and moves already listed aren't repeated
-    val pos = mapOf("a" to (0f to 0f), "b" to (500f to 0f), "c" to (900f to 0f), "far" to (9000f to 0f))
-    val allHold = pos.keys.associateWith { FleetPlan.HOLD }
-    val cands = FleetPlanner.moves(allHold, pos.keys.toList(), { 0 }, { pos[it] }, 2000f)
-    check(cands.count { it.label == "flip" } == 4, "plan moves: every ship flipped alone") { cands.map { it.changes }.toString() }
-    check(cands.any { it.changes == mapOf("a" to FleetPlan.CLOSE, "b" to FleetPlan.CLOSE, "c" to FleetPlan.CLOSE) },
-        "plan moves: the nearby group advances together, without the far ship") { cands.map { it.changes }.toString() }
-    check(cands.any { it.label == "all" && it.changes.size == 4 }, "plan moves: the whole line advances") {
-        cands.map { it.changes }.toString() }
-    check(cands.map { it.changes }.toSet().size == cands.size, "plan moves: no move listed twice")
-    check(cands.none { m -> m.changes.all { (id, to) -> allHold[id] == to } }, "plan moves: none that changes nothing")
-    check(FleetPlanner.flip(FleetPlan.CLOSE) == FleetPlan.HOLD && FleetPlanner.flip(FleetPlan.HOLD) == FleetPlan.CLOSE,
-        "plan: a flip swaps advance and hold")
-
-    // the escape forecast (the danger call): P backs off, Q holds, E closes on its nearest
-    val sides = listOf(p(), q(), e())
-    val world = World(sides.map { it.ship }, SimParams(200))
-    val escapeMotion = world.fleet(setOf("P", "Q"), mapOf("P" to FleetPlan.BACK_OFF, "Q" to FleetPlan.HOLD))
-    val pTl = escapeMotion.timelines["P"]!!
-    val qTl = escapeMotion.timelines["Q"]!!
-    check(pTl.x[199] < -300f, "escape: the ship backing off moves away from the enemy") { "P x ${pTl.x[199]}" }
-    check(kotlin.math.abs(qTl.x[199] - 300f) < 60f, "escape: its friends hold where they are") { "Q x ${qTl.x[199]}" }
-    val inputs = DamageInputs(sides.map { it.shooter }, emptyList(), emptyList(), sides.associate { it.ship.id to it.defense })
-    val escape = FleetSim.run(escapeMotion, inputs, firing = setOf(1), resolve = setOf("P"))
-    check(escape.ships.keys == setOf("P"), "escape: only the ship backing off is resolved") { "${escape.ships.keys}" }
-    val escOpt = org.starficz.combataitweaks.predictor.FleetOutlook(0f, pair, mapOf("P" to escape)).escapeOption("P", 0f, 3000f)
-    check(escOpt != null && escOpt.kind == org.starficz.combataitweaks.decide.MoveKind.BACK_OFF,
-        "escape: each ship reads its danger call as a BACK_OFF option") { "$escOpt" }
-    check((escape.ships["P"]?.rawBySource?.get("E") ?: 0f) < rawFromE(alone, "P"),
-        "escape: backing off behind a holding friend takes less than facing E alone") {
-        "escape ${escape.ships["P"]?.rawBySource}, alone ${rawFromE(alone, "P")}" }
-}
-
-private fun side(
-    id: String, owner: Int, x: Float, hull: Float, maxFlux: Float, dissipation: Float, guns: Int, gunDamage: Float,
-) = Side(
-    ship("id".replace("id", id), owner = owner, x = x, facing = if (owner == 0) 0f else 180f, reach = 700f,
-        engagement = 700f),
-    SimShooter(id, owner, 0f, 0f, maxFlux, dissipation, 1f, 0f, FloatArray(6) { 1f },
-        List(guns) { gun(damage = gunDamage, range = 700f, arc = 90f, cooldown = 0.5f, fluxCost = gunDamage) }),
-    defense(id = id, owner = owner, maxFlux = maxFlux, dissipation = dissipation, hull = hull),
-)
-
-/**
- * The movement decision for P against one enemy E, through the real prediction path: the options MoveController
- * asks for, each branch's damage with reactions ([DamageSim.branch]), read through [DamageOutlook] as the decisions
- * read it, decided by [MoveRule] with the default config's limits.
- */
-private fun decideAgainst(p: Side, e: Side): Pair<org.starficz.combataitweaks.decide.MoveChoice, List<org.starficz.combataitweaks.decide.MoveOption>> {
-    val world = World(listOf(p.ship, e.ship), SimParams(200))
-    val inputs = DamageInputs(listOf(p.shooter, e.shooter), emptyList(), emptyList(),
-        mapOf(p.ship.id to p.defense, e.ship.id to e.defense))
-    val away = OwnPlan.Thrust(p.ship.x - e.ship.x, p.ship.y - e.ship.y)
-    val requests = listOf(
-        Triple("HOLD", OwnPlan.Hold() as OwnPlan, true),
-        Triple("STANDOFF", OwnPlan.Standoff(e.ship.id), false),
-        Triple("BACK_OFF", OwnPlan.BackAway(e.ship.id), true),
-        Triple("ADVANCE~", OwnPlan.Then(OwnPlan.Approach(e.ship.id), 0.7f, away), false),
-        Triple("ADVANCE", OwnPlan.Approach(e.ship.id), false),
-    )
-    val own = OwnFire(e.ship.id, true)
-    val options = requests.mapNotNull { (name, plan, vent) ->
-        val predicted = DamageSim.branch(world, p.ship.id, plan, world.branch(p.ship.id, plan), inputs, vent, own)
-        val kind = when {
-            name.startsWith("ADVANCE") -> org.starficz.combataitweaks.decide.MoveKind.ADVANCE
-            name.startsWith("BACK_OFF") -> org.starficz.combataitweaks.decide.MoveKind.BACK_OFF
-            else -> org.starficz.combataitweaks.decide.MoveKind.HOLD
-        }
-        org.starficz.combataitweaks.predictor.DamageOutlook(0f, predicted.damage)
-            .moveOption(name, kind, false, 0f, p.defense.maxFlux, name.contains("~"), standoff = name == "STANDOFF")
-    }
-    return MoveRule.decide(org.starficz.combataitweaks.decide.MoveInputs(
-        options = options, venting = false, ventOption = null, fluxLevel = 0f,
-        hullLimit = p.defense.maxHull * 0.05f, previous = null, advanceGap = 0f,
-        forceAdvanceIfFluxBelowLevel = 0.7f, backoffIfFluxAboveLevel = 0.85f, backoffIfHardfluxAboveLevel = 0.75f,
-        reengageIfFluxDropsBelowLevel = 0.4f, maxFluxLevelRaiseToHarass = 0.3f,
-    )) to options
-}
-
-/**
- * Plan §13.6, the trade scenarios: P (2000 hull, 3000 flux, 150 dissipation, two 200 DPS guns) 1300 from one enemy,
- * both front shields, both guns 700:
- * - a weaker enemy (half of everything) -> ADVANCE;
- * - a stronger one (double everything) -> no ADVANCE;
- * - an equal one -> ADVANCE on the flux trade, from either side.
- */
-private fun tradeScenarios() {
-    fun p() = side("P", 0, 0f, 2000f, 3000f, 150f, 2, 100f)
-    val weaker = decideAgainst(p(), side("E", 1, 1300f, 1000f, 1500f, 75f, 1, 100f)).first
-    check(weaker.state == org.starficz.combataitweaks.decide.MoveState.ADVANCE, "trade: a weaker enemy -> ADVANCE") { weaker.reason }
-    val stronger = decideAgainst(p(), side("E", 1, 1300f, 4000f, 6000f, 300f, 4, 100f)).first
-    check(stronger.state != org.starficz.combataitweaks.decide.MoveState.ADVANCE, "trade: a stronger enemy -> no ADVANCE") { stronger.reason }
-    // the trade alone: the same guns on a tankier ship (double flux pool and dissipation). Advancing is safe, but
-    // it puts less of the enemy's flux bar on it than it takes off its own
-    val (tank, tankOptions) = decideAgainst(p(), side("E", 1, 1300f, 4000f, 6000f, 300f, 2, 100f))
-    val tankAdvance = tankOptions.first { it.name == "ADVANCE" }
-    check(tankAdvance.overloadsIn < 0f && tankOptions.first { it.name == "ADVANCE~" }.let { MoveRule.ok(it, 100f) },
-        "trade: advancing on the tank is safe (the case tests the trade, not safety)") { tank.reason }
-    check(tank.state != org.starficz.combataitweaks.decide.MoveState.ADVANCE && !MoveRule.favourable(tankAdvance.trade),
-        "trade: a tankier enemy with the same guns -> no ADVANCE (the flux trade loses)") { tank.reason }
-    val (equal, equalOptions) = decideAgainst(p(), side("E", 1, 1300f, 2000f, 3000f, 150f, 2, 100f))
-    check(equal.state == org.starficz.combataitweaks.decide.MoveState.ADVANCE, "trade: an equal enemy -> ADVANCE") { equal.reason }
-    // shields take everything early on, so it is the flux trade that engages: no damage share yet, flux even or better
-    val t = equalOptions.first { it.name == "ADVANCE" }.trade!!
-    check(t.dealtDamage < MoveRule.TRADE_EPS && t.takenDamage < MoveRule.TRADE_EPS && t.dealtFlux >= t.takenFlux && t.takenFlux > 0.1f,
-        "trade: the equal fight engages on the flux trade") { equal.reason }
-    // the other side of the same fight: E's view of P
-    val mirrored = decideAgainst(side("E", 0, 1300f, 2000f, 3000f, 150f, 2, 100f).let {
-        Side(ship("E", owner = 0, x = 1300f, facing = 180f, reach = 700f, engagement = 700f), it.shooter, it.defense)
-    }, side("P", 1, 0f, 2000f, 3000f, 150f, 2, 100f).let {
-        Side(ship("P", owner = 1, x = 0f, facing = 0f, reach = 700f, engagement = 700f), it.shooter, it.defense)
-    })
-    check(mirrored.first.state == org.starficz.combataitweaks.decide.MoveState.ADVANCE, "trade: and the equal enemy engages too") { mirrored.first.reason }
-}
-
 /**
  * A lean run (scratch hits and arrays, no detail arrays) predicts exactly what a full one does, also on a reused
  * scratch: front and omni shields (the threat ranking and facing), beams, guns and missiles.
@@ -776,7 +465,7 @@ private fun standoffTrade() {
         "standoff trade: and deals damage (kiting)") { "${dealt?.armorLost?.get(end)} ${dealt?.hullLost?.get(end)}" }
 }
 
-/** Shield flicker (plan §13.9): the shield-covered hit times, and the drop rule. */
+/** Shield flicker (plan §13.9): the shield-covered hit times. */
 private fun shieldFlicker() {
     // a front shield facing +x: a hit from the front is covered, one from behind isn't
     val o = resolve(defense(), listOf(
@@ -787,30 +476,6 @@ private fun shieldFlicker() {
     check(o.shieldHitTimes.toList() == listOf(1f, 3f), "flicker: covered hits recorded, held conservative ones too, rear not") {
         "${o.shieldHitTimes.toList()}"
     }
-
-    // a ship with plenty to drain: 1000 flux, 400 of it hard, dissipation 300, upkeep 150
-    fun drop(next: Float?, window: Float = 0.7f, live: String? = null, blocked: String? = null) =
-        ShieldRule.decide(ShieldInputs(next, window, live, blocked, 1000f, 400f, 5000f, 300f, 150f)).drop
-    check(drop(Float.MAX_VALUE), "flicker: nothing predicted -> drop")
-    check(drop(1.5f), "flicker: next shield hit 0.8 s after the window -> drop (gains 120)")
-    check(!drop(1.0f), "flicker: only 0.3 s down -> keep (gains 45, under 1% of max flux)")
-    check(!drop(0.6f), "flicker: next shield hit within the window -> keep")
-    check(!drop(null), "flicker: no prediction -> keep")
-    check(!drop(5f, live = "beam"), "flicker: a live threat -> keep")
-    check(!drop(5f, blocked = "overloaded"), "flicker: blocked -> keep")
-
-    // the gain: 2 s down drains min(1000, 600) = 600; up drains soft only, min(600, 150 x 2) = 300 -> 300
-    near(ShieldRule.gain(ShieldInputs(null, 0.7f, null, null, 1000f, 400f, 5000f, 300f, 150f), 2f), 300f, 0.5f,
-        "flicker: gain = drained down - drained up (upkeep and hard flux)")
-    // no hard flux, little soft flux: it drains just as well with the shield up -> nothing to gain
-    check(!ShieldRule.decide(ShieldInputs(Float.MAX_VALUE, 0.7f, null, null, 100f, 0f, 3500f, 250f, 100f)).drop,
-        "flicker: little soft flux and good net dissipation -> keep")
-    // no hard flux but upkeep slows draining a full bar: worth dropping
-    check(ShieldRule.decide(ShieldInputs(Float.MAX_VALUE, 0.7f, null, null, 2000f, 0f, 3500f, 250f, 100f)).drop,
-        "flicker: soft flux only, but upkeep slows its drain -> drop")
-    // upkeep over dissipation: flux rises with the shield up
-    near(ShieldRule.gain(ShieldInputs(null, 0.7f, null, null, 0f, 0f, 3500f, 50f, 100f), 1f), 50f, 0.5f,
-        "flicker: upkeep over dissipation counts as flux saved")
 }
 
 /** Autofire target choice (plan §13.1): ship target first, else least turn; STRIKE skips frigates. */
@@ -1038,16 +703,6 @@ private fun reactions() {
     check(fc.hits.none { it.time - 0.6f > 1.1f && it.time - 0.6f < 2.9f },
         "quiet: no shots while overloaded") { fc.hits.joinToString { "%.2f".format(it.time) } }
     check(fc.hits.any { it.time > 3.5f }, "quiet: fires again after")
-}
-
-/** The trade rule (plan §13.3). */
-private fun tradeRule() {
-    check(MoveRule.favourable(null), "trade rule: not predicted -> favourable")
-    check(MoveRule.favourable(Trade(0f, 0f, 0f, 0f)), "trade rule: taking nothing is free")
-    check(MoveRule.favourable(Trade(0.10f, 0.05f, 0f, 0.3f)), "trade rule: more damage share dealt than taken")
-    check(!MoveRule.favourable(Trade(0.05f, 0.10f, 0.2f, 0.3f)), "trade rule: losing both ways -> no")
-    check(MoveRule.favourable(Trade(0f, 0f, 0.30f, 0.30f)), "trade rule: an even flux trade is enough")
-    check(!MoveRule.favourable(Trade(0f, 0f, 0.2f, 0.4f)), "trade rule: losing the flux trade -> no")
 }
 
 private fun armor() {

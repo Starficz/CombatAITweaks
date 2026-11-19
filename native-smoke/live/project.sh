@@ -63,9 +63,8 @@ stage_mod() {
 #     printf '%s\n' "-Dmymod.switch=${SWITCHES:-on}"
 # }
 
-# aibattle size per side: small by default (laptop); CAT_BATTLE_FLEETS=2 CAT_BATTLE_FP=250 for a big stress battle
-# CAT_TRACE=false turns off the battle trace (saves/common/cat_trace/ in the work folder; tools/trace_report.py)
-# CAT_FLIGHT=false turns off the flight recorder (always-on audit; dumps to saves/common/cat_flight/ on triggers)
+# CAT_TRACE=false turns off the battle trace (saves/common/cat_trace/ in the work folder)
+# CAT_FLIGHT=false turns off the flight recorder (the battle summary, saves/common/cat_flight/<tag>_00_stats)
 # CAT_PD=false leaves point defense out of the predictions (plan §14), for A/B runs
 # tunebattle: CAT_TUNE_SEEDS (comma separated), CAT_TUNE_MODES (cat,vanilla), CAT_TUNE_FP (per side),
 # CAT_TUNE_MIX (line: 1 capital, 2 cruisers, destroyers and frigates to CAT_TUNE_DP deployment points, default 160;
@@ -75,19 +74,13 @@ stage_mod() {
 # to keep normal 1/60 s frames: the run logs the frame and warns otherwise; the report only compares rounds of the
 # same speed); CAT_TUNE_SET: extra -D settings for CAT's tunables, space separated
 # (e.g. CAT_TUNE_SET="-Dcat.tune.horizon=8 -Dcat.tune.reactionTime=0.5")
-# CAT_THREADS: CAT's predictor worker threads (default: CPU threads - 2). The tuning groups default to 4, since 6-8
-# games share the machine's 16 threads (user, 2026-11-16); CAT_THREADS= with a number overrides it
 java_args() {
-    local threads=${CAT_THREADS:-}
-    [[ -z $threads && $GROUP == *tune* ]] && threads=4
-    [[ -n $threads ]] && printf '%s
-' "-Dcat.threads=$threads"
-    printf '%s\n' "-Dcat.battle.fleets=${CAT_BATTLE_FLEETS:-1}" "-Dcat.battle.fp=${CAT_BATTLE_FP:-60}" \
-        "-Dcat.trace=${CAT_TRACE:-true}" "-Dcat.pd=${CAT_PD:-true}" "-Dcat.flight=${CAT_FLIGHT:-true}" \
+    printf '%s\n' "-Dcat.trace=${CAT_TRACE:-true}" "-Dcat.pd=${CAT_PD:-true}" "-Dcat.flight=${CAT_FLIGHT:-true}" \
         "-Dcat.tune.seeds=${CAT_TUNE_SEEDS:-1,2,3}" "-Dcat.tune.modes=${CAT_TUNE_MODES:-cat,vanilla}" \
         "-Dcat.tune.fp=${CAT_TUNE_FP:-60}" "-Dcat.tune.seconds=${CAT_TUNE_SECONDS:-240}" \
         "-Dcat.tune.slices=${CAT_TUNE_SLICES:-1}" "-Dcat.tune.speed=${CAT_TUNE_SPEED:-3}" \
-        "-Dcat.tune.mix=${CAT_TUNE_MIX:-line}" "-Dcat.tune.dp=${CAT_TUNE_DP:-160}" "-Dcat.tune.mirror=${CAT_TUNE_MIRROR:-true}"         ${CAT_TUNE_SPAWN:+"-Dcat.tune.spawn=$CAT_TUNE_SPAWN"}
+        "-Dcat.tune.mix=${CAT_TUNE_MIX:-line}" "-Dcat.tune.dp=${CAT_TUNE_DP:-160}" "-Dcat.tune.mirror=${CAT_TUNE_MIRROR:-true}" \
+        ${CAT_TUNE_SPAWN:+"-Dcat.tune.spawn=$CAT_TUNE_SPAWN"}
     local s
     for s in ${CAT_TUNE_SET:-}; do printf '%s\n' "$s"; done
 }

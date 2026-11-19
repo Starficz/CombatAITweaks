@@ -200,7 +200,7 @@ private fun ShipAPI.backOffTraits(): BackOffTraits? {
  * Only systems whose AI hints say they move the ship matter to the movement model. Vanilla's hints are averages
  * (burn drive says +100 where its script gives up to +200); they're what vanilla's own threat evaluator uses.
  */
-/** A ship's mobility system as the movement model sees it (also the retreat buffer in MoveController). */
+/** A ship's mobility system as the movement model sees it. */
 internal fun mobilityInfo(system: ShipSystemAPI): SystemInfo? = system.toSystemInfo(null)
 
 private fun ShipSystemAPI.toSystemInfo(ship: ShipAPI?): SystemInfo? {

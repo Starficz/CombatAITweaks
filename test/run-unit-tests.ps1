@@ -1,4 +1,4 @@
-# Unit tests for the pure `sim` package, outside the game.
+# Unit tests for the pure `sim` package (and the v3 planner logic in it), outside the game.
 # Compiles src/.../sim with ONLY the Kotlin stdlib on the classpath (so any Global/Misc/API use in sim fails to
 # compile), plus the tests in test/, then runs them. Exit code 0 = all passed.
 # Works on any machine: tools/toolchain.ps1 finds the JDK, a Kotlin 2.3+ kotlinc and LazyLib (whose Kotlin runtime the
@@ -26,15 +26,10 @@ foreach ($f in $Java, $Stdlib, (Join-Path $KotlinHome 'lib\kotlin-compiler.jar')
 if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path "$OutDir\classes" | Out-Null
 
-# pure code: the sim package and the decision rules (decide/rules)
+# pure code: the sim package (with the v3 planner's logic in sim/v3)
 $sources = @((Join-Path $Project 'src\org\starficz\combataitweaks\sim'),
-    (Join-Path $Project 'src\org\starficz\combataitweaks\decide\rules'),
     (Join-Path $Project 'test')) | ForEach-Object {
     Get-ChildItem -LiteralPath $_ -Recurse -Filter *.kt -File } | ForEach-Object { $_.FullName }
-# DamageOutlook is pure too (sim + rules only): the trade scenarios read branches through it as the decisions do
-$sources += (Join-Path $Project 'src\org\starficz\combataitweaks\predictor\DamageOutlook.kt')
-# FleetOutlook is pure too: each ship's view of the fleet forecast
-$sources += (Join-Path $Project 'src\org\starficz\combataitweaks\predictor\FleetOutlook.kt')
 $argFile = Join-Path $OutDir 'kotlinc.args'
 $ktArgs = @('-no-stdlib', '-no-reflect', '-jvm-target', '17', '-api-version', '2.1', '-language-version', '2.2',
     '-cp', $Stdlib, '-d', "$OutDir\classes") + $sources

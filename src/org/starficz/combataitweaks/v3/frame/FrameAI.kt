@@ -563,9 +563,6 @@ object V3Ships {
     /** Custom-data key on a v3 ship: its [FrameAI]. */
     const val MARK = "cat_v3"
 
-    /** CAT ships get v3 rather than CombatAIv2 ([Tuning.ai]). */
-    fun enabled(): Boolean = Tuning.ai >= 2.5f
-
     fun of(ship: ShipAPI): FrameAI? = ship.customData[MARK] as? FrameAI
 
     /**

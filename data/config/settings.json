@@ -1,6 +1,5 @@
 {
 	"plugins":{
-		"CATCombatPredictor":"org.starficz.combataitweaks.predictor.CATCombatPlugin"
+		"CATCombatPredictor":"org.starficz.combataitweaks.CatCombatPlugin"
 	}
 }
-

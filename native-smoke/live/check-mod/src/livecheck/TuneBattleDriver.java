@@ -16,8 +16,6 @@ import com.fs.starfarer.api.input.InputEventAPI;
 import com.fs.starfarer.combat.CombatEngine;
 import org.apache.log4j.Logger;
 import org.lwjgl.util.vector.Vector2f;
-import org.starficz.combataitweaks.CombatAIv2;
-import org.starficz.combataitweaks.predictor.PredictorManager;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -83,18 +81,17 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
     private int dynBatchesAt = 0;
     private long roundRealStart = 0L;
 
-    /**
-     * CAT's decisions so far: the old predictor's batches plus v3's planner snapshots (v3 doesn't use the predictor;
-     * before 2026-11-17 its rounds read 0 here and dynamic speed pinned them at the floor).
-     */
+    /** CAT's decisions so far: v3's planner snapshots. */
     private int decisions() {
-        return PredictorManager.Companion.getInstance(engine).getBatchesCompleted()
-            + org.starficz.combataitweaks.v3.plan.Planner.getSnapshotsTotal();
+        return org.starficz.combataitweaks.v3.plan.Planner.getSnapshotsTotal();
     }
 
     static boolean dynamic() {
         return !"false".equals(System.getProperty("cat.tune.dynamic", "true"));
     }
+
+    /** CAT's enable tag on a variant (ConfigDialog.ENABLE_CAT_AI_TAG in the mod). */
+    static final String ENABLE_TAG = "cat_custom_ai_enabled";
 
     static final String JOB = "cat_tune_job", READY = "cat_tune_ready", RESULT = "cat_tune_result_";
 
@@ -149,10 +146,8 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
     private Round current;
     private int frame = 0, clearUntil = -1, roundIndex = -1;
     private float roundStart = 0f;
-    // CAT's predictor at the round's start: batches done and their worker time, for the round's throughput
+    // the planner's snapshots at the round's start, for the round's decision rate
     private int batchesAtStart = 0;
-    private long batchMillisAtStart = 0L;
-    private int planShipsAtStart = 0, planHoldsAtStart = 0, planMovesAtStart = 0, doomedAtStart = 0;
     private final List<Round> rounds = rounds();
     private final List<Entry> entries = new ArrayList<>();
     private final Map<String, Integer> catAttached = new HashMap<>();
@@ -406,10 +401,8 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
         Round r = current;
         if (r.cat && frame % 30 == 0) {
             for (Entry e : entries) {
-                // v2 attaches a CombatAIv2 listener; v3 (ai=3) replaces the ship AI with V3ShipAI and adds no listener,
-                // so before 2026-11-19 every v3 round logged a false "CAT ran on the player ships" FAIL (agents/frame63)
-                if (e.owner == 0 && isCombatShip(e.ship) && (e.ship.hasListenerOfClass(CombatAIv2.class)
-                        || e.ship.getShipAI() instanceof org.starficz.combataitweaks.v3.frame.V3ShipAI)) {
+                // v3 replaces the ship AI with V3ShipAI
+                if (e.owner == 0 && isCombatShip(e.ship) && e.ship.getShipAI() instanceof org.starficz.combataitweaks.v3.frame.V3ShipAI) {
                     catAttached.merge(String.valueOf(roundIndex), 1, Integer::sum);
                     break;
                 }
@@ -499,13 +492,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
         roundStart = now();
         roundRealStart = System.nanoTime();
         dynGameAt = 0f;
-        PredictorManager pm = PredictorManager.Companion.getInstance(engine);
         batchesAtStart = decisions();
-        batchMillisAtStart = pm.getBatchMillisTotal();
-        planShipsAtStart = pm.getPlanShipBatches();
-        planHoldsAtStart = pm.getPlanHoldShipBatches();
-        doomedAtStart = pm.getCommitDoomedShipBatches();
-        planMovesAtStart = pm.getPlanMovesTaken();
         note(String.format("round %d: seed %d %s, %s vs %s: %s%s", roundIndex + 1, r.seed, r.mode,
                 playerFaction, enemyFaction, composition, r.jobId == null ? "" : " (job " + r.jobId + ")"));
     }
@@ -605,7 +592,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
             // Both sides take it (2026-11-16): with only the player side cloned, vanilla-vs-vanilla mirrors went 15-0
             // to the player side (run 14), so the clone path itself changes the ships.
             ShipVariantAPI v = m.getVariant().clone();
-            if (owner == 0 && mode.equals("cat")) v.addTag(AiBattle.ENABLE_TAG);
+            if (owner == 0 && mode.equals("cat")) v.addTag(ENABLE_TAG);
             m.setVariant(v, false, true);
             m.setOwner(owner);
             float row = (i / 20) * 600f;
@@ -627,7 +614,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
         for (FleetMemberAPI m : members) {
             // the same set-up as the row (see spawn): both sides cloned, only CAT rounds' own side tagged
             ShipVariantAPI v = m.getVariant().clone();
-            if (owner == 0 && mode.equals("cat")) v.addTag(AiBattle.ENABLE_TAG);
+            if (owner == 0 && mode.equals("cat")) v.addTag(ENABLE_TAG);
             m.setVariant(v, false, true);
             m.setOwner(owner);
             fm.addToReserves(m);
@@ -704,33 +691,24 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
             }
         }
         float seconds = now() - roundStart;
-        // CAT's decision rate this round: batches per game second (it aims for 10; fewer means the worker fell
-        // behind, so CAT decided less often than in a normal game) and worker ms per batch. 0 in vanilla rounds.
-        PredictorManager pm = PredictorManager.Companion.getInstance(engine);
+        // CAT's decision rate this round: planner snapshots per game second. 0 in vanilla rounds.
         int batches = decisions() - batchesAtStart;
         float batchRate = batches / Math.max(0.001f, seconds);
-        float batchMs = batches == 0 ? 0f : (pm.getBatchMillisTotal() - batchMillisAtStart) / (float) batches;
-        // the fleet plan search (fleetPlan=1): share of plan-following ship-batches told to hold, and moves taken
-        int planShips = pm.getPlanShipBatches() - planShipsAtStart;
-        float planHold = planShips == 0 ? 0f : (pm.getPlanHoldShipBatches() - planHoldsAtStart) / (float) planShips;
-        int planMoves = pm.getPlanMovesTaken() - planMovesAtStart;
-        // the commit plan's doom check: share of planned ship-batches found doomed
-        float doomed = planShips == 0 ? 0f : (pm.getCommitDoomedShipBatches() - doomedAtStart) / (float) planShips;
         String winner = alive1 == 0 && alive0 > 0 ? "player" : alive0 == 0 && alive1 > 0 ? "enemy" : "none";
         String line = String.format("TUNE seed=%d mode=%s time=%.0f winner=%s own=%s/%d ships %.0f fp lost=%d ships %.0f fp hull=%.3f armor=%.3f retreated=%d"
-                        + " enemy=%s/%d ships %.0f fp lost=%d ships %.0f fp hull=%.3f armor=%.3f retreated=%d fleets=%s speed=%s batches=%.1f batchms=%.0f planhold=%.2f planmoves=%d doomed=%.3f dp=%.3f/%.3f hp=%.3f/%.3f",
+                        + " enemy=%s/%d ships %.0f fp lost=%d ships %.0f fp hull=%.3f armor=%.3f retreated=%d fleets=%s speed=%s batches=%.1f dp=%.3f/%.3f hp=%.3f/%.3f",
                 r.seed, r.mode, seconds, winner,
                 playerFaction, ships[0], fp[0], lost[0], fpLost[0], hullLost[0] / Math.max(1f, fp[0]), armorLost[0] / Math.max(1f, fp[0]), retreated[0],
                 enemyFaction, ships[1], fp[1], lost[1], fpLost[1], hullLost[1] / Math.max(1f, fp[1]), armorLost[1] / Math.max(1f, fp[1]), retreated[1],
-                composition.replace(' ', '+'), speed(), batchRate, batchMs, planHold, planMoves, doomed,
+                composition.replace(' ', '+'), speed(), batchRate,
                 dpLost[0] / Math.max(1f, dp[0]), dpLost[1] / Math.max(1f, dp[1]),
                 hpLost[0] / Math.max(1f, hp[0]), hpLost[1] / Math.max(1f, hp[1]));
         // the speed the round really ran at (game seconds per real second): under the cap when dynamic speed slowed it
         float realSeconds = (System.nanoTime() - roundRealStart) / 1e9f;
         line += String.format(" realx=%.2f", seconds / Math.max(0.001f, realSeconds));
-        // the flight recorder's audit: forecast against actual hull and overloads, back-offs that closed in, dumps
+        // the flight recorder's battle summary (cat_flight/<tag>_00_stats)
         org.starficz.combataitweaks.runtime.FlightRecorder fr = org.starficz.combataitweaks.runtime.FlightRecorder.Companion.get(engine);
-        if (fr != null) line += " " + fr.summary();
+        if (fr != null) fr.writeStats();
         note(line);
         if (r.trace) org.starficz.combataitweaks.runtime.TraceRecorder.Companion.flushNow(engine);
         if (r.jobId != null && !r.jobId.equals(WARMUP)) {

@@ -263,7 +263,7 @@ object Tuning {
     @Volatile var fleetPlanHoldInPlace = 0f; private set
     /** Seconds a ship's plan choice stays put after a move changed it (against the plan flipping back and forth). */
     @Volatile var fleetPlanLock = 0f; private set
-    /** Which AI CAT ships get: 2 the current one (CombatAIv2), 3 v3 (docs/v3-design.md). Read when a ship is attached. */
+    /** Read by nothing since v3.5 (v3 is the only AI); kept until the settings cleanup so runs passing ai=3 still parse. */
     @Volatile var ai = 0f; private set
     /** v3 M0 test: 1 forces every v3 ship's shield on (except overloaded or venting), to prove the override holds. */
     @Volatile var v3ForceShields = 0f; private set

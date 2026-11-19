@@ -21,7 +21,7 @@ from collections import defaultdict
 LINE = re.compile(r"TUNE seed=(\d+) mode=(\w+) time=(\d+) winner=(\w+) own=(\S+)/(\d+) ships (\d+) fp lost=(\d+) ships (\d+) fp "
                   r"hull=([\d.]+) armor=([\d.]+) retreated=(\d+) enemy=(\S+)/(\d+) ships (\d+) fp lost=(\d+) ships (\d+) fp "
                   r"hull=([\d.]+) armor=([\d.]+) retreated=(\d+)(?: fleets=(\S+))?(?: speed=([\d.]+))?"
-                  r"(?: batches=([\d.]+) batchms=(\d+))?")
+                  r"(?: batches=([\d.]+)(?: batchms=(\d+))?)?")
 SETTINGS = re.compile(r"TUNE settings (.*)")
 PLAN = re.compile(r" planhold=([\d.]+) planmoves=(\d+)")
 DOOM = re.compile(r" doomed=([\d.]+)")

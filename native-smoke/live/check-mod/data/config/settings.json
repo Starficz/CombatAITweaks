@@ -4,10 +4,6 @@
 	"idleWhileWindowNotVisible":false,
 	# combat plugins only run in a real battle when they are registered here
 	"plugins":{
-		"livecheck_catBattleDriver":"livecheck.AiBattleDriver",
-		"livecheck_catWorstCaseDriver":"livecheck.WorstCaseDriver",
-		"livecheck_catVentCasesDriver":"livecheck.VentCasesDriver",
-		"livecheck_catMoveCasesDriver":"livecheck.MoveCasesDriver",
 		"livecheck_catTuneBattleDriver":"livecheck.TuneBattleDriver",
 	},
 }

@@ -30,7 +30,7 @@ enum class SystemUse {
     OFFENSIVE,
     /** Protects its ship: not modelled yet (plan §11b). */
     DEFENSIVE,
-    /** Moves its ship: the protected ship's `+SYSTEM` movement options (decide/MobilityPhases). */
+    /** Moves its ship (burn drives, jumps): the sim models it in sim/MobilitySystems. */
     MOBILITY,
 }
 

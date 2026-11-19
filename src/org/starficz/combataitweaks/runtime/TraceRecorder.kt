@@ -14,14 +14,7 @@ import com.fs.starfarer.api.combat.listeners.ApplyDamageResultAPI
 import com.fs.starfarer.api.combat.listeners.DamageListener
 import com.fs.starfarer.api.combat.listeners.DamageTakenModifier
 import org.lwjgl.util.vector.Vector2f
-import org.starficz.combataitweaks.CombatAIv2
-import org.starficz.combataitweaks.decide.VentController
-import org.starficz.combataitweaks.predictor.PredictorManager
-import org.starficz.combataitweaks.predictor.RequestResult
 import org.starficz.combataitweaks.sim.DT
-import org.starficz.combataitweaks.sim.DamageInputs
-import org.starficz.combataitweaks.sim.DefenseOutcome
-import org.starficz.combataitweaks.sim.Timeline
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.IdentityHashMap
@@ -36,22 +29,19 @@ import java.util.IdentityHashMap
  * Records (field `k`):
  * - `meta`: once.
  * - `ship`: every ship and fighter, every [SHIP_EVERY] s: position, velocity, facing, flux, hull, shield, system,
- *   vent/overload; for CAT ships also the behaviour state and the vent decision's reason line.
+ *   vent/overload, vanilla's AI flags; for CAT ships also the frame AI's control audit and orders (`v3`).
  * - `hit`: every hit on a ship (either side, not fighters) before defences (raw damage, shooter, delivery P, M, B,
  *   D for a DEM drone's payload beam, E, O; shield hit; `w` the firing weapon's id when known); `dmg`: what it did.
  * - `fhit`: every hit on a fighter (same fields as `hit`; a kind of its own so ship-damage sums stay ship-only): the
  *   fire diverted to fighters (the user, 2026-11-18: real ships pour fire into fighters the sim sends at ships). Beam damage per frame is DPS x frame
  *   time (since 2026-11-17; earlier traces logged DPS x a 0.1 s tick, about 10x too much, and DEM beams sourceless). Battles without CAT ships are recorded too (ships and hits only).
  * - `msl`: every missile within [MISSILE_RANGE] of a CAT ship, every [SHIP_EVERY] s.
- * - `in`: the missiles and shots the predictor was given for a batch (what the capture saw).
- * - `pred`: a CAT ship's newest hold-branch prediction, at most every [PRED_EVERY] s: its path, the committed
- *   enemies and their paths, the predicted hits binned by shooter, and the defence outcome with and without venting.
  * - `fire`: damage each ship put out, every [FIRE_EVERY] s: `proj` (projectiles and missiles at launch, their damage),
  *   `beam` (beams while firing, DPS x time x brightness). Against the `hit` records: what landed (the user,
  *   2026-11-16: the fleet forecast lands ~3x the gunfire that really lands).
- * - `predo`: the same for the batch's other vent option (`BACK_OFF`, field `opt`), when it was predicted.
- * - `plan`: the landed fleet forecast, at most every [PRED_EVERY] s (FlightRecorder.planJson): each ship's commit
- *   schedule, overload time, and hull lost, armor lost and flux every 0.25 s, from `snap` (the commit plan's view).
+ * - `v3p`: one planner cycle ([recordV3Cycle]); `v3s` and other planner records come through [recordLine].
+ * - snapshots: the planner's input every [SNAPSHOT_EVERY] s as `snap_NNN_K.data` ([recordSnapshot]), for the replay
+ *   runner (tools/replay).
  */
 class TraceRecorder private constructor() {
 
@@ -64,10 +54,6 @@ class TraceRecorder private constructor() {
     private val listened = HashSet<String>()
     /** Game time of the last [recordFire] call (beams accrue fired damage over game time). */
     private var lastFireT = -1f
-    private val lastPred = HashMap<String, Float>()
-    private val lastPredStart = HashMap<String, Float>()
-    private var lastInputs: DamageInputs? = null
-    private var lastInputsTime = -1f
     private val missileIds = IdentityHashMap<Any, Int>()
     /** Ships already killed: no `hit`/`dmg` lines after the killing blow (death explosion, wreck), see [FlightRecorder]. */
     private val dead = HashSet<String>()
@@ -123,7 +109,7 @@ class TraceRecorder private constructor() {
             emit(line.begin("meta", now).num("dt", DT, 2).str("tag", tag).end())
         }
         val catShips = engine.ships.filter {
-            (it.hasListenerOfClass(CombatAIv2::class.java) || it.customData.containsKey(V3Ships.MARK)) && it.isAlive && !it.isHulk
+            it.customData.containsKey(V3Ships.MARK) && it.isAlive && !it.isHulk
         }
         // hits on every ship, either side: damage dealt and taken for CAT and vanilla ships alike
         for (s in engine.ships) if (s.isAlive && !s.isHulk && listened.add(s.id)) attach(engine, s)
@@ -133,23 +119,6 @@ class TraceRecorder private constructor() {
             lastShips = now
             for (s in engine.ships) if (!s.isHulk && s.isAlive && !s.isShuttlePod) recordShip(now, s)
             recordMissiles(engine, now, catShips)
-        }
-        if (catShips.isEmpty()) {
-            if (now - lastFlush >= FLUSH_EVERY || engine.isCombatOver) { lastFlush = now; flush() }
-            return
-        }
-        val predictor = PredictorManager.getInstance(engine)
-        recordInputs(now, predictor.latestDamageInputs)
-        for (s in catShips) {
-            if (now - (lastPred[s.id] ?: -99f) < PRED_EVERY) continue
-            val hold = predictor.latestHoldResult(s.id) ?: continue
-            if (hold.outlook.startTime == lastPredStart[s.id]) continue
-            lastPred[s.id] = now
-            lastPredStart[s.id] = hold.outlook.startTime
-            recordPrediction(now, s, hold)
-            predictor.latestResult(s.id, PredictorManager.BACK_OFF)
-                ?.takeIf { it.outlook.startTime == hold.outlook.startTime }
-                ?.let { recordPrediction(now, s, it, "predo") }
         }
         if (now - lastFlush >= FLUSH_EVERY || engine.isCombatOver) {
             lastFlush = now
@@ -243,19 +212,6 @@ class TraceRecorder private constructor() {
         V3Ships.of(s)?.let { l.str("v3", it.audit.trace() + " " + it.traceMove + if (it.traceVent.isEmpty()) "" else " " + it.traceVent) }
         // test-only fields from outside the mod (the smoke check mod's vanilla-AI probes): never set in play
         extraShipFields?.let { f -> runCatching { f.apply(s) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { l.raw("va", it) } }
-        if (s.hasListenerOfClass(CombatAIv2::class.java)) {
-            l.str("st", s.customData[CombatAIv2.BEHAVIOR_STATE]?.toString())
-            l.str("vt", s.customData[VentController.TRACE]?.toString())
-            l.str("mv", s.customData[org.starficz.combataitweaks.decide.MoveController.TRACE]?.toString())
-            (s.customData[org.starficz.combataitweaks.decide.MoveController.SPACING_TRACE] as? String)?.let { l.str("sp", it) }
-            (s.customData[org.starficz.combataitweaks.decide.ShieldController.HIGH_FLUX_TRACE] as? String)?.let { l.str("hf", it) }
-            (s.customData[org.starficz.combataitweaks.decide.MoveController.TARGET] as? ShipAPI)?.let { l.str("ct", it.id) }
-            if (s.customData[org.starficz.combataitweaks.decide.ShieldController.DROPPING] == true) l.bool("shd", true)
-            // why the shield stays up while there is hard flux to drain (plan §13.9)
-            if (s.shield?.isOn == true && ft.hardFlux > 0.1f * ft.maxFlux) {
-                l.str("shr", s.customData[org.starficz.combataitweaks.decide.ShieldController.TRACE]?.toString())
-            }
-        }
         emit(l.end())
     }
 
@@ -341,136 +297,7 @@ class TraceRecorder private constructor() {
         })
     }
 
-    // ----------------------------------------------------------------------------------------------- predicted
-
-    private fun recordInputs(now: Float, inputs: DamageInputs?) {
-        if (inputs == null || inputs === lastInputs || now - lastInputsTime < PRED_EVERY) return
-        lastInputs = inputs
-        lastInputsTime = now
-        val l = line.begin("in", now).int("shooters", inputs.shooters.size).int("shots", inputs.shots.size)
-        l.raw("missiles") { sb ->
-            sb.append('[')
-            for ((k, m) in inputs.missiles.withIndex()) {
-                if (k > 0) sb.append(',')
-                sb.append('[').num(m.x).append(',').num(m.y).append(',').num(m.vx).append(',').num(m.vy).append(',')
-                    .num(m.facing).append(',').append(m.owner).append(',')
-                if (m.targetId == null) sb.append("null") else sb.append('"').append(m.targetId).append('"')
-                sb.append(',').num(m.info.maxTurnRate).append(',').num(m.flightTime).append(',')
-                    .num(m.info.maxFlightTime).append(',').num(m.damage).append(']')
-            }
-            sb.append(']')
-        }
-        emit(l.end())
-    }
-
-    private fun recordPrediction(now: Float, ship: ShipAPI, hold: RequestResult, kind: String = "pred") {
-        val result = hold.outlook.result
-        val l = line.begin(kind, now).str("id", ship.id).num("start", hold.outlook.startTime, 2)
-        if (kind != "pred") l.str("opt", hold.name)
-        l.path("path", hold.shipTimeline)
-        l.raw("committed") { sb ->
-            sb.append('{')
-            var first = true
-            for ((id, range) in hold.committed) {
-                if (!first) sb.append(',')
-                first = false
-                sb.append('"').append(id).append("\":{\"hold\":").num(range).append(",\"path\":")
-                hold.pursuitTimelines[id]?.let { pathInto(sb, it) } ?: sb.append("null")
-                hold.reactions[id]?.let { r ->
-                    sb.append(",\"react\":{\"cause\":\"").append(r.cause.name).append("\",\"from\":").num(r.from)
-                        .append(",\"t\":").num(if (r.threshold.isNaN()) -1f else r.threshold, 2)
-                        .append('}')
-                }
-                sb.append('}')
-            }
-            sb.append('}')
-        }
-        if (result != null) {
-            // point defense (plan §14): missiles at the ship shot down, and missiles that hit
-            l.int("pdk", result.intercepted).int("pdn", result.arrived)
-            // predicted hits, binned per 0.5 s per shooter and delivery
-            val bins = HashMap<String, FloatArray>()
-            val nBins = (result.normal.steps * DT / BIN).toInt() + 1
-            for (h in result.hits) {
-                val b = (h.time / BIN).toInt()
-                if (b < 0 || b >= nBins) continue
-                bins.getOrPut(h.sourceId + "|" + h.delivery.name.first()) { FloatArray(nBins) }[b] += h.damage
-            }
-            l.raw("hits") { sb ->
-                sb.append('{')
-                var first = true
-                for ((k, v) in bins) {
-                    if (!first) sb.append(',')
-                    first = false
-                    sb.append('"').append(k).append("\":")
-                    floats(sb, v)
-                }
-                sb.append('}')
-            }
-            l.outcome("normal", result.normal)
-            result.ventNow?.let { l.outcome("vent", it) }
-        }
-        emit(l.end())
-    }
-
-    private fun JsonLine.path(key: String, t: Timeline): JsonLine = raw(key) { sb -> pathInto(sb, t) }
-
-    private fun pathInto(sb: StringBuilder, t: Timeline) {
-        sb.append('[')
-        var first = true
-        var i = SAMPLE - 1
-        while (i < t.steps) {
-            if (!first) sb.append(',')
-            first = false
-            sb.append('[').num(t.x[i]).append(',').num(t.y[i]).append(',').num(t.facing[i]).append(']')
-            i += SAMPLE
-        }
-        sb.append(']')
-    }
-
-    private fun JsonLine.outcome(key: String, o: DefenseOutcome): JsonLine = raw(key) { sb ->
-        sb.append("{\"flux\":"); sampled(sb, o.flux, o.steps)
-        sb.append(",\"hard\":"); sampled(sb, o.hardFlux, o.steps)
-        sb.append(",\"hull\":"); sampled(sb, o.hullLost, o.steps)
-        sb.append(",\"armor\":"); sampled(sb, o.armorLost, o.steps)
-        // a lean outcome (the trace was switched on mid-batch) has no detail arrays
-        if (o.moduleHullLost.isNotEmpty()) {
-            sb.append(",\"modules\":"); sampled(sb, o.moduleHullLost, o.steps)
-            sb.append(",\"shieldFlux\":"); sampled(sb, o.shieldFlux, o.steps)
-        }
-        sb.append(",\"overload\":").num(o.overloadStart).append(",\"overloadDur\":").num(o.overloadDuration)
-        sb.append('}')
-    }
-
-    private fun sampled(sb: StringBuilder, v: FloatArray, steps: Int) {
-        sb.append('[')
-        var i = SAMPLE - 1
-        var first = true
-        while (i < steps) {
-            if (!first) sb.append(',')
-            first = false
-            sb.num(v[i])
-            i += SAMPLE
-        }
-        sb.append(']')
-    }
-
-    private fun floats(sb: StringBuilder, v: FloatArray) {
-        sb.append('[')
-        for (i in v.indices) { if (i > 0) sb.append(','); sb.num(v[i]) }
-        sb.append(']')
-    }
-
     // ------------------------------------------------------------------------------------------------- writing
-
-    private var lastFleet = -99f
-
-    /** A landed fleet forecast ([FleetOutlook]; the commit plan's), at most every [PRED_EVERY] s. */
-    fun recordFleet(now: Float, f: org.starficz.combataitweaks.predictor.FleetOutlook, latency: Float) {
-        if (now - lastFleet < PRED_EVERY) return
-        lastFleet = now
-        emit(FlightRecorder.planJson(f, now, latency, positions = true))
-    }
 
     /** A record built elsewhere, as one JSON line (v3's planner predictions, `v3s`). Main thread only. */
     fun recordLine(record: String) = emit(record)
@@ -504,14 +331,10 @@ class TraceRecorder private constructor() {
         private const val KEY = "CAT_TRACE_RECORDER"
         const val SHIP_EVERY = 0.25f
         const val FIRE_EVERY = 1f
-        const val PRED_EVERY = 0.5f
         const val FLUSH_EVERY = 5f
         /** A forecast batch's full input is kept as a snapshot at most this often (game seconds). */
         const val SNAPSHOT_EVERY = 5f
         const val MISSILE_RANGE = 3000f
-        /** Prediction samples every SAMPLE steps (0.5 s); hit bins are BIN seconds wide. */
-        const val SAMPLE = 10
-        const val BIN = 0.5f
         /** Characters per part file; the game refuses writes over 1 MiB. */
         private const val CHUNK = 900_000
 
