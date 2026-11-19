@@ -209,6 +209,7 @@ internal fun damage() {
     systemThreats()
     noFluxDiscipline()
     upkeepAfterHits()
+    upkeepOverMax()
     defenseSystems()
     var worst = 0.0
     for (i in 0 until 3600) {
@@ -750,4 +751,13 @@ private fun upkeepAfterHits() {
     // two hits on the same frame waive it once
     val same = resolve(def, listOf(hit(0f, 0.5f, DamageKind.ENERGY), hit(0.001f, 0.5f, DamageKind.ENERGY)), steps = 20)
     near(same.flux.last(), plain.flux.last() + 1f - 1f, 0.05f, "upkeep: hits on one frame waive one frame")
+}
+
+/** Upkeep that would pass the max flux turns the shield off, adding nothing (int.java:36-40). */
+private fun upkeepOverMax() {
+    val full = resolve(defense(upkeep = 100f, dissipation = 0f, flux = 998f, maxFlux = 1000f), emptyList(), steps = 4)
+    near(full.flux[0], 998f, 0.01f, "upkeep: over the max -> no flux added")
+    check(!full.shieldUp[0], "upkeep: over the max -> the shield goes off")
+    val room = resolve(defense(upkeep = 100f, dissipation = 0f, flux = 900f, maxFlux = 1000f), emptyList(), steps = 4)
+    near(room.flux[0], 905f, 0.01f, "upkeep: room under the max -> charged as before")
 }

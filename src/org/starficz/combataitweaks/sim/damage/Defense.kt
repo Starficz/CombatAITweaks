@@ -533,9 +533,15 @@ class DefenseResolver(
                 val upkeep = if (sysEffect()) cur()!!.upkeep else def.upkeep
                 // no upkeep on the frames after a shield hit
                 val charged = max(0f, dt - hitFramesNow / FRAMES_PER_SECOND)
-                upkeepSpent += min(upkeep * charged, max(0f, def.maxFlux - flux))
-                flux = min(def.maxFlux, flux + upkeep * charged)
-                if (upkeep > 0f) noteRise()
+                if (upkeep > 0f && flux + upkeep * charged > def.maxFlux) {
+                    // upkeep that would pass the max turns the shield off, no flux and no overload
+                    // (increaseFlux(failIfOver = true) fails: int.java:36-40, RC7); the shield AI raises it again
+                    unfold = 0f
+                } else {
+                    upkeepSpent += upkeep * charged
+                    flux += upkeep * charged
+                    if (upkeep > 0f) noteRise()
+                }
             } else {
                 unfold = 0f
             }
