@@ -715,6 +715,8 @@ class VanillaSim(
                     if ((i + gk) % LOF_STEPS == 0) lineOfFire(g, a, agentById)
                     g.volley.blocked = g.blocked
                 }
+                // vanilla's DO_NOT_USE_FLUX reaches autofire too (vanilla ships; CAT ships fly their own AI)
+                if (a != null && !a.cat) g.volley.noFlux = doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)
                 g.volley.step(i, g.gate)
                 SimDebug.ship?.let { pre -> if (a != null && a.id.startsWith(pre) && i % 10 == 0) debugGuns(g, a, time) }
                 val threat = g.shooter.systemThreat
