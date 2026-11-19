@@ -38,6 +38,7 @@ import org.starficz.combataitweaks.sim.weapons.*
 internal fun VanillaSim.decide(a: Agent, time: Float) {
     val dt = DT * a.tm()
     sampleStats(a, time)
+    stalledBackOff(a, time)
     // the vent module (decisions.md §5.1): high-flux timer every step, the checks every 0.5-1 s
     if (a.flux() > 0.7f) a.highT += dt else a.highT = 0f
     if (time >= a.nextVentCheck) {
@@ -651,6 +652,27 @@ internal fun VanillaSim.sampleStats(a: Agent, time: Float) {
     a.hardHist.add(a.hard(), 1f)
     a.takenHist.add(a.rawAllSum - a.takenAtSample, 1f)
     a.takenAtSample = a.rawAllSum
+}
+
+/**
+ * Vanilla's behaviour module, stalled outside range (N.java:227-235, RC7; every 0.25-0.75 s): a ship that hasn't backed
+ * off for 5 s (BACKING_OFF mean < 0.01) with its nearest enemy's range neither closing nor opening (slope in (-2, 5) per
+ * s), and its target beyond its guns (max gun range + the target's radius + 0.75 x its own + 100)
+ * but within 3000, backs off for 1-6 s (BACK_OFF).
+ */
+internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
+    if (time < a.nextStall) return
+    val h = ((a.index * 40503) xor ((time * 1000f).toInt() * 2654435)) and 0xFFFF
+    a.nextStall = time + 0.25f + 0.5f * h / 65535f
+    // (vanilla also wants the history full, ~20 s; the sim's prefill stands for the battle before the snapshot)
+    if (a.target < 0) return
+    if (a.backingHist.mean(5f) >= 0.01f) return
+    val slope = a.nearestHist.slope(5f)
+    if (slope <= -2f || slope >= 5f) return
+    val t = agents[a.target]
+    val range = (a.ranges?.maxGun ?: 0f) + t.ship.collisionRadius + 0.75f * a.ship.collisionRadius + 100f
+    val d = dist(a, t)
+    if (d > range && d < 3000f) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f + 5f * (h * 7919 and 0xFFFF) / 65535f)
 }
 
 internal fun VanillaSim.sizeNum(e: Agent) = when (e.ship.hullClass) {

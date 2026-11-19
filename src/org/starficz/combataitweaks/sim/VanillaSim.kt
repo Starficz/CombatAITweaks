@@ -248,6 +248,8 @@ class VanillaSim(
          * The behaviour module's DO_NOT_USE_SHIELDS (hard-flux bleed): the shield stays down until then; its next
          * evaluation (N.java, RC7: every 0.25-0.75 s); whether the real ship had it at the snapshot (the start).
          */
+        /** The behaviour module's stalled-outside-range check: its next evaluation (N.java:227-235, every 0.25-0.75 s). */
+        var nextStall = 0f
         var noShieldAtSnapshot = info?.flags?.contains("DO_NOT_USE_SHIELDS") == true
         var noShieldUntil = if (noShieldAtSnapshot) 1f else -1f
         var nextBehave = 0f
