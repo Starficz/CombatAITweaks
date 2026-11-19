@@ -1464,7 +1464,9 @@ class VanillaSim(
                 val useIt = ownHull < 0.667f && w.ammo == w.maxAmmo
                 val ammo = ks.sumOf { max(0, ws[it].ammo) }
                 var n = ceil(st.hull / max(1f, w.damage)).toInt().coerceIn(1, max(1, ammo))
-                val roll = ((rollHash(a, t, info.hashCode(), i) % 1000) / 1000f)
+                // keyed by the group's first launcher (its weapon index on the ship): stable across JVM runs, unlike
+                // info.hashCode() (an identity hash, which made replays differ run to run until v3.5)
+                val roll = ((rollHash(a, t, ks[0], i) % 1000) / 1000f)
                 var hold = false
                 // (a) the shield can soak 1.25x one shot from each launcher (vanilla's shieldDmg: per weapon with ammo,
                 // not the kill volley: with that the sim almost never held and fired ~2x the real missiles), counting
