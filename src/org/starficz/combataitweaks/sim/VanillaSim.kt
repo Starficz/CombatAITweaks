@@ -396,6 +396,9 @@ class VanillaSim(
         var planAgent = -1
         var planGun = false
         var planType: MissileInfo? = null
+        /** A kill volley's shots (vanilla's maxShots; MAX_VALUE: none) and its launchers' ammo when it began. */
+        var planMaxShots = Float.MAX_VALUE
+        var planAmmo0 = 0
         var nextEval = 0f
         val lockout = java.util.IdentityHashMap<MissileInfo, Float>()
         var sysUses = shooter.systemThreat?.uses ?: 0
@@ -551,6 +554,7 @@ class VanillaSim(
             for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) n += missileSims[mk].heavyCount(a.body.x, a.body.y, range)
             n
         }
+        missileHeavyAt = { a, range -> missileOfAgent[a.index]?.heavyCount(a.body.x, a.body.y, range) ?: 0 }
         // CAT ships' targets; the oracle's paths (CAT ships on one fly it instead of steering)
         val catTl = Array(agents.size) { k -> if (agents[k].cat) catPaths?.get(agents[k].id) else null }
         val oraclePath = Array(agents.size) { k -> if (agents[k].cat) null else catPaths?.get(agents[k].id) }
@@ -945,8 +949,8 @@ class VanillaSim(
     internal val mobView = MobilityView()
 
     internal val shadowOut = FloatArray(3)
-    /** [missileVolley]'s result: the shots and the plan's duration. */
-    internal val volleyOut = FloatArray(2)
+    /** [missileVolley]'s result: the shots, the plan's duration and its maxShots. */
+    internal val volleyOut = FloatArray(3)
 
     /** Vanilla's missile-threat count for a ship within a time ([MissileSim.threatCount]); set by [run]. */
     internal var missileThreats: (Agent, Float) -> Int = { _, _ -> 0 }
@@ -954,6 +958,8 @@ class VanillaSim(
     internal var missileEtaAt: (Agent) -> Float = { Float.MAX_VALUE }
     /** Vanilla's heavy-missile count for a ship within a range ([MissileSim.heavyCount] over its side's missiles). */
     internal var missileHeavy: (Agent, Float) -> Int = { _, _ -> 0 }
+    /** Vanilla's heavy-missile count for a ship as a volley's target: only the missiles flying at that ship. */
+    internal var missileHeavyAt: (Agent, Float) -> Int = { _, _ -> 0 }
 
     /** Each shooter's gun (its weapons and their live state), by ship id; set by [run]. */
     internal var gunOf: Map<String, Gun> = emptyMap()

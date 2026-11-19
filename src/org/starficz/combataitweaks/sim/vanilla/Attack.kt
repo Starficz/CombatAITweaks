@@ -142,7 +142,9 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
         val t = agents[g.planAgent]
         val abort = !alive(t) || a.down() || doNotUseFlux(a, time, t) ||
             (g.planGun && (a.flux() >= 0.97f || !fluxEfficiencyOk(a, t, g.plan, ws)))
-        if (time < g.planUntil && !abort) {
+        // a kill volley also ends once it has fired its shots (vanilla's maxShots: ammo spent since the plan began)
+        val spent = !g.planGun && g.planMaxShots < Float.MAX_VALUE && g.planAmmo0 - planAmmo(g) >= g.planMaxShots
+        if (time < g.planUntil && !abort && !spent) {
             for (k in g.plan) if (!g.planGun || !g.volley.autofireOn(k)) g.force[k] = true
             return
         }
@@ -180,6 +182,7 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
     val gunReach = a.ranges?.maxGun ?: 0f
     var best: List<Int>? = null; var bestScore = 0f; var bestD = Float.MAX_VALUE; var bestLen = 0f
     var bestT = -1; var bestAgent = -1; var bestGun = false; var bestType: MissileInfo? = null; var bestDmg = 0f
+    var bestMax = Float.MAX_VALUE
     val why = if (dbg) StringBuilder("    atk t+%.1f %s (own target %s):".format(time, a.id.take(8),
         if (own >= 0) agents[own].id.take(8) else "-")) else null
     for (t in agents) {
@@ -207,12 +210,13 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
             DamageKind.FRAGMENTATION -> if (shieldNearUs) 0.25f else 1f
             else -> 1f
         }
-        fun consider(score: Float, ks: List<Int>, gun: Boolean, type: MissileInfo?, len: Float, dmg: Float, tag: String) {
+        fun consider(score: Float, ks: List<Int>, gun: Boolean, type: MissileInfo?, len: Float, dmg: Float, tag: String,
+                     maxShots: Float = Float.MAX_VALUE) {
             why?.append(" [${t.id.take(4)} $tag %.0f%s]".format(score, if (t.down()) " DOWN" else ""))
             if (score <= 0f) return
             if (score > bestScore || (score == bestScore && d < bestD)) {
                 bestScore = score; bestD = d; best = ks; bestT = ti; bestAgent = t.index; bestGun = gun
-                bestType = type; bestLen = len; bestDmg = dmg
+                bestType = type; bestLen = len; bestDmg = dmg; bestMax = maxShots
             }
         }
         // missile groups
@@ -270,7 +274,10 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
             missileVolley(t, ks, ws, n, shieldNearUs)
             val shots = volleyOut[0].toInt()
             val dur = volleyOut[1]
-            consider(score, ks, false, info, min(PLAN_TIMEOUT, dur), min(shots, ammo) * w.damage, "m${w.kind.name.take(4)}")
+            // what is already flying at it kills it (vanilla: duration 0, no plan)
+            if (dur <= 0f) { why?.append(" [${t.id.take(4)} m${w.kind.name.take(4)} covered]"); continue }
+            consider(score, ks, false, info, min(PLAN_TIMEOUT, dur), min(shots, ammo) * w.damage, "m${w.kind.name.take(4)}",
+                volleyOut[2])
         }
         // gun groups the autofire discipline has switched off
         for ((_, all) in gunGroups) {
@@ -294,6 +301,7 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
     val chosen = best ?: return
     g.plan = chosen; g.planGun = bestGun; g.planType = bestType; g.planAgent = bestAgent
     g.planUntil = time + bestLen
+    g.planMaxShots = bestMax; g.planAmmo0 = planAmmo(g)
     val aim = IntArray(ws.size) { -1 }
     for (k in chosen) aim[k] = bestT
     g.volley.aimAt = aim; g.volley.aimPending = true
@@ -320,17 +328,42 @@ internal fun VanillaSim.missileVolley(t: Agent, ks: List<Int>, ws: List<SimWeapo
         (tdef.shield != ShieldKind.NONE && !shieldNearUs)
     var shots = n
     var dur = PLAN_TIMEOUT
+    var maxShots = Float.MAX_VALUE
     if (ks.all { ws[it].ammo in 0..20 }) {
         if (worth) {
             shots = ceil(st.hull / max(1f, w.damage)).toInt().coerceAtLeast(1)
-            if (t.ord() <= 2 && tdef.shield == ShieldKind.NONE) shots = min(2, shots)
-            dur = if (shots <= 1) ONE_SHOT else shots / rof / ks.size + ONE_SHOT
+            shots = volleyLessInFlight(shots, missileHeavyAt(t, 3500f), max(t.overloadLeft(), t.ventLeft()),
+                t.ord() <= 2 && tdef.shield == ShieldKind.NONE && !t.ship.isPhaseShip)
+            dur = if (shots <= 0) 0f else if (shots <= 1) ONE_SHOT else shots / rof / ks.size + ONE_SHOT
+            maxShots = shots.toFloat()
         } else if (w.kind == DamageKind.KINETIC) {
             dur = if (t.flux() < 0.25f) ONE_SHOT else if (freeFlux * 4f < w.damage) 0.5f else 1f
         }
     }
     volleyOut[0] = shots.toFloat()
     volleyOut[1] = dur
+    volleyOut[2] = maxShots
+}
+
+/**
+ * Vanilla's kill volley less the heavy missiles already flying at the target (AttackAIModule.java:921-934, RC7):
+ * [shots] to kill minus the [heavy] missiles in flight at it (x0.75, at least 1, when it stays defenceless more than
+ * 2 s: [defenceless] its vent or overload time left), at most 2 at a frigate without shield or phase cloak
+ * ([bareFrigate]). 0 or less: what is flying already kills it, so no volley.
+ */
+internal fun volleyLessInFlight(shots: Int, heavy: Int, defenceless: Float, bareFrigate: Boolean): Int {
+    var inFlight = heavy
+    if (inFlight > 0 && defenceless > 2f) inFlight = max(1, (inFlight * 0.75f).toInt())
+    var s = shots - inFlight
+    if (bareFrigate) s = min(2, s)
+    return s
+}
+
+/** The ammo left in [g]'s plan launchers (the ones that use ammo): vanilla's count for a volley's maxShots. */
+internal fun planAmmo(g: Gun): Int {
+    var n = 0
+    for (k in g.plan) { val a = g.volley.ammoLeft(k); if (a >= 0) n += a }
+    return n
 }
 
 /**
