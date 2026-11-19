@@ -945,6 +945,8 @@ class VanillaSim(
     internal val mobView = MobilityView()
 
     internal val shadowOut = FloatArray(3)
+    /** [missileVolley]'s result: the shots and the plan's duration. */
+    internal val volleyOut = FloatArray(2)
 
     /** Vanilla's missile-threat count for a ship within a time ([MissileSim.threatCount]); set by [run]. */
     internal var missileThreats: (Agent, Float) -> Int = { _, _ -> 0 }

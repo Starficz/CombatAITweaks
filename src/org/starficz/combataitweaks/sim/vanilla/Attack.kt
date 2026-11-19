@@ -267,26 +267,9 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
             if (t.phased && t.flux() < 0.97f) score -= 2f * wt
             if (w.kind != DamageKind.KINETIC && tdef.shield != ShieldKind.NONE && near &&
                 (t.flux() > 0.75f || (t.down() && defenceless > travel + 1f))) score += 2f * wt
-            // volley sizing (§4.3): limited launchers fire enough to kill only a target worth it; a kinetic
-            // volley fires 1 s (0.5 s when the target's shield can't take it; one shot vs a low-flux target);
-            // anything else until the plan's 3 s timeout. One shot per launcher = one step of trigger.
-            val cycle = w.chargeUp + w.burstDelay * (w.burstSize - 1) + w.cooldown
-            val rof = max(1, w.burstSize) / max(0.1f, cycle)
-            val rating = tdef.armor?.rating ?: 0f
-            val worth = st.hull < w.damage * 30f || st.hull < 0.5f * tdef.maxHull ||
-                w.damage * inputs.rules.armorMult[w.kind.ordinal] > 0.5f * rating ||
-                (tdef.shield != ShieldKind.NONE && !shieldNearUs)
-            var shots = n
-            var dur = PLAN_TIMEOUT
-            if (ks.all { ws[it].ammo in 0..20 }) {
-                if (worth) {
-                    shots = ceil(st.hull / max(1f, w.damage)).toInt().coerceAtLeast(1)
-                    if (t.ord() <= 2 && tdef.shield == ShieldKind.NONE) shots = min(2, shots)
-                    dur = if (shots <= 1) ONE_SHOT else shots / rof / ks.size + ONE_SHOT
-                } else if (w.kind == DamageKind.KINETIC) {
-                    dur = if (t.flux() < 0.25f) ONE_SHOT else if (freeFlux * 4f < w.damage) 0.5f else 1f
-                }
-            }
+            missileVolley(t, ks, ws, n, shieldNearUs)
+            val shots = volleyOut[0].toInt()
+            val dur = volleyOut[1]
             consider(score, ks, false, info, min(PLAN_TIMEOUT, dur), min(shots, ammo) * w.damage, "m${w.kind.name.take(4)}")
         }
         // gun groups the autofire discipline has switched off
@@ -315,6 +298,39 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
     for (k in chosen) aim[k] = bestT
     g.volley.aimAt = aim; g.volley.aimPending = true
     for (k in chosen) if (!bestGun || !g.volley.autofireOn(k)) g.force[k] = true
+}
+
+/**
+ * Vanilla's volley size for missile group [ks] (one missile type) at [t] (missile-fire.md §4.3; AttackAIModule.java
+ * :807-952, RC7), [n] the shots its holds left it: limited launchers fire enough to kill only a target worth it; a
+ * kinetic volley fires 1 s (0.5 s when the target's shield can't take it; one shot vs a low-flux target); anything
+ * else until the plan's 3 s timeout. One shot per launcher = one step of trigger. Writes the shots and the plan's
+ * duration to [VanillaSim.volleyOut] (0, 1).
+ */
+internal fun VanillaSim.missileVolley(t: Agent, ks: List<Int>, ws: List<SimWeapon>, n: Int, shieldNearUs: Boolean) {
+    val w = ws[ks[0]]
+    val st = t.stepper!!
+    val tdef = t.def!!
+    val freeFlux = st.maxFlux - st.flux
+    val cycle = w.chargeUp + w.burstDelay * (w.burstSize - 1) + w.cooldown
+    val rof = max(1, w.burstSize) / max(0.1f, cycle)
+    val rating = tdef.armor?.rating ?: 0f
+    val worth = st.hull < w.damage * 30f || st.hull < 0.5f * tdef.maxHull ||
+        w.damage * inputs.rules.armorMult[w.kind.ordinal] > 0.5f * rating ||
+        (tdef.shield != ShieldKind.NONE && !shieldNearUs)
+    var shots = n
+    var dur = PLAN_TIMEOUT
+    if (ks.all { ws[it].ammo in 0..20 }) {
+        if (worth) {
+            shots = ceil(st.hull / max(1f, w.damage)).toInt().coerceAtLeast(1)
+            if (t.ord() <= 2 && tdef.shield == ShieldKind.NONE) shots = min(2, shots)
+            dur = if (shots <= 1) ONE_SHOT else shots / rof / ks.size + ONE_SHOT
+        } else if (w.kind == DamageKind.KINETIC) {
+            dur = if (t.flux() < 0.25f) ONE_SHOT else if (freeFlux * 4f < w.damage) 0.5f else 1f
+        }
+    }
+    volleyOut[0] = shots.toFloat()
+    volleyOut[1] = dur
 }
 
 /**
