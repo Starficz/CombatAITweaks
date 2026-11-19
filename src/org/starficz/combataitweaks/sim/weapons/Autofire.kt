@@ -74,18 +74,13 @@ class Volley(
      */
     var aimAt: IntArray? = null
     var aimPending = false
-    /**
-     * Vanilla's DO_NOT_USE_FLUX on the ship this step (the vanilla sim sets it): autofire switches off every group
-     * with a flux-using weapon (AutofireManagerV2.java:88, :231, RC7) and leaves the rest as they were.
-     */
-    var noFlux = false
     private val merged = BooleanArray(weapons.size)
 
     fun step(i: Int, gate: FluxGate) {
         if (i % RETARGET_STEPS == 0 || aimPending) { retarget(i); aimPending = false }
         if (discipline != null && i % FireDiscipline.EVERY_STEPS == 0) {
             val t = if (shipTarget >= 0) targets[shipTarget].target.hullClass else null
-            discipline.toggle(weapons, gate, t, enabled!!, noFlux)
+            discipline.toggle(weapons, gate, t, enabled!!)
         }
         val h = hold
         val f = force
@@ -235,8 +230,8 @@ class FireDiscipline(
         return o
     }
 
-    fun toggle(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray, noFlux: Boolean = false) {
-        if (vanilla) { toggleVanilla(weapons, gate, target, enabled, noFlux); return }
+    fun toggle(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray) {
+        if (vanilla) { toggleVanilla(weapons, gate, target, enabled); return }
         val level = gate.level()
         var budget = max(0f, dissipation - upkeep) * NEUTRAL_SHARE
         val order = orderFor(weapons)
@@ -265,8 +260,7 @@ class FireDiscipline(
         }
     }
 
-    private fun toggleVanilla(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray,
-                              noFlux: Boolean) {
+    private fun toggleVanilla(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray) {
         val level = gate.level()
         history[samples % SLOPE_SAMPLES] = level
         samples++
@@ -294,8 +288,6 @@ class FireDiscipline(
             for (k in members) { cost += costs[k]; shot += weapons[k].fluxCost; if (weapons[k].conservative) conserve = true }
             fun set(on: Boolean) { for (k in members) enabled[k] = on }
             val on = enabled[members[0]]
-            // DO_NOT_USE_FLUX: a group with a flux-using weapon off, the others untouched
-            if (noFlux) { if (members.any { weapons[it].fluxCost > 0f }) set(false); continue }
             if (cost <= 0f && conserve) {
                 if (level > threshold) set(true)
                 else if (level < max(0.05f, threshold - 0.1f) || firstToggle) set(false)
