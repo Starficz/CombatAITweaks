@@ -179,6 +179,10 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
     val reach = (byType.values.map { ws[it[0]].range } + gunGroups.values.map { ks -> ks.maxOf { ws[it].range } })
         .maxOrNull()!! + a.ship.collisionRadius
     val ownHull = (a.stepper?.hull ?: 1f) / max(1f, a.def?.maxHull ?: 1f)
+    // vanilla's panic (var44) and use-it (var101) inputs: the shooter's hull, hard flux and defences
+    val defended = (a.def?.shield ?: ShieldKind.NONE) != ShieldKind.NONE || a.ship.isPhaseShip
+    val panic = missilePanic(a.stepper?.hull ?: 1f, a.def?.maxHull ?: 1f, defended, a.ship.isPhaseShip)
+    val hardLevel = (a.stepper?.hardFlux ?: 0f) / max(1f, a.stepper?.maxFlux ?: 1f)
     val gunReach = a.ranges?.maxGun ?: 0f
     var best: List<Int>? = null; var bestScore = 0f; var bestD = Float.MAX_VALUE; var bestLen = 0f
     var bestT = -1; var bestAgent = -1; var bestGun = false; var bestType: MissileInfo? = null; var bestDmg = 0f
@@ -228,12 +232,12 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
             val live = g.volley.ammoLeft(ks[0])
             val limited = live in 0..20 && w.conservative
             val nonKin = w.kind == DamageKind.HIGH_EXPLOSIVE || w.kind == DamageKind.FRAGMENTATION || w.kind == DamageKind.ENERGY
-            val useIt = ownHull < 0.667f && live == w.maxAmmo
             val ammo = ks.sumOf { max(0, g.volley.ammoLeft(it)) }
             var n = ceil(st.hull / max(1f, w.damage)).toInt().coerceIn(1, max(1, ammo))
             // keyed by the group's first launcher (its weapon index on the ship): stable across JVM runs, unlike
             // info.hashCode() (an identity hash, which made replays differ run to run until v3.5)
             val roll = ((rollHash(a, t, ks[0], i) % 1000) / 1000f)
+            val useIt = useMissilesUp(panic, live, w.maxAmmo, ownHull, hardLevel, defended, (roll * 3.71f) % 1f)
             var hold = false
             // (a) the shield can soak 1.25x one shot from each launcher (vanilla's shieldDmg: per weapon with ammo,
             // not the kill volley: with that the sim almost never held and fired ~2x the real missiles), counting
@@ -273,7 +277,7 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
             if (t.phased && t.flux() < 0.97f) score -= 2f * wt
             if (w.kind != DamageKind.KINETIC && tdef.shield != ShieldKind.NONE && near &&
                 (t.flux() > 0.75f || (t.down() && defenceless > travel + 1f))) score += 2f * wt
-            missileVolley(g, t, ks, n, shieldNearUs)
+            missileVolley(g, t, ks, n, shieldNearUs, panic)
             val shots = volleyOut[0].toInt()
             val dur = volleyOut[1]
             // what is already flying at it kills it (vanilla: duration 0, no plan)
@@ -314,10 +318,11 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
  * Vanilla's volley size for [g]'s missile group [ks] (one missile type; live ammo) at [t] (missile-fire.md §4.3;
  * AttackAIModule.java:807-952, RC7), [n] the shots its holds left it: limited launchers fire enough to kill only a
  * target worth it; a kinetic volley fires 1 s (0.5 s when the target's shield can't take it; one shot vs a low-flux
- * target); anything else until the plan's 3 s timeout. One shot per launcher = one step of trigger. Writes the shots,
- * the plan's duration and its maxShots to [VanillaSim.volleyOut] (0, 1, 2).
+ * target); anything else until the plan's 3 s timeout. A ship in [panic] ([missilePanic]) doesn't size its volleys
+ * (vanilla: !var44). One shot per launcher = one step of trigger. Writes the shots, the plan's duration and its
+ * maxShots to [VanillaSim.volleyOut] (0, 1, 2).
  */
-internal fun VanillaSim.missileVolley(g: Gun, t: Agent, ks: List<Int>, n: Int, shieldNearUs: Boolean) {
+internal fun VanillaSim.missileVolley(g: Gun, t: Agent, ks: List<Int>, n: Int, shieldNearUs: Boolean, panic: Boolean) {
     val ws = g.shooter.weapons
     val w = ws[ks[0]]
     val st = t.stepper!!
@@ -332,7 +337,7 @@ internal fun VanillaSim.missileVolley(g: Gun, t: Agent, ks: List<Int>, n: Int, s
     var shots = n
     var dur = PLAN_TIMEOUT
     var maxShots = Float.MAX_VALUE
-    if (ks.all { g.volley.ammoLeft(it) in 0..20 }) {
+    if (!panic && ks.all { g.volley.ammoLeft(it) in 0..20 }) {
         if (worth) {
             shots = ceil(st.hull / max(1f, w.damage)).toInt().coerceAtLeast(1)
             shots = volleyLessInFlight(shots, missileHeavyAt(t, 3500f), max(t.overloadLeft(), t.ventLeft()),
@@ -360,6 +365,32 @@ internal fun volleyLessInFlight(shots: Int, heavy: Int, defenceless: Float, bare
     var s = shots - inFlight
     if (bareFrigate) s = min(2, s)
     return s
+}
+
+/**
+ * Vanilla's missile panic (AttackAIModule.java:776-805, var44, RC7): the shooter's hull under min(500, half its
+ * max); or under half with neither shield nor phase cloak ([defended]); or a phase ship under 3/4. (Not ported:
+ * the armor-at-the-target's-bearing test, missile ship systems, the missile_reload hullmod, ALWAYS_PANIC.)
+ */
+internal fun missilePanic(hull: Float, maxHull: Float, defended: Boolean, phase: Boolean): Boolean {
+    val level = hull / max(1f, maxHull)
+    return hull < min(500f, maxHull * 0.5f) || (!defended && level < 0.5f) || (phase && level < 0.75f)
+}
+
+/**
+ * Vanilla's use-it (AttackAIModule.java:1353-1371, var101, RC7): fire the missiles freely (no holds) in
+ * [panic], or when the launcher's ammo fraction is above 1.5x the shooter's [hullLevel] or, for a shielded or phase
+ * ship ([defended]), above 0.75x the hull level + (1.5 - [hardFluxLevel]) / 2. The last round only on a 10 % [roll].
+ */
+internal fun useMissilesUp(panic: Boolean, ammo: Int, maxAmmo: Int, hullLevel: Float, hardFluxLevel: Float,
+                           defended: Boolean, roll: Float): Boolean {
+    if (panic) return true
+    if (ammo < 0 || maxAmmo <= 0) return false
+    if (ammo <= 1 && roll >= 0.1f) return false
+    val frac = ammo.toFloat() / maxAmmo
+    var bar = hullLevel * 1.5f
+    if (defended) bar = min(bar, bar * 0.5f + (1.5f - hardFluxLevel) * 0.5f)
+    return frac > bar
 }
 
 /** The ammo left in [g]'s plan launchers (the ones that use ammo): vanilla's count for a volley's maxShots. */
