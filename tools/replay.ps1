@@ -2,10 +2,12 @@
 # the forecast snapshots in the given trace folders and scores each model against what happened.
 #
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tools\replay.ps1 <trace folder> [<trace folder> ...]
-#        (-NoBuild to reuse the last build)
+#        (-NoBuild to reuse the last build; -BuildOnly to compile and stop: the build folder then holds java.txt and
+#        stdlib.txt, the java and the Kotlin stdlib to run it with, as tools/golden/golden.py does)
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [switch]$NoBuild,
+    [switch]$BuildOnly,
     [string]$OutDir = "$env:TEMP\cat-replay",
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$Folders
 )
@@ -35,6 +37,9 @@ if (-not $NoBuild) {
     ($ktArgs | ForEach-Object { '"' + ($_ -replace '\\', '/') + '"' }) | Set-Content -Encoding ASCII -LiteralPath $argFile
     Write-Host "kotlinc sim + replay ($($sources.Count) files)"
     if (Invoke-Kotlinc $Java $KotlinHome $argFile '1g') { throw 'kotlinc failed' }
+    $Java | Set-Content -Encoding ASCII -LiteralPath (Join-Path $OutDir 'java.txt')
+    $Stdlib | Set-Content -Encoding ASCII -LiteralPath (Join-Path $OutDir 'stdlib.txt')
 }
+if ($BuildOnly) { exit 0 }
 & $Java -Xmx4g -cp "$OutDir\classes;$Stdlib" org.starficz.combataitweaks.replay.ReplayKt @Folders
 exit $LASTEXITCODE

@@ -141,6 +141,12 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
     private var uMarked = 0; private var uChecked = 0; private var uCleared = 0
     private val dropAcc = DoubleArray(8)
     private val ovlAcc = DoubleArray(3)
+    /**
+     * REPLAY_DECISIONS=<file>: per CAT ship-snapshot, the published plan (branch, target rule, retreat, unsaveable,
+     * target) and its plan sim's hull, armor and flux at the horizon; the golden check's fine-grained record.
+     */
+    private val decisions = System.getenv("REPLAY_DECISIONS")?.takeIf { it.isNotBlank() }
+        ?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
     /** REPLAY_WORKERS (default 1): sims a round runs at once, as v3Workers in the game. */
     private val pool = (System.getenv("REPLAY_WORKERS")?.toIntOrNull() ?: 1).let { w ->
         if (w <= 1) null else java.util.concurrent.Executors.newFixedThreadPool(w - 1) { r -> Thread(r).apply { isDaemon = true } }
@@ -330,6 +336,20 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
         }
         val r = search.planSim(s).results
         study?.add(name, s, folder, search)
+        decisions?.let { out ->
+            val pub = search.published()
+            for (id in s.cat) {
+                val o = r[id]?.outcome
+                val last = (o?.steps ?: 0) - 1
+                out.println("%s %s t=%.1f %s %s %s ret=%s u=%b tgt=%s hull=%.3f armor=%.3f flux=%.3f".format(name,
+                    File(folder).name, s.time, id, search.chosenOf(id).code, search.ruleOf(id).code,
+                    pub[id]?.let { if (it >= org.starficz.combataitweaks.sim.NEVER) "never" else "%.3f".format(it) } ?: "-",
+                    search.unsaveable(id), search.targetOf(id) ?: "-",
+                    if (last >= 0) o!!.hullLost[last] else Float.NaN, if (last >= 0) o!!.armorLost[last] else Float.NaN,
+                    if (last >= 0) o!!.flux[last] else Float.NaN))
+            }
+            out.flush()
+        }
         for (id in s.cat) {
             val worth = defsAt[id]?.worth ?: continue
             val o = r[id]?.outcome ?: continue

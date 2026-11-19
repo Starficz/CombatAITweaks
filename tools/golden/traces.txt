@@ -1,0 +1,5 @@
+# The golden replay set (tools/golden/golden.py): run folders under <work_root>/combataitweaks/tune-runs/, every
+# seed*-cat-* trace inside each is replayed. n65's folder also holds the n65b reruns of seeds 1, 2, 4, 5.
+20261119-120849-n65-ovlcost-droprule-ucheck
+20261119-124113-n66-fluxtrip
+20261119-144407-n67-speed-coupling-death-24sims
