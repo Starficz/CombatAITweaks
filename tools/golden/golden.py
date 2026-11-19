@@ -6,6 +6,8 @@ every CAT ship-snapshot's published plan and its plan sim's hull/armor/flux at t
 equal when every file matches line for line, ignoring timing lines.
 
   python tools/golden/golden.py record LABEL [--jobs N] [--no-build]   build tools/replay from the source, then record
+  python tools/golden/golden.py build                                   build only (then record --no-build: the source
+                                                                        is free to change while it records)
   python tools/golden/golden.py compare LABEL_A LABEL_B                 0 differing lines -> exit 0, else exit 1
   python tools/golden/golden.py list                                    the recordings kept
 
@@ -69,6 +71,10 @@ def build():
                         os.path.join(PROJECT, "tools", "replay.ps1"), "-BuildOnly", "-OutDir", BUILD])
     if r.returncode != 0:
         sys.exit("replay build failed")
+    # the source the build came from: a recording's manifest reads this, not the tree at its end, so the next change
+    # can be written while a recording runs (--no-build)
+    json.dump({"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain", "--untracked-files=no"))},
+              open(os.path.join(BUILD, "stamp.json"), "w"))
 
 
 def record(a):
@@ -100,8 +106,9 @@ def record(a):
                 print(f"[{time.time() - t0:5.0f} s] {name} exit {p.returncode}", flush=True)
                 if p.returncode != 0:
                     print(f"  FAILED: see {os.path.join(out, name)}.err", flush=True)
-    manifest = {"label": a.label, "model": MODEL, "commit": git("rev-parse", "HEAD"),
-                "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
+    stamp_path = os.path.join(BUILD, "stamp.json")
+    stamp = json.load(open(stamp_path)) if os.path.exists(stamp_path) else {"commit": "?", "dirty": True}
+    manifest = {"label": a.label, "model": MODEL, "commit": stamp["commit"], "dirty": stamp["dirty"],
                 "seeds": [n for n, _ in seeds], "folders": dict(seeds), "time": time.strftime("%Y-%m-%d %H:%M:%S")}
     json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"), indent=1)
     print(f"recorded {len(seeds)} seeds in {out} ({time.time() - t0:.0f} s)")
@@ -156,8 +163,9 @@ def main():
     r.add_argument("--no-build", action="store_true")
     c = sub.add_parser("compare"); c.add_argument("a"); c.add_argument("b"); c.add_argument("--show", type=int, default=8)
     sub.add_parser("list")
+    sub.add_parser("build")
     a = ap.parse_args()
-    sys.exit({"record": record, "compare": compare, "list": list_}[a.cmd](a) or 0)
+    sys.exit({"record": record, "compare": compare, "list": list_, "build": lambda _: build()}[a.cmd](a) or 0)
 
 
 if __name__ == "__main__":
