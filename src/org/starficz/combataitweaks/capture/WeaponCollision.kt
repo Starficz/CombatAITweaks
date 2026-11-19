@@ -2,6 +2,7 @@ package org.starficz.combataitweaks.capture
 
 import com.fs.starfarer.api.combat.CollisionClass
 import com.fs.starfarer.api.combat.DamagingProjectileAPI
+import org.starficz.combataitweaks.sim.model.*
 
 /**
  * Whether a weapon's shots can hit allied ships, learned per weapon id from its live projectiles and missiles (their

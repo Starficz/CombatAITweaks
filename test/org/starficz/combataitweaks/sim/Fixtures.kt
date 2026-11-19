@@ -1,5 +1,9 @@
 package org.starficz.combataitweaks.sim
 
+import org.starficz.combataitweaks.sim.damage.*
+import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.weapons.*
+
 // Test drivers for live sim parts. Until v3.5 these were methods of the shipped classes (v2's per-branch damage runs
 // called them); only the tests still do, so they live here and drive the same live code (Stepper, Gunnery,
 // ShooterFlux, FireDiscipline) the vanilla sim steps.

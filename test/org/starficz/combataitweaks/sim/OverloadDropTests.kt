@@ -4,10 +4,12 @@ package org.starficz.combataitweaks.sim
 // shared, the final unsaveable check"): sim/v3/Judge.kt (overloadCost in ownCost), sim/v3/DropRule.kt (the frame AI's
 // drop rule, its latch and the sim's forecast), sim/v3/Search.kt (verify's final unsaveable check).
 
-import org.starficz.combataitweaks.sim.v3.Branch
-import org.starficz.combataitweaks.sim.v3.DropRule
-import org.starficz.combataitweaks.sim.v3.Judge
-import org.starficz.combataitweaks.sim.v3.Search
+import org.starficz.combataitweaks.plan.Branch
+import org.starficz.combataitweaks.plan.DropRule
+import org.starficz.combataitweaks.plan.Judge
+import org.starficz.combataitweaks.plan.Search
+import org.starficz.combataitweaks.sim.damage.*
+import org.starficz.combataitweaks.sim.model.*
 
 private fun ovlDefense(id: String, owner: Int, hull: Float = 1000f, flux: Float = 0f, overload: Float = 0f) = SimDefense(
     shipId = id, hullClass = HullClass.FRIGATE, isDrone = false, collisionRadius = 50f, hitRadius = 50f, timeMult = 1f,

@@ -28,7 +28,6 @@ import org.starficz.starui.vanilla.HoloBackground
 import org.starficz.starui.window.DialogStatic
 import org.starficz.starui.window.showDialog
 import java.awt.Color
-
 /**
  * The refit screen's "AI Config" dialog: whether this ship flies CAT's AI. Only the enable toggle for now (v3.5
  * decision 5); CAT's tuning values get exposed here later, from the one typed config (docs/v3.5-refactor-plan.md 4.4b),

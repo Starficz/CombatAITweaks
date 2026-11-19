@@ -26,8 +26,10 @@ foreach ($f in $Java, $Stdlib, (Join-Path $KotlinHome 'lib\kotlin-compiler.jar')
 if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path "$OutDir\classes" | Out-Null
 
-# pure code: the sim package (with the v3 planner's logic in sim/v3)
+# pure code: the sim packages, the config and the planner's logic (plan)
 $sources = @((Join-Path $Project 'src\org\starficz\combataitweaks\sim'),
+    (Join-Path $Project 'src\org\starficz\combataitweaks\config'),
+    (Join-Path $Project 'src\org\starficz\combataitweaks\plan'),
     (Join-Path $Project 'test')) | ForEach-Object {
     Get-ChildItem -LiteralPath $_ -Recurse -Filter *.kt -File } | ForEach-Object { $_.FullName }
 $argFile = Join-Path $OutDir 'kotlinc.args'
@@ -41,5 +43,9 @@ if (Invoke-Kotlinc $Java $KotlinHome $argFile '1g') { throw 'kotlinc failed' }
 $testsExit = $LASTEXITCODE
 # every CAT behaviour value in sim/Tuning.kt, none as a constant in the decision code (docs/v3.5-refactor-plan.md 4.4b)
 python (Join-Path $Project 'tools\check_constants.py')
+$constantsExit = $LASTEXITCODE
+# no method of the pure code over the JIT's huge-method limit (docs/v3.5-refactor-plan.md section 3)
+python (Join-Path $Project 'tools\check_method_sizes.py') "$OutDir\classes"
 if ($testsExit -ne 0) { exit $testsExit }
+if ($constantsExit -ne 0) { exit $constantsExit }
 exit $LASTEXITCODE

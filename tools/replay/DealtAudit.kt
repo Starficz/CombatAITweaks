@@ -1,16 +1,16 @@
 package org.starficz.combataitweaks.replay
 
-import org.starficz.combataitweaks.sim.DT
-import org.starficz.combataitweaks.sim.Snapshot
+import org.starficz.combataitweaks.sim.model.DT
+import org.starficz.combataitweaks.sim.model.Snapshot
 import org.starficz.combataitweaks.sim.VanillaSim
-import org.starficz.combataitweaks.sim.v3.Judge
-import org.starficz.combataitweaks.sim.v3.Search
+import org.starficz.combataitweaks.plan.Judge
+import org.starficz.combataitweaks.plan.Search
 import java.io.File
 import java.io.PrintWriter
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
-
+import org.starficz.combataitweaks.sim.*
 /** The dealt audit's window (s): the planner's horizon end, where [Judge.dealt] is read. */
 const val DEALT_H = 10f
 

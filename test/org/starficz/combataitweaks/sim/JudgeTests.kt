@@ -2,7 +2,11 @@ package org.starficz.combataitweaks.sim
 
 // Unit tests for the v3 judge's vent-now branch (sim/v3/Judge.kt, the two-branch search in sim/v3/Search.kt).
 
-import org.starficz.combataitweaks.sim.v3.Judge
+import org.starficz.combataitweaks.plan.Judge
+import org.starficz.combataitweaks.config.*
+import org.starficz.combataitweaks.plan.*
+import org.starficz.combataitweaks.sim.damage.*
+import org.starficz.combataitweaks.sim.model.*
 
 private fun judgeDefense(shield: ShieldKind = ShieldKind.FRONT, unfoldTime: Float = 0.5f) = SimDefense(
     shipId = "P", hullClass = HullClass.FRIGATE, isDrone = false, collisionRadius = 50f, hitRadius = 50f, timeMult = 1f,

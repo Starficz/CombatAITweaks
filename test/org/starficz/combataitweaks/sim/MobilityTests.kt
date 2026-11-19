@@ -1,5 +1,9 @@
 package org.starficz.combataitweaks.sim
 
+import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.motion.*
+import org.starficz.combataitweaks.sim.systems.*
+
 // Unit tests for the mobility systems' model (sim/MobilitySystems.kt).
 
 private fun jets() = SystemInfo(0f, 6f, 6f, 0f, 50f, id = "maneuveringjets", inTime = 1f, activeDur = 5f, outTime = 1f,

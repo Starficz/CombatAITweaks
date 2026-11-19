@@ -4,13 +4,16 @@ package org.starficz.combataitweaks.sim
 // sim/v3/Judge.kt (ownCost, net), sim/v3/Targeting.kt (TargetScene), VanillaSim.CatSteering (the rules in a sim),
 // sim/v3/Search.kt (ruleAccepted, ruleMoves, the rule test keeping closest).
 
-import org.starficz.combataitweaks.sim.v3.CatPolicy
-import org.starficz.combataitweaks.sim.v3.Judge
-import org.starficz.combataitweaks.sim.v3.Search
-import org.starficz.combataitweaks.sim.v3.TargetRule
-import org.starficz.combataitweaks.sim.v3.TargetScene
-import org.starficz.combataitweaks.sim.v3.netMargin
-import org.starficz.combataitweaks.sim.v3.ruleAccepted
+import org.starficz.combataitweaks.plan.CatPolicy
+import org.starficz.combataitweaks.plan.Judge
+import org.starficz.combataitweaks.plan.Search
+import org.starficz.combataitweaks.plan.TargetRule
+import org.starficz.combataitweaks.plan.TargetScene
+import org.starficz.combataitweaks.plan.netMargin
+import org.starficz.combataitweaks.plan.ruleAccepted
+import org.starficz.combataitweaks.config.Tuning
+import org.starficz.combataitweaks.sim.damage.*
+import org.starficz.combataitweaks.sim.model.*
 
 private fun netDefense(id: String, owner: Int, hull: Float = 1000f, maxHull: Float = 1000f, flux: Float = 0f,
                        overload: Float = 0f, venting: Boolean = false, shield: ShieldKind = ShieldKind.FRONT) = SimDefense(

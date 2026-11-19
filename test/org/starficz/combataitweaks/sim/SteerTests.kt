@@ -1,10 +1,11 @@
 package org.starficz.combataitweaks.sim
 
-import org.starficz.combataitweaks.sim.v3.Steer
-import org.starficz.combataitweaks.sim.v3.SteerMode
-import org.starficz.combataitweaks.sim.v3.SteerView
+import org.starficz.combataitweaks.plan.Steer
+import org.starficz.combataitweaks.plan.SteerMode
+import org.starficz.combataitweaks.plan.SteerView
 import kotlin.math.abs
 import kotlin.math.sqrt
+import org.starficz.combataitweaks.sim.motion.*
 
 // Unit tests for v3's steering (docs/v3-design.md §6).
 

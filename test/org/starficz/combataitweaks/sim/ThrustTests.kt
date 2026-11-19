@@ -2,8 +2,7 @@ package org.starficz.combataitweaks.sim
 
 // Unit tests for v3's thrust controller (sim/v3/Thrust.kt).
 
-import org.starficz.combataitweaks.sim.v3.Thrust
-
+import org.starficz.combataitweaks.plan.Thrust
 internal fun thrustTests() {
     val dt = 1f / 60f
     val out = FloatArray(2)

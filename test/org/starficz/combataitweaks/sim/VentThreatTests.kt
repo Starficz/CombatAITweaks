@@ -2,7 +2,9 @@ package org.starficz.combataitweaks.sim
 
 // Unit tests for the greedy vent's missile / fighter veto (sim/v3/VentThreat.kt).
 
-import org.starficz.combataitweaks.sim.v3.VentThreat
+import org.starficz.combataitweaks.plan.VentThreat
+import org.starficz.combataitweaks.config.*
+import org.starficz.combataitweaks.sim.model.*
 
 internal fun ventThreatTests() {
     val r = 130f   // a destroyer's radius + margin

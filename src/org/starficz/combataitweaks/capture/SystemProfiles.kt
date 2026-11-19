@@ -7,6 +7,7 @@ import com.fs.starfarer.api.combat.ShipAPI
 import com.fs.starfarer.api.combat.ShipSystemAPI
 import com.fs.starfarer.api.combat.StatBonus
 import org.json.JSONObject
+import org.starficz.combataitweaks.sim.*
 
 /*
  * What each ship system does, as data (plan §11b). One profile per system id, from (first match wins):

@@ -1,6 +1,7 @@
 package org.starficz.combataitweaks.sim
 
-import org.starficz.combataitweaks.sim.v3.Bracket
+import org.starficz.combataitweaks.plan.Bracket
+import org.starficz.combataitweaks.sim.model.*
 
 // Unit tests for v3's retreat-time search (docs/v3-design.md §7.4).
 

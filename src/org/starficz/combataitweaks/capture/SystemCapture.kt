@@ -5,12 +5,11 @@ import com.fs.starfarer.api.combat.ShipAPI
 import com.fs.starfarer.api.combat.ShipSystemAPI
 import com.fs.starfarer.api.combat.WeaponAPI
 import org.starficz.combataitweaks.getOnTimeRemaining
-import org.starficz.combataitweaks.sim.DefenseSystem
-import org.starficz.combataitweaks.sim.ShooterSystem
-import org.starficz.combataitweaks.sim.WeaponBoost
-import org.starficz.combataitweaks.sim.WeaponClass
+import org.starficz.combataitweaks.sim.model.DefenseSystem
+import org.starficz.combataitweaks.sim.systems.ShooterSystem
+import org.starficz.combataitweaks.sim.systems.WeaponBoost
+import org.starficz.combataitweaks.sim.systems.WeaponClass
 import kotlin.math.max
-
 /*
  * A ship's system for the damage sim (plan §11b): its profile's effect on each weapon, and its timing.
  */

@@ -4,8 +4,10 @@ package org.starficz.combataitweaks.sim
 // one deviation per cluster", then the coupling graph): sim/v3/Search.kt (run's rounds, deviation, record / recAt, the
 // verification sims recorded, fight sets and couplings).
 
-import org.starficz.combataitweaks.sim.v3.Branch
-import org.starficz.combataitweaks.sim.v3.Search
+import org.starficz.combataitweaks.plan.Branch
+import org.starficz.combataitweaks.plan.Search
+import org.starficz.combataitweaks.sim.damage.*
+import org.starficz.combataitweaks.sim.model.*
 
 private fun clusterDefense(id: String, owner: Int, flux: Float = 0f) = SimDefense(
     shipId = id, hullClass = HullClass.FRIGATE, isDrone = false, collisionRadius = 50f, hitRadius = 50f, timeMult = 1f,

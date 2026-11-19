@@ -4,7 +4,6 @@ import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.combat.ShipAPI
 import com.fs.starfarer.api.combat.ShipSystemAPI
 import com.fs.starfarer.api.combat.ShipSystemSpecAPI
-
 /**
  * A ship system's vanilla AI type ("BURN_DRIVE", "BURN_DRIVE_TOGGLE", "MANEUVERING_JETS", "PHASE_DISPLACER",
  * "DRONE_STRIKE", ...): the `aiType` of its .system file, which picks the AI the game runs for it, so a modded system

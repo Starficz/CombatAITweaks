@@ -1,5 +1,10 @@
 package org.starficz.combataitweaks.sim
 
+import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.motion.*
+import org.starficz.combataitweaks.sim.systems.*
+import org.starficz.combataitweaks.sim.vanilla.*
+
 // Unit tests for the ship-statistics history (sim/StatHistory.kt) and the displacer's state (sim/DisplacerSystem.kt).
 
 internal fun statHistoryTests() {

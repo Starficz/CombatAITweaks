@@ -2,6 +2,10 @@ package org.starficz.combataitweaks.sim
 
 import kotlin.math.abs
 import kotlin.math.max
+import org.starficz.combataitweaks.sim.damage.*
+import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.systems.*
+import org.starficz.combataitweaks.sim.weapons.*
 
 // Unit tests for the damage half of `sim` (plan §10, armor and damage rows). Hand values are worked out in comments.
 

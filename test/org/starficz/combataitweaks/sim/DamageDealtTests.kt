@@ -1,5 +1,8 @@
 package org.starficz.combataitweaks.sim
 
+import org.starficz.combataitweaks.sim.damage.*
+import org.starficz.combataitweaks.sim.model.*
+
 // The damage-dealt fixes (docs/v3-design.md §14 "Damage dealt over-forecast", 2026-11-19): burst beams use ammo
 // (burst beams' ammo), vanilla's regenerating-ammo latches (lessVsShields), the outcome's armor points
 // (DefenseOutcome.armorHpLost) and the roll salt (rollSalt).

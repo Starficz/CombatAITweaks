@@ -2,6 +2,8 @@ package org.starficz.combataitweaks.sim
 
 import kotlin.math.abs
 import kotlin.math.min
+import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.motion.*
 
 // Plain-JVM unit tests for the pure `sim` package. Run with test/run-unit-tests.ps1 (no game needed).
 

@@ -1,7 +1,9 @@
 package org.starficz.combataitweaks.sim
 
-import org.starficz.combataitweaks.sim.v3.CatPolicy
+import org.starficz.combataitweaks.plan.CatPolicy
 import kotlin.math.hypot
+import org.starficz.combataitweaks.plan.*
+import org.starficz.combataitweaks.sim.model.*
 
 // The empty-vent rule: a CAT ship retreating at zero flux keeps retreating after its planned vent
 // (Search.ventTimes puts it at once: nothing to vent), as the frame AI does; with flux to vent, the vent still ends it.

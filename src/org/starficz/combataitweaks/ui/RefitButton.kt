@@ -16,7 +16,6 @@ import patchlib.api.match.MethodMatch
 import patchlib.api.match.MethodType
 import patchlib.api.patch.After
 import patchlib.api.patch.Patch
-
 /**
  * The "AI Config" button under the refit screen's hullmod list, in the campaign and in mission refits.
  *

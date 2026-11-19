@@ -1,0 +1,515 @@
+package org.starficz.combataitweaks.plan
+
+// Pure: no game API. Lives under sim/ so the unit tests and the detached runner compile it (docs/v3-design.md §6).
+
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import org.starficz.combataitweaks.sim.motion.RetreatField
+import org.starficz.combataitweaks.config.Tuning
+import kotlin.math.sin
+import kotlin.math.sqrt
+import org.starficz.combataitweaks.sim.model.*
+/**
+ * Everyone's motion at one moment, as [Steer] reads it: the sim fills it from its bodies, the frame AI from the live
+ * ships. Index-based so a sim step allocates nothing. Fighters stay out (they aren't obstacles).
+ */
+class SteerView(capacity: Int) {
+    var n = 0
+        private set
+    val x = FloatArray(capacity)
+    val y = FloatArray(capacity)
+    val vx = FloatArray(capacity)
+    val vy = FloatArray(capacity)
+    val r = FloatArray(capacity)
+    val owner = IntArray(capacity)
+    /** Each ship's current target index, or -1: its line of fire, which allies keep out of. */
+    val target = IntArray(capacity)
+    /** Retreating (backing off): its path ahead, along its velocity, which allies keep out of. */
+    val retreating = BooleanArray(capacity)
+    /**
+     * The retreat field's inputs ([field]; v2's [RetreatField], the user's 2026-11-16 design): gun reach plus radius,
+     * size weight (0: not in the field: obstacles, fighters, ships not filled), how far it can close within the retreat
+     * buffer, whether it covers its allies (holding the line: not retreating, venting or overloaded), hull level and
+     * death explosion radius.
+     */
+    val reach = FloatArray(capacity)
+    val weight = FloatArray(capacity)
+    val closing = FloatArray(capacity)
+    val cover = BooleanArray(capacity)
+    val hullLevel = FloatArray(capacity)
+    val explosion = FloatArray(capacity)
+    /** Half the map's width and height (the map spans -half..half); 0: unknown, no map-edge pit. */
+    var halfW = 0f
+    var halfH = 0f
+    /** Whether any ship's field inputs were filled: retreats then climb the field, else just go away from the enemies. */
+    var hasField = false
+        private set
+
+    fun clear() { n = 0; hasField = false }
+
+    /**
+     * [Steer]'s per-ship terms that don't depend on the candidate velocity, for the ship being scored ([Steer.prepare]):
+     * collision reach, squared centre distance, ally, the ally's lane (on, offset, squared pad), the retreating ally's
+     * path (on, squared pad), the two lines of fire at 1 s (on, end points, squared threshold). Scratch: one ship's at a
+     * time, filled before its candidates are scored (perf, 2026-11-19: the 33 candidates recomputed them per ship,
+     * ~8 % of the planner's CPU in Steer.score).
+     */
+    internal val pReach = FloatArray(capacity)
+    internal val pD2 = FloatArray(capacity)
+    internal val pAlly = BooleanArray(capacity)
+    /** Within reach of the look-ahead cull for every candidate; a non-ally no candidate can collide with (skipped). */
+    internal val pNear = BooleanArray(capacity)
+    internal val pSkip = BooleanArray(capacity)
+    internal val pNoHit = BooleanArray(capacity)
+    internal val pLane = BooleanArray(capacity)
+    internal val pLaneUx = FloatArray(capacity)
+    internal val pLaneUy = FloatArray(capacity)
+    internal val pLanePad2 = FloatArray(capacity)
+    internal val pRet = BooleanArray(capacity)
+    internal val pRetPad2 = FloatArray(capacity)
+    internal val pLineA = BooleanArray(capacity)
+    internal val pLineAQx = FloatArray(capacity)
+    internal val pLineAQy = FloatArray(capacity)
+    internal val pLineAThr = FloatArray(capacity)
+    internal val pLineB = BooleanArray(capacity)
+    internal val pLineBAx = FloatArray(capacity)
+    internal val pLineBAy = FloatArray(capacity)
+    internal val pLineBTx = FloatArray(capacity)
+    internal val pLineBTy = FloatArray(capacity)
+    /** The scored ship's target at 1 s (its own line of fire's far end) and its own line threshold. */
+    internal var pTx = 0f
+    internal var pTy = 0f
+    internal var pOwnThr = 0f
+
+    /** Ship [k]'s retreat field inputs (see [reach]). */
+    fun field(k: Int, reach: Float, weight: Float, closing: Float, cover: Boolean, hullLevel: Float, explosion: Float) {
+        this.reach[k] = reach; this.weight[k] = weight; this.closing[k] = closing; this.cover[k] = cover
+        this.hullLevel[k] = hullLevel; this.explosion[k] = explosion
+        hasField = true
+    }
+
+    companion object {
+        /** Owner of an obstacle (a wreck, an asteroid): [Steer] avoids colliding with it and otherwise ignores it. */
+        const val OBSTACLE = 100
+    }
+
+    /** Adds a ship and returns its index. */
+    fun add(x: Float, y: Float, vx: Float, vy: Float, r: Float, owner: Int, target: Int = -1): Int {
+        val k = n++
+        this.x[k] = x; this.y[k] = y; this.vx[k] = vx; this.vy[k] = vy; this.r[k] = r
+        this.owner[k] = owner; this.target[k] = target; this.retreating[k] = false
+        this.reach[k] = 0f; this.weight[k] = 0f; this.closing[k] = 0f; this.cover[k] = false
+        this.hullLevel[k] = 1f; this.explosion[k] = 0f
+        return k
+    }
+}
+
+/** What the planner has a ship do (docs/v3-design.md §5). */
+enum class SteerMode { ADVANCE, RETREAT }
+
+/**
+ * The one movement function for v3 (docs/v3-design.md §6): the sim calls it for its CAT ships, the frame AI for the
+ * live ship, so the path the planner assumed is the path the ship flies.
+ *
+ * Sampled velocities (the dynamic-window approach) scored by flying each in a straight line for [Tuning.steerLook] seconds with
+ * everyone else at constant velocity:
+ * - a collision (radii + [Tuning.steerMargin]) ranks a candidate below every clear one, sooner worse;
+ * - its own line of fire to its target passing through an ally costs [Tuning.lineCost], as does crossing an ally's line;
+ * - standing in a retreating ally's path (its velocity over [Tuning.retreatPathTime] s) costs [Tuning.retreatPathCost]: ships used to
+ *   block each other's retreats (the user, watching n51);
+ * - standing in the lane of an advancing ally behind it (from the ally toward the ally's target, [Tuning.laneMin] long or
+ *   its velocity over [Tuning.retreatPathTime] s, at most half way) costs [Tuning.laneCost]: the ship in front, nearer that target and
+ *   slowing near its hold range, steps aside; the ship behind pays nothing and keeps coming (the user, n55: allies in
+ *   the way are closer to the enemy and have movement to spare). It replaced a symmetric crowding cost (n55) that
+ *   froze the ships at the back of a moving pack: standing still let the ships ahead pull away;
+ * - otherwise closer to the goal point is better.
+ * The goal: advancing, the point on the [range] ring around the target nearest to the ship; near the ring
+ * that point runs ahead along the ring ([strafeGoal]), so the ship strafes around its target at
+ * range instead of stopping on it (the user, 2026-11-19: ships stood still for 0.2-1.5 s mid-combat, 40 % of them on
+ * their hold range, n61; vanilla strafes there, and a still ship is the easiest to hit). Retreating with the
+ * field filled ([SteerView.field]): the retreat field of v2 ([RetreatField], the user's 2026-11-16 design, ported
+ * after n54 when the user noticed v3 never retreated behind allies) scores each candidate's end point instead of a
+ * goal distance (x [Tuning.fieldScale]): out of every enemy's gun reach unless an ally holding the line stands in the
+ * way of its guns (the user, after n54: no separate cover hill), a faint pull away; once beyond every enemy's reach plus its closing within the retreat buffer, the ship holds there. A
+ * damaged ship (hull under [Tuning.retreatSpaceBelowHull]) keeps its death explosion's radius from its allies.
+ * The map's edges and corners are a pit too ([edgePit]): vanilla's corner-cheese rule (CombatEngine.checkCornerCheese)
+ * makes the whole enemy fleet stand off from a player-side non-frigate there, and the battle stalls (the user, n56: a
+ * CAT medusa retreated to x 8,011 and the enemy stood off for most of the battle); a ship holds beyond the buffer
+ * only outside it.
+ * Without the field: a point far along the direction away from the enemies that are close (weighted by 1 / distance).
+ */
+object Steer {
+    const val HEADINGS = 16
+    private const val COLLIDE_COST = 100_000f
+    private val SAMPLE_T = floatArrayOf(0.5f, 1.0f, 1.5f)
+    private val RETREAT_T = floatArrayOf(1.0f, Tuning.steerLook)
+    private val COS = FloatArray(HEADINGS) { cos(2.0 * Math.PI * it / HEADINGS).toFloat() }
+    private val SIN = FloatArray(HEADINGS) { sin(2.0 * Math.PI * it / HEADINGS).toFloat() }
+
+    /**
+     * The desired velocity for ship [self] in [v], into [out] (vx, vy, facing in degrees).
+     * @param target the ship it advances on (index into [v]), or -1.
+     * @param range centre-to-centre distance it holds from [target] when advancing.
+     */
+    fun velocity(v: SteerView, self: Int, mode: SteerMode, target: Int, range: Float, maxSpeed: Float, out: FloatArray) {
+        val sx = v.x[self]; val sy = v.y[self]
+        // the goal point
+        var gx = sx; var gy = sy
+        var faceX = Float.NaN; var faceY = Float.NaN
+        var field = false
+        // strafing ([strafeGoal]): the side (+1 counter-clockwise, -1 clockwise; 0 none), its weight and the radial
+        var strafe = 0f; var strafeW = 0f; var sdx = 0f; var sdy = 0f
+        val goal = FloatArray(2)
+        if (mode == SteerMode.RETREAT && v.hasField && anyEnemy(v, self)) {
+            // the retreat field: hold once beyond the buffer, else climb it (the goal point isn't used); face the nearest enemy
+            var nearest = Float.MAX_VALUE
+            for (j in 0 until v.n) {
+                if (v.owner[j] == v.owner[self] || v.owner[j] !in 0..1) continue
+                val dx = v.x[j] - sx; val dy = v.y[j] - sy
+                val d2 = dx * dx + dy * dy
+                if (d2 < nearest) { nearest = d2; faceX = v.x[j]; faceY = v.y[j] }
+            }
+            if (!beyondBuffer(v, self) || edgePit(v, self, sx, sy) > 0f) field = true
+        } else if (mode == SteerMode.ADVANCE && target >= 0) {
+            val tx = v.x[target]; val ty = v.y[target]
+            var dx = sx - tx; var dy = sy - ty
+            val d = sqrt(dx * dx + dy * dy)
+            if (d > 1f) { dx /= d; dy /= d } else { dx = 1f; dy = 0f }
+            gx = tx + dx * range; gy = ty + dy * range
+            faceX = tx; faceY = ty
+            val w = strafeWeight(d, range)
+            if (w > 0f) {
+                strafe = strafeSide(v, self, target, dx, dy)
+                strafeGoal(v, target, dx, dy, range, w * strafe, maxSpeed, goal)
+                gx = goal[0]; gy = goal[1]
+                strafeW = w; sdx = dx; sdy = dy
+            }
+        } else {
+            var ax = 0f; var ay = 0f
+            var nearest = Float.MAX_VALUE
+            for (j in 0 until v.n) {
+                // obstacles (wrecks, asteroids: owner [SteerView.OBSTACLE]) are only avoided, not fled from
+                if (v.owner[j] == v.owner[self] || j == self || v.owner[j] !in 0..1) continue
+                val dx = sx - v.x[j]; val dy = sy - v.y[j]
+                val d2 = dx * dx + dy * dy
+                if (d2 > Tuning.threatRange * Tuning.threatRange) continue
+                val d = sqrt(d2).coerceAtLeast(1f)
+                ax += dx / (d * d); ay += dy / (d * d)
+                if (d < nearest) { nearest = d; faceX = v.x[j]; faceY = v.y[j] }
+            }
+            val a = sqrt(ax * ax + ay * ay)
+            if (a > 0f) { gx = sx + ax / a * 3000f; gy = sy + ay / a * 3000f }
+            if (mode == SteerMode.ADVANCE) { gx = sx; gy = sy }   // no target: hold
+        }
+
+        val pick = FloatArray(4)
+        best(v, self, gx, gy, field, maxSpeed, pick)
+        // strafing into a collision, a line of fire or a lane: try the other way round the ring
+        if (strafe != 0f && pick[2] < -sqrt(sq(gx - v.x[self] - pick[0] * Tuning.steerLook) + sq(gy - v.y[self] - pick[1] * Tuning.steerLook)) - 1f) {
+            val alt = FloatArray(4)
+            strafeGoal(v, target, sdx, sdy, range, -strafeW * strafe, maxSpeed, goal)
+            best(v, self, goal[0], goal[1], field, maxSpeed, alt)
+            if (alt[2] > pick[2]) { alt.copyInto(pick); gx = goal[0]; gy = goal[1] }
+        }
+        var bvx = pick[0]; var bvy = pick[1]
+        val stillScore = pick[3]
+        // near the goal, don't overshoot it: slow to what reaches it in about a second; not when standing still is
+        // itself penalised (in a retreating ally's path, a line of fire, a collision): the move is to get out
+        val gdx = gx - sx; val gdy = gy - sy
+        val gd = sqrt(gdx * gdx + gdy * gdy)
+        val bs = sqrt(bvx * bvx + bvy * bvy)
+        val stillPenalised = stillScore < -gd - 1f
+        if (!field && !stillPenalised && bs > gd && bs > 1f) { bvx *= gd / bs; bvy *= gd / bs }
+        out[0] = bvx; out[1] = bvy
+        out[2] = if (faceX.isNaN()) Float.NaN else Math.toDegrees(atan2((faceY - sy).toDouble(), (faceX - sx).toDouble())).toFloat()
+    }
+
+    /**
+     * The best candidate toward goal (gx, gy) into [out]: its vx, vy, score, and standing still's score. Candidates:
+     * standing still, then each heading at full and half speed.
+     */
+    private fun best(v: SteerView, self: Int, gx: Float, gy: Float, field: Boolean, maxSpeed: Float, out: FloatArray) {
+        var bestScore = -Float.MAX_VALUE
+        var stillScore = 0f
+        var bvx = 0f; var bvy = 0f
+        prepare(v, self, maxSpeed)
+        for (c in 0..HEADINGS * 2) {
+            val cvx: Float; val cvy: Float
+            if (c == 0) { cvx = 0f; cvy = 0f } else {
+                val h = (c - 1) % HEADINGS
+                val sp = if (c <= HEADINGS) maxSpeed else maxSpeed * 0.5f
+                cvx = COS[h] * sp; cvy = SIN[h] * sp
+            }
+            val s = scorePrepared(v, self, cvx, cvy, gx, gy, field)
+            if (c == 0) stillScore = s
+            if (s > bestScore) { bestScore = s; bvx = cvx; bvy = cvy }
+        }
+        out[0] = bvx; out[1] = bvy; out[2] = bestScore; out[3] = stillScore
+    }
+
+    /** How much a ship [d] (centres) from its target strafes around its [range] ring: 1 within [Tuning.strafeFull], 0 past [Tuning.strafeBand]. */
+    fun strafeWeight(d: Float, range: Float): Float {
+        val off = abs(d - range)
+        return ((Tuning.strafeBand - off) / (Tuning.strafeBand - Tuning.strafeFull)).coerceIn(0f, 1f)
+    }
+
+    /**
+     * The way ship [self] strafes round [target] (+1 counter-clockwise, -1 clockwise), [dx], [dy] the unit vector from
+     * the target to it: the way it already goes sideways (relative to the target) when faster than [Tuning.strafeKeep], so it
+     * doesn't dither; else away from its allies near the target (spreading the line and opening angles), else +1.
+     * From positions and velocities only, so the sim and the live ship pick the same side.
+     */
+    fun strafeSide(v: SteerView, self: Int, target: Int, dx: Float, dy: Float): Float {
+        // tangent, counter-clockwise: (-dy, dx)
+        val vt = (v.vx[self] - v.vx[target]) * -dy + (v.vy[self] - v.vy[target]) * dx
+        if (abs(vt) > Tuning.strafeKeep) return if (vt > 0f) 1f else -1f
+        var side = 0f
+        for (a in 0 until v.n) {
+            if (a == self || v.owner[a] != v.owner[self]) continue
+            val ax = v.x[a] - v.x[target]; val ay = v.y[a] - v.y[target]
+            val ad2 = ax * ax + ay * ay
+            if (ad2 > Tuning.strafeAllies * Tuning.strafeAllies || ad2 < 1f) continue
+            // which side of our radial the ally is on (cross product), nearer allies more
+            side += (dx * ay - dy * ax) / ad2
+        }
+        return if (side > 0f) -1f else 1f
+    }
+
+    /**
+     * The strafing goal into [out]: the ring point (radial [dx], [dy] at [range] from [target]) turned along the ring by
+     * [Tuning.strafeFrac] x [maxSpeed] x [Tuning.steerLook] of arc times [side] (signed weight), plus the target's own motion over the
+     * look-ahead (the ring moves with it).
+     */
+    fun strafeGoal(v: SteerView, target: Int, dx: Float, dy: Float, range: Float, side: Float, maxSpeed: Float,
+                   out: FloatArray) {
+        val a = side * Tuning.strafeFrac * maxSpeed * Tuning.steerLook / max(range, 100f)
+        val c = cos(a); val s = sin(a)
+        val rx = dx * c - dy * s; val ry = dx * s + dy * c
+        val w = abs(side)
+        out[0] = v.x[target] + rx * range + v.vx[target] * Tuning.steerLook * w
+        out[1] = v.y[target] + ry * range + v.vy[target] * Tuning.steerLook * w
+    }
+
+    /** One candidate's score (higher is better); [field]: the retreat field's value at its end, not the goal distance. */
+    fun score(v: SteerView, self: Int, cvx: Float, cvy: Float, gx: Float, gy: Float, field: Boolean = false): Float {
+        prepare(v, self, sqrt(cvx * cvx + cvy * cvy))
+        return scorePrepared(v, self, cvx, cvy, gx, gy, field)
+    }
+
+    /**
+     * Fills [v]'s scratch ([SteerView.pReach] etc.) with ship [self]'s candidate-independent terms of [scorePrepared]:
+     * the same expressions, evaluated once per ship instead of once per candidate. [maxCand]: the fastest candidate's
+     * speed, for [SteerView.pSkip].
+     */
+    private fun prepare(v: SteerView, self: Int, maxCand: Float) {
+        val sx = v.x[self]; val sy = v.y[self]; val sr = v.r[self]; val own = v.owner[self]
+        // damaged and retreating: its death explosion's reach from every ally (RetreatField.overlap)
+        val damaged = v.retreating[self] && v.hasField && v.hullLevel[self] < Tuning.retreatSpaceBelowHull && v.explosion[self] > 0f
+        val t = 1f
+        val tg = v.target[self]
+        if (tg >= 0) { v.pTx = v.x[tg] + v.vx[tg] * t; v.pTy = v.y[tg] + v.vy[tg] * t }
+        v.pOwnThr = sq(sr + Tuning.linePad)
+        for (j in 0 until v.n) {
+            if (j == self) continue
+            var reach = sr + v.r[j] + Tuning.steerMargin
+            if (damaged && v.owner[j] == own && v.weight[j] > 0f) reach = max(reach, v.explosion[self] + v.r[j])
+            v.pReach[j] = reach
+            val dx0 = v.x[j] - sx; val dy0 = v.y[j] - sy
+            val d2 = dx0 * dx0 + dy0 * dy0
+            v.pD2[j] = d2
+            val ally = v.owner[j] == own
+            v.pAlly[j] = ally
+            // inside reach + Tuning.lineReach the look-ahead cull can't drop it, whatever the candidate (far >= that)
+            val near = reach + Tuning.lineReach
+            v.pNear[j] = d2 <= near * near
+            // a non-ally only counts through a collision: none can happen within the look-ahead when it is farther than
+            // reach + both top speeds x Tuning.steerLook (+ 10 su against float rounding), so it is skipped for every candidate
+            val apart = reach + (sqrt(v.vx[j] * v.vx[j] + v.vy[j] * v.vy[j]) + maxCand) * Tuning.steerLook + 10f
+            v.pSkip[j] = !ally && d2 > apart * apart
+            // an ally that far can't collide either: only its lanes and lines are scored
+            v.pNoHit[j] = d2 > apart * apart
+            if (!ally) continue
+            // an advancing ally's lane, when we're nearer its target than it is
+            v.pLane[j] = false
+            val jt = v.target[j]
+            if (!v.retreating[self] && !v.retreating[j] && jt >= 0 && jt != self) {
+                val lx = v.x[jt] - v.x[j]; val ly = v.y[jt] - v.y[j]
+                val ld = sqrt(lx * lx + ly * ly)
+                val mx = v.x[jt] - sx; val my = v.y[jt] - sy
+                if (ld > 1f && mx * mx + my * my < ld * ld) {
+                    val len = min(0.5f * ld, max(Tuning.laneMin, sqrt(v.vx[j] * v.vx[j] + v.vy[j] * v.vy[j]) * Tuning.retreatPathTime))
+                    v.pLane[j] = true
+                    v.pLaneUx[j] = lx / ld * len; v.pLaneUy[j] = ly / ld * len
+                    val pad = sr + v.r[j] + Tuning.steerMargin
+                    v.pLanePad2[j] = pad * pad
+                }
+            }
+            // a retreating ally's path
+            v.pRet[j] = false
+            if (v.retreating[j] && !v.retreating[self]) {
+                val jvx = v.vx[j]; val jvy = v.vy[j]
+                if (jvx * jvx + jvy * jvy > 400f) {
+                    val pad = sr + v.r[j] + Tuning.steerMargin
+                    v.pRet[j] = true; v.pRetPad2[j] = pad * pad
+                }
+            }
+            // lines of fire, at 1 s: an ally on ours, or us on an ally's
+            v.pLineA[j] = tg >= 0 && tg != j
+            if (v.pLineA[j]) {
+                v.pLineAQx[j] = v.x[j] + v.vx[j] * t; v.pLineAQy[j] = v.y[j] + v.vy[j] * t
+                v.pLineAThr[j] = sq(v.r[j] + Tuning.linePad)
+            }
+            val at = v.target[j]
+            v.pLineB[j] = at >= 0 && at != self
+            if (v.pLineB[j]) {
+                v.pLineBAx[j] = v.x[j] + v.vx[j] * t; v.pLineBAy[j] = v.y[j] + v.vy[j] * t
+                v.pLineBTx[j] = v.x[at] + v.vx[at] * t; v.pLineBTy[j] = v.y[at] + v.vy[at] * t
+            }
+        }
+    }
+
+    /** [score] on [prepare]'s scratch for [self] (same terms, in the same order). */
+    private fun scorePrepared(v: SteerView, self: Int, cvx: Float, cvy: Float, gx: Float, gy: Float, field: Boolean): Float {
+        val sx = v.x[self]; val sy = v.y[self]
+        var collideAt = Float.MAX_VALUE
+        var lines = 0
+        var blocks = 0
+        var lanes = 0
+        for (j in 0 until v.n) {
+            if (j == self || v.pSkip[j]) continue
+            val reach = v.pReach[j]
+            // skip ships that can't come near within the look-ahead
+            if (!v.pNear[j]) {
+                val rel = sqrt((v.vx[j] - cvx) * (v.vx[j] - cvx) + (v.vy[j] - cvy) * (v.vy[j] - cvy))
+                val far = reach + rel * Tuning.steerLook + Tuning.lineReach
+                if (v.pD2[j] > far * far) continue
+            }
+            if (!v.pNoHit[j]) for (t in SAMPLE_T) {
+                if (t >= collideAt) break
+                val px = sx + cvx * t; val py = sy + cvy * t
+                val qx = v.x[j] + v.vx[j] * t; val qy = v.y[j] + v.vy[j] * t
+                val ex = px - qx; val ey = py - qy
+                if (ex * ex + ey * ey < reach * reach) { collideAt = t; break }
+            }
+            if (!v.pAlly[j]) continue
+            // an advancing ally's lane: step out of it, at 1 s and the look-ahead
+            if (v.pLane[j]) {
+                val ux = v.pLaneUx[j]; val uy = v.pLaneUy[j]; val pad2 = v.pLanePad2[j]
+                for (tt in RETREAT_T) {
+                    val ax = v.x[j] + v.vx[j] * tt; val ay = v.y[j] + v.vy[j] * tt
+                    if (segmentDist2(sx + cvx * tt, sy + cvy * tt, ax, ay, ax + ux, ay + uy) < pad2) { lanes++; break }
+                }
+            }
+            // a retreating ally's path (its velocity ahead): keep out of it, at 1 s and at the look-ahead
+            if (v.pRet[j]) {
+                val jvx = v.vx[j]; val jvy = v.vy[j]; val pad2 = v.pRetPad2[j]
+                for (tt in RETREAT_T) {
+                    val ax = v.x[j] + jvx * tt; val ay = v.y[j] + jvy * tt
+                    val bx = ax + jvx * Tuning.retreatPathTime; val by = ay + jvy * Tuning.retreatPathTime
+                    if (segmentDist2(sx + cvx * tt, sy + cvy * tt, ax, ay, bx, by) < pad2) { blocks++; break }
+                }
+            }
+            // lines of fire, at 1 s: an ally on ours, or us on an ally's
+            val t = 1f
+            val px = sx + cvx * t; val py = sy + cvy * t
+            if (v.pLineA[j] && segmentDist2(v.pLineAQx[j], v.pLineAQy[j], px, py, v.pTx, v.pTy) < v.pLineAThr[j]) lines++
+            if (v.pLineB[j] && segmentDist2(px, py, v.pLineBAx[j], v.pLineBAy[j], v.pLineBTx[j], v.pLineBTy[j]) < v.pOwnThr) lines++
+        }
+        val goal = if (field) Tuning.fieldScale * fieldValue(v, self, sx + cvx * Tuning.steerLook, sy + cvy * Tuning.steerLook)
+            else { val ex = sx + cvx * Tuning.steerLook - gx; val ey = sy + cvy * Tuning.steerLook - gy; -sqrt(ex * ex + ey * ey) }
+        var s = goal - Tuning.lineCost * lines - Tuning.retreatPathCost * blocks - Tuning.laneCost * lanes
+        if (collideAt < Float.MAX_VALUE) s -= COLLIDE_COST * (Tuning.steerLook + 0.5f - collideAt)
+        return s
+    }
+
+    private fun anyEnemy(v: SteerView, self: Int): Boolean {
+        for (e in 0 until v.n) if (v.weight[e] > 0f && v.owner[e] != v.owner[self] && v.owner[e] in 0..1) return true
+        return false
+    }
+
+    /** RetreatField.beyondBuffer: beyond every enemy's reach plus how far it closes within the retreat buffer. */
+    fun beyondBuffer(v: SteerView, self: Int): Boolean {
+        if (Tuning.retreatBufferSeconds <= 0f) return false
+        for (e in 0 until v.n) {
+            if (v.weight[e] <= 0f || v.owner[e] == v.owner[self] || v.owner[e] !in 0..1) continue
+            val dx = v.x[self] - v.x[e]; val dy = v.y[self] - v.y[e]
+            val safe = v.reach[e] + v.r[self] + v.closing[e]
+            if (dx * dx + dy * dy < safe * safe) return false
+        }
+        return true
+    }
+
+    /**
+     * The retreat field at (px, py) for [self] (higher is safer): per enemy (by size), its gun reach as a pit, except
+     * where an ally holding the line stands in its way ([shadow]), and a faint pull away. v2's cover hill (worth up to a
+     * pit for being farther from an enemy than the ally nearest it, anywhere) is gone (the user, after n54: with the
+     * shadow check it isn't needed; it also paid for standing beside an ally, in the open).
+     */
+    fun fieldValue(v: SteerView, self: Int, px: Float, py: Float): Float {
+        val own = v.owner[self]
+        var s = 0f
+        for (e in 0 until v.n) {
+            val we = v.weight[e]
+            if (we <= 0f || v.owner[e] == own || v.owner[e] !in 0..1) continue
+            val dx = px - v.x[e]; val dy = py - v.y[e]
+            val d = sqrt(dx * dx + dy * dy)
+            val r = v.reach[e] + v.r[self] + RetreatField.MARGIN
+            // its guns don't count behind an ally holding the line in their way (the user, after n54: its shots hit
+            // the ally first): an ally whose hull crosses the line from the enemy to the point, closer to the enemy;
+            // the pit fades over COVER_RAMP behind it
+            if (d < r) s -= we * (r - d) / max(r, 1f) * (1f - shadow(v, self, e, px, py, d))
+            s += we * 1e-4f * min(d, 4000f)
+        }
+        return s - Tuning.edgePit * edgePit(v, self, px, py)
+    }
+
+    /**
+     * How deep (0..1) (px, py) lies in the zone where vanilla's corner-cheese rule would flag ship [self]
+     * (CombatEngine.isInCorner, RC4 :3175-3201): within 1,000 of a map edge, or with its distances to the two nearest
+     * edges summing under 2 x 1,750 (destroyers) / 2,000 (cruisers) / 2,500 (capitals); full depth inside that zone,
+     * ramping in over [Tuning.edgeMargin] before it. 0 for frigates (never flagged) and when the map size is unknown.
+     */
+    fun edgePit(v: SteerView, self: Int, px: Float, py: Float): Float {
+        if (v.halfW <= 0f || v.halfH <= 0f || v.weight[self] <= 1f) return 0f
+        val ex = v.halfW - abs(px); val ey = v.halfH - abs(py)
+        val edge = ((1000f + Tuning.edgeMargin - min(ex, ey)) / Tuning.edgeMargin).coerceIn(0f, 1f)
+        val size = when { v.weight[self] >= 4f -> 2500f; v.weight[self] >= 3f -> 2000f; else -> 1750f }
+        val corner = ((2f * size + Tuning.edgeMargin - (ex + ey)) / Tuning.edgeMargin).coerceIn(0f, 1f)
+        return max(edge, corner)
+    }
+
+    /**
+     * How much of enemy [e]'s fire at (px, py), [d] from it, a covering ally of [self] takes (0..1): the most over the
+     * allies whose hull crosses the line between them, by how far the point lies behind the ally ([RetreatField.COVER_RAMP]).
+     */
+    private fun shadow(v: SteerView, self: Int, e: Int, px: Float, py: Float, d: Float): Float {
+        val own = v.owner[self]
+        var best = 0f
+        for (a in 0 until v.n) {
+            if (a == self || v.owner[a] != own || v.weight[a] <= 0f || !v.cover[a]) continue
+            val ax = v.x[a] - v.x[e]; val ay = v.y[a] - v.y[e]
+            val behind = d - sqrt(ax * ax + ay * ay)
+            if (behind <= 0f) continue
+            if (segmentDist2(v.x[a], v.y[a], v.x[e], v.y[e], px, py) > v.r[a] * v.r[a]) continue
+            best = max(best, min(1f, behind / RetreatField.COVER_RAMP))
+            if (best >= 1f) break
+        }
+        return best
+    }
+
+
+    private fun sq(a: Float) = a * a
+
+    /** Squared distance from point (px, py) to the segment (ax, ay)-(bx, by). */
+    fun segmentDist2(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val dx = bx - ax; val dy = by - ay
+        val l2 = dx * dx + dy * dy
+        var u = if (l2 > 0f) ((px - ax) * dx + (py - ay) * dy) / l2 else 0f
+        u = u.coerceIn(0f, 1f)
+        val cx = ax + dx * u - px; val cy = ay + dy * u - py
+        return cx * cx + cy * cy
+    }
+}

@@ -46,7 +46,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
 
     // test-only trace fields read from vanilla's AI internals (VanillaProbes: obfuscated names, smoke games only)
     static {
-        org.starficz.combataitweaks.runtime.TraceRecorder.setExtraShipFields(VanillaProbes::probe);
+        org.starficz.combataitweaks.trace.TraceRecorder.setExtraShipFields(VanillaProbes::probe);
     }
 
     static final String[] PLAYER_FACTIONS = {Factions.HEGEMONY, Factions.PERSEAN, Factions.INDEPENDENT, Factions.DIKTAT,
@@ -83,7 +83,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
 
     /** CAT's decisions so far: v3's planner snapshots. */
     private int decisions() {
-        return org.starficz.combataitweaks.v3.plan.Planner.getSnapshotsTotal();
+        return org.starficz.combataitweaks.planner.Planner.getSnapshotsTotal();
     }
 
     static boolean dynamic() {
@@ -191,7 +191,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
 
     /** CombatState.showWarroom() (what Tab does; no API for it, and mod scripts can't use java.lang.reflect). */
     private void openWarroom() {
-        if (org.starficz.combataitweaks.runtime.HarnessHooks.showWarroom(engine)) note("TUNE tactical view opened (cat.tune.warroom)");
+        if (org.starficz.combataitweaks.trace.HarnessHooks.showWarroom(engine)) note("TUNE tactical view opened (cat.tune.warroom)");
         else log.warn("TUNE could not open the tactical view");
     }
 
@@ -251,7 +251,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
         if (!active) return;
         ((CombatEngine) engine).setShowDeploymentDialog(false);
         note("CAT tuning battle driver active: " + (server ? "server mode, " + serverGroup() : rounds.size() + " rounds"));
-        note("TUNE settings " + org.starficz.combataitweaks.sim.Tuning.INSTANCE.describe());
+        note("TUNE settings " + org.starficz.combataitweaks.config.Tuning.INSTANCE.describe());
         // the engine steps a fixed 1/fps x the time mult per frame, so speed / fps is the game time of one frame;
         // normal play is 1/60 s (fps 60, x1): at x4 the game's "fps" setting must be 240 to keep that
         float fps = Global.getSettings().getFloat("fps");
@@ -382,7 +382,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
                 active = false;
                 TuneBattle.restartPending = true;
                 note("TUNE ending the battle after " + roundsThisBattle + " round(s) for a fresh engine");
-                org.starficz.combataitweaks.runtime.TraceRecorder.Companion.flushNow(engine);
+                org.starficz.combataitweaks.trace.TraceRecorder.Companion.flushNow(engine);
                 engine.setDoNotEndCombat(false);
                 engine.endCombat(0f);
                 return;
@@ -402,7 +402,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
         if (r.cat && frame % 30 == 0) {
             for (Entry e : entries) {
                 // v3 replaces the ship AI with V3ShipAI
-                if (e.owner == 0 && isCombatShip(e.ship) && e.ship.getShipAI() instanceof org.starficz.combataitweaks.v3.frame.V3ShipAI) {
+                if (e.owner == 0 && isCombatShip(e.ship) && e.ship.getShipAI() instanceof org.starficz.combataitweaks.frame.V3ShipAI) {
                     catAttached.merge(String.valueOf(roundIndex), 1, Integer::sum);
                     break;
                 }
@@ -427,8 +427,8 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
         if (dynSpeed < 0f) dynSpeed = cap;
         if (current == null || !current.cat || !dynamic()) return cap;
         float g = now();
-        org.starficz.combataitweaks.v3.plan.Planner planner = org.starficz.combataitweaks.v3.plan.Planner.Companion.existing(engine);
-        org.starficz.combataitweaks.v3.plan.Orders orders = planner == null ? null : planner.orders();
+        org.starficz.combataitweaks.planner.Planner planner = org.starficz.combataitweaks.planner.Planner.Companion.existing(engine);
+        org.starficz.combataitweaks.planner.Orders orders = planner == null ? null : planner.orders();
         if (orders != null) dynAgeMax = Math.max(dynAgeMax, g - orders.getSnapTime());
         if (g - dynGameAt >= 1f) {
             int b = decisions();
@@ -456,11 +456,11 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
     private void startRound(Round r) {
         if (r.settings != null) {
             // server mode: this job's CAT settings on top of the launch values, before any CAT ship is spawned
-            List<String> bad = org.starficz.combataitweaks.sim.Tuning.INSTANCE.apply(r.settings);
+            List<String> bad = org.starficz.combataitweaks.config.Tuning.INSTANCE.apply(r.settings);
             if (!bad.isEmpty()) note("TUNE WARNING: unknown or unreadable settings ignored: " + bad);
             // the battle trace per round: write out the last recorder, drop it, and let CAT start a new one (a new
             // cat_trace/<time> folder) for this round when it's traced (cat.trace is read live)
-            org.starficz.combataitweaks.runtime.TraceRecorder.Companion.flushNow(engine);
+            org.starficz.combataitweaks.trace.TraceRecorder.Companion.flushNow(engine);
             engine.getCustomData().remove("CAT_TRACE_RECORDER");
             System.setProperty("cat.trace", r.trace ? "true" : launchTrace);
             // the flight recorder's dumps (cat_flight/TAG_..., written when something triggers) carry the job id
@@ -630,7 +630,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
         if (ctx != null) ctx.setNormalDeploymentBurnDuration(ctx.getInitialDeploymentBurnDuration());
         boolean ok;
         try {
-            ok = org.starficz.combataitweaks.runtime.HarnessHooks.deployAll(fm, offset);
+            ok = org.starficz.combataitweaks.trace.HarnessHooks.deployAll(fm, offset);
         } finally {
             if (ctx != null) ctx.setNormalDeploymentBurnDuration(normalBurn);
         }
@@ -707,15 +707,15 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
         float realSeconds = (System.nanoTime() - roundRealStart) / 1e9f;
         line += String.format(" realx=%.2f", seconds / Math.max(0.001f, realSeconds));
         // the flight recorder's battle summary (cat_flight/<tag>_00_stats)
-        org.starficz.combataitweaks.runtime.FlightRecorder fr = org.starficz.combataitweaks.runtime.FlightRecorder.Companion.get(engine);
+        org.starficz.combataitweaks.trace.FlightRecorder fr = org.starficz.combataitweaks.trace.FlightRecorder.Companion.get(engine);
         if (fr != null) fr.writeStats();
         note(line);
-        if (r.trace) org.starficz.combataitweaks.runtime.TraceRecorder.Companion.flushNow(engine);
+        if (r.trace) org.starficz.combataitweaks.trace.TraceRecorder.Companion.flushNow(engine);
         if (r.jobId != null && !r.jobId.equals(WARMUP)) {
             // server mode: the result the host collects, with the settings this round used (a run folder's results.txt
             // to tools/tune_report.py, which groups CAT rounds by their settings line)
             writeCommon(RESULT + r.jobId, "LIVE_CHECK note: TUNE settings "
-                    + org.starficz.combataitweaks.sim.Tuning.INSTANCE.describe() + "\nLIVE_CHECK note: " + speedLine
+                    + org.starficz.combataitweaks.config.Tuning.INSTANCE.describe() + "\nLIVE_CHECK note: " + speedLine
                     + "\nLIVE_CHECK note: job=" + r.jobId + " " + line + "\n");
         }
         expect(ships[0] > 0 && ships[1] > 0, String.format("round %d (seed %d %s): both fleets fielded", roundIndex + 1, r.seed,
@@ -738,7 +738,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
 
     private void finish() {
         active = false;
-        org.starficz.combataitweaks.runtime.TraceRecorder.Companion.flushNow(engine);
+        org.starficz.combataitweaks.trace.TraceRecorder.Companion.flushNow(engine);
         log.info("LIVE_CHECK COMPLETE passed=" + Ctx.passed + " failed=" + Ctx.failed);
         System.exit(Ctx.failed == 0 ? 0 : 3);
     }

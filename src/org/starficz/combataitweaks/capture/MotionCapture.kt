@@ -14,17 +14,18 @@ import org.lazywizard.lazylib.ext.getAngle
 import org.lazywizard.lazylib.ext.minus
 import org.lazywizard.lazylib.ext.rotate
 import org.starficz.combataitweaks.getOnTimeRemaining
-import org.starficz.combataitweaks.runtime.VanillaTarget
-import org.starficz.combataitweaks.sim.BackOffTraits
-import org.starficz.combataitweaks.sim.Engagement
-import org.starficz.combataitweaks.sim.HullClass
-import org.starficz.combataitweaks.sim.SimShip
-import org.starficz.combataitweaks.sim.SystemInfo
-import org.starficz.combataitweaks.sim.mobilityKind
-import org.starficz.combataitweaks.sim.WeaponInfo
-import org.starficz.combataitweaks.sim.WeaponKind
-import org.starficz.combataitweaks.sim.WeaponSize
-
+import org.starficz.combataitweaks.capture.VanillaTarget
+import org.starficz.combataitweaks.sim.model.BackOffTraits
+import org.starficz.combataitweaks.sim.model.Engagement
+import org.starficz.combataitweaks.sim.model.HullClass
+import org.starficz.combataitweaks.sim.model.SimShip
+import org.starficz.combataitweaks.sim.model.SystemInfo
+import org.starficz.combataitweaks.sim.systems.mobilityKind
+import org.starficz.combataitweaks.sim.model.WeaponInfo
+import org.starficz.combataitweaks.sim.model.WeaponKind
+import org.starficz.combataitweaks.sim.model.WeaponSize
+import org.starficz.combataitweaks.sim.*
+import org.starficz.combataitweaks.sim.model.*
 /** The movement half of a batch snapshot: every ship as the `sim` package sees it. */
 class MotionCapture(
     val ships: List<SimShip>,
@@ -304,12 +305,12 @@ private fun ShipAPI.captureWeaponInfo(): List<WeaponInfo> {
 }
 
 /**
- * Every ship's vanilla AI inputs ([org.starficz.combataitweaks.sim.VanillaInfo]) for snapshots: the vanilla-mimic sim
+ * Every ship's vanilla AI inputs ([org.starficz.combataitweaks.sim.model.VanillaInfo]) for snapshots: the vanilla-mimic sim
  * runs each AI ship's decisions from them (docs/vanilla-sim-plan.md). Fighters and station modules are left out.
  * Main thread.
  */
-fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.sim.VanillaInfo> {
-    val out = HashMap<String, org.starficz.combataitweaks.sim.VanillaInfo>()
+fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.sim.model.VanillaInfo> {
+    val out = HashMap<String, org.starficz.combataitweaks.sim.model.VanillaInfo>()
     val flagNames = AIFlags.values()
     for (ship in ships) {
         if (ship.isFighter || ship.isStationModule || !ship.isAlive || ship.isHulk || !ship.isCapturedForPrediction()) continue
@@ -334,7 +335,7 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
                 speedN++
             }
         }
-        out[ship.id] = org.starficz.combataitweaks.sim.VanillaInfo(
+        out[ship.id] = org.starficz.combataitweaks.sim.model.VanillaInfo(
             personality = personality,
             recklessMode = reckless && ship.variant?.hasHullMod("civgrade") != true,
             weapons = ship.captureWeaponInfo(),
@@ -349,7 +350,7 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
                 for ((key, mod) in tm.multMods) if (key.contains(c.id, ignoreCase = true) || key.contains("phase", ignoreCase = true)) cloakMult *= mod.value
                 val baseTm = tm.modifiedValue / cloakMult.coerceAtLeast(0.01f)
                 val maxMult = com.fs.starfarer.api.impl.combat.PhaseCloakStats.getMaxTimeMult(ship.mutableStats)
-                org.starficz.combataitweaks.sim.PhaseInfo(c.fluxPerSecond, c.fluxPerUse, c.cooldown, c.cooldownRemaining, ship.isPhased,
+                org.starficz.combataitweaks.sim.model.PhaseInfo(c.fluxPerSecond, c.fluxPerUse, c.cooldown, c.cooldownRemaining, ship.isPhased,
                     baseTimeMult = baseTm, phasedTimeMult = baseTm * maxMult)
             },
         )

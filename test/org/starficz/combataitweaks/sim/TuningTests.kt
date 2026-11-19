@@ -1,5 +1,7 @@
 package org.starficz.combataitweaks.sim
 
+import org.starficz.combataitweaks.config.*
+
 // Unit tests for the one place CAT's behaviour values live (sim/Tuning.kt, docs/v3.5-refactor-plan.md 4.4b).
 
 internal fun tuningTests() {

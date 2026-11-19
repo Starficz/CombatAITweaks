@@ -1,6 +1,6 @@
 """Guard for v3.5's "every behaviour value in one place" (docs/v3.5-refactor-plan.md 4.4b): CAT's decision code
-(src/.../sim/v3 and src/.../v3) declares no numeric constants of its own. A behaviour value belongs in
-sim/Tuning.kt (a knob with its doc and range); a vanilla-fidelity number lives next to the vanilla code it ports
+(src/.../plan, frame, planner) declares no numeric constants of its own. A behaviour value belongs in
+config/Tuning.kt (a knob with its doc and range); a vanilla-fidelity number lives next to the vanilla code it ports
 (not in these folders); only the structural constants below are allowed here.
 
     python tools/check_constants.py        exit 0: clean; 1: a new numeric constant (listed)
@@ -12,7 +12,7 @@ import re
 import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "org", "starficz", "combataitweaks")
-FOLDERS = [os.path.join(ROOT, "sim", "v3"), os.path.join(ROOT, "v3")]
+FOLDERS = [os.path.join(ROOT, d) for d in ("plan", "frame", "planner")]
 
 # file name -> constant -> why it isn't a behaviour value
 ALLOWED = {
@@ -44,9 +44,9 @@ for folder in FOLDERS:
                 if m and m.group(1) not in ALLOWED.get(f, {}):
                     bad.append(f"{os.path.relpath(os.path.join(dp, f), ROOT)}:{n}: {line.strip()}")
 if bad:
-    print("CONSTANTS: numeric constants in CAT's decision code (move them to sim/Tuning.kt, or allow them in "
+    print("CONSTANTS: numeric constants in CAT's decision code (move them to config/Tuning.kt, or allow them in "
           "tools/check_constants.py if structural):")
     for b in bad:
         print("  " + b)
     sys.exit(1)
-print("CONSTANTS: ok (no behaviour constants outside sim/Tuning.kt)")
+print("CONSTANTS: ok (no behaviour constants outside config/Tuning.kt)")

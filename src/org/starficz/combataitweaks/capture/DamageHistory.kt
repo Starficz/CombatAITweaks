@@ -4,7 +4,6 @@ import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.combat.ShipAPI
 import com.fs.starfarer.api.combat.listeners.ApplyDamageResultAPI
 import com.fs.starfarer.api.combat.listeners.DamageListener
-
 /**
  * Each ship's damage taken (hull + armor + shield), kept for the last ~12 s: vanilla's ship statistics
  * (obf combat/entities/oooO.java) feed AI rules with the last 10 s of it (the drone strike's "+3 when the target is at

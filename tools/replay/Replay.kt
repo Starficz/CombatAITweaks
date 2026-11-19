@@ -4,12 +4,17 @@ package org.starficz.combataitweaks.replay
 // each model's forecast against what the trace shows happened next. Build and run with tools/replay.ps1.
 
 import org.starficz.combataitweaks.sim.*
-import org.starficz.combataitweaks.sim.v3.Search
+import org.starficz.combataitweaks.plan.Search
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
+import org.starficz.combataitweaks.config.*
+import org.starficz.combataitweaks.plan.*
+import org.starficz.combataitweaks.sim.damage.*
+import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.weapons.*
 
 /** One ship's forecast from a snapshot, per sim step (DT). Arrays a model doesn't forecast are null. */
 class ShipForecast(
@@ -39,7 +44,7 @@ interface Model {
 
 /**
  * The vanilla-mimic sim ([VanillaSim]) with CAT ships advancing on their closest enemy all horizon (the default
- * [org.starficz.combataitweaks.sim.v3.CatPolicy]); only for snapshots with vanilla AI inputs. With [oracle], CAT ships
+ * [org.starficz.combataitweaks.plan.CatPolicy]); only for snapshots with vanilla AI inputs. With [oracle], CAT ships
  * fly their real paths from the trace ([Reality.path]); with [oracleAll], every ship does.
  */
 class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), override val name: String = "vanilla",
@@ -64,7 +69,7 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
 }
 
 /**
- * v3's planner replayed (docs/v3-design.md §7, [org.starficz.combataitweaks.sim.v3.Search]): per snapshot a cold
+ * v3's planner replayed (docs/v3-design.md §7, [org.starficz.combataitweaks.plan.Search]): per snapshot a cold
  * search (no carried plan: stored snapshots are seconds apart) run until every ship settles or [maxSims] sims, then the
  * published plan's own sim is the forecast. Stability per snapshot is kept for [report]: sims to settle, whether it
  * settled, and per ship how often its published retreat time changed by more than 0.5 s between sims.
@@ -158,7 +163,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
 
     private fun runSearch(s: Snapshot): Map<String, ShipForecast> {
         if (s.vanilla.isEmpty() || s.cat.isEmpty()) return emptyMap()
-        val search = org.starficz.combataitweaks.sim.v3.Search(params, useMargin, pool)
+        val search = org.starficz.combataitweaks.plan.Search(params, useMargin, pool)
         val byIdS = s.ships.associateBy { it.id }
         val allyIds = search.clusters(s, byIdS)
         // the search's own deviation clusters (set when its run starts); the ally-radius ones when it has none (rr)
@@ -177,7 +182,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
         var last: Map<String, Float>? = null
         val started = System.nanoTime()
         val watch = System.getenv("REPLAY_SHIP")?.let { pre -> s.cat.firstOrNull { it.startsWith(pre) } }
-        val lastRaw = HashMap<org.starficz.combataitweaks.sim.v3.Branch, Map<String, Float>>()
+        val lastRaw = HashMap<org.starficz.combataitweaks.plan.Branch, Map<String, Float>>()
         // REPLAY_VENTRAW=1: every CAT ship's last vent-branch sim: raw landed on it by source, and its hull lost
         val ventRaw = if (System.getenv("REPLAY_VENTRAW") == "1") HashMap<String, Pair<Map<String, Float>, FloatArray>>() else null
         // REPLAY_VENTTL=<id prefix>: that ship's last vent-branch sim, per 0.5 s: raw landed (all deliveries), hull and armor lost, flux
@@ -203,28 +208,28 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
                 }
             }
             if (watch != null) st.branch[watch]?.let { b -> st.results[watch]?.let { lastRaw[b] = it.rawBy } }
-            ventTl?.let { pre -> for ((id, b) in st.branch) if (b == org.starficz.combataitweaks.sim.v3.Branch.VENT && id.startsWith(pre))
+            ventTl?.let { pre -> for ((id, b) in st.branch) if (b == org.starficz.combataitweaks.plan.Branch.VENT && id.startsWith(pre))
                 st.results[id]?.let { r -> ventTlLast[id] = r } }
-            if (ventRaw != null) for ((id, b) in st.branch) if (b == org.starficz.combataitweaks.sim.v3.Branch.VENT) st.results[id]?.let { r ->
+            if (ventRaw != null) for ((id, b) in st.branch) if (b == org.starficz.combataitweaks.plan.Branch.VENT) st.results[id]?.let { r ->
                 ventRaw[id] = r.rawBy to (r.outcome?.let { o -> floatArrayOf(o.hullLost[o.steps - 1], o.armorLost[o.steps - 1],
                     o.shieldFluxEnd, o.ventEnd, (r.rawAll?.last() ?: 0f), o.potentialFluxEnd) } ?: FloatArray(6)) }
             if (st.kind == "bis") reality?.let { real ->
                 for ((id, b) in st.branch) {
-                    if (b == org.starficz.combataitweaks.sim.v3.Branch.DROP) continue
+                    if (b == org.starficz.combataitweaks.plan.Branch.DROP) continue
                     val r0 = real.at(id, s.time) ?: continue
                     if (r0.ovl) continue
                     val o = st.results[id]?.outcome ?: continue
                     val pred = o.overloadStart in 0f..10f
                     val ro = real.ships[id]!!.any { it.ovl && it.t > s.time && it.t <= s.time + 10f }
                     // by the ship's try: advancing all along (retreat never) or retreating at some time
-                    val key = b.code + if ((st.tries[id] ?: org.starficz.combataitweaks.sim.NEVER) >= org.starficz.combataitweaks.sim.NEVER) " never" else " retreat"
+                    val key = b.code + if ((st.tries[id] ?: org.starficz.combataitweaks.sim.model.NEVER) >= org.starficz.combataitweaks.sim.model.NEVER) " never" else " retreat"
                     val acc = branchOvl.getOrPut(key) { IntArray(4) }
                     acc[0]++; if (pred) acc[1]++; if (ro) acc[2]++; if (pred && ro) acc[3]++
                 }
             }
             if (st.sim == 1) reality?.let { real ->
                 for ((id, tr) in st.troubles) {
-                    if (st.branch[id] != org.starficz.combataitweaks.sim.v3.Branch.HOLD) continue
+                    if (st.branch[id] != org.starficz.combataitweaks.plan.Branch.HOLD) continue
                     val rs = real.ships[id] ?: continue
                     val r0 = real.at(id, s.time) ?: continue
                     if (r0.ovl) continue
@@ -239,8 +244,8 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
             }
             val now = search.published()
             last?.let { prev -> for ((id, v) in now) { val p = prev[id] ?: continue
-                if ((p >= org.starficz.combataitweaks.sim.NEVER) != (v >= org.starficz.combataitweaks.sim.NEVER) ||
-                    (v < org.starficz.combataitweaks.sim.NEVER && kotlin.math.abs(v - p) > 0.5f)) flips++ } }
+                if ((p >= org.starficz.combataitweaks.sim.model.NEVER) != (v >= org.starficz.combataitweaks.sim.model.NEVER) ||
+                    (v < org.starficz.combataitweaks.sim.model.NEVER && kotlin.math.abs(v - p) > 0.5f)) flips++ } }
             last = now
         }
         snaps++; simsHist.merge(n, 1, Int::plus)
@@ -250,7 +255,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
         clustersPerSnap[4] += clusterSize.size.toDouble()
         val defsAt = s.fullInputs().defenses
         val netAfterSearch = HashMap<String, Float>()
-        for (id in s.cat) for (b in org.starficz.combataitweaks.sim.v3.Branch.entries) {
+        for (id in s.cat) for (b in org.starficz.combataitweaks.plan.Branch.entries) {
             if (search.bracket(id, b) == null) continue
             pairsAll++; if (search.done(id, b)) pairsDone++
             search.netOf(id, b)?.let { netAfterSearch[id + b.code] = it }
@@ -283,7 +288,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
         val favouredNow = s.cat.associateWith { search.bestOf(it) }
         // REPLAY_SHIP=<id prefix>: that ship's branch losses on every snapshot
         System.getenv("REPLAY_SHIP")?.let { pre -> s.cat.firstOrNull { it.startsWith(pre) }?.let { id ->
-            println("ship $name t=%.1f %s: ".format(s.time, id.take(8)) + org.starficz.combataitweaks.sim.v3.Branch.entries
+            println("ship $name t=%.1f %s: ".format(s.time, id.take(8)) + org.starficz.combataitweaks.plan.Branch.entries
                 .filter { search.bracket(id, it) != null }.joinToString("  ") { b -> "${b.code} %.0f".format(search.lossOf(id, b) ?: Float.NaN) } +
                 "  favoured ${search.bestOf(id)?.code ?: "?"}")
             // who hit it in each branch's last sim (raw damage landed, all deliveries), largest first
@@ -298,16 +303,16 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
         wallNs += System.nanoTime() - started
         val defs = s.fullInputs().defenses
         for (id in s.cat) {
-            val opts = org.starficz.combataitweaks.sim.v3.Branch.entries.filter { search.bracket(id, it) != null }
+            val opts = org.starficz.combataitweaks.plan.Branch.entries.filter { search.bracket(id, it) != null }
             branchCount.merge(opts.size, 1, Int::plus)
             val fav = favouredNow[id] ?: continue
-            if (fav == org.starficz.combataitweaks.sim.v3.Branch.HOLD) continue
+            if (fav == org.starficz.combataitweaks.plan.Branch.HOLD) continue
             favoured.merge(fav.name, 1, Int::plus)
             val ok = search.chosenOf(id) == fav
             if (ok) confirmed.merge(fav.name, 1, Int::plus)
             val d = defs[id] ?: continue
-            fun pub(b: org.starficz.combataitweaks.sim.v3.Branch) = search.bracket(id, b)?.published()?.let {
-                if (it >= org.starficz.combataitweaks.sim.NEVER) "never" else "%.2f".format(it) } ?: "-"
+            fun pub(b: org.starficz.combataitweaks.plan.Branch) = search.bracket(id, b)?.published()?.let {
+                if (it >= org.starficz.combataitweaks.sim.model.NEVER) "never" else "%.2f".format(it) } ?: "-"
             switchRows += "  t=%.1f %s %s flux %.2f hard %.2f -> %s %s: ".format(s.time, id.take(8),
                 s.ships.firstOrNull { it.id == id }?.hullClass ?: "?", d.flux / d.maxFlux, d.hardFlux / d.maxFlux, fav.code,
                 if (ok) "CONFIRMED" else "rejected") + opts.joinToString("  ") { b ->
@@ -322,7 +327,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
                 val last = (o?.steps ?: 0) - 1
                 out.println("%s %s t=%.1f %s %s %s ret=%s u=%b tgt=%s hull=%.3f armor=%.3f flux=%.3f".format(name,
                     File(folder).name, s.time, id, search.chosenOf(id).code, search.ruleOf(id).code,
-                    pub[id]?.let { if (it >= org.starficz.combataitweaks.sim.NEVER) "never" else "%.3f".format(it) } ?: "-",
+                    pub[id]?.let { if (it >= org.starficz.combataitweaks.sim.model.NEVER) "never" else "%.3f".format(it) } ?: "-",
                     search.unsaveable(id), search.targetOf(id) ?: "-",
                     if (last >= 0) o!!.hullLost[last] else Float.NaN, if (last >= 0) o!!.armorLost[last] else Float.NaN,
                     if (last >= 0) o!!.flux[last] else Float.NaN))
@@ -334,23 +339,23 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
             val o = r[id]?.outcome ?: continue
             val d = r[id]?.defense ?: continue
             if (o.hullLost[o.steps - 1] >= d.hull - 1f) continue
-            for (b in org.starficz.combataitweaks.sim.v3.Branch.entries) {
+            for (b in org.starficz.combataitweaks.plan.Branch.entries) {
                 if (netAfterSearch[id + b.code]?.let { it < -2f * worth } == true) {
                     deathRows[0]++; if (b == chosenAfterSearch[id]) deathRows[1]++
                     if (b == chosenAfterSearch[id] && deathDbg != null) {
                         val t = pubAfterSearch[id] ?: NEVER
                         fun ft(x: Float) = if (x >= NEVER) "inf" else "%.2f".format(x)
                         println("deathrow %s %s t=%.2f %s %s pub %s net %.0f worth %.0f; plan sim net %.0f".format(name, folder, s.time, id.take(8), b.code, ft(t),
-                            netAfterSearch[id + b.code], worth, org.starficz.combataitweaks.sim.v3.Judge.net(id, r)))
+                            netAfterSearch[id + b.code], worth, org.starficz.combataitweaks.plan.Judge.net(id, r)))
                         for (st in deathDbg) {
                             if (st.branch[id] != b) continue
                             val tt = st.tries[id] ?: NEVER
                             val atPub = tt == t || (t < Tuning.retreatNow && tt < Tuning.retreatNow)
                             val offTry = s.cat.count { o -> o != id && (st.tries[o] ?: NEVER) != (pubAfterSearch[o] ?: NEVER) }
                             val offBr = st.branch.count { (o, ob) -> o != id && ob != st.chosen[o] }
-                            val nt = org.starficz.combataitweaks.sim.v3.Judge.net(id, st.results)
+                            val nt = org.starficz.combataitweaks.plan.Judge.net(id, st.results)
                             println("    sim %2d try %s%s net %.0f lost %.0f trouble %.2f | others off published try %d, off chosen branch %d (clean %s) %s".format(st.sim, ft(tt),
-                                if (atPub) "*" else " ", nt, org.starficz.combataitweaks.sim.v3.Judge.lostAtEnd(id, st.results), st.troubles[id] ?: -1f,
+                                if (atPub) "*" else " ", nt, org.starficz.combataitweaks.plan.Judge.lostAtEnd(id, st.results), st.troubles[id] ?: -1f,
                                 offTry, offBr, search.isClean(id, st.branch.filter { (o, ob) -> ob != st.chosen[o] }.keys), st.deviators.joinToString(",") { it.take(4) }))
                         }
                     }
@@ -361,12 +366,12 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
             }
         }
         for (id in s.cat) {
-            val tail = org.starficz.combataitweaks.sim.v3.Judge.overloadTail(id, r)
-            if (tail > 0f) { ovlAcc[0]++; ovlAcc[1] += tail; ovlAcc[2] += org.starficz.combataitweaks.sim.v3.Judge.overloadCost(id, r) }
+            val tail = org.starficz.combataitweaks.plan.Judge.overloadTail(id, r)
+            if (tail > 0f) { ovlAcc[0]++; ovlAcc[1] += tail; ovlAcc[2] += org.starficz.combataitweaks.plan.Judge.overloadCost(id, r) }
         }
         reality?.let { real ->
             for (id in s.cat) {
-                if (search.chosenOf(id) != org.starficz.combataitweaks.sim.v3.Branch.DROP) continue
+                if (search.chosenOf(id) != org.starficz.combataitweaks.plan.Branch.DROP) continue
                 val o = r[id]?.outcome ?: continue
                 val r0 = real.at(id, s.time) ?: continue
                 val k = (10f / DT).roundToInt() - 1
@@ -449,7 +454,7 @@ class ClusterSizes : Model {
     override fun run(s: Snapshot): Map<String, ShipForecast> {
         if (s.cat.isEmpty()) return emptyMap()
         snaps++
-        val search = org.starficz.combataitweaks.sim.v3.Search()
+        val search = org.starficz.combataitweaks.plan.Search()
         val byId = s.ships.associateBy { it.id }
         val est = LinkedHashMap<String, Map<String, Int>>()
         est["ally"] = search.clusters(s, byId)
@@ -489,12 +494,12 @@ class ClusterSizes : Model {
  * lower budget's published plan per CAT ship against the reference's: the flown branch, the target rule, the
  * published retreat time (agreeing within the bracket's resolution, max([Tuning.retreatResolution], 25 % of the
  * earlier), or both never) and the unsaveable mark; and the regret, the reference search's own net value
- * ([org.starficz.combataitweaks.sim.v3.Search.netAt]) of its choice less that of the lower budget's (branch at its
+ * ([org.starficz.combataitweaks.plan.Search.netAt]) of its choice less that of the lower budget's (branch at its
  * retreat time; a try the reference didn't sim: the reference's value of that branch at its own published time,
  * counted as approximate; a target rule can't be valued from the records, so rules count in agreement only).
  */
 class BudgetStudy(private val reference: String) {
-    private class Pick(val branch: org.starficz.combataitweaks.sim.v3.Branch, val rule: org.starficz.combataitweaks.sim.v3.TargetRule,
+    private class Pick(val branch: org.starficz.combataitweaks.plan.Branch, val rule: org.starficz.combataitweaks.plan.TargetRule,
                        val retreat: Float, val unsaveable: Boolean)
     private class Acc {
         var n = 0; var branch = 0; var rule = 0; var retreat = 0; var unsave = 0; var approx = 0; var unknown = 0
@@ -506,7 +511,7 @@ class BudgetStudy(private val reference: String) {
     private val lows = LinkedHashMap<String, Map<String, Pick>>()
     private val acc = LinkedHashMap<String, Acc>()
 
-    fun add(name: String, s: Snapshot, folder: String, search: org.starficz.combataitweaks.sim.v3.Search) {
+    fun add(name: String, s: Snapshot, folder: String, search: org.starficz.combataitweaks.plan.Search) {
         val k = folder + "@" + s.time
         if (k != key) { key = k; lows.clear() }
         val pub = search.published()
