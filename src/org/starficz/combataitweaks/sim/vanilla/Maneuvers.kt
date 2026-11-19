@@ -622,7 +622,10 @@ internal fun VanillaSim.ffDanger(a: Agent, target: Int, ex: Float, ey: Float, sp
     return best
 }
 
-/** The ship statistics vanilla's strafe reads (oooO.java): sampled every ~1 s; the first call prefills them. */
+/**
+ * The ship statistics vanilla's strafe and behaviour module read (oooO.java; entities/I.java, RC7): sampled every ~1 s;
+ * the first call prefills them.
+ */
 internal fun VanillaSim.sampleStats(a: Agent, time: Float) {
     if (time < a.nextStat) return
     val first = a.nextStat == 0f && a.backingHist.size == 0
@@ -639,9 +642,15 @@ internal fun VanillaSim.sampleStats(a: Agent, time: Float) {
         // unknown history: the captured state held for the last 10 s, the distance on its current trend
         val rate = near?.let { e -> ((a.body.x - e.body.x) * (a.body.vx - e.body.vx) + (a.body.y - e.body.y) * (a.body.vy - e.body.vy)) / max(1f, nd) } ?: 0f
         for (k in 10 downTo 1) { a.backingHist.add(bo, 1f); a.nearestHist.add(max(0f, edge - rate * k), 1f) }
+        // hard flux held flat, no damage taken (both unknown before the snapshot)
+        for (k in 10 downTo 1) { a.hardHist.add(a.hard(), 1f); a.takenHist.add(0f, 1f) }
+        a.takenAtSample = a.rawAllSum
     }
     a.backingHist.add(bo, 1f)
     a.nearestHist.add(edge, 1f)
+    a.hardHist.add(a.hard(), 1f)
+    a.takenHist.add(a.rawAllSum - a.takenAtSample, 1f)
+    a.takenAtSample = a.rawAllSum
 }
 
 internal fun VanillaSim.sizeNum(e: Agent) = when (e.ship.hullClass) {

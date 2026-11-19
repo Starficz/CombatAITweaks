@@ -240,6 +240,16 @@ class VanillaSim(
         val backingHist = StatHistory(20)
         val nearestHist = StatHistory(20)
         var nextStat = 0f
+        /** The same statistics' hard-flux level and damage taken per sample (raw damage landed; rawAllSum at the last sample). */
+        val hardHist = StatHistory(20)
+        val takenHist = StatHistory(20)
+        var takenAtSample = 0f
+        /**
+         * The behaviour module's DO_NOT_USE_SHIELDS (hard-flux bleed): the shield stays down until then; its next
+         * evaluation (N.java, RC7: every 0.25-0.75 s).
+         */
+        var noShieldUntil = -1f
+        var nextBehave = 0f
         /** Its maneuver is the pursuit (the PURSUING flag): set by the maneuver pick. */
         var pursuing = info?.flags?.contains("PURSUING") == true
         /** Seconds of each use of its system in this run (the replay's system tally). */

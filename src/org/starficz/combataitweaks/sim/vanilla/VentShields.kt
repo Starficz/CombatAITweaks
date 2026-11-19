@@ -152,6 +152,7 @@ internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<
     val st = a.stepper ?: return
     val def = a.def ?: return
     if (def.shield == ShieldKind.NONE) return
+    shieldBleed(a, time, incoming)
     val flux = a.flux()
     if (flux > 0.5f) { if (a.flux50Since < 0f) a.flux50Since = time } else a.flux50Since = -1f
     val threat = time - a.lastDamage < 0.5f ||
@@ -171,7 +172,62 @@ internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<
     // strafe's back-off: n41 seed 1's Enforcer backed off with its shield up, taking hard flux)
     if (evalDrop(a, time, incoming)) down = true
     if (omni && a.target >= 0 && doNotUseFlux(a, time, agents[a.target])) down = true
+    // the behaviour module's hard-flux bleed holds it down outright (J.java:61, Q.java:49: before any danger check)
+    if (time < a.noShieldUntil) down = true
     st.shieldDown = down
+}
+
+/**
+ * Vanilla's behaviour-module hard-flux bleed (N.java:60-165, RC7; AIFlags.DO_NOT_USE_SHIELDS, held 1 s and renewed):
+ * a shielded ship (no phase cloak) that backs off (5 s mean of BACKING_OFF > 0.95) or opens the range to its nearest
+ * enemy (> 5 per s over 5 s), with hard flux not falling (or the shield already off with flux), and safe (no missile
+ * due within the raise time, damage taken over the last 5 s under a sliver of the hull per s, no big hull damage
+ * inbound), drops its shield to bleed hard flux. Every frame, a missile about to hit (ETA < 2 s), a dangerous volume
+ * inbound (missiles and big shots: armor damage over half the rating or a quarter of the hull), low hull with an
+ * enemy in reach, or inbound hull damage over the sliver clears it. Evaluated every 0.25-0.75 s.
+ */
+internal fun VanillaSim.shieldBleed(a: Agent, time: Float, incoming: PriorityQueue<Hit>?) {
+    val st = a.stepper ?: return
+    val def = a.def ?: return
+    val rating = def.armor?.rating ?: 0f
+    val armorFrac = if (rating > 0f) max(0f, 1f - st.armorLostMax / rating) else 0f
+    // var5: a sliver of the hull (1-2 %), as damage per second or inbound hull damage
+    val sliver = st.hull * (0.1f + armorFrac * 0.1f) * 0.1f
+    // the incoming-ordnance assessor (C.java:405-520): missiles and shots big for the hull, as armor and hull damage
+    var bigArmor = 0f; var bigHull = 0f
+    if (incoming != null) for (h in incoming) {
+        val armorDmg = h.damage * inputs.rules.armorMult[h.kind.ordinal]
+        if (h.delivery != Delivery.MISSILE && armorDmg <= 0.25f * st.hull && armorDmg <= 0.05f * def.maxHull) continue
+        bigArmor += armorDmg
+        bigHull += h.damage * inputs.rules.hullMult[h.kind.ordinal]
+    }
+    val eta = missileEtaAt(a)
+    val danger = eta < 2f || bigArmor > 0.5f * rating || bigArmor > 0.25f * st.hull
+    val hullDanger = bigHull > sliver
+    val cleared = danger || (st.hull < 150f * a.ord() && inEnemyReach(a))
+    if (cleared || hullDanger) a.noShieldUntil = -1f
+    if (time < a.nextBehave) return
+    a.nextBehave = time + 0.25f + 0.5f * (((a.index * 73856093) xor ((time * 1000f).toInt() * 19349663)) and 0xFFFF) / 65535f
+    if (cleared || a.ship.isPhaseShip) return
+    val raise = def.unfoldTime * (if (def.shield == ShieldKind.OMNI) 0.25f else 1f)
+    val safe = !hullDanger && a.takenHist.mean(5f) <= sliver && eta > raise
+    val fluxUp = (a.hardHist.slope(5f) > -0.02f && a.hard() > 0.03f) || (!st.shieldUp && a.flux() > 0.01f)
+    when (bleedDecision(safe, fluxUp, a.backingHist.mean(5f), a.nearestHist.slope(5f))) {
+        1 -> a.noShieldUntil = time + 1f
+        -1 -> a.noShieldUntil = -1f
+    }
+}
+
+/**
+ * The behaviour module's set / unset of DO_NOT_USE_SHIELDS (N.java:154-162, RC7): 1 set (backing off or opening the
+ * range, hard flux not falling, safe), -1 unset (not safe), 0 leave it. [backing] the 5 s mean of BACKING_OFF,
+ * [rangeSlope] the nearest enemy's edge distance's slope per second. (Vanilla's two set branches, backing off with the
+ * range opening at most 20 per s or opening over 5 per s, reduce to backing off or opening over 5 per s.)
+ */
+internal fun bleedDecision(safe: Boolean, fluxUp: Boolean, backing: Float, rangeSlope: Float): Int = when {
+    safe && fluxUp && (backing > 0.95f || rangeSlope > 5f) -> 1
+    !safe -> -1
+    else -> 0
 }
 
 /**
