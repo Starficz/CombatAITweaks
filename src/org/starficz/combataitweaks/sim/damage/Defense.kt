@@ -318,6 +318,12 @@ class DefenseResolver(
         /** Flux spent by its own weapons, and on shield upkeep, so far (the audit's [DefenseOutcome.fireFlux]). */
         var fireSpent = 0f
         var upkeepSpent = 0f
+        /**
+         * The game frames (1/60 s) this step whose shield took a hit, and the last one: vanilla charges no shield upkeep
+         * on a frame following a shield hit (G.java:613-615 deductEnergy, wasHit set :245, cleared :205, RC7).
+         */
+        var hitFrames = 0
+        var lastHitFrame = Int.MIN_VALUE
         var armorLostMax = 0f
         /** Armor points the grid lost so far ([DefenseOutcome.armorHpLost]). */
         var armorHpLost = 0f
@@ -407,6 +413,8 @@ class DefenseResolver(
         fun takeOnShield(hit: Hit, amount: Float, at: Float) {
             if (amount <= 0f) return
             shieldFluxTaken += amount
+            val frame = (at * FRAMES_PER_SECOND).toInt()
+            if (frame != lastHitFrame) { hitFrames++; lastHitFrame = frame }
             val total = flux + amount
             if (total > def.maxFlux) {
                 val overflow = total - def.maxFlux
@@ -496,6 +504,8 @@ class DefenseResolver(
         /** Flux, vent, overload and shield unfolding over [dt] seconds of this ship's time. */
         fun advance(dt: Float) {
             time += dt
+            val hitFramesNow = hitFrames
+            hitFrames = 0
             if (overloadLeft > 0f) {
                 overloadLeft -= dt
                 // vanilla: half dissipation while overloaded, hard flux included (the shield is down)
@@ -521,8 +531,10 @@ class DefenseResolver(
             if (canShield()) {
                 unfold = if (def.unfoldTime > 0f) min(1f, unfold + dt / def.unfoldTime) else 1f
                 val upkeep = if (sysEffect()) cur()!!.upkeep else def.upkeep
-                upkeepSpent += min(upkeep * dt, max(0f, def.maxFlux - flux))
-                flux = min(def.maxFlux, flux + upkeep * dt)
+                // no upkeep on the frames after a shield hit
+                val charged = max(0f, dt - hitFramesNow / FRAMES_PER_SECOND)
+                upkeepSpent += min(upkeep * charged, max(0f, def.maxFlux - flux))
+                flux = min(def.maxFlux, flux + upkeep * charged)
                 if (upkeep > 0f) noteRise()
             } else {
                 unfold = 0f
@@ -648,3 +660,6 @@ class DefenseResolver(
         }
     }
 }
+
+/** The game frame rate the engine steps at: vanilla waives shield upkeep per frame ([DefenseResolver.State.hitFrames]). */
+private const val FRAMES_PER_SECOND = 60f

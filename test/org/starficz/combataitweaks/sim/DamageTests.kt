@@ -208,6 +208,7 @@ private fun systemThreats() {
 internal fun damage() {
     systemThreats()
     noFluxDiscipline()
+    upkeepAfterHits()
     defenseSystems()
     var worst = 0.0
     for (i in 0 until 3600) {
@@ -736,4 +737,17 @@ private fun noFluxDiscipline() {
     val normal = BooleanArray(2) { false }
     FireDiscipline(HullClass.DESTROYER, 500f, 0f, vanilla = true).toggle(ws, gate, null, normal)
     check(normal[0], "discipline: without it, low flux turns the flux-using group on")
+}
+
+/** Vanilla charges no shield upkeep on a frame after a shield hit (G.java:613-615): 3 hit frames waive 3/60 s. */
+private fun upkeepAfterHits() {
+    val def = defense(upkeep = 60f, dissipation = 0f)
+    val plain = resolve(def, emptyList(), steps = 20)
+    // 3 hits of 0.5 on frames 0, 1 and 2 of the first step: +1.5 flux, 3 frames x 1 flux of upkeep waived
+    val hits = listOf(0f, 0.017f, 0.034f).map { hit(it, 0.5f, DamageKind.ENERGY) }
+    val hitRun = resolve(def, hits, steps = 20)
+    near(hitRun.flux.last(), plain.flux.last() - 1.5f, 0.05f, "upkeep: waived on the frames after shield hits")
+    // two hits on the same frame waive it once
+    val same = resolve(def, listOf(hit(0f, 0.5f, DamageKind.ENERGY), hit(0.001f, 0.5f, DamageKind.ENERGY)), steps = 20)
+    near(same.flux.last(), plain.flux.last() + 1f - 1f, 0.05f, "upkeep: hits on one frame waive one frame")
 }
