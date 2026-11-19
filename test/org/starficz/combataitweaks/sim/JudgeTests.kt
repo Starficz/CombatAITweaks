@@ -48,7 +48,7 @@ internal fun judgeTests() {
         "judge: lost at end is armor + hull")
     check(Judge.lostAtEnd("Q", judgeResult()) == Float.MAX_VALUE, "judge: a ship not simmed loses everything")
 
-    // a death in the sim is trouble (Tuning.v3DeathTrouble): hull 1000 all gone from 3 s, no overload
+    // a death in the sim is trouble: hull 1000 all gone from 3 s, no overload
     run {
         val r = judgeResult()
         val o = r["P"]!!.outcome!!
@@ -62,9 +62,6 @@ internal fun judgeTests() {
         val early = judgeResult(overload = 2f)
         val oe = early["P"]!!.outcome!!; for (i in 60 until oe.steps) oe.hullLost[i] = 1000f
         near(Judge.trouble("P", early, 1f, 0f), 2f, 1e-4f, "judge: an earlier overload stays the trouble time")
-        Tuning.set("v3DeathTrouble", 0f)
-        near(Judge.trouble("P", r, 1f, 0f), -1f, 1e-4f, "judge: switched off, a death alone isn't trouble")
-        Tuning.reset()
         // judgeResult sets only the last step: hull 999.5 of 1000 lost at the horizon's end counts as dead there
         near(Judge.deathTime("P", judgeResult(hullEnd = 999.5f)), 200 * DT, 1e-4f,
             "judge: hull within 1 of gone counts as dead (as ownCost)")

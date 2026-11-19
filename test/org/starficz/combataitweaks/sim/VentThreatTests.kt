@@ -20,8 +20,8 @@ internal fun ventThreatTests() {
     near(VentThreat.horizon(6f, 1f, 3f), 2.5f, 1e-4f, "vent threat: horizon = remaining flight + fade")
     near(VentThreat.horizon(6f, 1f, 0f), 6f, 1e-4f, "vent threat: no max flight time -> the whole window")
     // damage weights: HE x2 vs armor, frag x0.25, missiles x MISSILE_LAND
-    near(VentThreat.missileDamage(750f, DamageKind.HIGH_EXPLOSIVE), 750f * 2f * VentThreat.MISSILE_LAND, 1e-3f, "vent threat: a harpoon counts HE x2 x land share")
-    near(VentThreat.missileDamage(200f, DamageKind.FRAGMENTATION), 200f * 0.25f * VentThreat.MISSILE_LAND, 1e-3f, "vent threat: a locust counts frag x0.25")
+    near(VentThreat.missileDamage(750f, DamageKind.HIGH_EXPLOSIVE), 750f * 2f * Tuning.vetoMissileLand, 1e-3f, "vent threat: a harpoon counts HE x2 x land share")
+    near(VentThreat.missileDamage(200f, DamageKind.FRAGMENTATION), 200f * 0.25f * Tuning.vetoMissileLand, 1e-3f, "vent threat: a locust counts frag x0.25")
     // the n59 cases against a 500-armor, 5,000-hull hammerhead (threshold 1,000): one hoplon's loaded pods
     // (2 x 5 annihilator rockets, 200 HE) are over it; one SRM isn't; a 4-harpoon salvo is
     val limit = VentThreat.threshold(500f, 5000f)

@@ -95,21 +95,6 @@ class FireControl(
     var blocking: ((owner: Int, fromX: Float, fromY: Float, i: Int) -> Float)? = null
 
     /**
-     * Per step: the strongest and second-strongest shooter with guns on the target (DPS and bearing from it). Only
-     * [omniFacing] reads them, so they exist only for omni shields, and only once something has guns on it (most
-     * targets in reach never get shot at in a branch; these were most of a batch's garbage).
-     */
-    private val tracksThreats = target.shield == ShieldKind.OMNI
-    private var topDps = EMPTY
-    private var topBearing = EMPTY
-    private var secondDps = EMPTY
-    private var secondBearing = EMPTY
-
-    /** DPS a [Gunnery] has on this target in the step it is running, flushed into the ranking at the step's end. */
-    internal var pendingDps = 0f
-    internal var pendingBearing = 0f
-
-    /**
      * One use of the shooter's damage-dealing system at step [i], if this target is inside its threat range and arc
      * then: its hit is recorded and true returned. The caller keeps the uses and the cycle (the vanilla sim spends
      * them on whichever ship the shooter closes on).
@@ -220,60 +205,11 @@ class FireControl(
         audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, true, chance, hits[hits.size - 1], null)
     }
 
-    internal fun flushDps(i: Int) {
-        if (pendingDps > 0f) rankThreat(i, pendingDps, pendingBearing)
-        pendingDps = 0f
-    }
-
-    private fun rankThreat(i: Int, dps: Float, bearing: Float) {
-        if (!tracksThreats) return
-        if (topDps.isEmpty()) {
-            topDps = floats(); topBearing = floats(); secondDps = floats(); secondBearing = floats()
-        }
-        if (dps > topDps[i]) {
-            secondDps[i] = topDps[i]; secondBearing[i] = topBearing[i]
-            topDps[i] = dps; topBearing[i] = bearing
-        } else if (dps > secondDps[i]) {
-            secondDps[i] = dps; secondBearing[i] = bearing
-        }
-    }
-
-    /**
-     * Where an omni shield points per step, following vanilla's omni shield AI (translated): at the top threat,
-     * pulled toward the second one by half the angle between them, at most 0.3 x (arc - 10). NaN when nothing shoots.
-     */
-    /** [omniFacing] for step [i] alone, once that step's fire is in (the vanilla sim steps as it goes). */
-    fun omniFacingAt(i: Int, arc: Float): Float = when {
-        topDps.isEmpty() || topDps[i] <= 0f -> Float.NaN
-        secondDps[i] <= 0f -> topBearing[i]
-        else -> {
-            val diff = shortestRotation(topBearing[i], secondBearing[i])
-            val pull = min((arc - 10f) * 0.6f, abs(diff)) * 0.5f
-            normalizeAngle(topBearing[i] + pull * if (diff >= 0f) 1f else -1f)
-        }
-    }
-
-    fun omniFacing(arc: Float): FloatArray {
-        if (topDps.isEmpty()) return noFacing(steps)
-        val out = floats()
-        for (i in 0 until steps) out[i] = when {
-            topDps[i] <= 0f -> Float.NaN
-            secondDps[i] <= 0f -> topBearing[i]
-            else -> {
-                val diff = shortestRotation(topBearing[i], secondBearing[i])
-                val pull = min((arc - 10f) * 0.6f, abs(diff)) * 0.5f
-                normalizeAngle(topBearing[i] + pull * if (diff >= 0f) 1f else -1f)
-            }
-        }
-        return out
-    }
-
     /** A zeroed per-step array: from the scratch when there is one (valid for this run only). */
     private fun floats(): FloatArray = pool?.floats(steps) ?: FloatArray(steps)
 
     companion object {
         const val BEAM_TICK = 0.1f
-        private val EMPTY = FloatArray(0)
 
         private val straightInfo = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<MissileInfo, MissileInfo>())
 
@@ -325,16 +261,10 @@ class Gunnery(
     var timeMult = shooter.timeMult
     private val dtShip get() = DT * timeMult
     private val maxRange = shooter.maxRange
-    private val touched = ArrayList<FireControl>(4)
     private val clock = shooter.system?.takeIf { weapons.any { w -> w.boost != null } }?.let { SystemClock(it, autoUseSystem) }
     /** Whether the system was on in the last step. */
     private var systemOn = false
 
-    /**
-     * A burst beam's burst uses one round of its ammo, as vanilla's do ([VanillaSimParams.burstBeamAmmo]; false: the
-     * old way, unlimited bursts).
-     */
-    var burstBeamAmmo = true
 
     /** The turret's current aim of weapon [k], ship-local. */
     fun angle(k: Int): Float = states[k].angle
@@ -386,7 +316,6 @@ class Gunnery(
                     val reach = maxRange + sink.target.hitRadius + 150f
                     far = cdx * cdx + cdy * cdy > reach * reach
                     vsSize = shooter.damageVsSize.getOrElse(sink.target.hullClass.ordinal) { 1f }
-                    if (!far && sink.pendingDps == 0f && sink !in touched) touched += sink
                 }
             }
 
@@ -433,11 +362,6 @@ class Gunnery(
             val rof = b?.rof ?: 1f
             val dmg = vsSize * (b?.damage ?: 1f)
             val fluxCost = w.fluxCost * (b?.flux ?: 1f)
-
-            if (canEngage && aimed) {
-                sink!!.pendingDps += w.sustainedDps * rof * (b?.damage ?: 1f)
-                sink.pendingBearing = angleOf(sx - px, sy - py)
-            }
 
             // Run the weapon's state machine through this step's time. A phase that ends mid-step hands the rest
             // of the step to the next phase, so cycle times don't round up to whole steps.
@@ -506,14 +430,12 @@ class Gunnery(
                 }
             }
         }
-        for (k in touched.indices) touched[k].flushDps(i)
-        touched.clear()
         systemOn = on
     }
 
     private fun startFiring(w: SimWeapon, st: WeaponState) {
         st.phase = WeaponPhase.FIRING
-        if (burstBeamAmmo && w.mode == FireMode.BURST_BEAM && st.ammo > 0) st.ammo--
+        if (w.mode == FireMode.BURST_BEAM && st.ammo > 0) st.ammo--
         st.shotsLeft = w.burstSize.coerceAtLeast(1)
         st.timeLeft = if (w.mode == FireMode.BURST_BEAM) w.burstDuration.coerceAtLeast(DT) else 0f
         st.beamTick = 0f

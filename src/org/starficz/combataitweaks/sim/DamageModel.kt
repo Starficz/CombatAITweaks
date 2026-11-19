@@ -308,7 +308,7 @@ class SimWeapon(
     /**
      * Vanilla's USE_LESS_VS_SHIELDS hint (IR Autolance, Voidblaster, Mining Blaster...): autofire holds it on a shield
      * that covers the mount unless its regenerating ammo is over 75 % and then waits for a full magazine
-     * ([VanillaSimParams.lessVsShields], P.java:131-160, :559-575).
+     * (P.java:131-160, :559-575).
      */
     val lessVsShields: Boolean = false,
 )

@@ -38,4 +38,8 @@ Write-Host "kotlinc sim + tests ($($sources.Count) files)"
 if (Invoke-Kotlinc $Java $KotlinHome $argFile '1g') { throw 'kotlinc failed' }
 
 & $Java -cp "$OutDir\classes;$Stdlib" org.starficz.combataitweaks.sim.SimTestsKt
+$testsExit = $LASTEXITCODE
+# every CAT behaviour value in sim/Tuning.kt, none as a constant in the decision code (docs/v3.5-refactor-plan.md 4.4b)
+python (Join-Path $Project 'tools\check_constants.py')
+if ($testsExit -ne 0) { exit $testsExit }
 exit $LASTEXITCODE

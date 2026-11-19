@@ -127,7 +127,7 @@ private fun targetRuleSimTests() {
             "N" to netDefense("N", 1), "L" to netDefense("L", 1, hull = 150f, flux = 900f))
         val snap = Snapshot(0f, ships, SimParams(40), emptyMap(), emptyMap(),
             DamageInputs(emptyList(), emptyList(), emptyList(), defs), setOf("P1", "P2"))
-        val r = VanillaSim(snap, VanillaSimParams(friendlyFireHold = true),
+        val r = VanillaSim(snap, VanillaSimParams(),
             catPolicy = CatPolicy(rule = mapOf("P1" to rule, "P2" to rule))).run()
         return r["P1"]?.targets?.getOrNull(0) to r["P2"]?.targets?.getOrNull(0)
     }
@@ -162,7 +162,7 @@ private fun ruleSearchTests() {
     check(back.last() == mapOf("A" to TargetRule.CLOSEST, "B" to TargetRule.CLOSEST), "rule search: all back to closest comes last")
 
     // the whole search on a scene where nothing can hurt anyone (no weapons): every plan's net value is 0, so no move
-    // beats the margin and every ship keeps closest; rule sims stay within v3RuleSims a snapshot
+    // beats the margin and every ship keeps closest; rule sims stay within ruleSims a snapshot
     val ships = listOf(ship("P1", 0, x = 0f, y = 0f), ship("P2", 0, x = 0f, y = 300f),
         ship("N", 1, x = 1200f, y = 150f, facing = 180f), ship("L", 1, x = 1500f, y = 150f, facing = 180f))
     val defs = mapOf("P1" to netDefense("P1", 0), "P2" to netDefense("P2", 0),
@@ -180,16 +180,8 @@ private fun ruleSearchTests() {
     }
     val ms = (System.nanoTime() - started) / 1e6 / snaps
     check(search.rules().isEmpty(), "rule search: no gain over the margin, every ship keeps closest") { "${search.rules()}" }
-    check(maxRule in 1..Tuning.v3RuleSims.toInt(), "rule search: at most v3RuleSims rule sims a snapshot") { "max $maxRule" }
+    check(maxRule in 1..Tuning.ruleSims.toInt(), "rule search: at most ruleSims rule sims a snapshot") { "max $maxRule" }
     check(search.targetOf("P1") == "N", "rule search: the published target is the flown rule's t = 0 pick") { "${search.targetOf("P1")}" }
     println("      (rule search: %d sims / %d snapshots, %d of them rule tests, %.1f ms a snapshot, 4 unarmed ships)"
         .format(total, snaps, ruleSims, ms))
-    // switched off: no rule sims, and verify has nothing to do without branch candidates
-    Tuning.set("v3TargetRules", 0f)
-    try {
-        val snap = Snapshot(10f, ships, SimParams(200), emptyMap(), emptyMap(),
-            DamageInputs(emptyList(), emptyList(), emptyList(), defs), setOf("P1", "P2"))
-        search.run(snap, 12)
-        check(search.verify(snap, 100) == 0, "rule search: off, no rule sims")
-    } finally { Tuning.reset() }
 }

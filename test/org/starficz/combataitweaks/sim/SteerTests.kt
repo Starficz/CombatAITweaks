@@ -20,11 +20,6 @@ internal fun steerTests() {
         v.retreating[ally] = true
         Steer.velocity(v, me, SteerMode.ADVANCE, enemy, 3000f, 150f, out)
         check(abs(out[1]) > 30f, "steer: steps out of a retreating ally's path") { "v=(${out[0]}, ${out[1]})" }
-        v.retreating[ally] = false
-        Tuning.set("v3Strafe", 0f)
-        Steer.velocity(v, me, SteerMode.ADVANCE, enemy, 3000f, 150f, out)
-        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer: stays put when that ally isn't retreating (no strafing)") { "v=(${out[0]}, ${out[1]})" }
-        Tuning.reset()
     }
 
     // advancing on a target far to the east: full speed east, facing it
@@ -66,10 +61,6 @@ internal fun steerTests() {
         val me = v.add(2300f, 0f, 0f, 0f, 50f, 0)
         val t = v.add(3000f, 0f, 0f, 0f, 50f, 1)
         v.target[me] = t
-        Tuning.set("v3Strafe", 0f)
-        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
-        check(sqrt(out[0] * out[0] + out[1] * out[1]) < 40f, "steer: on the ring it holds (no strafing)") { "v=(${out[0]}, ${out[1]})" }
-        Tuning.reset()
         Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
         check(abs(out[1]) > 60f && abs(out[0]) < 60f, "steer strafe: on the ring it strafes sideways") { "v=(${out[0]}, ${out[1]})" }
         near(out[2], 0f, 1f, "steer strafe: still faces the target")
@@ -223,11 +214,6 @@ internal fun steerTests() {
         v.target[me] = t; v.target[ally] = t
         Steer.velocity(v, me, SteerMode.ADVANCE, t, 1000f, 150f, out)
         check(out[1] > 20f, "steer lane: the ship in front steps out of an advancing ally's lane") { "v=(${out[0]}, ${out[1]})" }
-        v.target[ally] = -1
-        Tuning.set("v3Strafe", 0f)
-        Steer.velocity(v, me, SteerMode.ADVANCE, t, 1000f, 150f, out)
-        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer lane: no lane without a target: it holds (no strafing)") { "v=(${out[0]}, ${out[1]})" }
-        Tuning.reset()
     }
 
     // the map edge: beyond the buffer near an edge, a retreating cruiser moves off it instead of holding

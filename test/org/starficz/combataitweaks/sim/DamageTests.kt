@@ -568,10 +568,6 @@ private fun fireControl() {
     val turned = fireAt(turret)
     check(turned.hits.first().time > 1.4f, "fire: turrets turn onto the target first") { "${turned.hits.first().time}" }
 
-    // threat ranking for omni shields
-    val omni = fireAt(shooter(gun()), def = defense(shield = ShieldKind.OMNI))
-    near(omni.omniFacing(120f)[10], 0f, 0.01f, "fire: an omni shield faces the only shooter")
-
     // guided missiles launch into the missile simulation
     val launcher = fireAt(shooter(gun(mode = FireMode.GUIDED_MISSILE, missile = missileInfo(), ammo = 2, noAim = true)))
     check(launcher.launched.size == 2 && launcher.hits.isEmpty(), "fire: missile launchers launch missiles")

@@ -26,21 +26,14 @@ enum class Branch(val code: String) {
     VENT("v"),
 }
 
-/** A branch other than hold must save at least this much armor + hull (and [SWITCH_SAVING_FRAC] of hold's loss). */
-const val SWITCH_MIN_SAVING = 150f
-const val SWITCH_SAVING_FRAC = 0.15f
-/** The vent-now branch is offered from this flux level (n59: vents under 10 % flux were 41 %, 0.1-0.9 s, no gain). */
-const val VENT_MIN_FLUX = 0.10f
-
-/** The saving a switch away from holding needs, given hold's predicted loss [hold]. */
-fun switchMargin(hold: Float): Float = maxOf(SWITCH_MIN_SAVING, SWITCH_SAVING_FRAC * hold)
 
 /**
- * The net-value gain a switch needs ([Tuning.v3NetScore], docs/v3-design.md §14 "Net value and target rules"), given
- * the size of the incumbent's numbers [scale] (dealt + own cost, [Judge.netScale]): the same floor and share as
- * [switchMargin], so the sims' noise (dealt depends on what every other ship does) can't flip a choice.
+ * The net-value gain a switch needs (docs/v3-design.md §14 "Net value and target rules"), given
+ * the size of the incumbent's numbers [scale] (dealt + own cost, [Judge.netScale]): a floor of [Tuning.switchMinGain]
+ * and a share [Tuning.switchGainShare], so the sims' noise (dealt depends on what every other ship does) can't flip a
+ * choice.
  */
-fun netMargin(scale: Float): Float = maxOf(SWITCH_MIN_SAVING, SWITCH_SAVING_FRAC * scale)
+fun netMargin(scale: Float): Float = maxOf(Tuning.switchMinGain, Tuning.switchGainShare * scale)
 
 /**
  * Whether a target-rule move is kept (docs/v3-design.md §14): the cluster's net value with it, [cand], beats the
@@ -55,41 +48,39 @@ fun ruleAccepted(base: Double, cand: Double, scale: Float, toClosest: Boolean): 
  * retreat time x branch; the plan is redone every snapshot, so only what the ship does now is a branch (hold, drop,
  * vent now) and the space splits into one retreat-time bisection per branch ([Bracket], carried across snapshots).
  *
- * - Rounds ([Tuning.v3ClusterSearch], the user's design, 2026-11-19): each round runs up to as many sims as the
- *   most branches a ship has, at once ([pool]). Its first sim flies every ship's chosen branch; in each other sim at
- *   most one ship per cluster of CAT ships flies another branch ([deviation]: unfinished branches first, then the
- *   fewest tries this snapshot, then the ship that deviated longest ago, carried across snapshots), every other ship
- *   its chosen one. The clusters are the ships whose fights overlap ([fightClusters], [Tuning.v3FightClusters]; else
- *   allies within [Tuning.v3ClusterRange], [clusters]). Every branch has one retreat try a round; the first sim flies
- *   them all, and in the deviation sims the others fly their published retreat times ([Tuning.v3DevPublished]; else
- *   the round's tries too), so a deviation is judged against the plan. Updates are applied in sim order after the round, so the decisions don't depend on how many sims
- *   ran at once. A branch is done when validated on the snapshot and settled; rounds go until every branch is done or
- *   [maxSims]. Before (v3ClusterSearch 0): in sim j ship i flew branch (i + j) mod (its branch count), so about half
+ * - Rounds (the user's design, 2026-11-19): each round runs up to as many sims as the most branches a ship has, at
+ *   once ([pool]). Its first sim flies every ship's chosen branch; in each other sim some ships fly another branch
+ *   ([deviation]: unfinished branches first, then the fewest tries this snapshot, then the ship that deviated longest
+ *   ago, carried across snapshots), no two of them sharing an enemy ([couplings]), every other ship its chosen one.
+ *   Every branch has one retreat try a round, flown in every sim of the round. Updates are applied in sim order after
+ *   the round, so the decisions don't depend on how many sims ran at once. A branch is done when validated on the
+ *   snapshot and settled; rounds go until every branch is done or [maxSims]. Before 2026-11-19 (the round-robin, gone
+ *   in v3.5): in sim j ship i flew branch (i + j) mod (its branch count), so about half
  *   the fleet flew branches it doesn't fly in every sim, and outcomes are bimodal on what the others do: n66 seed 1's
  *   enforcer (8b17, snap 143.63) scored "lost 6900, net -93,600" on its flown drop branch from the one sim behind that
  *   try (five allies on drop branches they didn't fly, one venting) while all five sims of the plan showed it
  *   untouched, as it really was; trade audits found 14-35 such death-sized rows a run (scratchpad branchbug.py).
- * - Clean evidence: a ship's result in a sim is clean when no other ship of its cluster flies a branch it doesn't fly
- *   there (ships of other clusters barely interact). Only clean results move its retreat bracket ([Bracket.update],
+ * - Clean evidence: a ship's result in a sim is clean when no ship sharing an enemy with it ([couplings]) flies a
+ *   branch it doesn't fly there. Only clean results move its retreat bracket ([Bracket.update],
  *   the unsaveable mark included) and its last sim per branch ([lastBy]: vent gaps, the drop forecast, the frame AI's
  *   flux path); its branch records keep clean and other results apart and read the clean ones when a try has any
  *   ([recAt]). Verification's sims are recorded too ([recordVerify]).
  * - Each sim records each ship's armor + hull lost ([Judge.lostAtEnd]) and net value ([Judge.net]: dealt less its own
- *   cost) by the horizon's end per branch and retreat try; a ship's best branch is the one with the highest net value
- *   ([Tuning.v3NetScore]; else the least lost) at its own published retreat time.
+ *   cost) by the horizon's end per branch and retreat try; a ship's best branch is the one with the highest net
+ *   value at its own published retreat time.
  * - Verification ([verify]): a ship whose best branch isn't the one it flies switches only when a sim of the published
- *   plan with it switched (everyone else unchanged) does better over its cluster of CAT ships (net value, or less
- *   lost) than the plan's own sim. One candidate per cluster per sim; the sims run at once. The clusters are allies
- *   within [Tuning.v3ClusterRange] ([clusters]), or with [Tuning.v3FightClusters] 2 the fight clusters.
- * - Target rules ([Tuning.v3TargetRules], [TargetRule]): each ship flies a rule, carried across snapshots like its
- *   branch. With the verification's sims, up to [Tuning.v3RuleSims] sims each test one move per cluster (one ship
+ *   plan with it switched (everyone else unchanged) does better over its cluster of CAT ships (net value) than the
+ *   plan's own sim. One candidate per cluster per sim; the sims run at once. The clusters are allies within
+ *   [Tuning.clusterRange] ([clusters]).
+ * - Target rules ([TargetRule]): each ship flies a rule, carried across snapshots like its
+ *   branch. With the verification's sims, up to [Tuning.ruleSims] sims each test one move per cluster (one ship
  *   changing rule, or the whole cluster switching to focus together), rotated across snapshots; a move is kept when
  *   the cluster's net value beats the plan's own sim by [netMargin] ([ruleAccepted]): iterated best response, warm
  *   started by the carried rules.
  *
  * Not thread-safe: one owner (the sims themselves run on [pool]).
  */
-class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFireHold = true),
+class Search(private val params: VanillaSimParams = VanillaSimParams(),
              /** Judge shielded ships by the event margin ([Margin]); false: by overload alone (offline comparisons). */
              private val useMargin: Boolean = true,
              /** Workers for the sims a round or a verification runs at once; null: one after another. */
@@ -111,7 +102,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
                val rule: Map<String, TargetRule> = emptyMap(),
                /** Each CAT ship's flown target rule after this sim (absent: [TargetRule.CLOSEST]). */
                val rules: Map<String, TargetRule> = emptyMap(),
-               /** Search sims ([Tuning.v3ClusterSearch]): the ships flying a branch other than their chosen one. */
+               /** Search sims: the ships flying a branch other than their chosen one. */
                val deviators: Set<String> = emptySet())
 
     private val all = Branch.entries.associateWith { HashMap<String, Bracket>() }
@@ -144,7 +135,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
     /** Rotates the target-rule moves across snapshots, so every move gets tried. */
     private var ruleCursor = 0
     /**
-     * The branch deviations' rotation ([deviation], [Tuning.v3ClusterSearch]): per ship, the [devClock] reading when
+     * The branch deviations' rotation ([deviation]): per ship, the [devClock] reading when
      * it last flew a branch other than its chosen one in a search sim (carried across snapshots, so the ship that
      * deviated longest ago goes first, whatever the clusters are on this snapshot); [lastDevBranch]: the same per ship
      * and branch (id + branch code); [devTries]: this snapshot's deviations per ship and branch.
@@ -153,18 +144,17 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
     private val lastDevBranch = HashMap<String, Long>()
     private var devClock = 0L
     private val devTries = HashMap<String, Int>()
-    /** This snapshot's clusters ([clusters]; ships missing from the snapshot's ship list alone in theirs). */
+    /**
+     * This snapshot's ally clusters ([clusters]; ships missing from the snapshot's ship list alone in theirs): the
+     * replay's statistics only ([clusterMap]).
+     */
     private var clusterOf: Map<String, Int> = emptyMap()
-    /** [Tuning.v3ClusterSearch] as this snapshot's search read it (verification records its sims only with it on). */
-    private var clusterMode = false
-    /** [Tuning.v3DevPublished] (with [clusterMode]) as this snapshot's search read it. */
-    private var devPublished = false
-    /** This snapshot's coupling graph ([couplings], [Tuning.v3DevCoupling]); null: deviations by [clusterOf]. */
-    private var coupled: Map<String, Set<String>>? = null
+    /** This snapshot's coupling graph ([couplings]): who a deviation reaches. */
+    private var coupled: Map<String, Set<String>> = emptyMap()
     /** This snapshot's event margin ([run]; the final unsaveable check in [verify] judges by it too). */
     private var margin: Margin? = null
     /**
-     * The final unsaveable check ([verify], [Tuning.v3FinalUCheck]), over this search's life: ships marked
+     * The final unsaveable check ([verify]), over this search's life: ships marked
      * unsaveable that it re-checked, and those it cleared.
      */
     var finalChecked = 0
@@ -185,8 +175,8 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
             val d = inputs.defenses[id]
             val o = arrayListOf(Branch.HOLD)
             val free = d != null && !d.isVenting && d.overloadLeft <= 0f
-            if (Tuning.v3DropBranch >= 0.5f && free && d!!.shield != ShieldKind.NONE) o += Branch.DROP
-            if (Tuning.v3GreedyVent >= 0.5f && free && d!!.flux >= VENT_MIN_FLUX * d.maxFlux) o += Branch.VENT
+            if (free && d!!.shield != ShieldKind.NONE) o += Branch.DROP
+            if (free && d!!.flux >= Tuning.ventBranchFlux * d.maxFlux) o += Branch.VENT
             options[id] = o
         }
         for (b in Branch.entries) {
@@ -195,13 +185,12 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
             lost[b]!!.clear(); checked[b]!!.clear()
         }
         for (id in snap.cat) for (b in options[id]!!) {
-            val br = all[b]!!.getOrPut(id) { Bracket(Tuning.v3Evidence) }
+            val br = all[b]!!.getOrPut(id) { Bracket(Tuning.evidence) }
             if (dt > 0f) br.shift(dt)
         }
         chosen.keys.retainAll(snap.cat)
         for (id in snap.cat) if (chosen[id]?.let { it in options[id]!! } != true) chosen[id] = Branch.HOLD
         rules.keys.retainAll(snap.cat)
-        if (Tuning.v3TargetRules < 0.5f) rules.clear()
         prevTargets = HashMap(target0)
         target0.clear()
         best.clear()
@@ -210,43 +199,27 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
         this.margin = margin
         val order = snap.cat.sorted()
         val patterns = options.values.maxOfOrNull { it.size } ?: 1
-        clusterMode = Tuning.v3ClusterSearch >= 0.5f
         lastDev.keys.retainAll(snap.cat)
         lastDevBranch.keys.retainAll { k -> k.dropLast(1) in snap.cat }
         devTries.clear()
-        devPublished = clusterMode && Tuning.v3DevPublished >= 0.5f
-        clusterOf = if (clusterMode) (if (Tuning.v3FightClusters >= 0.5f) fightClusters(snap, byId) else clusters(snap, byId)).let { c ->
-            order.withIndex().associate { (i, id) -> id to (c[id] ?: (-1 - i)) } } else emptyMap()
-        coupled = if (clusterMode && Tuning.v3DevCoupling >= 0.5f) couplings(fightSets(snap, byId)) else null
-        val members = clusterOf.entries.groupBy({ it.value }, { it.key }).toSortedMap().values.map { it.sorted() }
+        clusterOf = clusters(snap, byId).let { c -> order.withIndex().associate { (i, id) -> id to (c[id] ?: (-1 - i)) } }
+        val nbr = couplings(fightSets(snap, byId))
+        coupled = nbr
         var sims = 0
         while (sims < maxSims) {
             val n = min(patterns, maxSims - sims)
             // the round: each ship's branch per sim, the deviating ships per sim, and one try per (ship, branch) in it
             val assign = Array(n) { HashMap<String, Branch>() }
             val dev = Array(n) { HashSet<String>() }
-            if (clusterMode) {
-                for (j in 0 until n) for (id in order) assign[j][id] = chosenOf(id)
-                // sim 0 flies the chosen branches; each other sim one deviation per cluster, none repeated in the round
-                val used = HashSet<String>()
-                val nbr = coupled
-                if (nbr != null) {
-                    // v3DevCoupling: per sim, greedily by the rotation's priority, deviations of ships no deviator shares
-                    // an enemy with (not a partition: A - B and B - C coupled still lets A and C deviate together)
-                    for (j in 1 until n) while (true) {
-                        val free = order.filter { id -> id !in dev[j] && dev[j].none { it in (nbr[id] ?: emptySet()) } }
-                        val (id, b) = deviation(free, used) ?: break
-                        assign[j][id] = b; dev[j] += id
-                    }
-                } else for (j in 1 until n) for (ids in members) {
-                    val (id, b) = deviation(ids, used) ?: continue
-                    assign[j][id] = b; dev[j] += id
-                }
-            } else {
-                for ((i, id) in order.withIndex()) {
-                    val o = options[id]!!.sortedBy { if (done(id, it)) 1 else 0 }
-                    for (j in 0 until n) assign[j][id] = o[(i + j) % o.size]
-                }
+            for (j in 0 until n) for (id in order) assign[j][id] = chosenOf(id)
+            // sim 0 flies the chosen branches; each other sim, greedily by the rotation's priority, deviations of ships
+            // no deviator shares an enemy with (not a partition: A - B and B - C coupled still lets A and C deviate
+            // together), none repeated in the round
+            val used = HashSet<String>()
+            for (j in 1 until n) while (true) {
+                val free = order.filter { id -> id !in dev[j] && dev[j].none { it in (nbr[id] ?: emptySet()) } }
+                val (id, b) = deviation(free, used) ?: break
+                assign[j][id] = b; dev[j] += id
             }
             val tryOf = HashMap<String, Float>()
             for (id in order) for (j in 0 until n) {
@@ -256,10 +229,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
                     if (checked[b]!!.add(id)) br.validation() else br.next()
                 }
             }
-            // with v3DevPublished the deviation sims' other ships fly their published retreat times (sim 0 carries the
-            // bisection), so a deviation is judged against the plan, not against the others' mid-bisection tries
-            val plans = (0 until n).map { j -> planOf(snap, byId, assign[j]) { id, b ->
-                if (devPublished && j > 0 && id !in dev[j]) all[b]!![id]!!.published() else tryOf[id + b.code]!! } }
+            val plans = (0 until n).map { j -> planOf(snap, byId, assign[j]) { id, b -> tryOf[id + b.code]!! } }
             val results = runAll(plans.map { pl -> { VanillaSim(snap, params, catPolicy = pl.policy()).run() } })
             for (j in 0 until n) {
                 val pl = plans[j]; val r = results[j]
@@ -267,8 +237,8 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
                 val troubles = HashMap<String, Float>()
                 for (id in order) {
                     val b = assign[j][id]!!
-                    val tr = if (b == Branch.VENT) Judge.ventTrouble(id, r, Tuning.v3TradeRatio, Tuning.v3TradeSlack, margin)
-                        else Judge.trouble(id, r, Tuning.v3TradeRatio, Tuning.v3TradeSlack, margin)
+                    val tr = if (b == Branch.VENT) Judge.ventTrouble(id, r, Tuning.tradeRatio, Tuning.tradeSlack, margin)
+                        else Judge.trouble(id, r, Tuning.tradeRatio, Tuning.tradeSlack, margin)
                     troubles[id] = tr
                     val t = pl.tries[id]!!
                     val clean = isClean(id, dev[j])
@@ -294,7 +264,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
     internal fun done(id: String, b: Branch) = id in checked[b]!! && all[b]!![id]?.settled() == true
 
     /**
-     * One cluster's deviation for a search sim ([Tuning.v3ClusterSearch]): of its ships [ids] (sorted), the (ship,
+     * One deviation for a search sim: of the ships [ids] (sorted), the (ship,
      * branch other than its chosen one) not yet in this round ([used]) that is unfinished ([done]), then tried least
      * on this snapshot, then whose ship deviated longest ago, then whose branch did ([lastDev], [lastDevBranch],
      * carried across snapshots, so a short search still reaches every ship and every branch over a few snapshots),
@@ -326,20 +296,15 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
      * verification's switched candidates or moved rules) reaches it ([reaches]).
      */
     internal fun isClean(id: String, dev: Set<String>): Boolean {
-        if (!clusterMode || dev.isEmpty()) return true
+        if (dev.isEmpty()) return true
         return dev.none { it != id && reaches(it, id) }
     }
 
-    /** Whether a change of [a]'s plan reaches [b]: they share an enemy ([coupled], v3DevCoupling), else one cluster. */
-    private fun reaches(a: String, b: String): Boolean {
-        coupled?.let { return b in (it[a] ?: return false) }
-        val c = clusterOf[a] ?: return false
-        return clusterOf[b] == c
-    }
+    /** Whether a change of [a]'s plan reaches [b]: they share an enemy ([coupled]). */
+    private fun reaches(a: String, b: String): Boolean = coupled[a]?.contains(b) == true
 
     /** How many ships a deviation of [id] reaches, itself included (the replay's statistics). */
-    internal fun reachOf(id: String): Int = coupled?.let { (it[id]?.size ?: 0) + 1 }
-        ?: clusterOf[id]?.let { c -> clusterOf.values.count { it == c } } ?: 1
+    internal fun reachOf(id: String): Int = (coupled[id]?.size ?: 0) + 1
 
     /** Adds [id]'s result in [r] to its record of branch [b] at try [t]: the clean fields (0-3) or the others (4-7). */
     internal fun record(b: Branch, id: String, t: Float, r: Map<String, VanillaSim.Result>, clean: Boolean) {
@@ -352,15 +317,15 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
 
     /**
      * The mean of field [k] (0 armor + hull lost, 2 net value, 3 net scale; 1 is the count) in a branch's record at
-     * [t]: the exact try, or for "now" the earliest try under [Bracket.NOW]; of its clean results when it has any
-     * ([record]), else of the others (a cluster-mate on another branch: one verification candidate or rule move, or
-     * with [Tuning.v3ClusterSearch] 0 never, where every result counts as clean as before).
+     * [t]: the exact try, or for "now" the earliest try under [Tuning.retreatNow]; of its clean results when it has any
+     * ([record]), else of the others (a ship sharing an enemy on another branch: one verification candidate or rule
+     * move).
      */
     private fun recAt(rec: Map<Float, FloatArray>?, t: Float, k: Int): Float? {
         rec ?: return null
         fun mean(a: FloatArray) = if (a[1] > 0f) a[k] / a[1] else a[4 + k] / a[5]
         rec[t]?.let { return mean(it) }
-        if (t < Bracket.NOW) return rec.entries.filter { it.key < Bracket.NOW }.minByOrNull { it.key }?.value?.let { mean(it) }
+        if (t < Tuning.retreatNow) return rec.entries.filter { it.key < Tuning.retreatNow }.minByOrNull { it.key }?.value?.let { mean(it) }
         return null
     }
 
@@ -390,30 +355,24 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
         return if (n.isFinite() && sc.isFinite()) (n + sc) / 2f else null
     }
 
-    /** What the branch choice maximises: the net value ([Tuning.v3NetScore]), else minus the loss. */
-    private fun valueOf(id: String, b: Branch, useNet: Boolean): Float? =
-        if (useNet) netOf(id, b) else lossOf(id, b)?.let { -it }
-
-    /** The margin a branch other than hold must beat hold's value by, in the value's units. */
-    private fun holdMargin(id: String, useNet: Boolean): Float =
-        if (useNet) netMargin(at(id, Branch.HOLD, 3) ?: 0f) else switchMargin(lossOf(id, Branch.HOLD) ?: 0f)
+    /** The margin a branch other than hold must beat hold's net value by. */
+    private fun holdMargin(id: String): Float = netMargin(at(id, Branch.HOLD, 3) ?: 0f)
 
     private fun decideBest() {
         best.clear()
-        val useNet = Tuning.v3NetScore >= 0.5f
         for ((id, o) in options) {
             var bb: Branch? = null; var bv = -Float.MAX_VALUE
             // ties keep the flown branch, then the earlier one (hold, drop, vent)
             val cur = chosen[id]
             for (b in listOfNotNull(cur) + o.filter { it != cur }) {
-                val v = valueOf(id, b, useNet) ?: continue
+                val v = netOf(id, b) ?: continue
                 if (v > bv) { bv = v; bb = b }
             }
             // dropping the shield or venting must beat holding by a margin, not by the sims' noise (n59: 46 % of greedy
             // vents and many drops rode a saving under 5 % or 30, and real losses were 1.5-2x the prediction;
             // agents/greedy59, drop59); by net value, the same share of hold's dealt + cost
-            val hold = valueOf(id, Branch.HOLD, useNet)
-            if (bb != null && bb != Branch.HOLD && hold != null && bv < hold + holdMargin(id, useNet)) bb = Branch.HOLD
+            val hold = netOf(id, Branch.HOLD)
+            if (bb != null && bb != Branch.HOLD && hold != null && bv < hold + holdMargin(id)) bb = Branch.HOLD
             bb?.let { best[id] = it }
         }
     }
@@ -422,15 +381,6 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
     fun chosen(): Map<String, Branch> = HashMap(chosen)
     fun chosenOf(id: String): Branch = chosen[id] ?: Branch.HOLD
 
-    /**
-     * This snapshot's last sim in which [id] flew its flown branch (null: none yet on this snapshot): the frame AI's
-     * predicted flux path ([org.starficz.combataitweaks.v3.plan.Orders.fluxPath]) reads it rather than whatever sim ran
-     * last (often a counterfactual retreat try or another branch).
-     */
-    fun flownResult(id: String, snapTime: Float): Map<String, VanillaSim.Result>? {
-        val b = chosenOf(id)
-        return if (lastByTime[b]!![id] == snapTime) lastBy[b]!![id] else null
-    }
     /** The branch the search's numbers favour (null: not known yet). */
     fun bestOf(id: String): Branch? = best[id]
     /** Ships flying the vent-now branch: they vent now. */
@@ -457,11 +407,10 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
     fun describe(id: String): String {
         val o = options[id] ?: return brackets[id]?.toString() ?: ""
         fun f(x: Float?) = x?.let { "%.0f".format(it) } ?: "?"
-        val net = Tuning.v3NetScore >= 0.5f
         return o.joinToString(" | ") { b ->
             "${b.code}${if (chosen[id] == b) "*" else ""}${if (best[id] == b) "+" else ""} ${all[b]!![id]} lost ${f(lossOf(id, b))}" +
-                if (net) " net ${f(netOf(id, b))}" else ""
-        } + if (Tuning.v3TargetRules >= 0.5f) " | tg ${ruleOf(id).code}" else ""
+                " net ${f(netOf(id, b))}"
+        } + " | tg ${ruleOf(id).code}"
     }
 
     /**
@@ -476,7 +425,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
 
     /**
      * The planner's incoming fire for drop ship [id] as its drop rule reads it in a sim of [snap]
-     * ([DropRule.Forecast], [VanillaSimParams.catDropRule]): the raw landing on it in its last drop-branch sim (else
+     * ([DropRule.Forecast]): the raw landing on it in its last drop-branch sim (else
      * its last hold sim), moved over to this snapshot, as the frame AI reads the newest orders. Null: none yet.
      */
     private fun dropForecast(snap: Snapshot, id: String): DropRule.Forecast? {
@@ -499,7 +448,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
         val vents = HashMap(ventTimes(snap, tries, byId, branch))
         for (id in snap.cat) if (branch[id] == Branch.VENT) vents[id] = 0f
         val incoming = HashMap<String, DropRule.Forecast>()
-        if (params.catDropRule) for (id in drop) dropForecast(snap, id)?.let { incoming[id] = it }
+        for (id in drop) dropForecast(snap, id)?.let { incoming[id] = it }
         return Plan(tries, vents, drop, HashMap(rule), prevTargets, incoming)
     }
 
@@ -518,26 +467,25 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
 
     /**
      * The branch switches' and target rules' check: candidates (best branch differs from the flown one), largest
-     * claimed gain first, packed at most one per cluster into up to [Tuning.v3VerifySims] sims of the published plan
+     * claimed gain first, packed at most one per cluster into up to [Tuning.verifySims] sims of the published plan
      * with them switched; target-rule moves ([ruleMoves], one per cluster per sim, rotated across snapshots) in up to
-     * [Tuning.v3RuleSims] more (fewer when the packs take the workers, at least one); all of them and the plan's own
+     * [Tuning.ruleSims] more (fewer when the packs take the workers, at least one); all of them and the plan's own
      * sim run at once. A candidate switches when its cluster's CAT ships do better by the horizon's end than in the
-     * plan's sim (net value, [Tuning.v3NetScore]; else less armor + hull lost); a rule move is kept by [ruleAccepted]
+     * plan's sim (net value); a rule move is kept by [ruleAccepted]
      * (the best kept move per cluster; none in a cluster whose branch switched, so one change at a time is judged).
      * Returns the sims run (0: nothing to test).
      */
     fun verify(snap: Snapshot, firstSim: Int, onSim: (Step) -> Unit = {}): Int {
-        val useNet = Tuning.v3NetScore >= 0.5f
         val cands = snap.cat.filter { id -> best[id]?.let { it != chosenOf(id) } == true }
         val byId = snap.ships.associateBy { it.id }
-        val cluster = if (Tuning.v3FightClusters >= 1.5f) fightClusters(snap, byId) else clusters(snap, byId)
+        val cluster = clusters(snap, byId)
         val members = cluster.entries.groupBy({ it.value }, { it.key }).mapValues { (_, ids) -> ids.sorted() }
         fun gain(id: String): Float {
-            val from = valueOf(id, chosenOf(id), useNet) ?: return Float.MAX_VALUE
-            return (valueOf(id, best[id]!!, useNet) ?: from) - from
+            val from = netOf(id, chosenOf(id)) ?: return Float.MAX_VALUE
+            return (netOf(id, best[id]!!) ?: from) - from
         }
         val packs = ArrayList<HashMap<Int, String>>()
-        val maxPacks = Tuning.v3VerifySims.toInt().coerceAtLeast(1)
+        val maxPacks = Tuning.verifySims.toInt().coerceAtLeast(1)
         for (id in cands.sortedByDescending { gain(it) }) {
             val c = cluster[id] ?: continue
             val pack = packs.firstOrNull { c !in it }
@@ -546,8 +494,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
         }
         // the target-rule moves: as many sims as the workers have left after the packs (at least one), each with one
         // move per cluster, rotated so every move gets tried over a few snapshots
-        val ruleSims = if (Tuning.v3TargetRules < 0.5f) 0
-            else min(Tuning.v3RuleSims.toInt(), maxOf(1, Tuning.v3Workers.toInt() - 1 - packs.size))
+        val ruleSims = min(Tuning.ruleSims.toInt(), maxOf(1, Tuning.workers.toInt() - 1 - packs.size))
         val moves = ArrayList<HashMap<Int, Map<String, TargetRule>>>()
         if (ruleSims > 0) {
             val byCluster = members.mapValues { (_, ids) -> ruleMoves(ids) }
@@ -559,8 +506,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
             ruleCursor = (ruleCursor + ruleSims) and 0xffffff
         }
         // the final unsaveable check needs the plan's own sim; with nothing else to test it runs alone
-        val marked = if (Tuning.v3FinalUCheck < 0.5f) emptyList()
-            else snap.cat.filter { id -> flown(id)?.let { it.unsaveable || it.carried } == true }
+        val marked = snap.cat.filter { id -> flown(id)?.let { it.unsaveable || it.carried } == true }
         if (cands.isEmpty() && moves.isEmpty() && marked.isEmpty()) return 0
         val base = publishedPlan(snap, byId)
         val tests = packs.map { p -> publishedPlan(snap, byId, p.values.associateWith { best[it]!! }) }
@@ -571,16 +517,13 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
         }
         val results = runAll((listOf(base) + tests + ruleTests).map { pl -> { VanillaSim(snap, params, catPolicy = pl.policy()).run() } })
         val r0 = results[0]
-        if (clusterMode) {
-            val flown = snap.cat.associateWith { chosenOf(it) }
-            recordVerify(base, r0, flown, emptySet(), false)
-            for ((k, p) in packs.withIndex())
-                recordVerify(tests[k], results[k + 1], flown + p.values.associateWith { best[it]!! }, p.values.toSet(), true)
-            for ((k, m) in moves.withIndex())
-                recordVerify(ruleTests[k], results[1 + packs.size + k], flown, m.values.flatMapTo(HashSet()) { it.keys }, false)
-        }
+        val flown = snap.cat.associateWith { chosenOf(it) }
+        recordVerify(base, r0, flown, emptySet(), false)
+        for ((k, p) in packs.withIndex())
+            recordVerify(tests[k], results[k + 1], flown + p.values.associateWith { best[it]!! }, p.values.toSet(), true)
+        for ((k, m) in moves.withIndex())
+            recordVerify(ruleTests[k], results[1 + packs.size + k], flown, m.values.flatMapTo(HashSet()) { it.keys }, false)
         finalCheck(marked, base, r0)
-        fun clusterLoss(r: Map<String, VanillaSim.Result>, c: Int) = members[c]!!.sumOf { Judge.lostAtEnd(it, r).toDouble() }
         fun clusterNet(r: Map<String, VanillaSim.Result>, c: Int) = members[c]!!.sumOf { Judge.net(it, r).toDouble() }
         fun clusterScale(r: Map<String, VanillaSim.Result>, c: Int) = members[c]!!.sumOf { Judge.netScale(it, r).toDouble() }.toFloat()
         // the branch switches each pack's sim confirms
@@ -590,8 +533,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
             for ((c, id) in p) {
                 // a switch to drop / vent needs the margin on the cluster too; back to hold, any gain
                 val toHold = best[id] == Branch.HOLD
-                val pass = if (useNet) clusterNet(r, c) > clusterNet(r0, c) + if (toHold) 0f else netMargin(clusterScale(r0, c))
-                    else clusterLoss(r0, c).toFloat().let { was -> clusterLoss(r, c) < was - if (toHold) 0f else switchMargin(was) }
+                val pass = clusterNet(r, c) > clusterNet(r0, c) + if (toHold) 0f else netMargin(clusterScale(r0, c))
                 if (pass) ok += id
             }
             ok
@@ -643,8 +585,8 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
 
     /**
      * One verification sim [r] of [plan] (each ship on [branch], at the plan's try) into the branch records
-     * ([Tuning.v3ClusterSearch]; [record]): the plan's own sim is clean for every ship; a switch test is clean except
-     * for the other ships of the search's clusters ([clusterOf]) it switches a candidate in (the candidates
+     * ([record]): the plan's own sim is clean for every ship; a switch test is clean except for the ships sharing an
+     * enemy ([isClean]) with a candidate it switches (the candidates
      * themselves, [changed] with [changedClean], are clean: everyone else flies the plan); a target-rule test is not
      * clean in the clusters whose rules it moves ([changed], the moved ships fly a rule the plan doesn't). The search's
      * clusters, not verification's packing ones, since cleanliness is about who a change reaches, as in the search. They don't move the retreat brackets (the plan's own sim tests the
@@ -682,15 +624,15 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
         for (id in marked) {
             val br = flown(id) ?: continue
             val t = plan.tries[id] ?: continue
-            if (t >= Bracket.NOW) continue
+            if (t >= Tuning.retreatNow) continue
             finalChecked++
-            val tr = if (chosenOf(id) == Branch.VENT) Judge.ventTrouble(id, r0, Tuning.v3TradeRatio, Tuning.v3TradeSlack, margin)
-                else Judge.trouble(id, r0, Tuning.v3TradeRatio, Tuning.v3TradeSlack, margin)
+            val tr = if (chosenOf(id) == Branch.VENT) Judge.ventTrouble(id, r0, Tuning.tradeRatio, Tuning.tradeSlack, margin)
+                else Judge.trouble(id, r0, Tuning.tradeRatio, Tuning.tradeSlack, margin)
             if (tr >= 0f) continue
             // clearly: over the whole horizon, not only until its sim vent starts (the judge's "known safe after")
             val o = r0[id]?.outcome ?: continue
             if (o.overloadStart >= 0f) continue
-            if (Tuning.v3DeathTrouble >= 0.5f && Judge.deathTime(id, r0) >= 0f) continue
+            if (Judge.deathTime(id, r0) >= 0f) continue
             if (r0[id]?.defense?.shield != ShieldKind.NONE && (margin?.troubleTime(id, r0, o.steps * DT) ?: -1f) >= 0f) continue
             br.clearUnsaveable(t)
             finalCleared++
@@ -725,12 +667,12 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
      * carrier's wing range) + both top speeds x [time]; plus its target on the previous snapshot's plan ([targets]) and
      * its vanilla maneuver target. A ship whose fight is empty is alone. Why: a branch deviation reaches another ship
      * through the enemies they share (fire drawn or freed, an enemy killed sooner or later), not through being near:
-     * with [Tuning.v3ClusterRange] (3000 su between allies) most of a fleet was one cluster, so one deviation a sim was
+     * with [Tuning.clusterRange] (3000 su between allies) most of a fleet was one cluster, so one deviation a sim was
      * fleet-wide (n65 / n66: 0.6 clean tries per other branch a snapshot in 7+ ship clusters). O(CAT x ships).
      */
-    internal fun fightClusters(snap: Snapshot, byId: Map<String, SimShip>, time: Float = Tuning.v3FightTime,
+    internal fun fightClusters(snap: Snapshot, byId: Map<String, SimShip>, time: Float = Tuning.fightTime,
                                targets: Map<String, String> = prevTargets,
-                               guns: Boolean = Tuning.v3FightGuns >= 0.5f): Map<String, Int> {
+                               guns: Boolean = true): Map<String, Int> {
         val ids = snap.cat.filter { it in byId }.sorted()
         val parent = IntArray(ids.size) { it }
         fun find(x: Int): Int { var y = x; while (parent[y] != y) y = parent[y]; return y }
@@ -748,9 +690,9 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
      * Each CAT ship's fight ([fightClusters]): the enemy ships (not fighters or modules) it can reach or that can reach
      * it within [time] s of closing, its previous plan's target ([targets]) and its vanilla maneuver target.
      */
-    internal fun fightSets(snap: Snapshot, byId: Map<String, SimShip>, time: Float = Tuning.v3FightTime,
+    internal fun fightSets(snap: Snapshot, byId: Map<String, SimShip>, time: Float = Tuning.fightTime,
                            targets: Map<String, String> = prevTargets,
-                           guns: Boolean = Tuning.v3FightGuns >= 0.5f): Map<String, Set<String>> {
+                           guns: Boolean = true): Map<String, Set<String>> {
         val wing = HashMap<String, Float>()
         for (sh in snap.ships) if (sh.isFighter) sh.carrierId?.let { c -> wing[c] = maxOf(wing[c] ?: 0f, sh.wingRange) }
         fun reach(sh: SimShip) = maxOf(if (guns) sh.gunReach else sh.weaponReach, wing[sh.id] ?: 0f)
@@ -768,7 +710,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
     }
 
     /**
-     * The coupling graph ([Tuning.v3DevCoupling]): per CAT ship the others sharing an enemy in its fight
+     * The coupling graph: per CAT ship the others sharing an enemy in its fight
      * ([fightSets]). Unlike [fightClusters] it isn't closed under chains: single linkage over shared enemies put 42-65 %
      * of n65 / n66's CAT ship-snapshots in one 7+ ship cluster however tight the reach (guns only, no closing: 42 %),
      * each ship of a line sharing an enemy with the next.
@@ -782,15 +724,15 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
         return out
     }
 
-    /** This snapshot's deviation clusters ([run], [Tuning.v3FightClusters]; tests and the replay's statistics). */
+    /** This snapshot's ally clusters ([run]; tests and the replay's statistics). */
     internal fun clusterMap(): Map<String, Int> = clusterOf
 
-    /** CAT ships within [Tuning.v3ClusterRange] of each other at the snapshot, single linkage: id -> cluster number. */
+    /** CAT ships within [Tuning.clusterRange] of each other at the snapshot, single linkage: id -> cluster number. */
     internal fun clusters(snap: Snapshot, byId: Map<String, SimShip>): Map<String, Int> {
         val ids = snap.cat.filter { it in byId }.sorted()
         val parent = IntArray(ids.size) { it }
         fun find(x: Int): Int { var y = x; while (parent[y] != y) y = parent[y]; return y }
-        val range = Tuning.v3ClusterRange
+        val range = Tuning.clusterRange
         for (i in ids.indices) for (j in i + 1 until ids.size) {
             val a = byId[ids[i]]!!; val b = byId[ids[j]]!!
             if (hypot(a.x - b.x, a.y - b.y) <= range) parent[find(i)] = find(j)
@@ -811,7 +753,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
             val last = lastBy[Branch.HOLD]!![id] ?: return@filterTo false
             // a quiet gap starting now in its last hold sim (moved over to this snapshot)
             val off = snap.time - lastByTime[Branch.HOLD]!![id]!!
-            chosenOf(id) != Branch.VENT && !d.isVenting && d.overloadLeft <= 0f && d.flux >= Judge.NO_FLUX * d.maxFlux &&
+            chosenOf(id) != Branch.VENT && !d.isVenting && d.overloadLeft <= 0f && d.flux >= Tuning.noFlux * d.maxFlux &&
                 Judge.ventGap(id, last, byId, off) == off
         }
         if (cands.isEmpty()) return null
@@ -819,7 +761,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(friendlyFir
         val vents = HashMap(pl.vents)
         for (id in cands) vents[id] = 0f
         val r = VanillaSim(snap, params, catPolicy = pl.policy(vents)).run()
-        val ok = cands.filterTo(HashSet()) { Judge.ventSafe(it, r, Tuning.v3VentArmor, 1f) }
+        val ok = cands.filterTo(HashSet()) { Judge.ventSafe(it, r, Tuning.ventArmor, 1f) }
         return Triple(Step(sim, pl.tries, vents, r, kind = "vent", chosen = chosen(), cands = cands, ok = ok), cands, ok)
     }
 

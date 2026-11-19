@@ -104,10 +104,7 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
     // point defense of every ship with captured defences: it shoots the missiles fired at it (plan §14)
     val shipById = ships.associateBy { it.id }
     val pointDefense = HashMap<String, PointDefense>()
-    // -Dcat.pd=false leaves it out (A/B runs in the checks)
-    if (System.getProperty("cat.pd") != "false") {
-        for (id in defenses.keys) shipById[id]?.capturePointDefense()?.let { pointDefense[id] = it }
-    }
+    for (id in defenses.keys) shipById[id]?.capturePointDefense()?.let { pointDefense[id] = it }
 
     val missiles = ArrayList<InFlightMissile>()
     for (proj in projectiles) {
@@ -581,7 +578,7 @@ fun CombatEngineAPI.captureMissingDefenses(inputs: DamageInputs): Pair<Map<Strin
     for (ship in ships) {
         if (ship.id in inputs.defenses || ship.isFighter || ship.isStationModule || !ship.isCapturedForPrediction()) continue
         defenses[ship.id] = ship.toDefense(withModules = true)
-        if (System.getProperty("cat.pd") != "false") ship.capturePointDefense()?.let { pd[ship.id] = it }
+        ship.capturePointDefense()?.let { pd[ship.id] = it }
     }
     return defenses to pd
 }

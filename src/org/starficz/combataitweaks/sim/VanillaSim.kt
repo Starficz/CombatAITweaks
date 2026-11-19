@@ -27,168 +27,12 @@ private const val SHIELD_RATE_STEPS = 20
 
 /** Steps between friendly-fire hold refreshes (vanilla: every 0.25-0.5 s). */
 private const val LOF_STEPS = 8
-/** [VanillaSimParams.catShieldRule]: the frame AI's SHIELD_MARGIN and MIN_SHIELD_UP (FrameAI.kt), and a beam's tick gap. */
-private const val CAT_SHIELD_MARGIN = 0.3f
-private const val CAT_SHIELD_MIN_UP = 0.5f
-private const val CAT_SHIELD_BEAM = 0.15f
 
+/**
+ * Options of one vanilla-sim run. Until v3.5 about 60 A/B fidelity switches lived here; they are plain code now (each
+ * one's evidence: docs/vanilla-ai/retired-switches.md).
+ */
 class VanillaSimParams(
-    /** A target that isn't the exposed, facing enemy puts the strafe in back-off mode (decisions.md §2.1, §4.4). */
-    var badTargetBackOff: Boolean = true,
-    /** The vent module: ships vent when safe (decisions.md §5.1). */
-    var ventModule: Boolean = true,
-    /** Re-pick the target inside a strafe every 0.5-1 s (decisions.md §1.2). */
-    var repickInStrafe: Boolean = true,
-    /** Vanilla's shield AI: threat-gated, omni drop at high flux, front can't raise above 0.8 (shields.md). */
-    var shieldAi: Boolean = true,
-    /** The safe-vent hold just outside the target's reach (decisions.md §4.5). */
-    var safeVentHold: Boolean = true,
-    /** A second threat the shield can't cover blocks the approach and backs off (movement.md §4.3). */
-    var shieldCovers: Boolean = true,
-    /** Steady, cautious and timid ships back off when too far ahead of their friends (decisions.md §4.2). */
-    var aheadOfFriends: Boolean = true,
-    /**
-     * Missiles that can't go on autofire (STRIKE, or 20 rounds or fewer) are fired by the ship AI's attack module:
-     * one group at a time, held while the target's shield can soak them, etc. (docs/vanilla-ai/missile-fire.md).
-     */
-    var shipMissileAI: Boolean = true,
-    /** Phase cloaks run vanilla's phase AI (shields.md §4, simplified): phased ships take no hits and can't fire. */
-    var phaseAi: Boolean = true,
-    /** Projectiles already in flight at the snapshot fly on and hit the first hostile ship in their path. */
-    var shotsInFlight: Boolean = true,
-    /**
-     * Ships hold projectile fire when an ally is near the line to the target (gunnery.md §6, simplified: ship centres,
-     * no burst term, shields assumed up). Off by default (the current AI's forecasts); v3 turns it on.
-     */
-    var friendlyFireHold: Boolean = false,
-    /**
-     * The ship AI's attack module fires one gun group by hand when the autofire discipline has switched it off
-     * (missile-fire.md §0.2, §2, §5, §6): the switched-off guns keep firing at the ship target while the flux
-     * efficiency vote passes and own flux is under 0.97 (n40: without it the sim's Eagle landed ~40% of the real
-     * fire on a Sunder and the overload wasn't predicted).
-     */
-    var manualGuns: Boolean = true,
-    /** The autofire discipline's full vanilla rule (hard-flux mode, flux slope; [FireDiscipline]). */
-    var vanillaAutofire: Boolean = true,
-    /** Ship-AI missiles pick their (group, target) pair among every enemy in range, as vanilla; false: own target only. */
-    var missileAnyTarget: Boolean = true,
-    /** A vanilla ship's first pick in a sim takes its captured live target (false: the old behaviour, never). */
-    var firstPickLive: Boolean = true,
-    /** The zero-flux boost comes and goes with each ship's flux (false: as captured, all horizon). */
-    var modelZeroFluxBoost: Boolean = true,
-    /** The strafe's sticky retreat, rule (c) of fluxDisadv (StrafeTargetManeuverV2:931-940). */
-    var stickyRetreat: Boolean = true,
-    /** The burn drive's enemy-cone, missile-arc and surrounded vetoes (systems.md §9.2). */
-    var burnVetoes: Boolean = true,
-    /** The phase displacer's own model (charges, delay, vanilla's use rules) instead of the hint model's hops. */
-    var modelDisplacer: Boolean = true,
-    /** Start backing off from the captured BACKING_OFF flag (false: the old start, never backing off). */
-    var captureBackingOff: Boolean = true,
-    /** A phase ship's time mult follows its cloak (false: the captured time mult all horizon). */
-    var phaseDilation: Boolean = true,
-    /** The burn drive's surround test skipped while chasing beyond MANEUVER_RANGE_FROM_TARGET + 100 (A.java:939-984). */
-    var chasingFar: Boolean = true,
-    /** The burn drive toggle's own activation rules (A.java:375-605) instead of the shared dash rule. */
-    var burnRules: Boolean = true,
-    /** The microburn's own activation rules (systems.md §8, _c78.java) instead of the shared dash rule. */
-    var microburnRules: Boolean = true,
-    /** The burn drives' friendly-fire danger veto (N.java:404-506: an ally near the dash path, by its speed). */
-    var dashFfDanger: Boolean = true,
-    /** No vent while a dangerous hostile missile arrives within the vent time (A.java:100-109). */
-    var missileVentVeto: Boolean = true,
-    /** The shield AI raises for a missile flying at the ship due within its raise time + 1 s. */
-    var missileShieldRaise: Boolean = true,
-    /** Venting / overloaded stops an active mobility system (straight to charge-down). */
-    var downStopsSystem: Boolean = true,
-    /** Older snapshots: divide a mobility system's effect out of the engine stats captured with it on. */
-    var stripCapturedSystem: Boolean = true,
-    /** The engine's corner-cheese stand-off, captured, kept all horizon. */
-    var cornerCheese: Boolean = true,
-    /** The damper field: vanilla's use rules and its effect (systems.md §3). */
-    var modelDamper: Boolean = true,
-    /** CAT ships' system AI reads vanilla's strafe's wished heading / facing (its shadow), not CAT's steering. */
-    var catShadowHeading: Boolean = true,
-    /** The EMP emitter on vanilla's EMP AI triggers, flux cost and no-firing (systems.md §4). */
-    var empAI: Boolean = true,
-    /** The displacer's chase hop takes vanilla's PURSUING (the pursuit maneuver), not a backing-off target. */
-    var displacerPursuing: Boolean = true,
-    /** The vent's danger scan also counts an enemy reaching the inner ring before the vent ends. */
-    var ventCloseTime: Boolean = true,
-    /** Omni shields aim like vanilla's (threat-weighted primary, lean, turn rate) instead of at this step's top shooter. */
-    var vanillaOmniAim: Boolean = true,
-    /** The quantum disruptor: vanilla's AI and its 1 s overload. */
-    var modelDisruptor: Boolean = true,
-    /** Point defense fleet-wide: every ship's PD engages the missiles aimed at its side, not only at itself. */
-    var fleetPd: Boolean = true,
-    /** The drone strike's missile term counts vanilla's dangerous missiles, not every missile within 1,500. */
-    var droneStrikeMissileFilter: Boolean = true,
-    /** The friendly-fire hold covers guided missiles that can hit allies, not only projectiles. */
-    var missileFfHold: Boolean = true,
-    /** Armor hits from one direction spread over lanes across the hull, not one cell per ray. */
-    var spreadHits: Boolean = true,
-    /** The attack module's candidates: live ammo and cooldown <= 3 s (vanilla), not the captured ammo alone. */
-    var missileCandidateCooldown: Boolean = true,
-    /**
-     * Vanilla's threat evaluator for ready displacer ships: the high-threat hop and DO_NOT_VENT. Off (2026-11-19): on
-     * n56's displacer seeds it raised CAT's degraded-displacer hops from 0.37 to 1.36 per 10 s against 0.77 real (the
-     * sim's CAT ships sit closer to their enemies than the real ones, so highThreat fires more); the hull-drop clause
-     * wasn't it (1.32 without). Re-test once positions are closer to the game.
-     */
-    var threatEval: Boolean = false,
-    /** With [threatEval]: vanilla's "any threat and losing hull" hop clause too. */
-    var threatHullDrop: Boolean = true,
-    /** Fighters as targets (hit points, death, refill), their PD in the fleet-wide missile defense, and blocking. */
-    var fighterTargets: Boolean = true,
-    /** CAT ships retreat on the retreat field (cover behind allies, hold beyond the buffer) as the frame AI does. */
-    var retreatField: Boolean = true,
-    /**
-     * A CAT ship that starts its retreat with (almost) no flux (under Judge.NO_FLUX) keeps retreating after its planned
-     * vent (Search.ventTimes: at once, there being nothing to vent); false: the vent counts as over and it advances
-     * again after the shield's raise time. The frame AI never ends a retreat on a vent (retreat = unsaveable or retreat time within the buffer), and a
-     * zero-flux retreat is for armor or hull, which no vent fixes; the sim ship turned around ~1 s into its retreat
-     * and flew into the fire, so retreating "failed" (n60: retreating CAT ships at zero flux, sim overloads within 10 s
-     * 93 of 833 against 9 real).
-     */
-    var emptyVentKeepsRetreat: Boolean = true,
-    /**
-     * CAT ships' shields as the frame AI flies them (FrameAI.shields, docs/v3-design.md §9.3): up when fire reaches the
-     * ship within its raise time + 0.3 s (queued shots, missiles, a beam on it, or an enemy with the ship in its gun
-     * reach + closing), held at least 0.5 s, else down so hard flux drains and the zero-flux boost works. False: up
-     * whenever it can be (real CAT shields are up ~45 % of the time, the sim's ~87 %). Off by default: replayed on n60 it
-     * matched the real shield time and moved positions a little closer (CAT pos error 387 -> 375, flux 0.142 -> 0.138)
-     * but hull error didn't improve (84 -> 85); see docs/v3-design.md §14 (sim CAT overloads).
-     */
-    var catShieldRule: Boolean = false,
-    /** With [catShieldRule]: only an enemy targeting the ship counts (worse on n60: CAT hull error 90). */
-    var catShieldTargetOnly: Boolean = false,
-    /** The drone strike (drone_strike: Tempest, Apex; known by its hints, 1200 at 400) as the generic damaging system (false: never used; a measurement switch). */
-    var genericDroneStrike: Boolean = true,
-    /** The drone strike on vanilla's rules (drones, flux, the DRONE_STRIKE AI) instead of the generic damaging system. */
-    var droneStrikeAI: Boolean = true,
-    /**
-     * Vanilla's overload-avoidance shield drop the sim's shield AI used to leave out (shields.md §1.4.2): take the fire
-     * on armor when the shield would overload within 1-3 s and the armor is still good. Without it the sim's enemies
-     * held their shields into overloads (n40: enemy overloads ~3x the real rate).
-     */
-    var shieldDrops: Boolean = true,
-    /**
-     * The escape heading's gap search (movement.md §4.7): a backing-off ship's sideways-away heading is clamped into the
-     * widest gap between the threat arcs around it. Without it the sim's back-offs slid sideways, stayed in reach and
-     * sat across their allies' lines of fire (n41, seed 1: an enemy Lasher closed 858 -> 443 su while the real one
-     * backed straight off to 1320, and silenced its Enforcer through the friendly-fire hold).
-     */
-    var escapeGaps: Boolean = true,
-    /** PD weapons are held off ships while a hostile missile is within their range (gunnery.md §5). */
-    var pdMissilesFirst: Boolean = true,
-    /**
-     * A projectile is aimed at the target's lead point (its velocity at the shot) and hits only when the target is
-     * within its hit radius of that point on arrival: maneuvering ships make shots miss.
-     */
-    var leadMiss: Boolean = true,
-    /** Missile weapons fire at all (the runner's fire-gap experiments, docs/vanilla-ai/fire-gap-report.md). */
-    var fireMissiles: Boolean = true,
-    /** Vanilla's flux discipline over the weapons; off: every weapon fires until the flux bar is full (experiments). */
-    var fireDiscipline: Boolean = true,
     /**
      * Salt for every pseudo-random roll of the run ([VanillaSim]'s hash: missile holds, re-pick staggers, system
      * evaluations); 0: the game's rolls. The replay's re-sims (model v3plan12-resim) run the published plan again
@@ -196,28 +40,6 @@ class VanillaSimParams(
      * the option whose deterministic sim came out best (2026-11-19, docs/v3-design.md §14 "Damage dealt over-forecast").
      */
     var rollSalt: Int = 0,
-    /**
-     * Burst beams use one round of ammo per burst (vanilla's IR Autolance: 40 charges at 2/s, Burst PD Laser: 4 at 0.5/s).
-     * The sim never took ammo from a burst beam, so a CAT Pegasus's four IR Autolances fired 500 dps each without a
-     * pause (n63 seed 2 at 273.04: 26,232 beam raw on the enemy Pegasus in 10 s against 1,989 real; IR Autolance
-     * ships were 63 % of n63's CAT beam over-landing, 2026-11-19).
-     */
-    var burstBeamAmmo: Boolean = true,
-    /**
-     * Vanilla's regenerating-ammo latches in autofire (P.java:131-175, :559-575): a USE_LESS_VS_SHIELDS weapon
-     * ([SimWeapon.lessVsShields]) holds on a shield that covers its ship unless its ammo is over 75 %, and once held
-     * waits for a full magazine; any other non-PD regenerating weapon that runs down to one round waits for a third of
-     * its magazine (or 5 rounds).
-     */
-    var lessVsShields: Boolean = true,
-    /**
-     * CAT drop-branch ships drop their shield by the frame AI's rule ([org.starficz.combataitweaks.sim.v3.DropRule]:
-     * the planner's incoming over the next 3 s must overload the shield, a drop lasts 0.5 s at least and re-arms after
-     * 3 s), on the planner's forecast ([org.starficz.combataitweaks.sim.v3.CatPolicy.incoming]); false: vanilla's
-     * looser evalDrop, which the frame AI never flew (before 2026-11-19: n63 and n64 drop-branch loss under-predicted
-     * ~30 %, agents/ovl64).
-     */
-    var catDropRule: Boolean = true,
 )
 
 /**
@@ -302,7 +124,7 @@ class VanillaSim(
         /** Older snapshots: a mobility system on at the capture is divided out of the engine stats ([SimShip.engineClean]). */
         val cruiseLim = EngineLimits(ship.cruiseSpeed, ship.acceleration, ship.deceleration, ship.hullClass.strafeFactor,
             ship.turnAcceleration, ship.maxTurnRate - if (boostOnAtCapture) boostTurn else 0f).let { raw ->
-            if (ship.engineClean || !p.stripCapturedSystem || Tuning.fleetSystems < 0.5f) raw
+            if (ship.engineClean) raw
             else ship.system?.let { s -> mobilityKind(s)?.let { k -> MobilityRun(s, k, 0f).unapply(raw) } } ?: raw
         }
         val boostedLim = EngineLimits(cruiseLim.maxSpeed + boostSpeed, cruiseLim.acceleration, cruiseLim.deceleration,
@@ -312,7 +134,7 @@ class VanillaSim(
         var baseLim = if (boostOnAtCapture) boostedLim else cruiseLim
         var lim = baseLim
         val tl = Timeline(steps)
-        /** Where an omni shield points per step, filled as the fire comes in ([FireControl.omniFacingAt]). */
+        /** Where an omni shield points per step (vanilla's aim, [omniAim]). */
         val omni = FloatArray(steps) { Float.NaN }
         /** Its omni shield's facing now (vanilla's aim, turned at the shield's rate); NaN: not set yet. */
         var omniNow = Float.NaN
@@ -334,11 +156,11 @@ class VanillaSim(
         val modules = snap.ships.filter { it.isModule && it.parentId == id }.toTypedArray()
         val moduleTls = modules.associate { it.id to Timeline(steps) }
         val stepper = def?.let {
-            DefenseResolver(it, inputs.rules, tl, omni, moduleTls, spreadHits = p.spreadHits)
+            DefenseResolver(it, inputs.rules, tl, omni, moduleTls, spreadHits = true)
                 .Stepper(ShieldPlan.NORMAL, id in snap.cat,
                     if (id in snap.cat) catPolicy.ventAt(id) else NEVER,
-                    // the game vents a CAT ship only from Judge.NO_FLUX (the vent test's gate)
-                    if (p.emptyVentKeepsRetreat) Judge.NO_FLUX else 0f)
+                    // the game vents a CAT ship only from Tuning.noFlux (the vent test's gate)
+                    Tuning.noFlux)
         }
         // its mobility system (the pursuer's rules, plan section 5.4): on until, ready at
         var sysActiveUntil = ship.system?.activeLeft ?: 0f
@@ -355,13 +177,13 @@ class VanillaSim(
         fun doNotBackOff(time: Float) = doNotBackOffFlag || time < doNotBackOffUntil
         val phase = (hash(id) % 1000) / 1000f
         /** Its quantum disruptor (AcausalDisruptorStats, ai/system/While.java); null: none. */
-        val disruptor = if (Tuning.fleetSystems >= 0.5f && p.modelDisruptor) ship.system?.takeIf { isDisruptor(it) }?.let { Disruptor(it) } else null
+        val disruptor = ship.system?.takeIf { isDisruptor(it) }?.let { Disruptor(it) }
         /** Its damper field (systems.md §3); null: none. */
-        val damper = if (Tuning.fleetSystems >= 0.5f && p.modelDamper) ship.system?.takeIf { isDamper(it) }?.let { Damper(it) } else null
-        /** Its phase displacer (systems.md §10); null: none (or the hint model when [VanillaSimParams.modelDisplacer] is off). */
-        val disp = if (Tuning.fleetSystems >= 0.5f && p.modelDisplacer) ship.system?.takeIf { isDisplacer(it) }?.let { Displacer(it, phase) } else null
-        /** Its mobility system under the per-system model ([MobilityRun]); null: none, or the older hint model. */
-        val mob = if (Tuning.fleetSystems >= 0.5f) ship.system?.let { s -> mobilityKind(s)?.let { MobilityRun(s, it, phase) } } else null
+        val damper = ship.system?.takeIf { isDamper(it) }?.let { Damper(it) }
+        /** Its phase displacer (systems.md §10); null: none. */
+        val disp = ship.system?.takeIf { isDisplacer(it) }?.let { Displacer(it, phase) }
+        /** Its mobility system under the per-system model ([MobilityRun]); null: none. */
+        val mob = ship.system?.let { s -> mobilityKind(s)?.let { MobilityRun(s, it, phase) } }
         /** ~5 s averages for the jets AI: the share of time backing off, the hard flux level's slope (per second). */
         var backOffAvg = 0f
         var hardSlope = 0f
@@ -406,7 +228,7 @@ class VanillaSim(
          * now" state; the sim used to read only BACK_OFF, the cause, so ships really retreating started advancing and
          * burned their drives at distant targets: n48 seed 1, the Mora's predicted death).
          */
-        var backingOff = p.captureBackingOff && info?.flags?.contains("BACKING_OFF") == true
+        var backingOff = info?.flags?.contains("BACKING_OFF") == true
         /** Vanilla's ship statistics (obf combat/entities/oooO.java), sampled every ~1 s: BACKING_OFF, nearest-enemy edge distance. */
         val backingHist = StatHistory(20)
         val nearestHist = StatHistory(20)
@@ -427,7 +249,7 @@ class VanillaSim(
             if (ph.baseTimeMult > 0f) ph.baseTimeMult else if (ph.phasedNow && ship.timeMult > 1.05f) ship.timeMult / 3f else ship.timeMult
         } ?: ship.timeMult
         val phasedTm: Float = info?.phase?.let { ph -> if (ph.phasedTimeMult > 0f) ph.phasedTimeMult else baseTm * 3f } ?: ship.timeMult
-        fun tm(): Float = if (info?.phase == null || !p.phaseDilation) ship.timeMult else if (phased) phasedTm else baseTm
+        fun tm(): Float = if (info?.phase == null) ship.timeMult else if (phased) phasedTm else baseTm
         /** The phased top-speed cut in the captured top speed (a snapshot taken phased), else 1. */
         val capturedPhaseSpeedMult = if (info?.phase?.phasedNow == true) phaseSpeedMult(ship.hardFluxLevel) else 1f
         /** Vanilla's attack uncloak waits rand(2-8) s since the last one (shields.md §4; unknown before: from the snapshot). */
@@ -437,10 +259,7 @@ class VanillaSim(
         var phaseToggleAt = -99f
         var uncloakedAt = -99f
         var nextPhaseCheck = 0f
-        /** [VanillaSimParams.catShieldRule]: when its shield was last wanted up after being down, and the last hit's time. */
-        var raisedAt = -99f
-        var lastHitAt = -99f
-        /** [VanillaSimParams.catDropRule]: the drop branch's latch, on the sim's clock. */
+        /** CAT drop-branch ships: the drop rule's latch ([catDrop]), on the sim's clock. */
         val dropLatch = DropRule.Latch()
         /**
          * Raw landed per source, accumulated in place ([rawByAcc]: one float each; a boxed Float per hit before) and
@@ -530,7 +349,7 @@ class VanillaSim(
         val carrier = agents.firstOrNull { it.id == ship.carrierId }
         var target = -1
         /**
-         * Its hit points as a target ([VanillaSimParams.fighterTargets]): the captured hull (older snapshots: a
+         * Its hit points as a target: the captured hull (older snapshots: a
          * typical fighter's, 400, at its hull level); killed, it stops flying and firing until its carrier refills it.
          */
         val maxHp = if (ship.hitpoints > 0f) ship.hitpoints / ship.hullLevel.coerceIn(0.05f, 1f) else FIGHTER_HP
@@ -638,7 +457,7 @@ class VanillaSim(
         /** Per target: an ally blocks the line (friendly-fire hold), and the target's agent index (-1: none). */
         val blocked = BooleanArray(targets.size)
         var targetAgent: IntArray? = null
-        /** Regenerating-ammo weapons ([VanillaSimParams.lessVsShields]) and their latches (true: may start firing). */
+        /** Regenerating-ammo weapons and their latches (true: may start firing). */
         val regen = shooter.weapons.indices.filter { k -> shooter.weapons[k].let { w ->
             w.ammo >= 0 && w.maxAmmo in 1..100000 && w.ammoPerSecond > 0f && (w.lessVsShields || !w.pd) && w.missile == null } }.toIntArray()
         val regenOk = BooleanArray(shooter.weapons.size) { true }
@@ -665,16 +484,16 @@ class VanillaSim(
         val dealtAllBy = HashMap<String, FloatArray>()
         for (sink in sinkOf.values) { sink.firedBy = firedBy; sink.audit = audit }
         val hostile = HashMap<Int, List<FireControl>>()
-        // fighters are targets too ([VanillaSimParams.fighterTargets]): vanilla's autofire takes them by least turn
+        // fighters are targets too: vanilla's autofire takes them by least turn
         // when the ship target is out of a weapon's range or arc (gunnery.md §5)
-        if (p.fighterTargets) for (f in fighters) { f.sink.firedBy = firedBy; f.sink.audit = audit }
+        for (f in fighters) { f.sink.firedBy = firedBy; f.sink.audit = audit }
         fun hostileTo(owner: Int) = hostile.getOrPut(owner) {
             sinkOf.values.filter { it.target.owner != owner } +
-                (if (p.fighterTargets) fighters.filter { it.ship.owner != owner && it.ship.owner in 0..1 }.map { it.sink } else emptyList())
+                fighters.filter { it.ship.owner != owner && it.ship.owner in 0..1 }.map { it.sink }
         }
         // ship-aimed shots blocked by the target side's fighters on the line of fire (n57: one fighter within 70 of the
         // line took 10-16 %, two or three ~40 %, four or more ~60 %; agents/fighters57)
-        if (p.fighterTargets && fighters.isNotEmpty()) for (sink in sinkOf.values) sink.blocking = { owner, fx, fy, i ->
+        if (fighters.isNotEmpty()) for (sink in sinkOf.values) sink.blocking = { owner, fx, fy, i ->
             val tl = sink.targetTimeline
             val tx = tl.x[i]; val ty = tl.y[i]
             var n = 0
@@ -692,12 +511,11 @@ class VanillaSim(
             val targets = hostileTo(owner)
             if (targets.isEmpty()) return
             val v = Volley(sh, tl, targets, -1,
-                if (!p.fireDiscipline) null else def?.let {
-                    FireDiscipline(it.hullClass, it.dissipation, it.upkeep, vanilla = p.vanillaAutofire,
+                def?.let {
+                    FireDiscipline(it.hullClass, it.dissipation, it.upkeep, vanilla = true,
                         shieldless = it.shield == ShieldKind.NONE && snap.vanilla[id]?.phase == null)
-                } ?: FireDiscipline(HullClass.OTHER, sh.dissipation, 0f), autoUseSystem = Tuning.fleetSystems >= 0.5f)
+                } ?: FireDiscipline(HullClass.OTHER, sh.dissipation, 0f), autoUseSystem = true)
             val own = if (gate == null) ShooterFlux(sh, spent = FloatArray(steps)) else null
-            v.burstBeamAmmo = p.burstBeamAmmo
             guns += Gun(id, sh, tl, v, targets.withIndex().associate { (k, f) -> f.target.shipId to k }, targets,
                 gate ?: own!!, own)
         }
@@ -708,15 +526,15 @@ class VanillaSim(
 
         // missiles: each target's flights, stepped as its path comes in (guidance, MIRVs, DEMs, its point defense)
         val missiles = HashMap<String, MissileSim>()
-        // point defense fleet-wide ([VanillaSimParams.fleetPd]): one PdFire per ship with PD, on its own path, silent
+        // point defense fleet-wide: one PdFire per ship with PD, on its own path, silent
         // while it is dead, venting, overloaded or phased, shared by every missile sim of its side
         val pdOfSide = HashMap<Int, ArrayList<PdFire>>()
-        if (p.fleetPd) for (a in agents) {
+        for (a in agents) {
             val pd = inputs.pointDefense[a.id]?.takeIf { it.weapons.isNotEmpty() } ?: continue
             pdOfSide.getOrPut(a.owner) { ArrayList() } += PdFire(pd, a.tl, null, silent = { !alive(a) || a.down() || a.phased })
         }
         // fighters' PD guns too (n57: ~5-9 % of missile damage taken in carrier fights)
-        if (p.fleetPd && p.fighterTargets) for (f in fighters) {
+        for (f in fighters) {
             val sh = inputs.shooterById[f.ship.id] ?: continue
             val ws = sh.weapons.filter { it.pd }.map { w ->
                 PdWeapon(w.mountX, w.mountY, w.slotAngle, w.arc, w.turnRate, w.range,
@@ -726,15 +544,15 @@ class VanillaSim(
             if (ws.isNotEmpty()) pdOfSide.getOrPut(f.ship.owner) { ArrayList() } += PdFire(PointDefense(ws, f.ship.collisionRadius), f.tl, null, silent = { f.dead })
         }
         for (a in agents) if (a.def != null) missiles[a.id] = MissileSim(a.def, a.owner, a.tl, pd = inputs.pointDefense[a.id],
-            fleetPd = if (p.fleetPd) pdOfSide[a.owner] ?: emptyList() else null)
+            fleetPd = pdOfSide[a.owner] ?: emptyList())
             .also { it.audit = audit }
         for (m in inputs.missiles) missiles[m.targetId ?: continue]?.launch(m)
-        // projectiles already in flight at the snapshot: position, velocity and time left (shotsInFlight)
-        val shots = if (p.shotsInFlight) inputs.shots.map { floatArrayOf(it.x, it.y, it.timeLeft) }.toMutableList() else ArrayList()
-        val shotInfo = if (p.shotsInFlight) inputs.shots.toMutableList() else ArrayList()
+        // projectiles already in flight at the snapshot: position, velocity and time left
+        val shots = inputs.shots.map { floatArrayOf(it.x, it.y, it.timeLeft) }.toMutableList()
+        val shotInfo = inputs.shots.toMutableList()
 
         val queues = HashMap<String, PriorityQueue<Hit>>()
-        // projectiles' aim points (leadMiss), by hit
+        // projectiles' aim points (where they miss a moving target), by hit
         val aim = java.util.IdentityHashMap<Hit, FloatArray>()
         fun queue(id: String) = queues.getOrPut(id) { PriorityQueue(compareBy<Hit> { it.time }) }
         // looked up once per run (perf): each sink's ship, missiles, queue and how far its lists have been taken
@@ -808,7 +626,6 @@ class VanillaSim(
                         val pt = aim.remove(h)
                         // a projectile lands only if the target is where it was aimed (within its hit radius)
                         if (pt != null && length(a.body.x - pt[0], a.body.y - pt[1]) > hr) { audit?.leadMiss(h); continue }
-                        a.lastHitAt = landEnd
                         a.rawByAcc.getOrPut(h.sourceId) { FloatArray(1) }[0] += h.damage
                         a.rawByDel.getOrPut(h.sourceId) { FloatArray(3) }[when (h.delivery) { Delivery.MISSILE -> 1; Delivery.BEAM -> 2; else -> 0 }] += h.damage
                         a.shieldInNow += st.shieldFluxOf(h)
@@ -902,7 +719,7 @@ class VanillaSim(
                     g.volley.timeMult = tm; g.ownFlux?.timeMult = tm; a.stepper?.tm = tm
                 }
                 g.ownFlux?.tick(i)
-                if (p.pdMissilesFirst && g.pd.isNotEmpty()) {
+                if (g.pd.isNotEmpty()) {
                     val me = a?.body ?: gf?.body
                     val own = a?.owner ?: gf?.ship?.owner
                     if (me != null && own != null) {
@@ -931,27 +748,22 @@ class VanillaSim(
                 }
                 // the attack module (one plan: a missile volley or switched-off guns), forced on for the plan it
                 // chooses; missiles the ship AI fires itself are held off autofire otherwise
-                val msl = p.shipMissileAI && a != null && g.manual.isNotEmpty()
-                val gunsOn = p.manualGuns && a != null && a.info != null
+                val msl = a != null && g.manual.isNotEmpty()
+                val gunsOn = a != null && a.info != null
                 if (a != null && (msl || gunsOn)) {
                     attackModule(g, a, time, i, msl, gunsOn)
                     if (msl) { for (k in g.manual) { g.hold[k] = !g.force[k] }; g.volley.hold = g.hold }
                     g.volley.force = g.force
                 }
-                if (!p.fireMissiles) {
-                    for (k in g.shooter.weapons.indices) if (g.shooter.weapons[k].missile != null) g.hold[k] = true
-                    g.volley.hold = g.hold
-                }
-                if (p.lessVsShields && g.regen.isNotEmpty()) regenHolds(g, gf?.body ?: a?.body, i, agentById)
-                if (p.friendlyFireHold && a != null) {
+                if (g.regen.isNotEmpty()) regenHolds(g, gf?.body ?: a?.body, i, agentById)
+                if (a != null) {
                     if ((i + gk) % LOF_STEPS == 0) lineOfFire(g, a, agentById)
                     g.volley.blocked = g.blocked
-                    g.volley.holdMissiles = p.missileFfHold
                 }
                 g.volley.step(i, g.gate)
                 SimDebug.ship?.let { pre -> if (a != null && a.id.startsWith(pre) && i % 10 == 0) debugGuns(g, a, time) }
                 val threat = g.shooter.systemThreat
-                if (Tuning.fleetSystems >= 0.5f && threat != null && a != null && p.droneStrikeAI && threat.isDroneStrike()) {
+                if (threat != null && a != null && threat.isDroneStrike()) {
                     // vanilla's drone strike: one drone per use, rebuilt at the bay's rate; its AI picks the target
                     if (g.dsDrones < g.dsMax) g.dsDrones = min(g.dsMax.toFloat(), g.dsDrones + DT * a.tm() * threat.replacementRate / max(0.1f, threat.droneRefit))
                     if (!g.gate.silenced() && time + DT >= g.sysNext) {
@@ -964,7 +776,7 @@ class VanillaSim(
                             a.sysStarts += time
                         }
                     }
-                } else if (Tuning.fleetSystems >= 0.5f && threat != null && a != null && p.empAI && threat.aiType == "EMP") {
+                } else if (threat != null && a != null && threat.aiType == "EMP") {
                     // vanilla's EMP AI (L.java): its trigger set, not "ready with the target in range"
                     if (!g.gate.silenced() && time + DT >= g.sysNext && time >= g.empNextEval) {
                         g.empNextEval = time + 0.25f + 0.25f * ((hash(a.id + i) % 1000) / 1000f)
@@ -983,10 +795,9 @@ class VanillaSim(
                             a.sysStarts += time
                         }
                     }
-                } else if (Tuning.fleetSystems >= 0.5f && threat != null && g.sysUses > 0 && time + DT >= g.sysNext &&
-                    (p.genericDroneStrike || !(threat.damage == 1200f && threat.speed == 400f)) &&
+                } else if (threat != null && g.sysUses > 0 && time + DT >= g.sysNext &&
                     // systems with their own model (the quantum disruptor) don't also fire as a generic damage system
-                    !(p.modelDisruptor && threat.aiType == "ACAUSAL_DISRUPTOR") &&
+                    threat.aiType != "ACAUSAL_DISRUPTOR" &&
                     !g.gate.silenced() && g.volley.shipTarget >= 0 &&
                     g.targets[g.volley.shipTarget].systemHit(g.shooter, g.tl, i)) {
                     g.sysUses--
@@ -1045,7 +856,7 @@ class VanillaSim(
                 for (k in from until sink.hits.size) {
                     val h = sink.hits[k]
                     val travel = h.time - stepEnd
-                    if (p.leadMiss && h.delivery == Delivery.PROJECTILE && travel > 0f) {
+                    if (h.delivery == Delivery.PROJECTILE && travel > 0f) {
                         aim[h] = floatArrayOf(tgt.body.x + tgt.body.vx * travel, tgt.body.y + tgt.body.vy * travel)
                     }
                     q += h
@@ -1059,40 +870,27 @@ class VanillaSim(
                 val mf = missileConsumed[sk]
                 for (k in mf until ms.hits.size) q += ms.hits[k]
                 missileConsumed[sk] = ms.hits.size
-                // an omni shield turns to this step's strongest fire
-                val a = tgt
-                if (!p.vanillaOmniAim && a.def?.shield == ShieldKind.OMNI) a.omni[i] = sink.omniFacingAt(i, a.def.shieldArc)
             }
-            if (p.fighterTargets && fighters.isNotEmpty()) fighterDamage(fighters, i, time, stepEnd, refillAt)
+            if (fighters.isNotEmpty()) fighterDamage(fighters, i, time, stepEnd, refillAt)
         }
         /** Shield aims, the phase, shield, disruptor and damper AIs, CAT shield rules, burn-drive shields. */
         fun defenceStep(i: Int, time: Float) {
             // omni shields: vanilla's aim (both sides: CAT ships keep vanilla's shield facing)
-            if (p.vanillaOmniAim) for (a in agents) if (a.def?.shield == ShieldKind.OMNI && alive(a)) a.omni[i] = omniAim(a)
+            for (a in agents) if (a.def?.shield == ShieldKind.OMNI && alive(a)) a.omni[i] = omniAim(a)
             // phase cloaks (both sides: vanilla's phase AI runs CAT's too)
-            if (p.phaseAi) for (a in agents) if (a.info?.phase != null && a.stepper != null) phaseAi(a, time, queues[a.id])
+            for (a in agents) if (a.info?.phase != null && a.stepper != null) phaseAi(a, time, queues[a.id])
             // vanilla ships' shield AI (shields.md), on this step's threats
-            if (p.shieldAi) for (a in agents) if (!a.cat && a.info != null) shieldAi(a, time, queueOf[a.index])
+            for (a in agents) if (!a.cat && a.info != null) shieldAi(a, time, queueOf[a.index])
             // the quantum disruptor's AI and hit (CAT ships' too)
             for (a in agents) a.disruptor?.let { dz -> disruptorAI(a, dz, time) }
             // the damper field's AI (CAT ships' too: vanilla's system AI runs under V3ShipAI)
             for (a in agents) a.damper?.let { dm -> damperAI(a, dm, time, queueOf[a.index]) }
-            // CAT ships' shields as the frame AI flies them: up only when fire reaches them soon
-            if (p.catShieldRule) for (a in agents) {
-                if (!a.cat) continue
-                val st = a.stepper ?: continue
-                val up = catShieldUp(a, time, queueOf[a.index])
-                if (up && st.shieldDown) a.raisedAt = time
-                st.shieldDown = !up
-            }
             // v3's drop branch: a CAT ship's shield also comes down by the overload-avoidance rule (frame AI: the same)
             for (a in agents) {
                 if (!a.cat || !steerDrops[a.index]) continue
                 val st = a.stepper ?: continue
-                st.shieldDown = if (!p.catDropRule) (p.catShieldRule && st.shieldDown) || evalDrop(a, time, queueOf[a.index])
-                    // the frame AI's rule: only while the shield would be up, never while overloaded or venting
-                    else if ((p.catShieldRule && st.shieldDown) || a.down()) st.shieldDown
-                    else a.dropLatch.down(time) { catDrop(a, time, i, queueOf[a.index]) }
+                // the frame AI's rule: only while the shield would be up, never while overloaded or venting
+                st.shieldDown = if (a.down()) st.shieldDown else a.dropLatch.down(time) { catDrop(a, time, i, queueOf[a.index]) }
             }
             // a burning burn drive has no shield (its spec's noShield); give a CAT ship its shield back after
             for (a in agents) {
@@ -1297,7 +1095,7 @@ class VanillaSim(
      * really took 5.6k from it in 3 s.
      */
     /**
-     * Vanilla autofire's regenerating-ammo latches ([VanillaSimParams.lessVsShields], P.java:131-175, :559-575), on
+     * Vanilla autofire's regenerating-ammo latches (P.java:131-175, :559-575), on
      * [g]'s hold flags this step: a USE_LESS_VS_SHIELDS weapon whose target's shield is up and covers [me] holds at
      * 75 % ammo or less and then until its magazine is full; other regenerating weapons hold from one round until a third
      * (or 5 rounds, or always when the magazine is under 12).
@@ -1368,7 +1166,7 @@ class VanillaSim(
         // module for its 3 s timeout every time (n56 seed 4: a venture's breach SRMs fired 119 vs 715 real)
         val byType = if (!missiles) emptyMap() else
             g.manual.filter { k ->
-                (if (p.missileCandidateCooldown) g.volley.ammoLeft(k) != 0 && g.volley.cooldownLeft(k) <= 3f else ws[k].ammo != 0) &&
+                g.volley.ammoLeft(k) != 0 && g.volley.cooldownLeft(k) <= 3f &&
                     ws[k].disabledFor <= time && time >= (g.lockout[ws[k].missile!!] ?: -1f)
             }.groupBy { ws[it].missile!! }
         val gunGroups = if (!guns || a.flux() >= 0.97f) emptyMap() else ws.indices.filter { k ->
@@ -1386,7 +1184,6 @@ class VanillaSim(
             if (own >= 0) agents[own].id.take(8) else "-")) else null
         for (t in agents) {
             if (t.owner == a.owner || t.owner !in 0..1 || !alive(t)) continue
-            if (!p.missileAnyTarget && t.index != own) continue
             val ti = g.index[t.id] ?: continue
             val st = t.stepper ?: continue
             val tdef = t.def ?: continue
@@ -1527,8 +1324,6 @@ class VanillaSim(
         /** The attack module's FIRE timeout (missile-fire.md §2: 3 s + the aim time, left out), and one trigger step. */
         const val CORNER_STANDOFF = 3700f
         const val PLAN_TIMEOUT = 3f
-        /** The threat evaluator's 2 + bravery (bravery 5 for every vanilla personality: the probe reads k = 7). */
-        const val THREAT_K = 7f
         /** A fighter's hull when the snapshot doesn't have it (talon 200, gladius 500, broadsword 750). */
         const val FIGHTER_HP = 400f
         /**
@@ -1563,7 +1358,7 @@ class VanillaSim(
         sampleStats(a, time)
         // the vent module (decisions.md §5.1): high-flux timer every step, the checks every 0.5-1 s
         if (a.flux() > 0.7f) a.highT += dt else a.highT = 0f
-        if (p.ventModule && time >= a.nextVentCheck) {
+        if (time >= a.nextVentCheck) {
             a.nextVentCheck = time + 0.75f
             ventModule(a, time)
         }
@@ -1575,7 +1370,7 @@ class VanillaSim(
         // inside the strafe: re-pick every 0.5-1 s (§1.2), slow geometry every 0.5-1 s (movement.md §4.1)
         if (time >= a.nextRepick) {
             a.nextRepick = time + 0.75f
-            if (p.repickInStrafe) cluster(a)?.let { (t, bad) -> if (t != a.target) a.target = t; a.badTarget = bad }
+            cluster(a)?.let { (t, bad) -> if (t != a.target) a.target = t; a.badTarget = bad }
         }
         if (time >= a.nextSlow) {
             a.nextSlow = time + 0.75f
@@ -1617,7 +1412,7 @@ class VanillaSim(
         var tgt = facing ?: nearest
         var bad = nearestMinDot < 0.5f
         if (facing != null && facing.index != a.target && nearest !== facing) { tgt = nearest; bad = true }
-        if (a.reckless || !p.badTargetBackOff) bad = false
+        if (a.reckless) bad = false
         return tgt.index to bad
     }
 
@@ -1643,7 +1438,7 @@ class VanillaSim(
         // the first pick of the run takes the live target the snapshot captured (maneuverLeft is already below 0 by
         // then: the step decrements it first, so "== 0" never held and every vanilla ship ignored its live target,
         // n46 seed 6: an Eagle fighting a Hammerhead 900 away switched to a cruiser 2,900 away and vented)
-        val first = a.target < 0 && !a.picked && p.firstPickLive
+        val first = a.target < 0 && !a.picked
         a.picked = true
         val live = if (first) a.ship.maneuverTargetId?.let { id -> agents.firstOrNull { it.id == id && it.owner != a.owner } } else null
         val pick = cluster(a)
@@ -1709,8 +1504,8 @@ class VanillaSim(
             val turn = shortestRotation(angleOf(t.body.x - a.body.x, t.body.y - a.body.y), angleOf(sx / n - a.body.x, sy / n - a.body.y))
             if (turn > 1f) 1 else if (turn < -1f) -1 else 0
         }
-        a.covers = !p.shieldCovers || shieldCovers(a, t)
-        if (p.aheadOfFriends && aheadOfFriends(a, t)) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f)
+        a.covers = shieldCovers(a, t)
+        if (aheadOfFriends(a, t)) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f)
         val rvx = t.body.vx - a.body.vx; val rvy = t.body.vy - a.body.vy
         if (length(rvx, rvy) > 10f) {
             // +1 when the target drifts to our right
@@ -1735,7 +1530,7 @@ class VanillaSim(
         if (sizeDiff > 0) thr = max(floor, base - step * sizeDiff)
         if (a.ship.isPhaseShip) thr = min(thr + 0.1f, 0.8f)
         thr += cr
-        val corner = p.cornerCheese && a.cornerTarget != null && t.id == a.cornerTarget
+        val corner = a.cornerTarget != null && t.id == a.cornerTarget
         var backOff = time < a.backOffFlagUntil || corner
         if ((a.flux() > 0.9f + 0.2f * cr || a.hard() > thr) && !helplessT) backOff = true
         if (a.badTarget) backOff = true
@@ -1746,7 +1541,7 @@ class VanillaSim(
             if (a.hard() > t.hard() + 0.25f + cr && !tSmaller && a.flux() > t.flux() + 0.1f) fluxDisadv = true
             // (c) the sticky retreat (StrafeTargetManeuverV2:931-940): backing off over half of the last 5 s and the
             // nearest enemy's distance opening over 10 s or 2 s
-            if (p.stickyRetreat && a.backingHist.mean(5f) > 0.5f &&
+            if (a.backingHist.mean(5f) > 0.5f &&
                 (a.nearestHist.slope(10f) > 0f || a.nearestHist.slope(2f) > 0f) && !tSmaller && a.flux() > 0.015f &&
                 (a.hard() > t.hard() || a.hard() < 0.2f)) fluxDisadv = true
         }
@@ -1757,7 +1552,7 @@ class VanillaSim(
         if (a.doNotBackOff(time)) { backOff = false; fluxDisadv = false }
         // the safe-vent hold: steady and bolder ships about to vent park just outside the target's reach (§4.5)
         var ventHold = false
-        if (p.safeVentHold && (a.aggressive || a.personality == "steady") && time < a.safeVentUntil && a.flux() > 0.1f &&
+        if ((a.aggressive || a.personality == "steady") && time < a.safeVentUntil && a.flux() > 0.1f &&
             !a.badTarget && covers) {
             ventHold = true
             backOff = false; fluxDisadv = false
@@ -1817,11 +1612,9 @@ class VanillaSim(
             // the escape heading (§4.7, without the gap search): sideways-away, 110° off the target (150° while down)
             var side = a.sideCentroid
             if (side == 0) side = if (shortestRotation(lead, angleOf(a.body.vx - t.body.vx, a.body.vy - t.body.vy)) >= 0f) -1 else 1
-            val want = if (p.escapeGaps) {
-                val off = if (a.down()) 60f else if (a.sideCentroid == 0) 45f else 20f
-                lead - side * (90f + off)
-            } else lead - side * (90f + if (a.down()) 60f else 20f)
-            moveInDirection(a, if (p.escapeGaps) escapeHeading(a, t, want, backOff, time) else want, cmd)
+            val off = if (a.down()) 60f else if (a.sideCentroid == 0) 45f else 20f
+            val want = lead - side * (90f + off)
+            moveInDirection(a, escapeHeading(a, t, want, backOff, time), cmd)
         } else {
             val skew = 15f
             val side = if (a.sideCentroid != 0) -a.sideCentroid else a.orbitSide
@@ -1888,8 +1681,8 @@ class VanillaSim(
     private fun ventModule(a: Agent, time: Float) {
         val st = a.stepper ?: return
         if (a.down() || time < a.doNotVentUntil) return
-        // the captured DO_NOT_VENT: the whole horizon, except for displacer ships whose own evaluator now sets it
-        if (a.info?.flags?.contains("DO_NOT_VENT") == true && (a.disp == null || !p.threatEval || time < 0.5f)) return
+        // the captured DO_NOT_VENT: the whole horizon
+        if (a.info?.flags?.contains("DO_NOT_VENT") == true) return
         val def = a.def!!
         val flux = a.flux()
         if (flux <= 0.1f) return
@@ -1909,7 +1702,7 @@ class VanillaSim(
             val v = max(e.ship.cruiseSpeed - a.ship.cruiseSpeed, closing(e, a))
             // vanilla's danger scan (decisions.md §5.1, A.java:166-230): also close when inside Rr it reaches the inner
             // ring before the vent ends (n50 seed 4: an Atlas vented with CAT ships closing at 1,250-1,520)
-            if (p.ventCloseTime && d > reach && d <= rr && v > 0f && (d - ring) / v + max(e.overloadLeft(), e.ventLeft()) < ventT) close = true
+            if (d > reach && d <= rr && v > 0f && (d - ring) / v + max(e.overloadLeft(), e.ventLeft()) < ventT) close = true
             val tReach = if (gap <= 0f) 0f else if (v > 0f) gap / v else 900f
             val eDown = max(e.overloadLeft(), e.ventLeft())
             safe = min(safe, tReach + eDown)
@@ -1917,10 +1710,8 @@ class VanillaSim(
         // vanilla (A.java:100-109, N.java:2761-2808): no vent while a dangerous hostile missile arrives within the vent
         // + 2 s + the shield's unfold (x0.5 omni); the sim's vent only looked at ships (n49 seed 2: ships vented into
         // DEM payloads the real ones took on their shields)
-        if (p.missileVentVeto) {
-            val unfold = def.unfoldTime * (if (def.shield == ShieldKind.OMNI) 0.5f else 1f)
-            if (missileThreats(a, ventT + 2f + unfold) > 0) return
-        }
+        val unfold = def.unfoldTime * (if (def.shield == ShieldKind.OMNI) 0.5f else 1f)
+        if (missileThreats(a, ventT + 2f + unfold) > 0) return
         val firing = a.target >= 0 && dist(a, agents[a.target]) < (a.ranges?.maxGun ?: 0f) + radii(a, agents[a.target])
         val frigate = a.ship.hullClass == HullClass.FRIGATE
         if (safe > ventT && !lowHull && !close) a.safeVentUntil = time + 0.75f
@@ -2013,7 +1804,7 @@ class VanillaSim(
             (incoming != null && incoming.isNotEmpty() && incoming.peek().time < time + def.unfoldTime + 1f) ||
             // a missile flying at it due within the raise time + 1 s (vanilla's eval hasIncoming / minEta; the sim
             // saw a missile only when it landed: n49 seed 2, a Gryphon at zero flux left its shield off for a DEM)
-            (p.missileShieldRaise && missileEtaAt(a) < def.unfoldTime + 1f) ||
+            missileEtaAt(a) < def.unfoldTime + 1f ||
             agents.any { e -> e.owner != a.owner && e.owner in 0..1 && alive(e) && !e.down() &&
                 dist(a, e) < e.threatRange() + e.ship.collisionRadius + a.ship.collisionRadius }
         if (threat) a.lastThreat = time
@@ -2024,36 +1815,11 @@ class VanillaSim(
         if (!omni && wasDown && flux > 0.8f) down = true
         // (DO_NOT_USE_FLUX, which also drops it, comes only from the threat-flee maneuvers, shields.md §5.1, not the
         // strafe's back-off: n41 seed 1's Enforcer backed off with its shield up, taking hard flux)
-        if (p.shieldDrops && evalDrop(a, time, incoming)) down = true
-        if (p.shieldDrops && omni && a.target >= 0 && doNotUseFlux(a, time, agents[a.target])) down = true
+        if (evalDrop(a, time, incoming)) down = true
+        if (omni && a.target >= 0 && doNotUseFlux(a, time, agents[a.target])) down = true
         st.shieldDown = down
     }
 
-    /**
-     * [VanillaSimParams.catShieldRule]: FrameAI.shields' "up" for a CAT ship. The frame AI raises the shield when fire
-     * reaches the ship within its raise time + 0.3 s (threatened: projectiles on an intercept course, missiles within
-     * reach, a beam on it; predictedFire: the planner's sim landing fire in that window), keeps a raised one 0.5 s, and
-     * otherwise holds it down so hard flux drains. Here: a queued hit or a missile due within the window, a hit in the
-     * last 0.15 s (beam ticks), or an enemy with it in that enemy's gun reach (+ its closing in the window; with
-     * [VanillaSimParams.catShieldTargetOnly], only one targeting it), the sim's stand-in for the planner's predicted fire.
-     */
-    private fun catShieldUp(a: Agent, time: Float, incoming: PriorityQueue<Hit>?): Boolean {
-        val st = a.stepper ?: return true
-        val def = a.def ?: return true
-        if (def.shield == ShieldKind.NONE) return true
-        val window = def.unfoldTime + CAT_SHIELD_MARGIN
-        if (!st.shieldDown && time - a.raisedAt < CAT_SHIELD_MIN_UP) return true
-        if (incoming != null && incoming.isNotEmpty() && incoming.peek().time < time + window) return true
-        if (time - a.lastHitAt < CAT_SHIELD_BEAM) return true
-        if (missileEtaAt(a) < window) return true
-        for (e in agents) {
-            if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.down() || e.shooter == null) continue
-            if (p.catShieldTargetOnly && targetOf(e) != a.index) continue
-            val reach = e.ship.gunReach + e.ship.collisionRadius + a.ship.collisionRadius + e.lim.maxSpeed * window
-            if (dist(a, e) < reach) return true
-        }
-        return false
-    }
 
     /**
      * Vanilla's overload-avoidance drop (shields.md §1.4.2, simplified): from 0.2 flux, the seconds the shield can still
@@ -2094,9 +1860,9 @@ class VanillaSim(
     }
 
     /**
-     * [VanillaSimParams.catDropRule]: FrameAI.overloadDrop's test ([DropRule.wants]) on this sim's state at step
+     * CAT drop-branch ships' shield rule: FrameAI.overloadDrop's test ([DropRule.wants]) on this sim's state at step
      * [step]: the shield flux landed over the last second, and the planner's forecast of the raw landing over the next
-     * second and [DropRule.HORIZON] s ([CatPolicy.incoming], as shield flux: the frame AI's flux per damage x the shield
+     * second and [Tuning.dropHorizon] s ([CatPolicy.incoming], as shield flux: the frame AI's flux per damage x the shield
      * damage taken). With no forecast covering the moment (the first snapshot, past an earlier run's end): the hits
      * queued for those windows or the last second's landed raw going on, whichever is more.
      */
@@ -2104,24 +1870,24 @@ class VanillaSim(
         val st = a.stepper ?: return false
         val def = a.def ?: return false
         if (def.shield == ShieldKind.NONE) return false
-        if (st.flux / max(1f, st.maxFlux) < DropRule.MIN_LEVEL) return false
+        if (st.flux / max(1f, st.maxFlux) < Tuning.dropMinLevel) return false
         var past = 0f
         for (x in a.shieldIn) past += x
         past /= SHIELD_RATE_STEPS * DT
         val per = def.fluxPerDamage * def.shieldDamageTakenMult
         val fc = catPolicy.incoming(a.id)
         var next = fc?.sum(time, 1f)
-        var ahead = fc?.sum(time, DropRule.HORIZON)
+        var ahead = fc?.sum(time, Tuning.dropHorizon)
         if (next == null || ahead == null) {
             var q1 = 0f; var q3 = 0f
             if (incoming != null) for (h in incoming) {
                 if (h.time < time + 1f) q1 += h.damage
-                if (h.time < time + DropRule.HORIZON) q3 += h.damage
+                if (h.time < time + Tuning.dropHorizon) q3 += h.damage
             }
             val last = step - 1
             val recent = if (last < 0) 0f else a.rawAll[last] - (if (last - SHIELD_RATE_STEPS >= 0) a.rawAll[last - SHIELD_RATE_STEPS] else 0f)
             val perSec = recent / (SHIELD_RATE_STEPS * DT)
-            next = max(q1, perSec); ahead = max(q3, perSec * DropRule.HORIZON)
+            next = max(q1, perSec); ahead = max(q3, perSec * Tuning.dropHorizon)
         }
         val rating = def.armor?.rating ?: 0f
         val armor = if (rating > 0f) max(0f, (1f - st.armorLostMax / rating) - 0.5f) * 2f else 0f
@@ -2261,12 +2027,9 @@ class VanillaSim(
             else a.lim
         // phased: the ship's own clock runs at x3 (dt above), and PhaseCloakStats cuts its top speed with hard flux
         // (x 0.33 + 0.67 (1 - min(1, hard / 0.5))); a snapshot taken phased has that cut in its captured top speed.
-        // The old stand-in (no dilation): x2 speeds and turning while phased.
         val l = if (!a.phased) base
-            else if (p.phaseDilation) EngineLimits(base.maxSpeed * phaseSpeedMult(a.hard()) / a.capturedPhaseSpeedMult, base.acceleration,
+            else EngineLimits(base.maxSpeed * phaseSpeedMult(a.hard()) / a.capturedPhaseSpeedMult, base.acceleration,
                 base.deceleration, base.strafeFactor, base.turnAcceleration, base.maxTurnRate)
-            else EngineLimits(base.maxSpeed * 2f, base.acceleration * 2f, base.deceleration * 2f,
-                base.strafeFactor, base.turnAcceleration * 2f, base.maxTurnRate * 2f)
         fun push(dirDeg: Float, acc: Float, bleed: Float) {
             b.vx += cos(Math.toRadians(dirDeg.toDouble())).toFloat() * acc * dt
             b.vy += sin(Math.toRadians(dirDeg.toDouble())).toFloat() * acc * dt
@@ -2317,7 +2080,7 @@ class VanillaSim(
     private fun mobility(a: Agent, time: Float, want: Boolean) {
         val sys = a.ship.system ?: return
         if (a.mob != null || a.disp != null) return
-        if (!want || Tuning.fleetSystems < 0.5f || time < a.sysActiveUntil || time < a.sysReadyAt || a.down()) return
+        if (!want || time < a.sysActiveUntil || time < a.sysReadyAt || a.down()) return
         if (sys.burstPotential <= 0f && sys.activeSpeedIncrease <= 0f) return
         a.sysActiveUntil = time + sys.activeTime
         a.sysReadyAt = time + sys.activeTime + sys.cooldown
@@ -2335,7 +2098,7 @@ class VanillaSim(
      * frigates and destroyers ended 160-330 closer to their enemies than real at +10 s).
      */
     private fun boostTick(a: Agent) {
-        if (a.boostSpeed <= 0f || !p.modelZeroFluxBoost) return
+        if (a.boostSpeed <= 0f) return
         val st = a.stepper
         val level = a.ship.zeroFluxLevel
         val maxF = max(1f, st?.maxFlux ?: 1f)
@@ -2352,7 +2115,7 @@ class VanillaSim(
         val st = a.stepper
         // venting or overloaded: the system goes to charge-down (n49: 99 of 115 short real jets phases coincide with a
         // vent or overload; the sim ran them the full 5 s)
-        if (p.downStopsSystem && run.on && a.down()) run.stop()
+        if (run.on && a.down()) run.stop()
         if (run.on && run.info.fluxPerSecond > 0f && st != null) {
             val f = run.info.fluxPerSecond * DT
             if (st.flux + f > st.maxFlux || a.down()) run.stop() else st.addFlux(f)
@@ -2409,10 +2172,10 @@ class VanillaSim(
             v.targetBigger = t.ord() > a.ord(); v.targetSmaller = t.ord() < a.ord()
             v.behindTarget = abs(shortestRotation(t.body.facing, angleOf(b.x - t.body.x, b.y - t.body.y))) > 90f
         }
-        v.pathSafe = dashPathSafe(a, run) && (!p.burnVetoes || burnPathClear(a, run, target, time))
+        v.pathSafe = dashPathSafe(a, run) && burnPathClear(a, run, target, time)
         if (run.on) { if (run.wantsStop(v)) run.stop(); return }
-        val want = if (run.kind == MobilityKind.BURN && p.burnRules) burnToggleWant(a, run, t, time, backOff)
-            else if (run.kind == MobilityKind.MICROBURN && p.microburnRules) microburnWant(a, run, t, time, backOff)
+        val want = if (run.kind == MobilityKind.BURN) burnToggleWant(a, run, t, time, backOff)
+            else if (run.kind == MobilityKind.MICROBURN) microburnWant(a, run, t, time, backOff)
             else run.wantsUse(v)
         if (want) { if (run.info.fluxPerUse > 0f) st?.addFlux(run.info.fluxPerUse); run.use(); a.sysStarts += time }
     }
@@ -2451,7 +2214,7 @@ class VanillaSim(
         val ux = cos(f).toFloat(); val uy = sin(f).toFloat()
         val ex = a.body.x + ux * look; val ey = a.body.y + uy * look
         // friendly-fire danger along the dash (A.java:238: speed, 2.5 s, the look-ahead)
-        if (p.dashFfDanger && ffDanger(a, target, ex, ey, speed, 2.5f, look) > 0.1f) return false
+        if (ffDanger(a, target, ex, ey, speed, 2.5f, look) > 0.1f) return false
         for (e in agents) {
             // ships of size >= smaller(mine), one size smaller again for weak armor and again for low hull; the target counts
             if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.ship.hullClass == HullClass.FIGHTER ||
@@ -2472,7 +2235,7 @@ class VanillaSim(
         // chasingFar (A.java:939-984): not backing off, the maneuver's target beyond MANEUVER_RANGE_FROM_TARGET + 100
         // (+ r when closing >= 10)
         val mr = a.ship.maneuverRange
-        if (p.chasingFar && mr != null && target >= 0 && !a.backingOff && time >= a.backOffFlagUntil) {
+        if (mr != null && target >= 0 && !a.backingOff && time >= a.backOffFlagUntil) {
             val t = agents[target]
             val extra = if (closing(t, a) >= 10f) a.ship.collisionRadius + 100f else 100f
             if (dist(a, t) > mr + extra) return true
@@ -2556,13 +2319,7 @@ class VanillaSim(
         // within 1,500 counted: a cloud of slow fragmentation missiles raised the threshold 5 -> 11 and the drone
         // strike never fired (n54b seed 5, agents/systems54); enemy fighter wings within 2,000 (4,000 when they go
         // for this ship)
-        val missiles = if (p.droneStrikeMissileFilter) missileThreats(a, 10f) + missileHeavy(a, 1500f) else {
-            val xy = missileXY(a.owner)
-            var n = 0
-            var k = 0
-            while (k < xy.size) { if (length(xy[k] - a.body.x, xy[k + 1] - a.body.y) <= 1500f) n++; k += 2 }
-            n
-        }
+        val missiles = missileThreats(a, 10f) + missileHeavy(a, 1500f)
         val wings = HashSet<String>()
         for (f in fighters) {
             if (f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
@@ -2967,7 +2724,7 @@ class VanillaSim(
             k += 2
         }
         // friendly-fire danger along the burst (_c78.java:228: speed = the burst, 1 s, the reach)
-        val ff = p.dashFfDanger && ffDanger(a, t?.index ?: -1, ex, ey, if (burst) range else dashSpeed, dur, range) > 0.1f
+        val ff = ffDanger(a, t?.index ?: -1, ex, ey, if (burst) range else dashSpeed, dur, range) > 0.1f
         val pathOK = enemyAhead <= 0 && !missile && !ff
         // ahead / ahead2: the weights at the end point (N.o00000 7-arg, _c78.java:282-304)
         var allied = 0f; var enemy = 0f
@@ -3127,99 +2884,6 @@ class VanillaSim(
     /** The run's fighters; set by [run]. */
     private var fighterList: Array<Fighter> = emptyArray()
 
-    /**
-     * Vanilla's threat evaluator (BasicShipAI.threatEvalAI; RC7 com/fs/starfarer/combat/ai/_c1.java, decompiled) for
-     * ship [a]: the threat total tt = sum over enemies of their aimed weapons' weights / (size factor x (2 - their
-     * share of strength nearby)); highThreat = tt > 0.5 k, someThreat = tt > 0.1 k, k = 2 + bravery (7). Per enemy
-     * (:519-849) within 10,000 (fighters 3,000), not venting or overloaded for > 7 s: each weapon in reach (range x 1.05,
-     * + 2 x closing speed / range against a front shield; beams x 1; fighters + 150, + 250 vs a front shield) weighs by
-     * size (1 / 2 / 4, + 4 x (my size - 1) if STRIKE, x 0.25 for other missiles), counts when its turret points within
-     * (20 + my angular size + slack) / 2 of me (slack 30 front shield / 10, + (turret turn rate + ship turn rate) x
-     * max(0, 2 - distance / shot speed)), x 1 firing and tightly aimed, x 0.125 firing loosely, x 0.25 not firing;
-     * aimed beams' weight drops by 0.8 when my shield can dissipate their damage. Normalisation (:352-448): size factor
-     * frigate 0.5, destroyer 0.75, cruiser 1.25, capital 2; share = enemy / (enemy + allied) strength within 1,500
-     * (class weights; enemies x their aimed / in-range weight). Probe-checked: n56/n57 traces carry the game's own tt
-     * (va.tt); a Python port of this rule matched it with correlation 0.92 (agents/threat57). Not modelled: system
-     * threats, the about-to-explode term, hulks in the way, DANGEROUS / BOMB / ANTI_FTR hints (not captured), phased
-     * enemies' +20 slack. Only ships whose decisions read it compute it (a ready displacer): ~5-10 us per call.
-     */
-    private fun threatTotal(a: Agent): Float {
-        val front = a.def?.shield == ShieldKind.FRONT
-        val myR = a.ship.collisionRadius
-        val bigShield = a.def?.let { d -> d.shield != ShieldKind.NONE && Math.toRadians(d.shieldArc.toDouble()).toFloat() * d.hitRadius > 250f } == true
-        var omegaSum = 0f
-        var enemyStrength = 0f
-        val sizeOrd = a.ord()
-        fun strength(h: HullClass) = when (h) { HullClass.FRIGATE -> 1f; HullClass.DESTROYER -> 2f; HullClass.CRUISER -> 4f; HullClass.CAPITAL -> 8f; HullClass.FIGHTER -> 0.25f; else -> 1f }
-        fun scan(id: String, owner: Int, ex: Float, ey: Float, evx: Float, evy: Float, facing: Float, turn: Float, fighter: Boolean,
-                 down: Float, hull: HullClass) {
-            if (owner == a.owner || owner !in 0..1) return
-            val dx = a.body.x - ex; val dy = a.body.y - ey
-            val d = max(1f, length(dx, dy))
-            if (d > (if (fighter) 3000f else 10000f) || down > 7f) return
-            val g = gunOf[id] ?: return
-            val toMe = angleOf(dx, dy)
-            val closingV = ((evx - a.body.vx) * dx + (evy - a.body.vy) * dy) / d
-            val angsz = Math.toDegrees((myR / d).toDouble()).toFloat()
-            val radii = myR + (if (fighter) 20f else 0f)
-            var omega = 0f; var inRange = 0f; var beamW = 0f; var beamDmg = 0f
-            val ws = g.shooter.weapons
-            for (k in ws.indices) {
-                val w = ws[k]
-                var wt = when (w.size) { 2 -> 2f; 3 -> 4f; else -> 1f }
-                if (w.strike) wt += 4f * (sizeOrd - 1)
-                val beam = w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM
-                val isMissile = w.missile != null
-                val noAim = w.aimHint == 1
-                var m = 1.05f
-                var slack = if (front) 30f else 10f
-                if (front && closingV > 0f) m += 2f * closingV / max(1f, w.range)
-                val speed = w.missile?.maxSpeed ?: w.speed
-                if (speed > 0f && !beam) {
-                    val f = max(0f, 2f - d / speed)
-                    if (!w.hardpoint && w.arc > 10f) slack += w.turnRate * f
-                    slack += turn * f
-                }
-                var range = w.range + if (fighter) 150f + (if (front) 250f else 0f) else 0f
-                if (beam) m = 1f
-                range *= m
-                if (isMissile && !w.strike) wt *= 0.25f
-                if (d > range + myR + (if (fighter) 20f else 0f)) continue
-                inRange += wt
-                if (w.ammo == 0 && w.ammoPerSecond <= 0f) continue
-                if (w.disabledFor > 0f) continue
-                // frigate observers ignore most missiles and strike weapons
-                if (sizeOrd <= 2 && (isMissile || (w.strike && !w.vsFrigates))) continue
-                val turret = facing + g.volley.turretAngle(k)
-                val mid = facing + w.slotAngle
-                if (bigShield && !noAim && abs(shortestRotation(mid, toMe)) > (w.arc + 15f + slack) / 2f) continue
-                if (!noAim && abs(shortestRotation(turret, toMe)) > (20f + angsz + slack) / 2f) continue
-                var firing = g.volley.cycling(k)
-                if (firing && !noAim && abs(shortestRotation(turret, toMe)) > (angsz * 2f + 10f) / 2f) { firing = false; wt *= 0.5f }
-                if (!firing) wt *= 0.25f
-                omega += wt
-                if (beam) { beamW += wt; beamDmg += w.damage * inputs.rules.shieldMult[w.kind.ordinal] }
-            }
-            val def = a.def
-            if (def != null && def.shield != ShieldKind.NONE && !a.down() && a.flux() < 0.5f) {
-                val cap = (def.dissipation - def.upkeep) * def.fluxPerDamage
-                if (cap > beamDmg) omega -= beamW * 0.8f
-            }
-            if (omega <= 0f) return
-            omegaSum += omega
-            if (d <= 1500f) enemyStrength += 0.25f * strength(hull) * (if (inRange > 0f) omega / inRange else 0f)
-        }
-        for (e in agents) if (alive(e)) scan(e.id, e.owner, e.body.x, e.body.y, e.body.vx, e.body.vy, e.body.facing,
-            e.lim.maxTurnRate, false, max(e.overloadLeft(), e.ventLeft()), e.ship.hullClass)
-        for (f in fighterList) scan(f.ship.id, f.ship.owner, f.body.x, f.body.y, f.body.vx, f.body.vy, f.body.facing,
-            f.ship.maxTurnRate, true, 0f, HullClass.FIGHTER)
-        if (omegaSum <= 0f) return 0f
-        var allied = 0.25f * strength(a.ship.hullClass)
-        for (o in agents) if (o !== a && o.owner == a.owner && alive(o) && dist(a, o) <= 1500f) allied += 0.25f * strength(o.ship.hullClass)
-        val share = (enemyStrength / max(1e-3f, enemyStrength + allied)).coerceIn(0f, 1f)
-        val size = when (a.ship.hullClass) { HullClass.DESTROYER -> 0.75f; HullClass.CRUISER -> 1.25f; HullClass.CAPITAL -> 2f; else -> 0.5f }
-        return omegaSum / (size * (2f - share))
-    }
 
     /** Hostile live missiles' positions (x, y pairs) flying at side [own]'s ships this step; set by [run]. */
     private var missileXY: (Int) -> FloatList = { FloatList() }
@@ -3254,18 +2918,10 @@ class VanillaSim(
             return true
         }
         if (retreating && aligned20) { use(); return }
-        if (p.threatEval) {
-            // vanilla's defensive hop (RC7 _c15.java:156-160): highThreat, or any threat and losing hull, or someThreat
-            // at flux > 0.8; the evaluator only runs here, on a ready displacer (n56/n57 probe: 43 % of real hops start
-            // at highThreat, the sim's in-reach rule caught 2 %); the same highThreat sets DO_NOT_VENT while ready
-            val tt = threatTotal(a)
-            val k = THREAT_K
-            if (tt > 0.5f * k && a.flux() < 0.99f) a.doNotVentUntil = ds.nextEval + 0.5f
-            if (tt > 0.5f * k || (p.threatHullDrop && tt > 0f && hullDrop) || (tt > 0.1f * k && a.flux() > 0.8f)) { use(); return }
-        } else {
-            val threat = inEnemyReach(a)
-            if ((threat && hullDrop) || (threat && a.flux() > 0.8f)) { use(); return }
-        }
+        // the defensive hop: an enemy in reach and losing hull, or at flux > 0.8 (vanilla's threat evaluator, RC7
+        // _c15.java:156-160, was ported and dropped in v3.5 by the user's decision; see docs/v3-design.md §14)
+        val threat = inEnemyReach(a)
+        if ((threat && hullDrop) || (threat && a.flux() > 0.8f)) { use(); return }
         if (target < 0 || retreating) return
         val t = agents[target]
         if (!alive(t)) return
@@ -3285,7 +2941,7 @@ class VanillaSim(
         // maneuver; a CAT ship's shadow AI pursues a target beyond its hold + radii + min(hold, 1000)); the sim took a
         // backing-off target instead (n50 seed 4: a vanilla Wolf hopped on every charge closing in, sim 0.14 vs 1.14)
         // (CAT ships: their shadow maneuver isn't modelled; a distance stand-in overshot, 1.26 vs 0.67 real per 10 s)
-        val pursuing = if (!p.displacerPursuing || a.cat) t.backingOff else a.pursuing
+        val pursuing = if (a.cat) t.backingOff else a.pursuing
         if (aligned20 && toward && (far3 || (far1 && tgtOpening && !tgtBig)) && (tgtVuln || pursuing)) { use(); return }
         if (aligned60 && toward && meBigger && far2) use()
     }
@@ -3332,7 +2988,7 @@ class VanillaSim(
 
         fun steers(a: Agent) = a.cat && catPaths?.get(a.id) == null
 
-        /** Its flux level when its retreat began (-1: not retreating yet), for [VanillaSimParams.emptyVentKeepsRetreat]. */
+        /** Its flux level when its retreat began (-1: not retreating yet), for the empty-vent rule. */
         val retreatFlux = FloatArray(agents.size) { -1f }
 
         // how far each ship can close within the retreat buffer (its captured top speed and mobility system)
@@ -3415,7 +3071,7 @@ class VanillaSim(
                 // retreating: CAT ships by their mode, vanilla ones backing off (allies keep out of their path)
                 view.retreating[v] = if (steers(a)) mode(a, time) == SteerMode.RETREAT else a.backingOff
                 // the retreat field (Steer): reach, size, closing in the buffer, cover (holding the line), hull
-                if (p.retreatField) view.field(v, a.ship.gunReach + a.ship.collisionRadius, RetreatField.weight(a.ship.hullClass),
+                view.field(v, a.ship.gunReach + a.ship.collisionRadius, RetreatField.weight(a.ship.hullClass),
                     closingOf(a), !view.retreating[v] && !a.down(),
                     (a.stepper?.hull ?: a.def?.maxHull ?: 1f) / max(1f, a.def?.maxHull ?: 1f), a.ship.explosionRadius)
             }
@@ -3433,7 +3089,7 @@ class VanillaSim(
             val venting = a.venting()
             if (retreatFlux[a.index] < 0f && time >= retreatAtOf[a.index]) retreatFlux[a.index] = a.flux()
             // a retreat begun without flux isn't about flux: no vent ends it (the frame AI keeps it retreating)
-            val fluxless = p.emptyVentKeepsRetreat && retreatFlux[a.index] >= 0f && retreatFlux[a.index] < Judge.NO_FLUX
+            val fluxless = retreatFlux[a.index] >= 0f && retreatFlux[a.index] < Tuning.noFlux
             if (wasVenting[a.index] && !venting && ventOver[a.index] < 0f && !fluxless) ventOver[a.index] = time
             if (venting) vented[a.index] = true
             wasVenting[a.index] = venting
@@ -3457,7 +3113,7 @@ class VanillaSim(
             // retreat isn't the game's: isRetreating() stays false)
             // (the heading vanilla's system AI reads is its own maneuver's: the strafe's shadow, as for the jets)
             a.disp?.let { ds ->
-                val sh = if (p.catShadowHeading) shadowStrafe(a, target[a.index]) else null
+                val sh = shadowStrafe(a, target[a.index])
                 val hx = sh?.get(0) ?: d[0]; val hy = sh?.get(1) ?: d[1]
                 displacerAI(a, ds, time, if (hx * hx + hy * hy > 1f) angleOf(hx, hy) else Float.NaN, false, target[a.index])
             }
@@ -3466,7 +3122,7 @@ class VanillaSim(
                 // vanilla's system AI runs under V3ShipAI: it reads the ship as CAT moves it, but its wished heading and
                 // facing are vanilla's own maneuver's (BasicShipAI sets them before CAT overrides the engines); the sim
                 // has CAT's steering there unless the strafe's shadow is on (n49: CAT jets 0.28 vs 0.76 real per 10 s)
-                val sh = if (p.catShadowHeading) shadowStrafe(a, target[a.index]) else null
+                val sh = shadowStrafe(a, target[a.index])
                 if (sh != null) mobilityAI(a, time, target[a.index], sh[2], sh[0], sh[1], !retreating, retreating)
                 else mobilityAI(a, time, target[a.index], d[2], d[0], d[1], !retreating, retreating)
                 if (run.forward) {

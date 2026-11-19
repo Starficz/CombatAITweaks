@@ -9,14 +9,6 @@ import kotlin.math.sqrt
 
 internal const val DEG_TO_RAD = (PI / 180.0).toFloat()
 
-private val noFacings = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
-
-/**
- * An omni facing of all NaN ("keep its current offset") for [steps] steps, shared: read-only by convention (the
- * defence resolver only reads it).
- */
-fun noFacing(steps: Int): FloatArray = noFacings.getOrPut(steps) { FloatArray(steps) { Float.NaN } }
-
 /** A growable list of floats without boxing (hot paths of a batch). */
 class FloatList(capacity: Int = 16) {
     private var data = FloatArray(capacity)

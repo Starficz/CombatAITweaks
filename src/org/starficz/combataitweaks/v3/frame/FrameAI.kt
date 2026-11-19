@@ -12,7 +12,6 @@ import org.starficz.combataitweaks.capture.toKind
 import org.starficz.combataitweaks.sim.NEVER
 import org.starficz.combataitweaks.sim.Tuning
 import org.starficz.combataitweaks.sim.v3.DropRule
-import org.starficz.combataitweaks.sim.v3.FluxTrip
 import org.starficz.combataitweaks.sim.v3.Judge
 import org.starficz.combataitweaks.sim.v3.Steer
 import org.starficz.combataitweaks.sim.v3.SteerMode
@@ -65,9 +64,8 @@ class V3ShipAI(ship: ShipAPI, config: ShipAIConfig, val frame: FrameAI) : BasicS
 }
 
 /**
- * v3's frame AI (docs/v3-design.md §9), run by [V3ShipAI] after vanilla's AI each frame.
- * M0: with [Tuning.v3ForceShields], holds the shield on (the control audit's test). M1 ([Tuning.v3Move]): flies the
- * ship with the shared steering.
+ * v3's frame AI (docs/v3-design.md §9), run by [V3ShipAI] after vanilla's AI each frame: the shield, the ship's
+ * movement (the shared steering) and venting, by the planner's newest orders.
  */
 class FrameAI(val ship: ShipAPI) {
     val audit = ControlAudit()
@@ -94,9 +92,9 @@ class FrameAI(val ship: ShipAPI) {
         lastRun = engine.getTotalElapsedTime(false)
         traceVent = ""
         sampleHardFlux(lastRun)
-        if (Tuning.v3ForceShields >= 0.5f) holdShieldOn() else if (Tuning.v3Shields >= 0.5f) shields(engine)
-        if (Tuning.v3Move >= 0.5f) move(engine)
-        if (Tuning.v3Vent >= 0.5f) vent(engine)
+        shields(engine)
+        move(engine)
+        vent(engine)
     }
 
     /**
@@ -109,7 +107,7 @@ class FrameAI(val ship: ShipAPI) {
 
     /**
      * M3 (docs/v3-design.md §8, §9.3): v3 owns venting. Vanilla's vent command is always dropped; the ship vents only
-     * on a vent the planner tested on a snapshot under [MAX_VENT_AGE] old, and only if nothing it can see now reaches
+     * on a vent the planner tested on a snapshot under [Tuning.maxVentAge] old, and only if nothing it can see now reaches
      * it during the vent plus the shield's raise ([threatened]). A greedy vent ([Orders.ventGreedy]) has its own,
      * narrower veto ([ventThreat]).
      */
@@ -125,23 +123,23 @@ class FrameAI(val ship: ShipAPI) {
 
     private fun shouldVent(engine: CombatEngineAPI): Boolean {
         val ft = ship.fluxTracker
-        // nothing worth venting: the planner's and the sim's gate too (Judge.NO_FLUX; n63: half the normal vents were
+        // nothing worth venting: the planner's and the sim's gate too (Tuning.noFlux; n63: half the normal vents were
         // under 5 % flux, ~0.28 s of shield down and silent guns each)
-        if (ft.isOverloadedOrVenting || ft.currFlux < Judge.NO_FLUX * ft.maxFlux) return false
+        if (ft.isOverloadedOrVenting || ft.currFlux < Tuning.noFlux * ft.maxFlux) return false
         val orders = Planner.existing(engine)?.orders() ?: return false
-        if (engine.getTotalElapsedTime(false) - orders.snapTime > MAX_VENT_AGE) return false
-        // greedy vent (Tuning.v3GreedyVent): the sim found venting now loses less than holding the shield, fire and
+        if (engine.getTotalElapsedTime(false) - orders.snapTime > Tuning.maxVentAge) return false
+        // greedy vent: the sim found venting now loses less than holding the shield, fire and
         // all; the threat veto would block every one of them
         if (ship.id in orders.ventGreedy) {
             // greedy vents keep no full threat veto (in contact it would block them all), but not into missiles and
             // fighters that would put a sizeable hit on the armor during the vent (n59: hoplon annihilator rockets
             // landed on venting ships for 4k each, the sim having none of it; agents/greedy59). n60's veto (any
             // missile or fighter in reach) blocked all but one greedy vent; now only what heads for the ship counts
-            if (ventThreat(engine, ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + VETO_MARGIN)) { traceVent = "g"; return false }
+            if (ventThreat(engine, ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + Tuning.vetoMargin)) { traceVent = "g"; return false }
             traceVent = "G"; return true
         }
         if (ship.id !in orders.ventOk) return false
-        val window = ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + VETO_MARGIN
+        val window = ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + Tuning.vetoMargin
         if (threatened(engine, window)) { traceVent = "v"; return false }
         return true
     }
@@ -158,7 +156,7 @@ class FrameAI(val ship: ShipAPI) {
     private fun predictedFire(engine: CombatEngineAPI, window: Float): Boolean {
         val orders = Planner.existing(engine)?.orders() ?: return false
         val age = engine.getTotalElapsedTime(false) - orders.snapTime
-        if (age > MAX_ORDER_AGE) return false
+        if (age > Tuning.maxOrderAge) return false
         val bins = orders.incoming[ship.id] ?: return false
         val from = (age / Orders.INCOMING_BIN).toInt().coerceAtLeast(0)
         val to = ((age + window) / Orders.INCOMING_BIN).toInt()
@@ -234,12 +232,12 @@ class FrameAI(val ship: ShipAPI) {
 
     /**
      * M1 (docs/v3-design.md §9.1): advance on the planner's target with the shared steering ([Steer]), on this frame's
-     * positions. No orders yet, or older than [MAX_ORDER_AGE]: vanilla flies it.
+     * positions. No orders yet, or older than [Tuning.maxOrderAge]: vanilla flies it.
      */
     private fun move(engine: CombatEngineAPI) {
         val orders = Planner.existing(engine)?.orders() ?: return
         val now = engine.getTotalElapsedTime(false)
-        if (now - orders.snapTime > MAX_ORDER_AGE) return
+        if (now - orders.snapTime > Tuning.maxOrderAge) return
         val view = FrameView.of(engine, now)
         val self = view.index(ship.id) ?: return
         var t = orders.target[ship.id]?.let { view.index(it) } ?: -1
@@ -248,20 +246,14 @@ class FrameAI(val ship: ShipAPI) {
         val range = orders.range[ship.id] ?: return
         // §8: retreat once the latest safe retreat time is within the buffer (or nothing saves it); nothing sticks
         val retreatIn = (orders.retreatAt[ship.id] ?: NEVER).let { if (it >= NEVER) NEVER else it - now }
-        // a venting ship backs off until the vent is over and its shield could be up again (the sim's forecasts assume
-        // it: VanillaSim.CatSteering.mode); replans during a vent could say advance, and it used to stop and take the
-        // closing enemy's fire unshielded (n51 seed 8: 39 of 58 CAT vents)
-        val venting = ship.fluxTracker.isVenting
-        if (venting) ventEndAt = now + (ship.shield?.unfoldTime ?: 0f)
-        val ventRetreat = Tuning.v3VentRetreat >= 0.5f && (venting || now < ventEndAt)
-        val retreat = ship.id in orders.unsaveable || retreatIn < Tuning.v3Buffer || ventRetreat
+        val retreat = ship.id in orders.unsaveable || retreatIn < Tuning.retreatBuffer
         val mode = if (retreat) SteerMode.RETREAT else SteerMode.ADVANCE
         retreatingNow = retreat
         view.view.retreating[self] = retreat
         view.view.target[self] = t
         Steer.velocity(view.view, self, mode, t, range, ship.maxSpeed, out)
         ship.shipTarget = view.ships[t]
-        Drive.toward(ship, out[0], out[1], out[2])
+        Drive.toward(ship, out[0], out[1])
         // the steering's inputs and output, for the trace: target, its hold range and distance, the desired velocity
         val tgt = view.ships[t]
         val dist = kotlin.math.hypot(tgt.location.x - ship.location.x, tgt.location.y - ship.location.y)
@@ -274,15 +266,12 @@ class FrameAI(val ship: ShipAPI) {
     var retreatingNow = false
         private set
 
-    /** While venting: the game time the vent plus the shield's unfold would end (it retreats until then). */
-    private var ventEndAt = -99f
-
-    /** Game time the shield was last raised: it stays up at least [MIN_SHIELD_UP] so it doesn't chatter. */
+    /** Game time the shield was last raised: it stays up at least [Tuning.minShieldUp] so it doesn't chatter. */
     private var raisedAt = -99f
 
     /**
      * M4 (docs/v3-design.md §9.3): the shield's on/off is v3's (facing stays vanilla's). Up when fire reaches the ship
-     * within the shield's raise time + [SHIELD_MARGIN]: fire the planner's sim predicts ([predictedFire], shots not
+     * within the shield's raise time + [Tuning.shieldMargin]: fire the planner's sim predicts ([predictedFire], shots not
      * fired yet) or fire it can see now ([threatened]); otherwise down, so hard flux drains. Vanilla's toggle command is
      * dropped every frame. (n39: seen fire alone dropped shields between volleys; armor took 3x the raw damage.)
      */
@@ -291,23 +280,16 @@ class FrameAI(val ship: ShipAPI) {
         if (ship.fluxTracker.isOverloadedOrVenting) return
         ship.blockCommandForOneFrame(ShipCommand.TOGGLE_SHIELD_OR_PHASE_CLOAK)
         val now = engine.getTotalElapsedTime(false)
-        val window = shield.unfoldTime + SHIELD_MARGIN
+        val window = shield.unfoldTime + Tuning.shieldMargin
         var up = threatened(engine, window) || predictedFire(engine, window) ||
-            (shield.isOn && now - raisedAt < MIN_SHIELD_UP)
+            (shield.isOn && now - raisedAt < Tuning.minShieldUp)
         // the drop branch: down when it would overload too soon (and kept down a moment, against chatter): a drop goes
-        // on while it holds; once over, no new one for DropRule.REARM s ([DropRule.Latch], the sim's too)
+        // on while it holds; once over, no new one for Tuning.dropRearm s ([DropRule.Latch], the sim's too)
         if (up && dropLatch.down(now) { overloadDrop(engine, now) }) { up = false; traceVent += "D" }
-        // the flux trip: flux rising well past the plan's forecast, high already: down for a moment (FluxTrip)
-        fluxTrip.sample(now, ship.fluxTracker.fluxLevel)
-        Planner.existing(engine)?.orders()?.let { o -> o.fluxPath[ship.id]?.let { fluxTrip.plan(o.snapTime, it) } }
-        if (up && fluxTrip.down(now, ship.fluxTracker.fluxLevel)) { up = false; traceVent += "T" }
         if (up && shield.isOff) { shield.toggleOn(); raisedAt = now }
         else if (!up && shield.isOn) shield.toggleOff()
         audit.wantShield = up
     }
-
-    /** The flux trip ([FluxTrip], [Tuning.v3FluxTrip]). */
-    private val fluxTrip = FluxTrip(Orders.INCOMING_BIN)
 
     /** The drop branch's latch: when it last took the shield down ([DropRule.Latch], game time). */
     private val dropLatch = DropRule.Latch()
@@ -328,15 +310,15 @@ class FrameAI(val ship: ShipAPI) {
     /**
      * The drop branch ([Orders.dropShield]): [DropRule.wants] on the ship's flux, the hard flux gained over the last
      * second (shield hits are hard flux, and with the shield up it doesn't drain), and the planner's predicted damage
-     * over the next second and the next [DropRule.HORIZON] s ([Orders.incoming], as shield flux). The sim's CAT drop
-     * ships run the same rule on its own forecast (VanillaSim, [VanillaSimParams.catDropRule]).
+     * over the next second and the next [Tuning.dropHorizon] s ([Orders.incoming], as shield flux). The sim's CAT drop
+     * ships run the same rule on its own forecast (VanillaSim.catDrop).
      */
     private fun overloadDrop(engine: CombatEngineAPI, now: Float): Boolean {
         val orders = Planner.existing(engine)?.orders() ?: return false
-        if (ship.id !in orders.dropShield || now - orders.snapTime > MAX_ORDER_AGE) return false
+        if (ship.id !in orders.dropShield || now - orders.snapTime > Tuning.maxOrderAge) return false
         val shield = ship.shield ?: return false
         val ft = ship.fluxTracker
-        if (ft.fluxLevel < DropRule.MIN_LEVEL) return false
+        if (ft.fluxLevel < Tuning.dropMinLevel) return false
         val past = (ft.hardFlux - hardRing[hardIdx]).coerceAtLeast(0f)
         val perDamage = shield.fluxPerPointOfDamage * ship.mutableStats.shieldDamageTakenMult.modifiedValue
         fun incoming(window: Float): Float {
@@ -359,7 +341,7 @@ class FrameAI(val ship: ShipAPI) {
             com.fs.starfarer.api.combat.ShipAPI.HullSize.CAPITAL_SHIP -> 3f
             else -> 2f
         }
-        return DropRule.wants(ft.currFlux, ft.hardFlux, ft.maxFlux, past, incoming(1f), incoming(DropRule.HORIZON),
+        return DropRule.wants(ft.currFlux, ft.hardFlux, ft.maxFlux, past, incoming(1f), incoming(Tuning.dropHorizon),
             ((worstArmor() - 0.5f) * 2f).coerceAtLeast(0f), ship.hitpoints, ord,
             shield.type == com.fs.starfarer.api.combat.ShieldAPI.ShieldType.FRONT, limit)
     }
@@ -375,28 +357,11 @@ class FrameAI(val ship: ShipAPI) {
         return worst
     }
 
-    private fun holdShieldOn() {
-        val shield = ship.shield ?: return
-        if (ship.fluxTracker.isOverloadedOrVenting) return
-        // vanilla's toggle, given this frame in its AI pass, is dropped before commands are processed
-        ship.blockCommandForOneFrame(ShipCommand.TOGGLE_SHIELD_OR_PHASE_CLOAK)
-        if (shield.isOff) shield.toggleOn()
-        audit.wantShield = true
-    }
+
 }
 
-/** Orders older than this (game seconds) aren't flown: vanilla takes the ship. */
-private const val MAX_ORDER_AGE = 2f
-/** A vent approval from a snapshot older than this (game seconds) isn't acted on. */
-private const val MAX_VENT_AGE = 0.5f
-/** Seconds added to the vent window for the veto. */
-private const val VETO_MARGIN = 0.25f
 /** Hard flux samples (every 0.1 s) the drop rule keeps: one second. */
 private const val HARD_SAMPLES = 10
-/** Seconds added to the shield's raise time when looking for threats. */
-private const val SHIELD_MARGIN = 0.3f
-/** Least time a raised shield stays up (against chatter). */
-private const val MIN_SHIELD_UP = 0.5f
 
 /**
  * This frame's ships as [Steer] reads them, built once per frame for every v3 ship. Each ship's line of fire is its
@@ -445,7 +410,7 @@ class FrameView private constructor() {
         for (k in ships.indices) {
             val s = ships[k]
             val c = fieldCache.getOrPut(s.id) { FloatArray(3) { -1f } }
-            if (c[2] < 0f || now - c[2] >= FIELD_REFRESH) {
+            if (c[2] < 0f || now - c[2] >= Tuning.fieldRefresh) {
                 var reach = 0f
                 for (w in s.allWeapons) {
                     if (w.isDecorative || w.slot.isDecorative ||
@@ -473,7 +438,7 @@ class FrameView private constructor() {
         for (a in engine.asteroids) {
             if (view.n >= MAX_VIEW) break
             val near = v3.any { val dx = it.location.x - a.location.x; val dy = it.location.y - a.location.y
-                dx * dx + dy * dy < ASTEROID_RANGE * ASTEROID_RANGE }
+                dx * dx + dy * dy < Tuning.asteroidRange * Tuning.asteroidRange }
             if (near) view.add(a.location.x, a.location.y, a.velocity.x, a.velocity.y, a.collisionRadius, SteerView.OBSTACLE)
         }
     }
@@ -491,11 +456,8 @@ class FrameView private constructor() {
 
     companion object {
         private const val KEY = "CAT_V3_FRAME_VIEW"
-        /** Game seconds a ship's reach and closing are kept before being worked out again. */
-        private const val FIELD_REFRESH = 1f
         /** Ships and obstacles the view holds, and how near a v3 ship an asteroid must be to count. */
         private const val MAX_VIEW = 1024
-        private const val ASTEROID_RANGE = 4000f
 
         fun of(engine: CombatEngineAPI, now: Float): FrameView {
             val v = engine.customData.getOrPut(KEY) { FrameView() } as FrameView
@@ -506,11 +468,11 @@ class FrameView private constructor() {
 }
 
 /**
- * Turns a desired world velocity and facing into this frame's engine commands, giving the wanted one on each axis and
+ * Turns a desired world velocity into this frame's engine commands, giving the wanted one on each axis and
  * blocking the rest (vanilla's included: they were given in its AI pass this frame and are dropped before processing).
  */
 object Drive {
-    fun toward(ship: ShipAPI, vx: Float, vy: Float, facing: Float) {
+    fun toward(ship: ShipAPI, vx: Float, vy: Float) {
         // the thrust controller (sim/v3/Thrust.kt): the engine commands whose next velocity is closest to the wanted
         // one at the current facing; every other thrust command (vanilla's too) is blocked this frame
         val dt = (com.fs.starfarer.api.Global.getCombatEngine()?.elapsedInLastFrame ?: (1f / 60f)) *
@@ -526,9 +488,8 @@ object Drive {
         cmd(ship, c, org.starficz.combataitweaks.sim.v3.Thrust.LEFT, ShipCommand.STRAFE_LEFT)
         cmd(ship, c, org.starficz.combataitweaks.sim.v3.Thrust.RIGHT, ShipCommand.STRAFE_RIGHT)
         cmd(ship, c, org.starficz.combataitweaks.sim.v3.Thrust.DECELERATE, ShipCommand.DECELERATE)
-        // facing stays vanilla's unless v3Facing: vanilla turns front shields and broadsides to the threats, and the
-        // thrust above is worked out from whatever the facing is (n37: v3's facing at the target doubled arc misses)
-        if (Tuning.v3Facing >= 0.5f) turn(ship, facing)
+        // facing stays vanilla's: vanilla turns front shields and broadsides to the threats, and the thrust above is
+        // worked out from whatever the facing is (n37: v3's own facing at the target doubled arc misses)
     }
 
     private val tmp = FloatArray(2)
@@ -538,24 +499,7 @@ object Drive {
         if (chosen and bit != 0) ship.giveCommand(command, null, 0) else ship.blockCommandForOneFrame(command)
     }
 
-    /** Turns toward [facing] (degrees; NaN: hold the rotation) without overshooting: brakes at the stopping angle. */
-    private fun turn(ship: ShipAPI, facing: Float) {
-        if (facing.isNaN()) {
-            ship.blockCommandForOneFrame(ShipCommand.TURN_LEFT); ship.blockCommandForOneFrame(ShipCommand.TURN_RIGHT)
-            return
-        }
-        var diff = (facing - ship.facing) % 360f
-        if (diff > 180f) diff -= 360f
-        if (diff < -180f) diff += 360f
-        val acc = ship.turnAcceleration.coerceAtLeast(1f)
-        val wanted = Math.signum(diff) * minOf(ship.maxTurnRate, kotlin.math.sqrt(2f * acc * kotlin.math.abs(diff)))
-        val w = ship.angularVelocity
-        when {
-            w < wanted - 1f -> { ship.giveCommand(ShipCommand.TURN_LEFT, null, 0); ship.blockCommandForOneFrame(ShipCommand.TURN_RIGHT) }
-            w > wanted + 1f -> { ship.giveCommand(ShipCommand.TURN_RIGHT, null, 0); ship.blockCommandForOneFrame(ShipCommand.TURN_LEFT) }
-            else -> { ship.blockCommandForOneFrame(ShipCommand.TURN_LEFT); ship.blockCommandForOneFrame(ShipCommand.TURN_RIGHT) }
-        }
-    }
+
 }
 
 /** Which ships run v3, and attaching its frame AI to them. Main thread only. */

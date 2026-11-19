@@ -11,24 +11,9 @@ import org.starficz.combataitweaks.sim.VanillaSim
 import kotlin.math.max
 import kotlin.math.min
 
-/** Seconds before an overload whose incoming fire sets the overload cost's exposure ([Judge.overloadCost]; calib2.py's 2 s). */
-const val OVERLOAD_LOOKBACK = 2f
-/** An overload this early (s) reads its exposure from the run's first this many seconds instead. */
-const val MIN_LOOKBACK = 0.5f
 
 /** Reads one sim run for the planner: each CAT ship's trouble, and where its next sim vent can go. */
 object Judge {
-    /** Raw damage over a vent window that still counts as "no incoming fire" (stray hits). */
-    const val GAP_RAW = 50f
-    /**
-     * Below this flux level a vent isn't needed: the gap search returns the retreat time itself, the vent test and the
-     * sim skip the vent, and the frame AI doesn't start one (FrameAI.shouldVent). 0.05 since n63 (0.02 before): 560 of
-     * its 991 normal vents started under 5 % flux and lasted ~0.28 s, the shield down and the guns silent for nothing
-     * (agents/vent63); dissipation clears that much anyway.
-     */
-    const val NO_FLUX = 0.05f
-    /** In weapons range of an enemy ship, a vent must take longer than this (the user's 2 s guard). */
-    const val MIN_VENT_IN_RANGE = 2f
 
     /**
      * When [id] gets into trouble in [r] (seconds from the snapshot; -1: none), counting only until its sim vent
@@ -44,7 +29,7 @@ object Judge {
                 margin: Margin? = null): Float = withDeath(id, r, troubleCore(id, r, tradeRatio, tradeSlack, margin))
 
     /**
-     * [trouble] or [ventTrouble] with a death in the sim counted as trouble too ([Tuning.v3DeathTrouble]): the earlier
+     * [trouble] or [ventTrouble] with a death in the sim counted as trouble too: the earlier
      * of [t] (-1: none) and the ship's death within the horizon. Before 2026-11-19 only an overload, the flux margin
      * or the shieldless trade rule counted, so a retreat try in which the ship died without overloading validated as
      * safe: 74 % of the clean search sims behind flown-branch death-sized scores had no trouble (agents/cluster t1b).
@@ -52,7 +37,6 @@ object Judge {
      * off their published plan) doesn't pin a ship to "can't be saved".
      */
     private fun withDeath(id: String, r: Map<String, VanillaSim.Result>, t: Float): Float {
-        if (Tuning.v3DeathTrouble < 0.5f) return t
         val d = deathTime(id, r)
         return when { d < 0f -> t; t < 0f -> d; else -> min(t, d) }
     }
@@ -157,8 +141,8 @@ object Judge {
 
     /**
      * The first time at or after [from] (seconds from the run's snapshot) where [id] could vent with no incoming fire
-     * in [r]: raw damage over [t, t + vent length + raise time] at most [GAP_RAW], and, while any of its weapons is in
-     * range of an enemy ship, a vent longer than [MIN_VENT_IN_RANGE]. [NEVER] when there is none within the run.
+     * in [r]: raw damage over [t, t + vent length + raise time] at most [Tuning.quietRaw], and, while any of its weapons is in
+     * range of an enemy ship, a vent longer than [Tuning.minVentInRange]. [NEVER] when there is none within the run.
      * [ships] gives weapon reach and radii.
      */
     fun ventGap(id: String, r: Map<String, VanillaSim.Result>, ships: Map<String, SimShip>, from: Float): Float {
@@ -173,12 +157,12 @@ object Judge {
         val rate = max(1f, def.ventRate)
         for (i in first until steps) {
             val flux = o.flux[i]
-            if (flux < NO_FLUX * def.maxFlux) return i * DT
+            if (flux < Tuning.noFlux * def.maxFlux) return i * DT
             val length = flux / rate
-            if (length <= MIN_VENT_IN_RANGE && inRange(me, ship, r, ships, i)) continue
+            if (length <= Tuning.minVentInRange && inRange(me, ship, r, ships, i)) continue
             val endStep = min(steps - 1, i + ((length + def.unfoldTime) / DT).toInt() + 1)
             val before = if (i > 0) raw[i - 1] else 0f
-            if (raw[endStep] - before <= GAP_RAW) return i * DT
+            if (raw[endStep] - before <= Tuning.quietRaw) return i * DT
         }
         return NEVER
     }
@@ -215,12 +199,12 @@ object Judge {
      * [id]'s own cost in [r] by the horizon's end (docs/v3-design.md §14 "Net value and target rules"): [armorCost] x
      * armor lost (worst region, armor-rating units, as [lostAtEnd]) + [hullCost] (rising by [hullRamp]) x hull lost +
      * [deathCost] x its worth when it dies within the horizon, + the part of an overload past the horizon's end
-     * ([overloadCost], with [Tuning.v3OverloadCost]). Not simmed: infinite.
+     * ([overloadCost]; [overload] false leaves it out: tests). Not simmed: infinite.
      */
-    fun ownCost(id: String, r: Map<String, VanillaSim.Result>, armorCost: Float = Tuning.v3ArmorCost,
-                hullCost: Float = Tuning.v3HullCost, hullRamp: Float = Tuning.v3HullRamp,
-                deathCost: Float = Tuning.v3DeathCost,
-                overload: Boolean = Tuning.v3OverloadCost >= 0.5f): Float {
+    fun ownCost(id: String, r: Map<String, VanillaSim.Result>, armorCost: Float = Tuning.armorCost,
+                hullCost: Float = Tuning.hullCost, hullRamp: Float = Tuning.hullRamp,
+                deathCost: Float = Tuning.deathCost,
+                overload: Boolean = true): Float {
         val me = r[id] ?: return Float.POSITIVE_INFINITY
         val o = me.outcome ?: return Float.POSITIVE_INFINITY
         val d = me.defense ?: return Float.POSITIVE_INFINITY
@@ -239,7 +223,7 @@ object Judge {
      * to 15, agents/ovl64; at the planner's decisions 2-8 s ahead only 45 % of the overloaded seconds were inside
      * the 10 s horizon, n63 + n64, agents/ovlfix calib2.py). For the tail's seconds T (overload start + duration - the
      * horizon; 0 when it ends inside):
-     * - exposure: T x [exposure] x the raw damage a second landing on it in the [OVERLOAD_LOOKBACK] s before the
+     * - exposure: T x [exposure] x the raw damage a second landing on it in the [Tuning.overloadLookback] s before the
      *   overload (all deliveries), [hullShare] of it hull at [hullCost] (rising by [hullRamp], from the hull left at the
      *   horizon's end) and the rest armor at [armorCost];
      * - lost fire: T x [fire] x what it dealt a second over the horizon's seconds it wasn't overloaded.
@@ -248,10 +232,10 @@ object Judge {
      * The overload's seconds inside the horizon aren't charged: the sim already took their hits and their silent guns.
      * 0 when it doesn't overload, or the overload ends inside the horizon.
      */
-    fun overloadCost(id: String, r: Map<String, VanillaSim.Result>, armorCost: Float = Tuning.v3ArmorCost,
-                     hullCost: Float = Tuning.v3HullCost, hullRamp: Float = Tuning.v3HullRamp,
-                     exposure: Float = Tuning.v3OverloadExposure, hullShare: Float = Tuning.v3OverloadHullShare,
-                     fire: Float = Tuning.v3OverloadFire): Float {
+    fun overloadCost(id: String, r: Map<String, VanillaSim.Result>, armorCost: Float = Tuning.armorCost,
+                     hullCost: Float = Tuning.hullCost, hullRamp: Float = Tuning.hullRamp,
+                     exposure: Float = Tuning.overloadExposure, hullShare: Float = Tuning.overloadHullShare,
+                     fire: Float = Tuning.overloadFire): Float {
         val tail = overloadTail(id, r)
         if (tail <= 0f) return 0f
         val me = r[id]!!; val o = me.outcome!!; val d = me.defense!!
@@ -274,14 +258,14 @@ object Judge {
     }
 
     /**
-     * Raw damage a second (all deliveries) landing on [me] over the [OVERLOAD_LOOKBACK] s before [at] (seconds from the
-     * snapshot); with under [MIN_LOOKBACK] s of run before it, over the first [MIN_LOOKBACK] s.
+     * Raw damage a second (all deliveries) landing on [me] over the [Tuning.overloadLookback] s before [at] (seconds from the
+     * snapshot); with under [Tuning.overloadMinLookback] s of run before it, over the first [Tuning.overloadMinLookback] s.
      */
     private fun rawRateBefore(me: VanillaSim.Result, at: Float): Float {
         val raw = me.rawAll ?: return 0f
         if (raw.isEmpty()) return 0f
-        val to = max(at, MIN_LOOKBACK)
-        val from = max(0f, to - OVERLOAD_LOOKBACK)
+        val to = max(at, Tuning.overloadMinLookback)
+        val from = max(0f, to - Tuning.overloadLookback)
         val i1 = ((to / DT).toInt() - 1).coerceIn(0, raw.size - 1)
         val i0 = (from / DT).toInt() - 1
         val r0 = if (i0 >= 0) raw[min(i0, raw.size - 1)] else 0f

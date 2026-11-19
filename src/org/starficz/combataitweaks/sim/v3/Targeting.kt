@@ -4,6 +4,7 @@ package org.starficz.combataitweaks.sim.v3
 
 import kotlin.math.hypot
 import kotlin.math.max
+import org.starficz.combataitweaks.sim.Tuning
 
 /**
  * How a CAT ship picks the enemy it flies at and fires on in a sim (docs/v3-design.md §14): the sim re-applies the rule
@@ -13,7 +14,7 @@ import kotlin.math.max
 enum class TargetRule(val code: String) {
     /** The closest live enemy (centre distance minus its radius): v3's behaviour before 2026-11-19, the default. */
     CLOSEST("c"),
-    /** Within reach ([RULE_REACH_MARGIN]), the most exposed: overloaded or venting, high flux, low hull ([TargetScene.vulnerability]). */
+    /** Within reach ([Tuning.ruleReach]), the most exposed: overloaded or venting, high flux, low hull ([TargetScene.vulnerability]). */
     VULNERABLE("v"),
     /** Within reach, the quickest kill: least effective HP over this ship's damage rate, plus travel ([TargetScene.killTime]). */
     QUICK_KILL("q"),
@@ -21,20 +22,6 @@ enum class TargetRule(val code: String) {
     FOCUS("f"),
 }
 
-/**
- * The rules' reach: an enemy counts when its edge is within the ship's weapon reach + this (su). 500 su is a few
- * seconds' closing for most hulls at combat speed: a target the ship can be shooting soon, not one across the map
- * (beyond it the rule falls back to [TargetRule.CLOSEST]).
- */
-const val RULE_REACH_MARGIN = 500f
-/** [TargetRule.VULNERABLE]'s weights: down (overloaded or venting), shield flux level, hull missing (0..1 each). */
-const val VULN_DOWN = 3f
-const val VULN_FLUX = 2f
-const val VULN_HULL = 2f
-/** [TargetRule.VULNERABLE]: added for the current target, so a ship doesn't flip between two near-equal targets. */
-const val VULN_STICK = 0.5f
-/** The time rules ([TargetRule.QUICK_KILL], [TargetRule.FOCUS]): the current target's time is scaled by this (stickiness). */
-const val TIME_STICK = 0.8f
 
 /**
  * The ships as the target rules see them at one retarget step, filled by the sim ([org.starficz.combataitweaks.sim.VanillaSim]'s
@@ -63,17 +50,17 @@ class TargetScene(val n: Int) {
 
     fun hostile(s: Int, e: Int): Boolean = alive[e] && owner[e] != owner[s] && owner[e] in 0..1
 
-    /** [e] within [s]'s weapon reach + [RULE_REACH_MARGIN]. */
-    fun inReach(s: Int, e: Int): Boolean = gap(s, e) <= reach[s] + RULE_REACH_MARGIN
+    /** [e] within [s]'s weapon reach + [Tuning.ruleReach]. */
+    fun inReach(s: Int, e: Int): Boolean = gap(s, e) <= reach[s] + Tuning.ruleReach
 
     /**
-     * [TargetRule.VULNERABLE]'s score of [e] for [s] (higher: better): [VULN_DOWN] when down, [VULN_FLUX] x flux level
-     * when shielded (closer to an overload; a shieldless ship's flux doesn't expose it), [VULN_HULL] x hull missing,
+     * [TargetRule.VULNERABLE]'s score of [e] for [s] (higher: better): [Tuning.vulnDown] when down, [Tuning.vulnFlux] x flux level
+     * when shielded (closer to an overload; a shieldless ship's flux doesn't expose it), [Tuning.vulnHull] x hull missing,
      * minus the gap over the rule's reach (0..1: nearer wins among equals).
      */
     fun vulnerability(s: Int, e: Int): Float =
-        (if (down[e]) VULN_DOWN else 0f) + (if (shielded[e]) VULN_FLUX * flux[e] else 0f) + VULN_HULL * (1f - hullLevel[e]) -
-            max(0f, gap(s, e)) / (reach[s] + RULE_REACH_MARGIN)
+        (if (down[e]) Tuning.vulnDown else 0f) + (if (shielded[e]) Tuning.vulnFlux * flux[e] else 0f) + Tuning.vulnHull * (1f - hullLevel[e]) -
+            max(0f, gap(s, e)) / (reach[s] + Tuning.ruleReach)
 
     /**
      * [TargetRule.QUICK_KILL]'s time for [s] to kill [e] (lower: better): its effective HP over [s]'s dps (no overkill:
@@ -111,9 +98,9 @@ class TargetScene(val n: Int) {
             val g = gap(s, e)
             // a higher-is-better score for every rule
             val score = when (rule) {
-                TargetRule.VULNERABLE -> vulnerability(s, e) + if (e == current) VULN_STICK else 0f
-                TargetRule.QUICK_KILL -> -killTime(s, e) * (if (e == current) TIME_STICK else 1f)
-                else -> -focus[e] * (if (e == current) TIME_STICK else 1f)
+                TargetRule.VULNERABLE -> vulnerability(s, e) + if (e == current) Tuning.vulnStick else 0f
+                TargetRule.QUICK_KILL -> -killTime(s, e) * (if (e == current) Tuning.timeStick else 1f)
+                else -> -focus[e] * (if (e == current) Tuning.timeStick else 1f)
             }
             if (best < 0 || score > bestScore || (score == bestScore && g < bestGap)) { best = e; bestScore = score; bestGap = g }
         }

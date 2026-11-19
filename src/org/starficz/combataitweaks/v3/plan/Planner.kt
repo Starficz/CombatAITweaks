@@ -46,8 +46,8 @@ class Orders(
     /** CAT ships whose vent now passed the vent test on this snapshot (§7.2; empty until that sim has run). */
     val ventOk: Set<String>,
     /**
-     * CAT ships whose vent-now branch beat their hold branch in the search ([Tuning.v3GreedyVent],
-     * [org.starficz.combataitweaks.sim.v3.Search]): the frame AI vents them without its threat veto.
+     * CAT ships whose vent-now branch beat their hold branch in the search
+     * ([org.starficz.combataitweaks.sim.v3.Search]): the frame AI vents them without its threat veto.
      */
     val ventGreedy: Set<String>,
     /** CAT ships flying the drop branch: the frame AI also drops their shield by the overload-avoidance rule. */
@@ -70,12 +70,6 @@ class Orders(
      * closest): the trace shows which rule each ship flew and when it switched.
      */
     val rule: Map<String, TargetRule> = emptyMap(),
-    /**
-     * CAT ship id -> its flux level (of max flux) in the flown branch's sim of this snapshot every [INCOMING_BIN] s from
-     * [snapTime], for [INCOMING_SECONDS] (index 0: the first step): the frame AI's flux trip compares the real rise with
-     * it ([Tuning.v3FluxTrip], docs/v3-design.md §14 "Flux trip").
-     */
-    val fluxPath: Map<String, FloatArray> = emptyMap(),
 ) {
     companion object {
         const val INCOMING_BIN = 0.25f
@@ -87,7 +81,7 @@ class Orders(
  * v3's fleet planner (docs/v3-design.md §7): one thread per battle, pulling snapshots from the main thread. It asks
  * for a snapshot, the main thread captures one in [advance], the thread runs its sims on it and publishes [Orders],
  * then asks again. Per snapshot (§7.2): the carried plan first, then bisection sims until every ship's retreat time
- * has settled or [Tuning.v3MaxSims] have run, then the vent test for ships with a quiet gap now; orders go out after
+ * has settled or [Tuning.maxSims] have run, then the vent test for ships with a quiet gap now; orders go out after
  * every sim.
  *
  * The thread ends by itself once no snapshot comes for [IDLE_SECONDS] (the battle is over or paused); [advance]
@@ -98,11 +92,6 @@ class Planner private constructor() {
         private const val KEY = "CAT_V3_PLANNER"
         private const val IDLE_SECONDS = 5L
         private const val LOG_EVERY = 10f
-        /**
-         * Fewest game seconds between snapshots. M0 measured ~0.5 ms per capture on the main thread, and with one sim
-         * per snapshot the planner asked for one nearly every frame; this keeps it near 10 a second.
-         */
-        private const val MIN_SNAPSHOT_INTERVAL = 0.1f
         /** Captured snapshots kept in memory for [switchSnaps], and the least game time between two recorded. */
         private const val RECENT_SNAPSHOTS = 8
         private const val SWITCH_SNAPSHOT_EVERY = 1f
@@ -154,10 +143,10 @@ class Planner private constructor() {
     private var snapshots = 0
 
     /**
-     * The sims' workers (Tuning.v3Workers - 1; the planner thread runs one sim itself): null with 1. Idle workers time
+     * The sims' workers (Tuning.workers - 1; the planner thread runs one sim itself): null with 1. Idle workers time
      * out, so a battle's pool leaves no threads behind.
      */
-    private val pool: java.util.concurrent.ThreadPoolExecutor? = (Tuning.v3Workers.toInt() - 1).takeIf { it >= 1 }?.let { n ->
+    private val pool: java.util.concurrent.ThreadPoolExecutor? = (Tuning.workers.toInt() - 1).takeIf { it >= 1 }?.let { n ->
         var made = 0
         java.util.concurrent.ThreadPoolExecutor(n, n, 10L, TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue()) { r ->
             Thread(r, "CAT-v3-sim-${++made}").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
@@ -194,11 +183,11 @@ class Planner private constructor() {
             ageSum += now - o.snapTime
             if (o.snapTime != lastSnapSeen) { lastSnapSeen = o.snapTime; snapshots++; snapshotsTotal++ }
             TraceRecorder.get(engine)?.recordV3Cycle(now, o.snapTime, o.ships, o.captureMs, o.simMs, o.overloadAt.size,
-                o.sims, o.retreatAt.count { it.value - now < Tuning.v3Buffer }, o.unsaveable.size, o.ventOk.size, o.ventGreedy.size,
+                o.sims, o.retreatAt.count { it.value - now < Tuning.retreatBuffer }, o.unsaveable.size, o.ventOk.size, o.ventGreedy.size,
                 o.rule.size)
         }
 
-        if (now - lastCapture >= MIN_SNAPSHOT_INTERVAL && wantSnapshot.compareAndSet(true, false)) {
+        if (now - lastCapture >= Tuning.snapshotInterval && wantSnapshot.compareAndSet(true, false)) {
             lastCapture = now
             val started = System.nanoTime()
             try {
@@ -285,7 +274,7 @@ class Planner private constructor() {
                 started = System.nanoTime()
             }
         }
-        var sims = search.run(snap, Tuning.v3MaxSims.toInt().coerceAtLeast(1), onSim)
+        var sims = search.run(snap, Tuning.maxSims.toInt().coerceAtLeast(1), onSim)
         val before = search.chosen()
         val rulesBefore = search.rules()
         sims += search.verify(snap, sims + 1, onSim)
@@ -326,7 +315,7 @@ class Planner private constructor() {
             val maxFlux = maxOf(1f, res.maxFlux)
             sb.append('"').append(id).append("\":{\"try\":").append(n(tries[id] ?: NEVER))
                 .append(",\"va\":").append(n(vents[id] ?: NEVER))
-                .append(",\"tr\":").append(n(troubles[id] ?: Judge.trouble(id, r, Tuning.v3TradeRatio, Tuning.v3TradeSlack)))
+                .append(",\"tr\":").append(n(troubles[id] ?: Judge.trouble(id, r, Tuning.tradeRatio, Tuning.tradeSlack)))
                 .append(",\"vs\":").append(n(o.ventStart)).append(",\"ve\":").append(n(o.ventEnd))
                 .append(",\"ov\":").append(n(o.overloadStart))
                 .append(",\"al\":").append(n(o.armorLost[o.steps - 1], 0)).append(",\"hl\":").append(n(o.hullLost[o.steps - 1], 0))
@@ -334,11 +323,9 @@ class Planner private constructor() {
             // the branch search: the branch simmed (h hold, d drop, v vent now), and the one flown after this sim
             branch[id]?.let { sb.append(",\"br\":\"").append(it.code).append('"') }
             chosen[id]?.let { sb.append(",\"ch\":\"").append(it.code).append('"') }
-            if (Tuning.v3TargetRules >= 0.5f) {
-                sb.append(",\"ru\":\"").append((rule[id] ?: TargetRule.CLOSEST).code)
-                    .append("\",\"rc\":\"").append((rules[id] ?: TargetRule.CLOSEST).code).append('"')
-                res.targets?.getOrNull(0)?.let { sb.append(",\"tg\":\"").append(it).append('"') }
-            }
+            sb.append(",\"ru\":\"").append((rule[id] ?: TargetRule.CLOSEST).code)
+                .append("\",\"rc\":\"").append((rules[id] ?: TargetRule.CLOSEST).code).append('"')
+            res.targets?.getOrNull(0)?.let { sb.append(",\"tg\":\"").append(it).append('"') }
             sb.append(",\"fx\":[")
             val every = (1f / org.starficz.combataitweaks.sim.DT).toInt()
             var i = every - 1
@@ -369,7 +356,6 @@ class Planner private constructor() {
         val unsaveable = HashSet<String>()
         val search = HashMap<String, String>()
         val incoming = HashMap<String, FloatArray>()
-        val fluxPath = HashMap<String, FloatArray>()
         val plan = this.search.published()
         val ventGreedy = this.search.greedy()
         val dropShield = this.search.drops()
@@ -386,11 +372,6 @@ class Planner private constructor() {
                 }
                 incoming[id] = bins
             }
-            (this.search.flownResult(id, snap.time)?.get(id) ?: results[id])?.let { r ->
-                val o = r.outcome ?: return@let
-                if (o.steps <= 0 || r.maxFlux <= 0f) return@let
-                fluxPath[id] = FloatArray(nBins + 1) { k -> o.flux[minOf(o.steps - 1, maxOf(0, k * per - 1))] / r.maxFlux }
-            }
             if (id !in brackets) continue
             val p = plan[id] ?: NEVER
             retreat[id] = if (p >= NEVER) NEVER else snap.time + p
@@ -405,7 +386,7 @@ class Planner private constructor() {
             ranges[id] = Pursuit.approachDistance(me, byId[t]?.collisionRadius ?: 0f)
         }
         published.set(Orders(++cycle, incoming, sims, retreat, unsaveable, search, ventOk, ventGreedy, dropShield, snap.time, overloads, targets, ranges,
-            snap.cat.size, captureMs, simMs, this.search.rules(), fluxPath))
+            snap.cat.size, captureMs, simMs, this.search.rules()))
     }
 
     private fun log(engine: CombatEngineAPI, now: Float) {

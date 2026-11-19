@@ -31,10 +31,6 @@ class Volley(
     autoUseSystem: Boolean = false,
 ) {
     private val gunnery = Gunnery(shooter, timeline, autoUseSystem)
-    /** [Gunnery.burstBeamAmmo]. */
-    var burstBeamAmmo: Boolean
-        get() = gunnery.burstBeamAmmo
-        set(v) { gunnery.burstBeamAmmo = v }
     /** The shooter's time mult this step (a phase ship's changes as it cloaks). */
     var timeMult: Float
         get() = gunnery.timeMult
@@ -47,8 +43,6 @@ class Volley(
     /** Weapon [k]'s target index in [targets], or -1. */
     fun targetOf(k: Int): Int = current[k]
 
-    /** Weapon [k]'s turret angle (ship-local) and whether it is in its firing cycle (the threat evaluator). */
-    fun turretAngle(k: Int): Float = gunnery.angle(k)
     fun cycling(k: Int): Boolean = gunnery.cycling(k)
 
     /** Weapon [k]'s cooldown left and ammo now (the attack module's candidate test). */
@@ -71,8 +65,6 @@ class Volley(
      * since n58, missiles; not beams) hold on them. Null: none.
      */
     var blocked: BooleanArray? = null
-    /** Guided missiles that can hit allies hold on a blocked line too (from n58; false: projectiles only, as before). */
-    var holdMissiles = true
     /**
      * Per weapon, a target index it engages before the ship's own (the vanilla sim: a ship-AI missile volley at the
      * attack module's chosen target), -1 none; null: none. [aimPending] re-targets on the next step.
@@ -95,7 +87,7 @@ class Volley(
             for (k in weapons.indices) {
                 val w = weapons[k]
                 val lineBlocked = b != null && current[k] >= 0 && b[current[k]] && w.friendlyFire &&
-                    (w.mode == FireMode.PROJECTILE || (w.mode == FireMode.GUIDED_MISSILE && holdMissiles))
+                    (w.mode == FireMode.PROJECTILE || w.mode == FireMode.GUIDED_MISSILE)
                 merged[k] = (f != null && f[k] && !lineBlocked) || ((enabled?.get(k) ?: true) && !(h != null && h[k]) && !lineBlocked)
             }
             gunnery.step(i, gate, sinkOf, merged)

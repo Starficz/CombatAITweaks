@@ -1,7 +1,7 @@
 package org.starficz.combataitweaks.sim
 
 // The damage-dealt fixes (docs/v3-design.md §14 "Damage dealt over-forecast", 2026-11-19): burst beams use ammo
-// (VanillaSimParams.burstBeamAmmo), vanilla's regenerating-ammo latches (lessVsShields), the outcome's armor points
+// (burst beams' ammo), vanilla's regenerating-ammo latches (lessVsShields), the outcome's armor points
 // (DefenseOutcome.armorHpLost) and the roll salt (rollSalt).
 
 private fun dealtDefense(id: String, owner: Int, shieldOn: Boolean, armor: ArmorInfo? = null) = SimDefense(
@@ -38,11 +38,8 @@ internal fun damageDealtTests() {
         val r = VanillaSim(snap, params.apply { rollSalt = salt }).run()
         return r["T"]!!.rawBy["S"] ?: 0f
     }
-    fun p(ammo: Boolean = true, lvs: Boolean = true) = VanillaSimParams(friendlyFireHold = true).apply { burstBeamAmmo = ammo; lessVsShields = lvs }
-    // old: no ammo use, 500 dps for 10 s (less the first step)
-    val old = raw(false, p(ammo = false, lvs = false))
-    check(old > 4500f, "burst beam ammo: off, it fires 500 dps without a pause") { "$old" }
-    // with ammo: 40 bursts of 50 + 2 a second (in tens) over 10 s: at most 60 bursts = 3,000
+    fun p() = VanillaSimParams()
+    // burst beam ammo: 40 bursts of 50 + 2 a second (in tens) over 10 s: at most 60 bursts = 3,000
     val bare = raw(false, p())
     check(bare in 2400f..3050f, "burst beam ammo: on, its 40 rounds and their regeneration limit it") { "$bare" }
     // on a shield that covers it: from full down to 75 %, then a wait for a full magazine (tens every 5 s): ~3 dumps
@@ -50,8 +47,6 @@ internal fun damageDealtTests() {
     check(shielded in 900f..1700f, "less vs shields: held at 75 % ammo on a shield until full again") { "$shielded" }
     val noHint = raw(true, p(), lvs = false)
     check(noHint > shielded + 800f, "less vs shields: a weapon without the hint keeps firing on the shield") { "$noHint vs $shielded" }
-    val off = raw(true, p(lvs = false))
-    check(off > shielded + 800f, "less vs shields: the switch off fires as before") { "$off vs $shielded" }
 
     // armor points: one 100 energy hit (40 through the armor, none to hull)'s cells sum, against the worst region's drop (about 0.8 of it)
     val armor = ArmorInfo(width = 10, height = 10, cells = FloatArray(100) { 10f }, rating = 150f, originX = -50f,

@@ -70,7 +70,7 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
  * settled, and per ship how often its published retreat time changed by more than 0.5 s between sims.
  */
 class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30,
-             private val params: VanillaSimParams = VanillaSimParams(friendlyFireHold = true),
+             private val params: VanillaSimParams = VanillaSimParams(),
              private val useMargin: Boolean = true,
              /**
               * Re-sims of the published plan under other roll salts ([VanillaSimParams.rollSalt]) for the dealt audit's
@@ -79,8 +79,8 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
              private val resims: Int = 0,
              /**
               * Tuning overrides for this model's search (`-Dcat.tune.<name>` while it runs, so every sim's
-              * [Tuning.apply] keeps them; a snapshot's own setting of the same name still wins), e.g. the old branch
-              * search with v3ClusterSearch 0.
+              * [Tuning.apply] keeps them; a snapshot's own setting of the same name still wins), e.g. another
+              * maxSims or cost weight.
               */
              private val tune: Map<String, Float> = emptyMap(),
              /** The sim-budget study this model's plans go to ([BudgetStudy]); null: none. */
@@ -113,7 +113,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
     private val switchRows = ArrayList<String>()
     private var wallNs = 0L
     private var verifySims = 0
-    // the final unsaveable check (Tuning.v3FinalUCheck): ship-snapshots marked unsaveable after the search, re-checked,
+    // the final unsaveable check: ship-snapshots marked unsaveable after the search, re-checked,
     // cleared; drop-branch ship-snapshots of the published plan: count, the plan sim's armor (cell points) + hull
     // lost by +10 s against the real, |error|, flux level error at +5 s, overloads within 10 s sim / real; the overload
     // cost: plan-sim CAT ship-snapshots with an overload tail past the horizon, their tail seconds and cost
@@ -126,7 +126,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
      */
     private val decisions = System.getenv("REPLAY_DECISIONS")?.takeIf { it.isNotBlank() }
         ?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
-    /** REPLAY_WORKERS (default 1): sims a round runs at once, as v3Workers in the game. */
+    /** REPLAY_WORKERS (default 1): sims a round runs at once, as Tuning.workers in the game. */
     private val pool = (System.getenv("REPLAY_WORKERS")?.toIntOrNull() ?: 1).let { w ->
         if (w <= 1) null else java.util.concurrent.Executors.newFixedThreadPool(w - 1) { r -> Thread(r).apply { isDaemon = true } }
     }
@@ -165,7 +165,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
         var clusterIds: Map<String, Int> = allyIds
         var clusterSize: Map<Int, Int> = allyIds.values.groupingBy { it }.eachCount()
         var clustersRead = false
-        // cluster sizes per CAT ship-snapshot: ally radius (v3ClusterRange), fight clusters at 0 / 3 / 6 s of closing
+        // cluster sizes per CAT ship-snapshot: ally radius (Tuning.clusterRange), fight clusters at 0 / 3 / 6 s of closing
         // (cold: no previous targets), and the search's own
         for ((k, c) in listOf(allyIds, search.fightClusters(s, byIdS, 0f, emptyMap()), search.fightClusters(s, byIdS, 3f, emptyMap()),
                 search.fightClusters(s, byIdS, 6f, emptyMap())).withIndex()) {
@@ -345,7 +345,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
                         for (st in deathDbg) {
                             if (st.branch[id] != b) continue
                             val tt = st.tries[id] ?: NEVER
-                            val atPub = tt == t || (t < org.starficz.combataitweaks.sim.v3.Bracket.NOW && tt < org.starficz.combataitweaks.sim.v3.Bracket.NOW)
+                            val atPub = tt == t || (t < Tuning.retreatNow && tt < Tuning.retreatNow)
                             val offTry = s.cat.count { o -> o != id && (st.tries[o] ?: NEVER) != (pubAfterSearch[o] ?: NEVER) }
                             val offBr = st.branch.count { (o, ob) -> o != id && ob != st.chosen[o] }
                             val nt = org.starficz.combataitweaks.sim.v3.Judge.net(id, st.results)
@@ -399,7 +399,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
     fun report() {
         dealtAudit.print(name)
         val sn = maxOf(1, snaps).toDouble()
-        System.err.println(("cluster search $name (v3ClusterSearch ${tune["v3ClusterSearch"] ?: "default"}): sims per snapshot %.2f (search %.2f, verify %.2f); " +
+        System.err.println(("cluster search $name: sims per snapshot %.2f (search %.2f, verify %.2f); " +
             "branches done when the search ended %d of %d (%.1f%%); death-sized rows (net < -2 x worth, plan sim alive) after the search %d (flown branch %d), " +
             "after verification %d (flown %d)").format((simsSearch + simsVerify) / sn, simsSearch / sn, simsVerify / sn, pairsDone, pairsAll,
             100.0 * pairsDone / maxOf(1, pairsAll), deathRows[0], deathRows[1], deathRows[2], deathRows[3]))
@@ -437,7 +437,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
 /**
  * Cluster estimators compared, no sims (docs/v3-design.md §14 "Fight clusters"): per snapshot each estimator's
  * clusters of CAT ships, as the share of CAT ship-snapshots by cluster size (1 / 2-3 / 4-6 / 7+) and clusters a
- * snapshot: the ally radius ([Tuning.v3ClusterRange]); fight clusters by any weapon's reach or the guns', at 0 / 1.5 / 3 s
+ * snapshot: the ally radius ([Tuning.clusterRange]); fight clusters by any weapon's reach or the guns', at 0 / 1.5 / 3 s
  * of closing (cold: no previous plan's targets, the vanilla maneuver targets only).
  */
 class ClusterSizes : Model {
@@ -455,7 +455,7 @@ class ClusterSizes : Model {
         est["ally"] = search.clusters(s, byId)
         for (guns in listOf(false, true)) for (t in listOf(0f, 1.5f, 3f))
             est["%s %.1fs".format(if (guns) "guns" else "any", t)] = search.fightClusters(s, byId, t, emptyMap(), guns)
-        // the coupling graph (v3DevCoupling): the ships a deviation reaches (coupled + itself) as the "size", and the
+        // the coupling graph: the ships a deviation reaches (coupled + itself) as the "size", and the
         // deviations one sim can hold (a greedy independent set in id order) as "clusters a snapshot"
         for (guns in listOf(false, true)) for (t in listOf(0f, 1.5f, 3f)) {
             val nb = search.couplings(search.fightSets(s, byId, t, emptyMap(), guns))
@@ -487,7 +487,7 @@ class ClusterSizes : Model {
  * The sim-budget study (the user, 2026-11-19: "let's just assume we can get a lot of speed up. how much better if we do
  * more sims?"): the same snapshot's search at several sim budgets (models run in order, the [reference] last), each
  * lower budget's published plan per CAT ship against the reference's: the flown branch, the target rule, the
- * published retreat time (agreeing within the bracket's resolution, max([Bracket.MIN_RESOLUTION], 25 % of the
+ * published retreat time (agreeing within the bracket's resolution, max([Tuning.retreatResolution], 25 % of the
  * earlier), or both never) and the unsaveable mark; and the regret, the reference search's own net value
  * ([org.starficz.combataitweaks.sim.v3.Search.netAt]) of its choice less that of the lower budget's (branch at its
  * retreat time; a try the reference didn't sim: the reference's value of that branch at its own published time,
@@ -522,8 +522,8 @@ class BudgetStudy(private val reference: String) {
                 if (rf.rule == lw.rule) a.rule++
                 if (rf.unsaveable == lw.unsaveable) a.unsave++
                 val same = if (rf.retreat >= NEVER || lw.retreat >= NEVER) rf.retreat >= NEVER && lw.retreat >= NEVER
-                    else abs(rf.retreat - lw.retreat) <= maxOf(org.starficz.combataitweaks.sim.v3.Bracket.MIN_RESOLUTION,
-                        org.starficz.combataitweaks.sim.v3.Bracket.REL_RESOLUTION * minOf(rf.retreat, lw.retreat))
+                    else abs(rf.retreat - lw.retreat) <= maxOf(Tuning.retreatResolution,
+                        Tuning.retreatResolutionShare * minOf(rf.retreat, lw.retreat))
                 if (same) a.retreat++
                 var regret: Float? = 0f
                 var approx = false
@@ -795,83 +795,19 @@ val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)
 fun main(args: Array<String>) {
     // the sim-budget study (BudgetStudy): the cluster search at 12 / 24 / 48 / 96 sims, the last the reference
     val budget = BudgetStudy("v3plan96s")
-    val allModels = listOf<Model>(Coast, ClusterSizes(), Vanilla(),
-        Vanilla(VanillaSimParams(badTargetBackOff = false), "v-nobad"),
-        Vanilla(VanillaSimParams(shieldAi = false), "v-noshieldai"),
-        Vanilla(VanillaSimParams(safeVentHold = false), "v-nosafevent"),
-        Vanilla(VanillaSimParams(shieldCovers = false), "v-nocovers"),
-        Vanilla(VanillaSimParams(aheadOfFriends = false), "v-noahead"),
-        Vanilla(VanillaSimParams(leadMiss = false), "v-nomiss"),
-        Vanilla(VanillaSimParams(pdMissilesFirst = false), "v-nopd"),
-        Vanilla(VanillaSimParams(shotsInFlight = false), "v-noshots"),
-        Vanilla(VanillaSimParams(phaseAi = false), "v-nophase"),
-        Vanilla(VanillaSimParams(pdMissilesFirst = false), "v-oracle-all-nopd", oracleAll = true),
-        Vanilla(name = "v-oracle", oracle = true),
-        Vanilla(VanillaSimParams(friendlyFireHold = true), "v3"), V3Plan(), V3Plan("v3plan12", maxSims = 12),
-        V3Plan("v3plan12-ownmsl", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { missileAnyTarget = false }),
-        V3Plan("v3plan12-nolive", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { firstPickLive = false }),
-        V3Plan("v3plan12-noboost", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { modelZeroFluxBoost = false }),
-        V3Plan("v3plan12-old", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply {
-            stickyRetreat = false; burnVetoes = false; modelDisplacer = false; captureBackingOff = false; phaseDilation = false
-            chasingFar = false; burnRules = false }),
-        V3Plan("v3plan12-noburnrules", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { burnRules = false }),
-        V3Plan("v3plan12-nodronestrike", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { genericDroneStrike = false; droneStrikeAI = false }),
-        V3Plan("v3plan12-nomicro", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { microburnRules = false }),
-        V3Plan("v3plan12-noshadow", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { catShadowHeading = false }),
-        V3Plan("v3plan12-noemp", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { empAI = false }),
-        V3Plan("v3plan12-nopursue", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { displacerPursuing = false }),
-        V3Plan("v3plan12-oldomni", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { vanillaOmniAim = false }),
-        V3Plan("v3plan12-ownpd", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { fleetPd = false }),
-        // the n58 sim changes off: missile candidates' cooldown, armor-hit lanes, missile friendly-fire hold, drone strike filter
-        V3Plan("v3plan12-pre58", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply {
-            missileCandidateCooldown = false; spreadHits = false; missileFfHold = false; droneStrikeMissileFilter = false }),
-        V3Plan("v3plan12-nocand", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { missileCandidateCooldown = false }),
-        V3Plan("v3plan12-nospread", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { spreadHits = false }),
-        V3Plan("v3plan12-nothreat", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { threatEval = false }),
-        V3Plan("v3plan12-threatnohull", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { threatHullDrop = false }),
-        V3Plan("v3plan12-nofighter", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { fighterTargets = false }),
+    // v3.5: the arms of retired switches went with them (docs/vanilla-ai/retired-switches.md, docs/v3-design.md §14);
+    // these models stay
+    val allModels = listOf<Model>(Coast, ClusterSizes(),
+        // the vanilla-mimic sim with CAT ships advancing on their closest enemy; the oracles fly the CAT ships
+        // (v-oracle) or every ship (v-oracle-all) on their real paths, to tell motion error from damage error
+        Vanilla(), Vanilla(name = "v-oracle", oracle = true), Vanilla(name = "v-oracle-all", oracleAll = true),
+        // the planner (v3plan12: the golden replays' model, tools/golden), and without the safety margin
+        V3Plan(), V3Plan("v3plan12", maxSims = 12), V3Plan("v3plan-nomargin", useMargin = false),
+        // re-sims of the published plan under other roll salts: the winner's-curse check
         V3Plan("v3plan12-resim", maxSims = 12, resims = 3),
-        // the branch search before one deviation per cluster (docs/v3-design.md §14): the round-robin
-        V3Plan("v3plan12-rr", maxSims = 12, tune = mapOf("v3ClusterSearch" to 0f)),
-        // the cluster search's clusters and deviation tries (docs/v3-design.md §14 "Fight clusters"): ally radius with
-        // the bisection tries in deviation sims (the first cluster search), fight clusters for deviations, also for
-        // verification, and the deviation sims' others on their published retreat times
-        V3Plan("v3plan12-ally", maxSims = 12, tune = mapOf("v3FightClusters" to 0f, "v3DevPublished" to 0f)),
-        V3Plan("v3plan12-fight", maxSims = 12, tune = mapOf("v3FightClusters" to 1f, "v3DevPublished" to 0f)),
-        V3Plan("v3plan12-fightv", maxSims = 12, tune = mapOf("v3FightClusters" to 2f, "v3DevPublished" to 0f)),
-        V3Plan("v3plan12-fightp", maxSims = 12, tune = mapOf("v3FightClusters" to 1f, "v3DevPublished" to 1f)),
-        V3Plan("v3plan12-fightvp", maxSims = 12, tune = mapOf("v3FightClusters" to 2f, "v3DevPublished" to 1f)),
-        V3Plan("v3plan12-allyp", maxSims = 12, tune = mapOf("v3FightClusters" to 0f, "v3DevPublished" to 1f)),
-        // the coupling graph (no two deviators sharing an enemy) by any weapon / guns, 0 / 3 s of closing, published others
-        V3Plan("v3plan12-cpl", maxSims = 12, tune = mapOf("v3DevCoupling" to 1f, "v3DevPublished" to 1f, "v3FightGuns" to 0f, "v3FightTime" to 3f)),
-        V3Plan("v3plan12-cplg", maxSims = 12, tune = mapOf("v3DevCoupling" to 1f, "v3DevPublished" to 1f, "v3FightGuns" to 1f, "v3FightTime" to 0f)),
-        V3Plan("v3plan12-cplg3", maxSims = 12, tune = mapOf("v3DevCoupling" to 1f, "v3DevPublished" to 1f, "v3FightGuns" to 1f, "v3FightTime" to 3f)),
-        V3Plan("v3plan12-cplgb", maxSims = 12, tune = mapOf("v3DevCoupling" to 1f, "v3DevPublished" to 0f, "v3FightGuns" to 1f, "v3FightTime" to 0f)),
         // the sim-budget study (BudgetStudy), shipped settings, the reference last
         V3Plan("v3plan12s", maxSims = 12, study = budget), V3Plan("v3plan24s", maxSims = 24, study = budget),
-        V3Plan("v3plan48s", maxSims = 48, study = budget), V3Plan("v3plan96s", maxSims = 96, study = budget),
-        // the 2026-11-19 damage-dealt fixes off (docs/v3-design.md §14 "Damage dealt over-forecast")
-        V3Plan("v3plan12-nobbammo", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { burstBeamAmmo = false }),
-        V3Plan("v3plan12-nolvs", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { lessVsShields = false }),
-        V3Plan("v3plan12-pre-dmg", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { burstBeamAmmo = false; lessVsShields = false }),
-        V3Plan("v3plan12-emptyvent", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { emptyVentKeepsRetreat = false }),
-        V3Plan("v3plan12-cshield", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { catShieldRule = true }),
-        V3Plan("v3plan12-cshieldtgt", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { catShieldRule = true; catShieldTargetOnly = true }),
-        V3Plan("v3plan12-nochase", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { chasingFar = false }),
-        V3Plan("v3plan12-nosticky", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { stickyRetreat = false }),
-        V3Plan("v3plan12-noburnveto", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { burnVetoes = false }),
-        V3Plan("v3plan12-nodisp", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { modelDisplacer = false }),
-        V3Plan("v3plan12-nobackcap", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { captureBackingOff = false }),
-        V3Plan("v3plan12-nophasetm", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { phaseDilation = false }),
-        // the 2026-11-19 drop rule off: CAT drop ships on vanilla's looser evalDrop (docs/v3-design.md §14)
-        V3Plan("v3plan12-olddrop", maxSims = 12, params = VanillaSimParams(friendlyFireHold = true).apply { catDropRule = false }), V3Plan("v3plan-noff", params = VanillaSimParams(friendlyFireHold = false)), V3Plan("v3plan-nomargin", useMargin = false),
-        Vanilla(VanillaSimParams(friendlyFireHold = true, manualGuns = false), "v3-noguns"),
-        Vanilla(name = "v-oracle-all", oracleAll = true),
-        Vanilla(VanillaSimParams().apply { fleetPd = false }, name = "v-oracle-all-ownpd", oracleAll = true),
-        // the fire-gap experiments (docs/vanilla-ai/fire-gap-report.md): no missiles; no flux discipline; neither
-        Vanilla(VanillaSimParams(fireMissiles = false), "v-oracle-all-nomsl", oracleAll = true),
-        Vanilla(VanillaSimParams(fireDiscipline = false), "v-oracle-all-nodisc", oracleAll = true),
-        Vanilla(VanillaSimParams(fireMissiles = false, fireDiscipline = false), "v-oracle-all-nomsl-nodisc", oracleAll = true))
+        V3Plan("v3plan48s", maxSims = 48, study = budget), V3Plan("v3plan96s", maxSims = 96, study = budget))
     // REPLAY_MODELS=name,name runs only those models
     val only = System.getenv("REPLAY_MODELS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
     val models = if (only == null) allModels else allModels.filter { it.name in only }

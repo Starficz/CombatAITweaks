@@ -3,7 +3,7 @@ package org.starficz.combataitweaks.sim
 import org.starficz.combataitweaks.sim.v3.CatPolicy
 import kotlin.math.hypot
 
-// VanillaSimParams.emptyVentKeepsRetreat: a CAT ship retreating at zero flux keeps retreating after its planned vent
+// The empty-vent rule: a CAT ship retreating at zero flux keeps retreating after its planned vent
 // (Search.ventTimes puts it at once: nothing to vent), as the frame AI does; with flux to vent, the vent still ends it.
 
 private fun ventDefense(id: String, owner: Int, flux: Float) = SimDefense(
@@ -21,7 +21,7 @@ private fun ventDefense(id: String, owner: Int, flux: Float) = SimDefense(
 internal fun emptyVentTests() {
     // CAT frigate P at zero flux, 1,500 from an unarmed, parked enemy E: beyond its reach + radii + closing, so a
     // retreating P holds there; an advancing one closes to its hold range
-    fun endDistance(flux: Float, keep: Boolean): Float {
+    fun endDistance(flux: Float): Float {
         val p = ship("P", owner = 0, x = 0f, maxSpeed = 150f)
         val e = ship("E", owner = 1, x = 1500f, facing = 180f)
         val inputs = DamageInputs(emptyList(), emptyList(), emptyList(),
@@ -29,17 +29,14 @@ internal fun emptyVentTests() {
         val snap = Snapshot(0f, listOf(p, e), SimParams(200), emptyMap(), emptyMap(), inputs, setOf("P"))
         // retreat now, vent now (what Search.ventTimes gives a ship retreating at zero flux)
         val policy = CatPolicy(mapOf("P" to 0f), mapOf("P" to 0f))
-        val r = VanillaSim(snap, VanillaSimParams(friendlyFireHold = true).apply { emptyVentKeepsRetreat = keep },
-            catPolicy = policy).run()
+        val r = VanillaSim(snap, VanillaSimParams(), catPolicy = policy).run()
         val tp = r["P"]!!.timeline; val te = r["E"]!!.timeline
         val k = tp.steps - 1
         return hypot(tp.x[k] - te.x[k], tp.y[k] - te.y[k])
     }
-    val keep = endDistance(0f, true)
-    val old = endDistance(0f, false)
+    val keep = endDistance(0f)
     check(keep > 1350f, "empty vent: a zero-flux retreat goes on after its empty vent") { "end distance $keep" }
-    check(old < keep - 200f, "empty vent: switched off, it turns back and closes after the empty vent") { "end distance $old vs $keep" }
     // with flux to vent (40 %), the vent is real: it ends the retreat either way and the ship advances again
-    val vented = endDistance(400f, true)
+    val vented = endDistance(400f)
     check(vented < keep - 200f, "empty vent: a real vent still ends the retreat") { "end distance $vented vs $keep" }
 }

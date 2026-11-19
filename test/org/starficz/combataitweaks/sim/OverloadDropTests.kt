@@ -111,9 +111,7 @@ private fun quietSnap(flux: Float = 0f, overload: Float = 0f): Snapshot {
 }
 
 private fun finalCheckTests() {
-    val was = Tuning.v3FinalUCheck
-    try {
-        Tuning.set("v3FinalUCheck", 1f)
+    run {
         // a clean plan: P marked unsaveable by a (counterfactual) search sim, but the plan's own sim finds it safe
         val snap = quietSnap()
         val s = Search()
@@ -124,14 +122,6 @@ private fun finalCheckTests() {
         check(!s.unsaveable("P") && s.finalCleared == 1, "final check: cleared when the published plan's sim shows no trouble") {
             "unsaveable ${s.unsaveable("P")} cleared ${s.finalCleared}" }
         check((s.published()["P"] ?: -1f) < 0.25f, "final check: a cleared ship keeps its validated retreat now") { "${s.published()["P"]}" }
-        // switched off: the mark stands
-        Tuning.set("v3FinalUCheck", 0f)
-        val off = Search()
-        off.run(snap, 4)
-        off.bracket("P", Branch.HOLD)!!.update(0f, 0.5f)
-        off.verify(snap, 5)
-        check(off.unsaveable("P") && off.finalChecked == 0, "final check: off, the mark stands")
-        Tuning.set("v3FinalUCheck", 1f)
         // in trouble on the plan too: overloaded at the snapshot, every sim (the plan's) has it in trouble now
         val ovl = quietSnap(flux = 1000f, overload = 3f)
         val k = Search()
@@ -141,7 +131,5 @@ private fun finalCheckTests() {
         k.verify(ovl, 5)
         check(k.unsaveable("P") && k.finalChecked == 1 && k.finalCleared == 0,
             "final check: kept when the published plan's sim has it in trouble") { "checked ${k.finalChecked} cleared ${k.finalCleared}" }
-    } finally {
-        Tuning.set("v3FinalUCheck", was)
     }
 }

@@ -13,18 +13,19 @@ import org.starficz.combataitweaks.sim.Snapshot
 import org.starficz.combataitweaks.sim.VanillaSim
 import kotlin.math.max
 import kotlin.math.min
+import org.starficz.combataitweaks.sim.Tuning
 
 /**
  * The event margin (docs/v3-design.md §7.3): how close to its flux cap a shielded CAT ship can get before one
- * discrete event, mistimed by up to [WINDOW] seconds, overloads it. A single sim times bursts and salvos by timers
+ * discrete event, mistimed by up to [Tuning.marginWindow] seconds, overloads it. A single sim times bursts and salvos by timers
  * that restart at each snapshot, so near the cap "overload or not" flips between snapshots 0.1 s apart (n42, seed 6
  * Hammerhead: flux 0.85-0.90 in three sims, safe in two, dead in one, by its own guns' timing). Trouble is therefore
  * reaching maxFlux - M(t), with M(t) in this ship's shield flux:
- * - its own fire for [WINDOW] at the rate vanilla allows near the cap: the weapons cheap enough to always fire (their
+ * - its own fire for [Tuning.marginWindow] at the rate vanilla allows near the cap: the weapons cheap enough to always fire (their
  *   sustained flux fits in half the net dissipation, cheapest first, as the autofire discipline) plus the largest
  *   single group of same-type flux weapons (the one group the attack module fires by hand above the threshold);
  * - plus the largest single enemy event at t: among enemies whose AI targets this ship at t and whose weapons reach it
- *   within [WINDOW] (range + its radius + what they close at top speed), one enemy's guns in range for [WINDOW] plus
+ *   within [Tuning.marginWindow] (range + its radius + what they close at top speed), one enemy's guns in range for [Tuning.marginWindow] plus
  *   one salvo of its limited-ammo missile launchers in range. The largest, not the sum: one volley landing at the
  *   wrong moment, not everyone at once. (First version counted every enemy in reach and all own weapons: 94% of real
  *   overloads flagged 3.4 s ahead in n42, but 41% of quiet ship-snapshots flagged too.)
@@ -33,7 +34,6 @@ import kotlin.math.min
  */
 class Margin(private val snap: Snapshot) {
     companion object {
-        const val WINDOW = 1f
         /** Steps between margin refreshes (0.25 s): enemies move little in between. */
         const val EVERY = 5
     }
@@ -43,7 +43,7 @@ class Margin(private val snap: Snapshot) {
     private val ownFlux = HashMap<String, Float>()
 
     /**
-     * This ship's own fire for [WINDOW] near the cap: the always-fire weapons (cheapest first within half the net
+     * This ship's own fire for [Tuning.marginWindow] near the cap: the always-fire weapons (cheapest first within half the net
      * dissipation) plus the largest group of the remaining same-type flux weapons (the attack module's manual group).
      */
     fun ownEvent(id: String): Float = ownFlux.getOrPut(id) {
@@ -57,7 +57,7 @@ class Margin(private val snap: Snapshot) {
         for ((w, c) in costs) if (c <= budget) { always += c; budget -= c } else rest += w to c
         val group = rest.groupBy { (w, _) -> "${w.mode}/${w.kind}/${w.damage}/${w.range}" }.values
             .maxOfOrNull { g -> g.sumOf { it.second.toDouble() }.toFloat() } ?: 0f
-        (always + group) * WINDOW
+        (always + group) * Tuning.marginWindow
     }
 
     /** Shield flux per point of [w]'s damage on [def]. */
@@ -94,7 +94,7 @@ class Margin(private val snap: Snapshot) {
             val sh = inputs.shooterById[eid] ?: continue
             val dx = e.timeline.x[i] - x; val dy = e.timeline.y[i] - y
             val d = kotlin.math.sqrt(dx * dx + dy * dy)
-            val closing = es.maxSpeed * WINDOW
+            val closing = es.maxSpeed * Tuning.marginWindow
             val sizeMult = sh.damageVsSize.getOrElse(ship.hullClass.ordinal) { 1f }
             var guns = 0f
             var salvo = 0f
@@ -103,7 +103,7 @@ class Margin(private val snap: Snapshot) {
                 val per = shieldFluxPer(w, def) * sizeMult
                 if (w.missile != null) {
                     if (w.ammo > 0) salvo += w.damage * min(w.ammo, max(1, w.burstSize)) * per
-                } else guns += w.sustainedDps * WINDOW * per
+                } else guns += w.sustainedDps * Tuning.marginWindow * per
             }
             worst = max(worst, guns + salvo)
         }

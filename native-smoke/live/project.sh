@@ -65,7 +65,6 @@ stage_mod() {
 
 # CAT_TRACE=false turns off the battle trace (saves/common/cat_trace/ in the work folder)
 # CAT_FLIGHT=false turns off the flight recorder (the battle summary, saves/common/cat_flight/<tag>_00_stats)
-# CAT_PD=false leaves point defense out of the predictions (plan §14), for A/B runs
 # tunebattle: CAT_TUNE_SEEDS (comma separated), CAT_TUNE_MODES (cat,vanilla), CAT_TUNE_FP (per side),
 # CAT_TUNE_MIX (line: 1 capital, 2 cruisers, destroyers and frigates to CAT_TUNE_DP deployment points, default 160;
 # patrol: the earlier small-ship patrols at CAT_TUNE_FP), CAT_TUNE_SECONDS (cap per round, game seconds), CAT_TUNE_SLICES (games sharing the seeds: groups
@@ -75,7 +74,7 @@ stage_mod() {
 # same speed); CAT_TUNE_SET: extra -D settings for CAT's tunables, space separated
 # (e.g. CAT_TUNE_SET="-Dcat.tune.horizon=8 -Dcat.tune.reactionTime=0.5")
 java_args() {
-    printf '%s\n' "-Dcat.trace=${CAT_TRACE:-true}" "-Dcat.pd=${CAT_PD:-true}" "-Dcat.flight=${CAT_FLIGHT:-true}" \
+    printf '%s\n' "-Dcat.trace=${CAT_TRACE:-true}" "-Dcat.flight=${CAT_FLIGHT:-true}" \
         "-Dcat.tune.seeds=${CAT_TUNE_SEEDS:-1,2,3}" "-Dcat.tune.modes=${CAT_TUNE_MODES:-cat,vanilla}" \
         "-Dcat.tune.fp=${CAT_TUNE_FP:-60}" "-Dcat.tune.seconds=${CAT_TUNE_SECONDS:-240}" \
         "-Dcat.tune.slices=${CAT_TUNE_SLICES:-1}" "-Dcat.tune.speed=${CAT_TUNE_SPEED:-3}" \

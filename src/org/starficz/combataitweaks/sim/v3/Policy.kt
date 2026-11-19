@@ -3,6 +3,7 @@ package org.starficz.combataitweaks.sim.v3
 // Pure: no game API (docs/v3-design.md §5).
 
 import org.starficz.combataitweaks.sim.NEVER
+import org.starficz.combataitweaks.sim.Tuning
 
 /** Steps between a sim CAT ship's re-picks of its target by its rule ([TargetRule]; 0.5 s). */
 const val RETARGET_STEPS = 10
@@ -29,7 +30,7 @@ class CatPolicy(
     private val rule: Map<String, TargetRule> = emptyMap(),
     /**
      * Each ship's target on the previous snapshot's plan (enemy id): the rules other than closest favour it a little
-     * at t = 0 ([VULN_STICK], [TIME_STICK]), so the live ship doesn't flip between near-equal targets every snapshot.
+     * at t = 0 ([Tuning.vulnStick], [Tuning.timeStick]), so the live ship doesn't flip between near-equal targets every snapshot.
      */
     private val previous: Map<String, String> = emptyMap(),
     /**

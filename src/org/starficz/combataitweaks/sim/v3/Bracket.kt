@@ -5,6 +5,7 @@ package org.starficz.combataitweaks.sim.v3
 import org.starficz.combataitweaks.sim.NEVER
 import kotlin.math.max
 import kotlin.math.min
+import org.starficz.combataitweaks.sim.Tuning
 
 /**
  * One CAT ship's retreat-time search (docs/v3-design.md §7.1, §7.4), in seconds relative to the current snapshot.
@@ -18,10 +19,6 @@ import kotlin.math.min
 class Bracket(private val maxAge: Float = 1.5f) {
     companion object {
         const val NONE = -1f
-        /** A try this close to now that still ends in trouble: the ship can't be saved by retreating. */
-        const val NOW = 0.25f
-        const val MIN_RESOLUTION = 0.25f
-        const val REL_RESOLUTION = 0.25f
     }
 
     var safe = NONE
@@ -68,12 +65,12 @@ class Bracket(private val maxAge: Float = 1.5f) {
             fail = if (fail == NONE) f else min(fail, f)
             failAge = 0f
             if (safe != NONE && safe >= fail) safe = NONE
-            if (t < NOW) unsaveable = true
+            if (t < Tuning.retreatNow) unsaveable = true
         }
     }
 
     /**
-     * The final unsaveable check passed ([Search.verify], [org.starficz.combataitweaks.sim.Tuning.v3FinalUCheck]):
+     * The final unsaveable check passed ([Search.verify]):
      * retreating at [t] (now) in the published plan's own sim ended in no trouble. The verdict and its carry are
      * dropped and the sim is recorded as evidence ([update]): [published] stays [t] (validated by that sim), and the
      * next snapshot searches later retreat times again instead of re-testing "now" first.
@@ -83,7 +80,7 @@ class Bracket(private val maxAge: Float = 1.5f) {
         update(t, -1f)
     }
 
-    private fun tolerance(lo: Float) = max(MIN_RESOLUTION, REL_RESOLUTION * lo)
+    private fun tolerance(lo: Float) = max(Tuning.retreatResolution, Tuning.retreatResolutionShare * lo)
 
     /** Whether another sim would move its answer by more than the resolution. */
     /**
