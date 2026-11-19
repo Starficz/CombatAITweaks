@@ -205,7 +205,7 @@ internal fun VanillaSim.shieldBleed(a: Agent, time: Float, incoming: PriorityQue
     val danger = eta < 2f || bigArmor > 0.5f * rating || bigArmor > 0.25f * st.hull
     val hullDanger = bigHull > sliver
     val cleared = danger || (st.hull < 150f * a.ord() && inEnemyReach(a))
-    if (cleared || hullDanger) a.noShieldUntil = -1f
+    if (cleared || hullDanger) { a.noShieldUntil = -1f; a.noShieldAtSnapshot = false }
     if (time < a.nextBehave) return
     a.nextBehave = time + 0.25f + 0.5f * (((a.index * 73856093) xor ((time * 1000f).toInt() * 19349663)) and 0xFFFF) / 65535f
     if (cleared || a.ship.isPhaseShip) return
@@ -213,10 +213,16 @@ internal fun VanillaSim.shieldBleed(a: Agent, time: Float, incoming: PriorityQue
     val safe = !hullDanger && a.takenHist.mean(5f) <= sliver && eta > raise
     val fluxUp = (a.hardHist.slope(5f) > -0.02f && a.hard() > 0.03f) || (!st.shieldUp && a.flux() > 0.01f)
     when (bleedDecision(safe, fluxUp, a.backingHist.mean(5f), a.nearestHist.slope(5f))) {
-        1 -> a.noShieldUntil = time + 1f
-        -1 -> a.noShieldUntil = -1f
+        // until the 5 s windows hold real samples (the first 5 s: prefilled, damage taken unknown), only renew the
+        // flag the real ship had at the snapshot (n65-n67 fix 3: with the prefill alone, ships backing off under fire
+        // dropped their shields at the start; vanilla flux abs +4 %)
+        1 -> if (time >= BLEED_WARMUP || a.noShieldAtSnapshot) a.noShieldUntil = time + 1f
+        -1 -> { a.noShieldUntil = -1f; a.noShieldAtSnapshot = false }
     }
 }
+
+/** The behaviour module's statistics window (5 s): before it passes, the bleed rule's histories are the prefill. */
+private const val BLEED_WARMUP = 5f
 
 /**
  * The behaviour module's set / unset of DO_NOT_USE_SHIELDS (N.java:154-162, RC7): 1 set (backing off or opening the

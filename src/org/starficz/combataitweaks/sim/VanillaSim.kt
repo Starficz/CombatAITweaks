@@ -246,9 +246,10 @@ class VanillaSim(
         var takenAtSample = 0f
         /**
          * The behaviour module's DO_NOT_USE_SHIELDS (hard-flux bleed): the shield stays down until then; its next
-         * evaluation (N.java, RC7: every 0.25-0.75 s).
+         * evaluation (N.java, RC7: every 0.25-0.75 s); whether the real ship had it at the snapshot (the start).
          */
-        var noShieldUntil = -1f
+        var noShieldAtSnapshot = info?.flags?.contains("DO_NOT_USE_SHIELDS") == true
+        var noShieldUntil = if (noShieldAtSnapshot) 1f else -1f
         var nextBehave = 0f
         /** Its maneuver is the pursuit (the PURSUING flag): set by the maneuver pick. */
         var pursuing = info?.flags?.contains("PURSUING") == true
