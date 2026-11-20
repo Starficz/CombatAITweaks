@@ -901,36 +901,38 @@ internal fun useMissilesUp(panic: Boolean, ammo: Int, maxAmmo: Int, hullLevel: F
 }
 
 /**
- * Vanilla autofire's regenerating-ammo latches (P.java:131-175, :559-575), on
- * [g]'s hold flags this step: a USE_LESS_VS_SHIELDS weapon whose target's shield is up and covers [me] holds at
- * 75 % ammo or less and then until its magazine is full; other regenerating weapons hold from one round until a third
- * (or 5 rounds, or always when the magazine is under 12).
+ * Vanilla autofire's ammo latches (private.java:134-181, :571-584, RC7), on [g]'s hold flags this step: a
+ * USE_LESS_VS_SHIELDS weapon whose target's shield is up and covers its mount stops at 80 % ammo or less (one
+ * round) and waits for a full magazine (without regenerating ammo it never fires on that shield); other
+ * regenerating weapons (not PD, not DO_NOT_CONSERVE) stop at one round and wait for a third (or 5 rounds, or always
+ * when the magazine is under 12).
  */
 internal fun VanillaSim.regenHolds(g: Gun, me: Body?, i: Int, agentById: Map<String, Agent>) {
     me ?: return
     val ws = g.shooter.weapons
     val ta = targetAgents(g, agentById)
+    val cf = cos(Math.toRadians(me.facing.toDouble())).toFloat(); val sf = sin(Math.toRadians(me.facing.toDouble())).toFloat()
     for (k in g.regen) {
         val w = ws[k]
         val ammo = g.volley.ammoLeft(k)
-        if (ammo < 0) continue
-        var covers = false
         if (w.lessVsShields) {
+            var covers = false
             val t = g.volley.targetOf(k)
             val e = if (t >= 0) ta[t].let { if (it >= 0) agents[it] else null } else null
             val st = e?.stepper
             val d = e?.def
-            if (e != null && st != null && d != null && st.shieldUp && !e.ship.isFighter) {
-                val face = if (d.shield == ShieldKind.OMNI && !e.omni[i].isNaN()) e.omni[i] else e.body.facing + d.shieldOffset
-                covers = abs(shortestRotation(face, angleOf(me.x - e.body.x, me.y - e.body.y))) <= d.shieldArc / 2f
+            if (e != null && st != null && d != null && st.shieldUp && !e.ship.isFighter && d.shield != ShieldKind.NONE) {
+                val face = if (d.shield == ShieldKind.OMNI && !e.omniNow.isNaN()) e.omniNow else e.body.facing + d.shieldOffset
+                val mx = me.x + w.mountX * cf - w.mountY * sf; val my = me.y + w.mountX * sf + w.mountY * cf
+                covers = inArc(face, d.shieldArc, e.body.x, e.body.y, mx, my)
             }
-        }
-        if (covers) {
-            if (ammo <= 1 || ammo <= 0.75f * w.maxAmmo) g.regenOk[k] = false
-            if (!g.regenOk[k] && ammo >= w.maxAmmo) g.regenOk[k] = true
-        } else if (w.lessVsShields) {
-            g.regenOk[k] = true
-        } else {
+            if (!covers) g.regenOk[k] = true
+            else if (ammo < 0 || w.ammoPerSecond <= 0f) g.regenOk[k] = false
+            else {
+                if (ammo <= 1 || ammo <= 0.8f * w.maxAmmo) g.regenOk[k] = false
+                if (!g.regenOk[k] && ammo >= w.maxAmmo) g.regenOk[k] = true
+            }
+        } else if (ammo >= 0) {
             if (ammo <= 1) g.regenOk[k] = false
             if (!g.regenOk[k] && (ammo >= 0.34f * w.maxAmmo || ammo >= 5 || w.maxAmmo < 12)) g.regenOk[k] = true
         }
@@ -946,28 +948,43 @@ internal fun VanillaSim.targetAgents(g: Gun, agentById: Map<String, Agent>): Int
         .also { g.targetAgent = it }
 
 /**
- * Vanilla's friendly-fire hold (gunnery.md §6), per target of [g]'s ship [a]: an allied non-fighter ship near the
- * line from [a] to the target, and not behind the target, blocks it. Danger radius: ally radius x 1.1 + flight time
- * x its speed x 0.75, flight = min(3, distance / projectile speed); blocked when 1 - distance to the line / that
- * radius > 0.1. Simplified: ship centres for mounts, no burst term, every ally counted as shielded.
+ * Vanilla's friendly-fire danger (OO0O.java:411-520, RC7), per target of [g]'s ship [a], from its centre to the
+ * target's: an allied non-fighter ship near the line blocks when 1 - its distance to the line / its danger radius
+ * > 0.1. Danger radius: 1.1 x its radius (x0.8 with its shield down) + its speed (max of top speed and speed + 20)
+ * x (0.75 x the flight time + the longest FF burst), flight = min(3, distance / (closing speed + projectile
+ * speed)). Allies past the line's reach, over 100 degrees off it, or behind the target within 20 degrees don't count.
+ * Simplified: ship centres for mounts, one projectile speed per ship.
  */
 internal fun VanillaSim.lineOfFire(g: Gun, a: Agent, agentById: Map<String, Agent>) {
     val ta = targetAgents(g, agentById)
     val speed = (a.info?.projectileSpeed ?: 1000f).coerceAtLeast(100f)
+    var burst = 0f
+    for (w in g.shooter.weapons) if (w.friendlyFire && w.missile == null) burst = max(burst, burstTime(w))
     for (t in g.targets.indices) {
         g.blocked[t] = false
         val tk = ta[t]
         if (tk < 0) continue
         val tg = agents[tk]
-        val len = dist(a, tg)
+        val dx = tg.body.x - a.body.x; val dy = tg.body.y - a.body.y
+        val len = length(dx, dy)
         if (len < 1f) continue
-        val flight = min(3f, len / speed)
+        val closing = len - length(dx + tg.body.vx - a.body.vx, dy + tg.body.vy - a.body.vy)
+        val flight = min(3f, len / max(1f, closing + speed))
+        val lineAng = angleOf(dx, dy)
+        val reachT = len + tg.ship.collisionRadius
         for (e in agents) {
-            if (e.owner != a.owner || e === a || e === tg || !alive(e)) continue
+            if (e.owner != a.owner || e === a || e === tg || !alive(e) || e.ship.isFighter) continue
             val eR = e.ship.collisionRadius
-            // not behind the target
-            if (dist(a, e) > len + tg.ship.collisionRadius + eR) continue
-            val dangerR = eR * 1.1f + flight * e.ship.maxSpeed * 0.75f
+            val ex = e.body.x - a.body.x; val ey = e.body.y - a.body.y
+            val de = length(ex, ey)
+            val eSpeed = max(e.ship.maxSpeed, e.body.speed + 20f)
+            if (de > len + eR + eSpeed * flight) continue
+            val off = abs(shortestRotation(lineAng, angleOf(ex, ey)))
+            if (off > 100f) continue
+            if (!tg.phased && de > reachT + eR && off < 20f) continue
+            var dangerR = eR * 1.1f
+            if (e.stepper?.shieldUp != true) dangerR *= 0.8f
+            dangerR += flight * eSpeed * 0.75f + burst * eSpeed
             val d = sqrt(Steer.segmentDist2(e.body.x, e.body.y, a.body.x, a.body.y, tg.body.x, tg.body.y))
             if (1f - d / dangerR > 0.1f) {
                 g.blocked[t] = true

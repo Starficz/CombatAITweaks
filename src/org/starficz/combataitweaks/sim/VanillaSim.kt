@@ -417,9 +417,13 @@ class VanillaSim(
         /** Per target: an ally blocks the line (friendly-fire hold), and the target's agent index (-1: none). */
         val blocked = BooleanArray(targets.size)
         var targetAgent: IntArray? = null
-        /** Regenerating-ammo weapons and their latches (true: may start firing). */
+        /**
+         * Autofire's ammo latches (private.java:134-181, RC7): USE_LESS_VS_SHIELDS weapons, and regenerating-ammo
+         * weapons that aren't PD or DO_NOT_CONSERVE (missiles too); their latches (true: may start firing).
+         */
         val regen = shooter.weapons.indices.filter { k -> shooter.weapons[k].let { w ->
-            w.ammo >= 0 && w.maxAmmo in 1..100000 && w.ammoPerSecond > 0f && (w.lessVsShields || !w.pd) && w.missile == null } }.toIntArray()
+            w.lessVsShields || (w.ammo >= 0 && w.maxAmmo in 1..100000 && w.ammoPerSecond > 0f && !w.pd &&
+                !w.hint(WeaponHint.DO_NOT_CONSERVE)) } }.toIntArray()
         val regenOk = BooleanArray(shooter.weapons.size) { true }
     }
 
