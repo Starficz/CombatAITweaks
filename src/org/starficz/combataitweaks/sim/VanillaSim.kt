@@ -987,6 +987,26 @@ class VanillaSim(
     /** Vanilla's heavy-missile count for a ship as a volley's target: only the missiles flying at that ship. */
     internal var missileHeavyAt: (Agent, Float) -> Int = { _, _ -> 0 }
 
+    // Hooks for the vent / shield / phase modules (sim/vanilla/ThreatEval.kt, VentShields.kt) into other modules'
+    // state; null: those modules' own approximation (the behaviour before the hook was connected).
+    /** Weapon k's live barrel angle (world degrees); null: its target's bearing when engaging the ship, else its slot. */
+    internal var weaponAngleHook: ((Gun, Int) -> Float)? = null
+    /** Seconds left in weapon k's burst (getBurstFireTimeRemaining); null: its whole burst while firing. */
+    internal var burstLeftHook: ((Gun, Int) -> Float)? = null
+    /**
+     * Guided missiles in flight toward a ship due within the time: (damage, DamageKind ordinal, eta, from x, from y)
+     * per missile into the buffer, returns the count; null: none (the hit queue holds landed and unguided ones).
+     */
+    internal var missilesInboundHook: ((Agent, Float, FloatArray) -> Int)? = null
+    /** A shield's active arc now (arc x unfold); null: the full arc when up, 0 when down. */
+    internal var activeArcHook: ((Agent) -> Float)? = null
+    /** Mean armor over (facing, arc) (vanilla's armor evaluator); null: the rating less the worst cell's loss. */
+    internal var armorArcHook: ((Agent, Float, Float) -> Float)? = null
+    /** The maneuver's PHASE_ATTACK_RUN flag; null: never set. */
+    internal var phaseAttackRunHook: ((Agent) -> Boolean)? = null
+    /** The shield is idle (off and out of its OUT state); null: 0.35 s since the shield AI's own drop. */
+    internal var shieldIdleHook: ((Agent) -> Boolean)? = null
+
     /** Each shooter's gun (its weapons and their live state), by ship id; set by [run]. */
     internal var gunOf: Map<String, Gun> = emptyMap()
     /** The run's fighters; set by [run]. */

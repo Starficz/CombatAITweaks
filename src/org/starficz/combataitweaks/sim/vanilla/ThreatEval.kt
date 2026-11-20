@@ -44,6 +44,13 @@ internal class VsState(n: Int) {
     // C.java's scans: damage per second by DamageKind ordinal, and EMP per second (index 5)
     val dps = FloatArray(6)
     var scanEta = 1000f
+    /** The longest burst left of a firing fires_one_burst weapon in the last weapon scan (C.java:931-934). */
+    var oneBurst = 0f
+    /** [VanillaSim.missilesInboundHook]'s buffer. */
+    val inbound = FloatArray(5 * 48)
+    /** Captured KEEP_SHIELDS_ON / OK_TO_CANCEL_SYSTEM_USE_TO_VENT, until (-1: not set). */
+    var keepShieldsUntil = -2f
+    var okCancelUntil = -2f
 
     // the ship's own eval (BasicShipAI's C, 360°, every 0.05-0.1 s): what the behaviour and vent modules read
     var nextEval = 0f
@@ -112,7 +119,8 @@ internal fun VanillaSim.gunTargets(g: VanillaSim.Gun): IntArray = g.targetAgent 
  * Whether weapon [k] of [e]'s gun [g] points at [a] (bearing [brg] from [e], within [half] degrees): a weapon engaging
  * [a] tracks it; any other rests at its slot angle (a hardpoint always does). Vanilla reads the barrel's live angle.
  */
-internal fun weaponPointsAt(g: VanillaSim.Gun, ta: IntArray, k: Int, eFacing: Float, a: Agent, brg: Float, half: Float): Boolean {
+internal fun VanillaSim.weaponPointsAt(g: VanillaSim.Gun, ta: IntArray, k: Int, eFacing: Float, a: Agent, brg: Float, half: Float): Boolean {
+    weaponAngleHook?.let { return abs(shortestRotation(it(g, k), brg)) <= half }
     val t = g.volley.targetOf(k)
     if (t >= 0 && t < ta.size && ta[t] == a.index) return true
     return abs(shortestRotation(normalizeAngle(eFacing + g.shooter.weapons[k].slotAngle), brg)) <= half
@@ -209,14 +217,7 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
     }
     val front = a.def?.shield == ShieldKind.FRONT
     val closing = closing(e, a)
-    // its damage system ready within 3 s and in range (the spec's threat amount isn't captured: 1)
-    val sys = e.ship.system
-    val sth = g.shooter.systemThreat
-    if (sys != null && sth != null && e.sysReadyAt - time < 3f &&
-        d < sth.range + radii + (if (front) 400f else 0f) &&
-        abs(shortestRotation(normalizeAngle(e.body.facing + sth.angle), angleOf(a.body.x - e.body.x, a.body.y - e.body.y))) <= sth.arc / 2f) {
-        w += 1f; ret += 1f; passive = false; reach = max(reach, sth.range + eR)
-    }
+    sysThreat(a, e, d, front, time)?.let { amt -> w += amt; ret += amt; passive = false; reach = max(reach, sysThreatRange(e) + eR) }
     val ws = g.shooter.weapons
     val ta = gunTargets(g)
     val brg = angleOf(a.body.x - e.body.x, a.body.y - e.body.y)
@@ -230,7 +231,8 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         val missile = wp.missile != null
         val poor = missile && (wp.noAim || wp.aimHint == 1)
         var sw = sizeWeight(wp.size)
-        if (wp.strike) sw += 4f * (a.ord() - 1)
+        val strikeLike = wp.strike || wp.dangerous
+        if (strikeLike) sw += 4f * (a.ord() - 1)
         var kk = if (beam) 1f else 1.05f
         if (front && !beam && closing > 0f) kk += 2f * closing / max(1f, wp.range)
         var slack = if (front) 30f else 10f
@@ -241,8 +243,8 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
             if (!wp.hardpoint && wp.arc > 10f) slack += wp.turnRate * f
             slack += abs(e.ship.maxTurnRate) * f
         }
-        if (missile && !wp.strike) sw *= 0.25f
-        if (!poor) reach = max(reach, wp.range)
+        if (missile && !strikeLike) sw *= 0.25f
+        if (!poor && !wp.bomb) reach = max(reach, wp.range)
         if (d > wp.range * kk + radii) continue
         ret += sw
         val ammo = g.volley.ammoLeft(q)
@@ -250,7 +252,7 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         hitS = max(hitS, shotStrength(wp))
         if (wp.disabledFor > time) continue
         if (poor && speed > 0f) mEta = min(mEta, max(0f, (d - eR) / max(1f, speed + closing) + g.volley.cooldownLeft(q)))
-        if (ownSmall && !((!missile) && (!wp.strike || wp.vsFrigates))) continue
+        if (ownSmall && !((!missile || wp.antiFighter) && (!strikeLike || (a.ship.hullClass != HullClass.FIGHTER && wp.vsFrigates)))) continue
         val slotOk = !bigShield || wp.noAim ||
             abs(shortestRotation(normalizeAngle(e.body.facing + wp.slotAngle), brg)) <= (wp.arc + 15f + slack) / 2f
         if (!slotOk) continue
@@ -258,8 +260,8 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         if (!g.volley.cycling(q)) sw *= 0.25f
         w += sw
         val flight = (d - eR) / max(1f, speed + closing)
-        val heavyMissile = missile && wp.maxAmmo >= wp.size * 10 && wp.range * kk <= 2000f
-        if (!missile || heavyMissile || flight < 1f) passive = false
+        val heavyMissile = missile && !wp.bomb && wp.maxAmmo >= wp.size * 10 && wp.range * kk <= 2000f
+        if ((!missile && !wp.bomb) || heavyMissile || flight < 1f) passive = false
         if (beam) { beamW += sw; beamShield += wp.damage * inputs.rules.shieldMult[wp.kind.ordinal] }
     }
     val ad = a.def; val ast = a.stepper
@@ -267,6 +269,34 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         (ad.dissipation - ad.upkeep) * ad.fluxPerDamage > beamShield) w -= beamW * 0.8f
     vs.w[k] = w; vs.inReach[k] = ret; vs.hit[k] = hitS; vs.reach[k] = max(reach, 300f); vs.mEta[k] = mEta
     vs.passive[k] = passive
+}
+
+/**
+ * [e]'s system as a threat to [a] at [d] (_c57.java:584-598): cooling down under 3 s (or on), its threatAmount over 0,
+ * [a] within its threat range + radii (+400 vs a front shield) and its threat arc; returns the amount, null when not.
+ * Older snapshots (amount unknown): a captured damage system counts 1 in its range and arc.
+ */
+private fun VanillaSim.sysThreat(a: Agent, e: Agent, d: Float, front: Boolean, time: Float): Float? {
+    if (e.ship.system == null || (e.sysReadyAt - time >= 3f && time >= e.sysActiveUntil)) return null
+    val info = e.info
+    val sth = gunOf[e.id]?.shooter?.systemThreat
+    val amount: Float; val arc: Float; val angle: Float
+    if (info != null && info.sysThreatAmount >= 0f) {
+        amount = info.sysThreatAmount; arc = info.sysThreatArc; angle = info.sysThreatAngle
+    } else {
+        if (sth == null) return null
+        amount = 1f; arc = sth.arc; angle = sth.angle
+    }
+    if (amount <= 0f) return null
+    val radii = a.ship.collisionRadius + e.ship.collisionRadius
+    if (d >= sysThreatRange(e) + radii + (if (front) 400f else 0f)) return null
+    if (arc < 360f && abs(shortestRotation(normalizeAngle(e.body.facing + angle), angleOf(a.body.x - e.body.x, a.body.y - e.body.y))) > arc / 2f) return null
+    return amount
+}
+
+private fun VanillaSim.sysThreatRange(e: Agent): Float {
+    val info = e.info
+    return if (info != null && info.sysThreatAmount >= 0f) info.sysThreatRange else gunOf[e.id]?.shooter?.systemThreat?.range ?: 0f
 }
 
 /**
@@ -309,10 +339,10 @@ private fun VanillaSim.fighterThreat(a: Agent, vs: VsState): Float {
             if (g.volley.ammoLeft(q) == 0 && wp.ammoPerSecond <= 0f) continue
             if (!wp.noAim && !weaponPointsAt(g, ta, q, f.body.facing, a, brg, (20f + angR + (if (front) 30f else 10f)) / 2f)) continue
             var sw = sizeWeight(wp.size)
-            if (missile && !wp.strike) sw *= 0.25f
+            if (missile && !wp.strike && !wp.dangerous) sw *= 0.25f
             if (!g.volley.cycling(q)) sw *= 0.25f
             total += sw
-            if (!missile) active = true
+            if (!missile && !wp.bomb) active = true
         }
     }
     return if (active) -total else total
@@ -355,6 +385,7 @@ private fun VanillaSim.scanWeapons(a: Agent, e: Agent, g: VanillaSim.Gun, ta: In
         val firing = g.volley.cycling(q)
         if (!firing && !assumeFiring) continue
         if (wp.missile != null && !missiles) continue
+        if (!missiles && wp.bomb && (wp.strike || wp.dangerous)) continue
         if (g.volley.ammoLeft(q) == 0 && wp.ammoPerSecond <= 0f) continue
         if (wp.disabledFor > time) continue
         val beam = wp.mode == FireMode.BEAM || wp.mode == FireMode.BURST_BEAM
@@ -392,6 +423,7 @@ private fun VanillaSim.scanWeapons(a: Agent, e: Agent, g: VanillaSim.Gun, ta: In
         if (dps * share > wp.damage) { dps *= share; emp *= share }
         vs.dps[wp.kind.ordinal] += dps
         vs.dps[5] += emp
+        if (wp.firesOneBurst && firing) vs.oneBurst = max(vs.oneBurst, burstLeft(g, q))
     }
 }
 
@@ -412,20 +444,42 @@ internal fun VanillaSim.projScan(a: Agent, vs: VsState, incoming: PriorityQueue<
         if (h.delivery == Delivery.BEAM) continue
         val am = inputs.rules.armorMult[h.kind.ordinal]
         if (h.delivery != Delivery.MISSILE && h.damage * am <= 0.25f * st.hull && h.damage * am <= 0.05f * maxHull) continue
-        if (arc < 360f && abs(shortestRotation(facing, angleOf(h.fromX - a.body.x, h.fromY - a.body.y))) > arc / 2f) continue
         val eta = max(0f, h.time - time)
-        if (eta > maxEta) continue
-        any = true
-        vs.scanEta = min(vs.scanEta, eta)
-        val t = max(1f, eta)
-        val prox = 1f - min(1f, t / 5f)
-        val ad = h.damage * prox * am
-        total += ad * armorReduction(ad, armor)
-        vs.dps[h.kind.ordinal] += h.damage / max(t, if (h.kind == DamageKind.KINETIC) 1f else 3f)
+        val add = projHit(a, vs, h.damage, h.kind, eta, h.fromX, h.fromY, facing, arc, maxEta, armor)
+        if (add >= 0f) { any = true; total += add }
     }
-    if (missileEtaAt(a) < maxEta && missileEtaAt(a) < 1e5f) any = true
+    val hook = missilesInboundHook
+    if (hook != null) {
+        val buf = vs.inbound
+        val n = min(hook(a, maxEta, buf), buf.size / 5)
+        for (k in 0 until n) {
+            val o = k * 5
+            val add = projHit(a, vs, buf[o], DamageKind.entries[buf[o + 1].toInt()], buf[o + 2], buf[o + 3], buf[o + 4],
+                facing, arc, maxEta, armor)
+            if (add >= 0f) { any = true; total += add }
+        }
+    } else if (missileEtaAt(a) < maxEta && missileEtaAt(a) < 1e5f) any = true
     vs.scanAny = any
     return total
+}
+
+/**
+ * One inbound hit for [projScan] (C.java:557-680): -1 when outside the arc or later than [maxEta]; else its armor
+ * damage weighted by proximity after the armor toward it (30 deg: [armorToward], or [armor0] without the hook), and its
+ * damage / max(eta, 1 kinetic, 3 others) into [VsState.dps].
+ */
+private fun VanillaSim.projHit(a: Agent, vs: VsState, damage: Float, kind: DamageKind, eta: Float, fx: Float, fy: Float,
+                               facing: Float, arc: Float, maxEta: Float, armor0: Float): Float {
+    val brg = angleOf(fx - a.body.x, fy - a.body.y)
+    if (arc < 360f && abs(shortestRotation(facing, brg)) > arc / 2f) return -1f
+    if (eta > maxEta) return -1f
+    vs.scanEta = min(vs.scanEta, eta)
+    val t = max(1f, eta)
+    val prox = 1f - min(1f, t / 5f)
+    val ad = damage * prox * inputs.rules.armorMult[kind.ordinal]
+    val armor = if (armorArcHook != null) armorToward(a, brg, 30f) else armor0
+    vs.dps[kind.ordinal] += damage / max(t, if (kind == DamageKind.KINETIC) 1f else 3f)
+    return ad * armorReduction(ad, armor)
 }
 
 /** [VsState.dps] as armor damage, hull damage and shield flux per second (C.java:195-223). */
@@ -451,7 +505,22 @@ internal fun VanillaSim.shieldFluxDpsOf(a: Agent, vs: VsState): Float {
     return s * d.fluxPerDamage * d.shieldDamageTakenMult
 }
 
-internal fun VsState.clearScan() { for (k in dps.indices) dps[k] = 0f; scanEta = 1000f }
+internal fun VsState.clearScan() { for (k in dps.indices) dps[k] = 0f; scanEta = 1000f; oneBurst = 0f }
+
+/** Seconds left in weapon [k]'s burst ([VanillaSim.burstLeftHook]; else its whole burst while it fires, 0 cooling down). */
+internal fun VanillaSim.burstLeft(g: VanillaSim.Gun, k: Int): Float {
+    burstLeftHook?.let { return it(g, k) }
+    if (!g.volley.cycling(k) || g.volley.cooldownLeft(k) > 0f) return 0f
+    val w = g.shooter.weapons[k]
+    return if (w.mode == FireMode.BURST_BEAM) w.burstDuration else (w.burstSize - 1) * w.burstDelay
+}
+
+/** Mean armor over [arc] around [facing] ([VanillaSim.armorArcHook]; else the rating less the worst cell's loss). */
+internal fun VanillaSim.armorToward(a: Agent, facing: Float, arc: Float): Float {
+    armorArcHook?.let { return it(a, facing, arc) }
+    val st = a.stepper ?: return 0f
+    return max(0f, (a.def?.armor?.rating ?: 0f) - st.armorLostMax)
+}
 
 /**
  * The ship's own eval (BasicShipAI's C, C.java:124-157, RC7: 360°, range 2,500, the non-strict danger test, firing
@@ -464,7 +533,7 @@ internal fun VanillaSim.ownEval(a: Agent, time: Float, incoming: PriorityQueue<H
     vs.nextEval = time + 0.05f + 0.05f * roll01(a, time, 2)
     val st = a.stepper ?: return
     val rating = a.def?.armor?.rating ?: 0f
-    val armor = max(0f, rating - st.armorLostMax)
+    val armor = armorToward(a, 0f, 360f)
     vs.clearScan()
     val big = projScan(a, vs, incoming, time, 0f, 360f, 1e6f, armor)
     vs.hasIncoming = vs.scanAny
