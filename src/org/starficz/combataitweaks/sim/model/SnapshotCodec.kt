@@ -392,6 +392,7 @@ object SnapshotCodec {
         w.key("missileFf"); w.bool(x.missileFf)
         w.key("op"); w.num(x.op)
         w.key("baseAmmo"); w.int(x.baseAmmo)
+        w.key("idleTurnRate"); w.num(x.idleTurnRate)
         w.endObj()
     }
 
@@ -463,6 +464,7 @@ object SnapshotCodec {
         missileFf = if (o.has("missileFf")) o.b("missileFf") else false,
         op = if (o.has("op")) o.f("op") else -1f,
         baseAmmo = if (o.has("baseAmmo")) o.i("baseAmmo") else -1,
+        idleTurnRate = if (o.has("idleTurnRate")) o.f("idleTurnRate") else 0f,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -1104,6 +1106,7 @@ object SnapshotCodec {
         w.key("dps"); w.num(x.dps)
         w.key("inaccuracy"); w.num(x.inaccuracy)
         w.key("fluxPerSecond"); w.num(x.fluxPerSecond)
+        w.key("idleTurnRate"); w.num(x.idleTurnRate)
         w.endObj()
     }
 
@@ -1119,6 +1122,7 @@ object SnapshotCodec {
         dps = o.f("dps"),
         inaccuracy = o.f("inaccuracy"),
         fluxPerSecond = if (o.has("fluxPerSecond")) o.f("fluxPerSecond") else 0f,
+        idleTurnRate = if (o.has("idleTurnRate")) o.f("idleTurnRate") else 0f,
     )
 
     fun encVanillaInfo(w: JsonW, x: VanillaInfo) {

@@ -18,7 +18,7 @@ class PdWeapon(
     val mountX: Float, val mountY: Float,
     /** Slot centre angle relative to the ship's facing, and the arc it covers, degrees. */
     val slotAngle: Float, val arc: Float,
-    /** Turret turn rate, degrees per second. */
+    /** Turret turn rate while firing, degrees per second ([TurretRate.steady]; older snapshots: the live rate). */
     val turnRate: Float,
     val range: Float,
     /** Projectile speed; [BEAM_SPEED] for beams. */
@@ -34,6 +34,8 @@ class PdWeapon(
     val inaccuracy: Float,
     /** Sustained flux per second while it fires (0: unknown, older snapshots: none). */
     val fluxPerSecond: Float = 0f,
+    /** Turret turn rate while idle ([TurretRate.idle]); 0: [turnRate] (older snapshots). */
+    val idleTurnRate: Float = 0f,
 ) {
     companion object {
         const val BEAM_SPEED = 1e6f
@@ -294,7 +296,11 @@ class PdFire(
         val d = max(1f, sqrt(dx * dx + dy * dy))
         val bearing = shortestRotation(cData[o + 8], angleOf(dx, dy))
         val turn = shortestRotation(turret[k], bearing)
-        val maxTurn = w.turnRate * DT
+        // slewing at the idle 5x (TurretRate) unless its gun twin is in its cycle (PD_ONLY: once it fires at this one)
+        val tw0 = gunTwin?.get(k) ?: -1
+        val g0 = gun
+        val cycling = if (g0 != null && tw0 >= 0) g0.cycling(tw0) else onTarget[k] > 0f
+        val maxTurn = TurretRate.now(w.turnRate, w.idleTurnRate, cycling) * DT
         turret[k] = normalizeAngle(turret[k] + turn.coerceIn(-maxTurn, maxTurn))
         val aimed = abs(shortestRotation(turret[k], bearing)) <= max(0.75f * t.missileRadius / d * RAD_TO_DEG, 0.5f)
         wasAimed[k] = aimed

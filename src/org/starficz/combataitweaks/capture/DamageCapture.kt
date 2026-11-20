@@ -43,6 +43,7 @@ import org.starficz.combataitweaks.sim.model.MirvInfo
 import org.starficz.combataitweaks.sim.model.MissileInfo
 import org.starficz.combataitweaks.sim.weapons.CollisionRules
 import org.starficz.combataitweaks.sim.weapons.PdWeapon
+import org.starficz.combataitweaks.sim.weapons.TurretRate
 import org.starficz.combataitweaks.sim.weapons.PointDefense
 import org.starficz.combataitweaks.sim.model.ShieldKind
 import org.starficz.combataitweaks.sim.model.SimDefense
@@ -56,6 +57,7 @@ import org.starficz.combataitweaks.sim.model.WeaponPhase
 import org.starficz.combataitweaks.sim.systems.refireDelay
 import com.fs.starfarer.api.loading.WeaponGroupType
 import java.util.WeakHashMap
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -444,10 +446,11 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
     // its shots' collision class from the spec (a fighter's: collisionClassByFighter), what vanilla's AI reads; a
     // projectile spec the getter can't handle (a damaging explosion on a non-fighter casts wrongly, J.java:1212): unknown
     val collisionClass = runCatching { w.projectileCollisionClass }.getOrNull()?.name
+    val (turnSteady, turnIdle) = turretRates(w)
 
     return SimWeapon(
         mountX = mx, mountY = my,
-        slotAngle = w.arcFacing, arc = w.arc, turnRate = w.turnRate,
+        slotAngle = w.arcFacing, arc = w.arc, turnRate = turnSteady, idleTurnRate = turnIdle,
         angle = org.starficz.combataitweaks.sim.shortestRotation(facing, w.currAngle),
         range = w.range / sys.range.now, mode = mode, damage = damage, emp = dmg.fluxComponent,
         kind = w.damageType.toKind(),
@@ -496,6 +499,29 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         noManualFire = w.hasAIHint(WeaponAPI.AIHints.NO_MANUAL_FIRE),
         missileFf = missileSpec != null && CollisionRules.hitsAllies(collisionClass),
     )
+}
+
+/**
+ * [w]'s turret turn rates (while cycling, while idle) as vanilla's tracker sets them ([TurretRate], C.java:47-77):
+ * from the spec's rate and the ship's weapon turn rate bonus (beams: the beam one), not the live
+ * WeaponAPI.getTurnRate(), which reads the tracker's current value (the idle 5x most of the time). A live rate that is
+ * neither (nor 0: disabled) is a script's setTurnRateOverride, which wins over both.
+ */
+private fun ShipAPI.turretRates(w: WeaponAPI): Pair<Float, Float> {
+    val bonus = if (w.isBeam) mutableStats.beamWeaponTurnRateBonus else mutableStats.weaponTurnRateBonus
+    val rate = bonus.computeEffective(w.spec.turnRate)
+    val slot = w.slot
+    val rotates = hullSpec?.hints?.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.MISSILE_HARDPOINTS_ROTATE) == true &&
+        abs(slot.angle) < 90f
+    val locked = w.type == WeaponAPI.WeaponType.MISSILE && slot.isHardpoint && !rotates
+    val fixed = !slot.isTurret && !slot.isHidden
+    val noBoost = w.hasAIHint(WeaponAPI.AIHints.NO_TURN_RATE_BOOST_WHEN_IDLE)
+    val steady = TurretRate.steady(rate, locked, fixed, noBoost)
+    val idle = TurretRate.idle(rate, locked, fixed, noBoost)
+    val live = w.turnRate
+    fun near(a: Float, b: Float) = abs(a - b) <= 0.01f * max(1f, b)
+    if (live > 0f && !w.isDisabled && !near(live, steady) && !near(live, idle)) return Pair(live, live)
+    return Pair(steady, idle)
 }
 
 /** The [WeaponHint] bits of [w] (its AI hints the attack module reads, and its group's alternating mode). */
@@ -747,8 +773,10 @@ private fun ShipAPI.capturePointDefense(): PointDefense? {
         val (mx, my) = toLocal(w.location)
         var spread = w.spec.maxSpread * stats.maxRecoilMult.modifiedValue
         if (w.slot.isHardpoint) spread /= 2f
+        val (turnSteady, turnIdle) = turretRates(w)
         list += PdWeapon(
-            mountX = mx, mountY = my, slotAngle = w.arcFacing, arc = w.arc, turnRate = w.turnRate, range = w.range,
+            mountX = mx, mountY = my, slotAngle = w.arcFacing, arc = w.arc, turnRate = turnSteady, idleTurnRate = turnIdle,
+            range = w.range,
             speed = if (w.isBeam) PdWeapon.BEAM_SPEED else w.projectileSpeed.coerceAtLeast(100f), spread = spread,
             dps = dpsVsMissiles,
             inaccuracy = if (bestLeading) 1f else (baseK - w.spec.autofireAccBonus).coerceAtLeast(1f),

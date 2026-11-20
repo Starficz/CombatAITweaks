@@ -259,7 +259,10 @@ class SimWeapon(
     /** Slot centre angle and arc, ship-local. */
     val slotAngle: Float,
     val arc: Float,
-    /** Degrees per second (ship time). */
+    /**
+     * Degrees per second (ship time) while charging, firing or cooling down ([org.starficz.combataitweaks.sim.weapons.TurretRate]);
+     * older snapshots: the live tracker rate, mostly the idle one.
+     */
     val turnRate: Float,
     /** Current aim, ship-local. */
     val angle: Float,
@@ -383,6 +386,8 @@ class SimWeapon(
     val op: Float = -1f,
     /** The weapon spec's max ammo (without the ship's bonuses: forge vats' reloadBaseAmmoAmountOnly); -1 unknown. */
     val baseAmmo: Int = -1,
+    /** Degrees per second while idle (a turret's 5x boost, [org.starficz.combataitweaks.sim.weapons.TurretRate]); 0: [turnRate] (older snapshots). */
+    val idleTurnRate: Float = 0f,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else

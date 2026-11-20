@@ -587,7 +587,8 @@ class Gunnery(
         // the turret tracks the aim point within its arc
         val desired = w.slotAngle + offSlot.coerceIn(-w.arc / 2f, w.arc / 2f)
         val turn = shortestRotation(st.angle, desired)
-        val maxTurn = w.turnRate * dtShip
+        // the idle turret's 5x (vanilla's tracker rate: TurretRate)
+        val maxTurn = TurretRate.now(w.turnRate, w.idleTurnRate, st.phase != WeaponPhase.READY) * dtShip
         st.angle = normalizeAngle(st.angle + turn.coerceIn(-maxTurn, maxTurn))
         aAimed = w.noAim || abs(shortestRotation(st.angle, localBearing)) <= tol
         aMx = mx; aMy = my; aDist = dist

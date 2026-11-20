@@ -7,6 +7,7 @@ import kotlin.math.min
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
 import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.weapons.TurretRate
 
 // The inputs vanilla's vent, shield and phase AIs share: the threat evaluator (obf combat/ai/_c57.java, RC7) and the
 // incoming-ordnance assessor's scans (combat/ai/C.java), on the sim's state. Translation of obfuscated code
@@ -256,7 +257,8 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         val speed = if (missile) wp.missile!!.maxSpeed else wp.speed
         if (speed > 0f) {
             val f = max(0f, 2f - d / speed)
-            if (!wp.hardpoint && wp.arc > 10f) slack += wp.turnRate * f
+            // the aim tracker's current rate (D.java:643: the idle 5x while not cycling, TurretRate)
+            if (!wp.hardpoint && wp.arc > 10f) slack += TurretRate.now(wp.turnRate, wp.idleTurnRate, g.volley.cycling(q)) * f
             slack += abs(e.ship.maxTurnRate) * f
         }
         if (missile && !strikeLike) sw *= 0.25f
