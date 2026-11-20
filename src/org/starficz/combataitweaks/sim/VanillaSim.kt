@@ -5,6 +5,7 @@ package org.starficz.combataitweaks.sim
 import org.starficz.combataitweaks.plan.CatPolicy
 import org.starficz.combataitweaks.plan.Judge
 import org.starficz.combataitweaks.plan.RETARGET_STEPS
+import org.starficz.combataitweaks.plan.ReplanDrops
 import org.starficz.combataitweaks.plan.STEER_STEPS
 import org.starficz.combataitweaks.plan.Steer
 import org.starficz.combataitweaks.plan.SteerMode
@@ -782,8 +783,11 @@ class VanillaSim(
         val catTargets = Array(agents.size) { k -> if (!agents[k].cat) null else arrayOfNulls<String>(steps) }
         val steer = CatSteering(catPolicy, catPaths)
         steering = steer
-        // CAT ships' bleeds by agent index (seconds the shield is held down from t = 0; the policy looked up once)
+        // CAT ships' bleeds by agent index (until when the shield is held down, from t = 0; the policy looked up once;
+        // the later re-plans renew it, [catReplan])
         val catBleed = FloatArray(agents.size) { if (agents[it].cat) catPolicy.bleed(agents[it].id) else 0f }
+        // steps between the later re-plans' decision points (0: none; ReplanDrops)
+        val replanEvery = if (catPolicy.replan && snap.cat.isNotEmpty()) ReplanDrops.every() else 0
         catMissileSims = missileSims
         catMissileOwner = IntArray(missileSims.size) { missileOwner[it] ?: -1 }
 
@@ -1098,7 +1102,10 @@ class VanillaSim(
                 if (run.noShield) { st.shieldDown = true; a.mobShieldHeld = true }
                 else if (a.mobShieldHeld) a.mobShieldHeld = false
             }
-            // CAT ships: the frame AI's shield rule (up under threat, else down) and their bleed (frame AI: the same)
+            // CAT ships: a later plan's vent or renewed bleed at a re-plan point (ReplanDrops), then the frame AI's
+            // shield rule (up under threat, else down) and their bleed (frame AI: the same)
+            if (replanEvery > 0 && ReplanDrops.isReplan(i, replanEvery))
+                for (a in agents) if (a.cat) catReplan(a, time, catBleed, queueOf[a.index], shots, shotInfo)
             for (a in agents) if (a.cat) catShield(a, time, queueOf[a.index], catBleed[a.index], shots, shotInfo)
         }
         /** Hits land, defences advance. */

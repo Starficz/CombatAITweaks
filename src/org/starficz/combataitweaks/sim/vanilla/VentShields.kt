@@ -8,6 +8,7 @@ import kotlin.math.min
 import kotlin.math.sin
 import org.starficz.combataitweaks.config.*
 import org.starficz.combataitweaks.plan.CatShield
+import org.starficz.combataitweaks.plan.ReplanDrops
 import org.starficz.combataitweaks.plan.SteerMode
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
@@ -990,6 +991,48 @@ internal fun VanillaSim.catShield(a: Agent, time: Float, incoming: PriorityQueue
 }
 
 /**
+ * A later plan's drops for CAT ship [a] at a re-plan point [time] ([ReplanDrops], [Tuning.replanDrops]): a vent when
+ * its vent test passes on its hold forecast ([CatPolicy.holdForecast][org.starficz.combataitweaks.plan.CatPolicy.holdForecast]),
+ * unless (with [Tuning.ventVetoes] on) fire it can see now reaches it during the vent + the raise + [Tuning.vetoMargin]
+ * (the frame AI's veto, FrameAI.threatened); otherwise, on a bleed branch, the drop renewed for the branch's seconds
+ * from now ([bleedUntil], by agent index) when the flown branch's forecast is no busier over it than over the
+ * branch's own drop ([ReplanDrops.bleed]).
+ */
+internal fun VanillaSim.catReplan(a: Agent, time: Float, bleedUntil: FloatArray, incoming: PriorityQueue<Hit>?,
+                                  shots: List<FloatArray>, shotInfo: List<InFlightShot>) {
+    val st = a.stepper ?: return
+    val def = a.def ?: return
+    if (!alive(a)) return
+    val free = !a.down()
+    val length = st.flux / max(1f, def.ventRate)
+    val window = length + def.unfoldTime
+    if (ReplanDrops.vent(st.flux, st.maxFlux, free, def.canVent, length,
+            catPolicy.holdForecast(a.id)?.rawIn(time, window)) { catInRange(a) } &&
+        !(Tuning.ventVetoes != 0f && catSeenFire(a, time, window + Tuning.vetoMargin, incoming, shots, shotInfo))) {
+        st.vent()
+        return
+    }
+    val bleed = catPolicy.bleed(a.id)
+    if (bleed <= 0f) return
+    val fc = catPolicy.incoming(a.id) ?: return
+    val w = bleed + def.unfoldTime
+    if (ReplanDrops.bleed(bleed, st.hardFlux, st.maxFlux, free && !a.mobShieldHeld, def.shield != ShieldKind.NONE,
+            fc.rawIn(time, w), fc.rawFromStart(w))) bleedUntil[a.index] = time + bleed
+}
+
+/** Whether any weapon of CAT ship [a] reaches a live enemy ship now (its weapon reach + their radius; [Judge.ventGap]'s test). */
+private fun VanillaSim.catInRange(a: Agent): Boolean {
+    val b = a.body
+    for (e in agents) {
+        if (e.owner == a.owner || e.owner !in 0..1 || e.ship.isFighter || e.ship.isModule || !alive(e)) continue
+        val reach = a.ship.weaponReach + e.ship.collisionRadius
+        val dx = e.body.x - b.x; val dy = e.body.y - b.y
+        if (dx * dx + dy * dy <= reach * reach) return true
+    }
+    return false
+}
+
+/**
  * Fire reaching CAT ship [a] within [window] s of [time], as the frame AI's shield rule sees it (FrameAI.shields):
  * - predicted fire (FrameAI.predictedFire, the published orders' forecast): the planner's forecast for this sim
  *   ([CatPolicy.incoming][org.starficz.combataitweaks.plan.CatPolicy.incoming], an earlier sim's raw on it binned as
@@ -1002,6 +1045,15 @@ internal fun VanillaSim.catShield(a: Agent, time: Float, incoming: PriorityQueue
 private fun VanillaSim.catThreat(a: Agent, time: Float, window: Float, incoming: PriorityQueue<Hit>?,
                                  shots: List<FloatArray>, shotInfo: List<InFlightShot>): Boolean {
     if (catPolicy.incoming(a.id)?.fireIn(time, window) == true) return true
+    return catSeenFire(a, time, window, incoming, shots, shotInfo)
+}
+
+/**
+ * Fire CAT ship [a] can see reaching it within [window] s of [time] ([catThreat] without the forecast; the frame AI's
+ * FrameAI.threatened, its vent veto too).
+ */
+private fun VanillaSim.catSeenFire(a: Agent, time: Float, window: Float, incoming: PriorityQueue<Hit>?,
+                                   shots: List<FloatArray>, shotInfo: List<InFlightShot>): Boolean {
     if (time - a.beamAt <= org.starficz.combataitweaks.sim.weapons.FireControl.BEAM_TICK + DT) return true
     val head = incoming?.peek()
     if (head != null && head.time < time + window) return true
