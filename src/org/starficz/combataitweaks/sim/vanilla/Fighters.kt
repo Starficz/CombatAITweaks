@@ -70,7 +70,36 @@ internal class Wing(
     var draws = 0
     val bomber get() = role == ROLE_BOMBER
     fun draw() = fighterDraw(seed, draws++)
+    /** Its formation (FORM_*) and attack position offset (the arrival matching's, AttackRunManeuver.java:86). */
+    var formation = FORM_V
+    var attackOffset = 0f
+    /** Wing spec tags the fighter AI reads (AttackRunManeuver :47-49, maneuvers/M :44-48, FighterAI :361). */
+    var atAngle = false; var keepAtRange = false; var leaderNoSwarm = false; var wingmenNoSwarm = false
+    var rapidReform = false; var matchLeaderFacing = false; var targetEscortTarget = false
+    var independent = false; var stayInFront = false
+    /** The ship it escorts in [FLY_ESCORT] (its carrier or an ally; agent index). */
+    var escort = -1
+    /** The leader's spread (ai/R.java): on, its direction and weight, the next update, quiet (FINISHED_SPREADING) until. */
+    var spreadOn = false; var spreadAngle = 0f; var spreadW = 0f; var spreadNext = 0f; var spreadQuietUntil = -1f
+    /** Arrival matching with the carrier's other wings (AttackRunManeuver.super.new): on, its speed cap, next update. */
+    var capOn = false; var cap = 1000f; var capNext = 0f
+    /** leader_no_swarm's flags (WING_NEAR_ENEMY, WING_WAS_NEAR_ENEMY, WING_SHOULD_GET_SOME_DISTANCE) until. */
+    var nearUntil = -1f; var wasNearUntil = -1f; var distUntil = -1f
+    /**
+     * The escort (EscortTargetManeuverV3): its next refresh, the enemy it sets its facing by, the threat it guards
+     * against (a target code), its facing, its slot relative to the escorted ship, a random slot, and what it faces.
+     */
+    var escNext = 0f; var escRef = -1; var escThreat = -1; var escFacing = 0f
+    var escSlotX = 0f; var escSlotY = 0f; var escRandom = -1; var escTarget = -1
+    /** Scratch for a point (formation slots, ring points): no allocation per step. */
+    var tmpX = 0f; var tmpY = 0f
 }
+
+/** Wing formations (FormationType). */
+internal const val FORM_V = 0
+internal const val FORM_CLAW = 1
+internal const val FORM_BOX = 2
+internal const val FORM_DIAMOND = 3
 
 /** A carrier's fighter module (ai/E.java, RC7): engaged or pulled back, its fighter target, and its wings. */
 internal class CarrierFighters(val carrier: Agent, val wings: Array<Wing>, var pullBack: Boolean, var target: Int, val seed: Int) {
@@ -82,6 +111,9 @@ internal class CarrierFighters(val carrier: Agent, val wings: Array<Wing>, var p
     /** CARRIER_FIGHTER_TARGET's expiry. */
     var targetUntil = Float.MAX_VALUE
     var draws = 0
+    /** Its INTERCEPT / STRIKE assignment's ship (agent index, -1: none); the ally-defence score ([allyUnderPressure]). */
+    var assigned = -1
+    var allyScore = 0f
     /** Older snapshots: when it next refills a dead fighter (the n57 fit); -1: not due. */
     var legacyAt = -1f
     val legacy = wings.isNotEmpty() && wings[0].refit <= 0f
@@ -140,6 +172,15 @@ internal fun VanillaSim.buildFighters(): Array<Fighter> {
             val tpl = mem.firstOrNull() ?: templates[b.wingId]
             val w = Wing(c, k, roleOf(b.role), max(b.size, mem.size), max(0.1f, b.refit), b.rate,
                 if (b.nextIn >= 0f) b.nextIn else -1f, b.fast, b.range, b.attackRunRange, hash(c.id + "#bay" + k).toInt())
+            w.formation = when (b.formation) { "CLAW" -> FORM_CLAW; "BOX" -> FORM_BOX; "DIAMOND" -> FORM_DIAMOND; else -> FORM_V }
+            w.attackOffset = b.attackPositionOffset
+            for (tag in b.tags) when (tag) {
+                "attack_at_an_angle" -> w.atAngle = true; "keep_at_range" -> w.keepAtRange = true
+                "leader_no_swarm" -> w.leaderNoSwarm = true; "wingmen_no_swarm" -> w.wingmenNoSwarm = true
+                "rapid_reform" -> w.rapidReform = true; "match_leader_facing" -> w.matchLeaderFacing = true
+                "target_escort_target" -> w.targetEscortTarget = true; "independent_of_carrier" -> w.independent = true
+                "stay_in_front_of_ship" -> w.stayInFront = true
+            }
             val fs = ArrayList<Fighter>()
             for (m in mem) { val f = Fighter(m); f.wing = w; fs += f; placed += m.id }
             if (tpl != null) for (s in mem.size until w.size) {
@@ -155,7 +196,10 @@ internal fun VanillaSim.buildFighters(): Array<Fighter> {
         }
         if (cw.isEmpty()) continue
         val t = info.carrierTarget?.let { id -> agents.indexOfFirst { it.id == id } } ?: -1
-        cs[c.index] = CarrierFighters(c, cw.toTypedArray(), info.pullBackFighters ?: false, t, hash(c.id + "#carrier").toInt())
+        val cf = CarrierFighters(c, cw.toTypedArray(), info.pullBackFighters ?: false, t, hash(c.id + "#carrier").toInt())
+        if (info.assignment == "INTERCEPT" || info.assignment == "STRIKE")
+            cf.assigned = info.assignmentTarget?.let { id -> agents.indexOfFirst { it.id == id } } ?: -1
+        cs[c.index] = cf
     }
     // older snapshots (or fighters no bay lists): a wing per carrier of the captured fighters
     val groups = LinkedHashMap<String, ArrayList<SimShip>>()
@@ -171,11 +215,25 @@ internal fun VanillaSim.buildFighters(): Array<Fighter> {
         if (c == null) continue
         val old = cs[c.index]
         cs[c.index] = if (old == null) CarrierFighters(c, arrayOf(w), c.info?.pullBackFighters ?: false, -1, hash(c.id + "#carrier").toInt())
-            else CarrierFighters(c, old.wings + w, old.pullBack, old.target, old.seed)
+            else CarrierFighters(c, old.wings + w, old.pullBack, old.target, old.seed).also { it.assigned = old.assigned }
     }
     carriers = cs
     wingList = all.toTypedArray()
-    return out.toTypedArray()
+    val arr = out.toTypedArray()
+    for ((k, f) in arr.withIndex()) {
+        f.index = k
+        // the attack AI's ranges: optimal (the longest non-missile weapon) and the shortest weapon (capped 1,000)
+        val ws = inputs.shooterById[f.ship.id]?.weapons
+        if (!ws.isNullOrEmpty()) {
+            var opt = 0f; var mn = Float.MAX_VALUE
+            for (wp in ws) { if (wp.missile == null) opt = max(opt, wp.range); mn = min(mn, wp.range) }
+            f.optRange = if (opt > 0f) opt else ws.maxOf { it.range }
+            f.minRange = min(1000f, mn)
+        }
+    }
+    fighterList = arr
+    fighterLive = Array(2) { IntArray(arr.size) }
+    return arr
 }
 
 /**
@@ -241,7 +299,7 @@ internal fun VanillaSim.flyFighters(fighters: Array<Fighter>, time: Float) {
         when {
             f.returning -> flyHome(f, w, time)
             f === w.leader -> flyLeader(f, w, time)
-            else -> flyWingman(f, w, w.leader)
+            else -> flyWingman(f, w, w.leader, time)
         }
     }
 }
@@ -290,8 +348,9 @@ internal fun toggleFighters(cf: CarrierFighters, time: Float) {
  * The carrier's fighter module (ai/E.java:133-442, RC7), every 0.5-1 s: pull the fighters back to rebuild when the
  * wings are worn down (non-support strength, bombers x2, interceptors x0.5, at or under 35 %, no bomber on a run) or
  * nothing is in range; send them out again at 90 % strength with a target, or after 10 s pulled back while the bays
- * barely rebuild; defend the carrier when it is in trouble. Not modelled: player and assignment orders (the sim has
- * none), the ally-defence target (E.Ò00000 / the escort pair, E.java:259-278 and 331-425).
+ * barely rebuild; defend the carrier when it is in trouble. The target: an INTERCEPT / STRIKE assignment's ship in
+ * range (vanilla: its cluster pick around it), an ally under pressure (fighter-heavy carriers), [carrierPick], or a
+ * friend's fight ([carrierPair]). Not modelled: the player's orders, an escort assignment's charge (OO0O.Oo0000).
  */
 internal fun VanillaSim.carrierModule(cf: CarrierFighters, c: Agent, time: Float) {
     // every wing escort-only or rangeless: nothing to decide (E.java:145-154)
@@ -308,7 +367,8 @@ internal fun VanillaSim.carrierModule(cf: CarrierFighters, c: Agent, time: Float
         if (w.role != ROLE_SUPPORT) attack += w.flying * wt
     }
     full = max(1f, full)
-    val strength = now / full; val strike = attack / full
+    val strength = now / full
+    var strike = attack / full
     if (pb) {
         // pulled back > 10 s while the bays barely rebuild: go anyway (E.java:204-211)
         val r = cf.pulledFor / avgReplacementTime(cf)
@@ -326,22 +386,154 @@ internal fun VanillaSim.carrierModule(cf: CarrierFighters, c: Agent, time: Float
     }
     if (trouble) return
     if (pb && sharedRate(cf) < 0.7f && cf.pulledFor < 10f) return
+    // an INTERCEPT / STRIKE assignment's ship within the fighters' range (E.java:239-257)
+    var ordered = false
+    if (cf.assigned >= 0) {
+        val t = agents[cf.assigned]
+        if (alive(t) && dist(c, t) - t.ship.collisionRadius < cf.range) { cf.target = cf.assigned; cf.targetUntil = time + 3f; ordered = true }
+    }
+    // an ally under pressure, for fighter-heavy carriers (E.java:259-278)
+    if (!ordered && defendsAllies(cf, c)) {
+        val ally = allyUnderPressure(cf, c)
+        if (ally >= 0 && cf.allyScore >= 3f * sizeWeight(agents[ally])) { cf.target = ally; cf.targetUntil = time + 5f; strike = strength }
+    }
     if (!pb && strike <= 0.35f) {
         var bomberOnRun = false
         for (w in cf.wings) if (w.bomber && w.mode == FLY_ATTACK && w.target >= 0 && w.leader != null) bomberOnRun = true
         if (!bomberOnRun) { toggleFighters(cf, time); return }
     }
-    // keep the target while it is valid (E.java:306-321), else pick one for 20 s
+    // keep the target while it is valid (E.java:306-321), else pick one for 20 s, else a friend's fight
     if (cf.target >= 0) {
         val t = agents[cf.target]
         if (!alive(t) || time >= cf.targetUntil || dist(c, t) > cf.range || !coneClear(c, t)) cf.target = -1
     }
+    var picked = false
     if (cf.target < 0) {
         val t = carrierPick(cf, c, own)
-        if (t >= 0) { cf.target = t; cf.targetUntil = time + 20f }
+        if (t >= 0) { cf.target = t; cf.targetUntil = time + 20f; picked = true }
     }
+    if (!picked && cf.target < 0 && carrierPair(cf, c, time) == 2) { if (!pb) toggleFighters(cf, time); return }
     if (!pb && cf.target < 0) toggleFighters(cf, time)
     else if (pb && strength >= 0.9f && strike > 0f && cf.target >= 0) toggleFighters(cf, time)
+}
+
+/** Vanilla's size weight (OO0O.Ò00000(Ship, boolean)): fighter and frigate 1, destroyer 2, cruiser 4, capital 8. */
+internal fun sizeWeight(a: Agent): Float = when (a.ship.hullClass) {
+    HullClass.DESTROYER -> 2f; HullClass.CRUISER -> 4f; HullClass.CAPITAL -> 8f; else -> 1f
+}
+
+/**
+ * The module's ally-defence mode (E.return, E.java:53-131): wings with range, counting fighter, interceptor and
+ * support wings; at least 75 % of them with half support / interceptor, or at least 66 % on a carrier that isn't
+ * aggressive or reckless.
+ */
+internal fun defendsAllies(cf: CarrierFighters, c: Agent): Boolean {
+    var fi = 0; var si = 0; var n = 0
+    for (w in cf.wings) {
+        if (w.range <= 0f) continue
+        n++
+        if (w.role == ROLE_SUPPORT || w.role == ROLE_INTERCEPTOR) { fi++; si++ } else if (w.role == ROLE_FIGHTER) fi++
+    }
+    val m = max(1, n).toFloat()
+    if (fi / m < 0.66f) return false
+    if (fi / m >= 0.75f && si / m >= 0.5f) return true
+    return !c.aggressive
+}
+
+/**
+ * The ally its fighters should defend (E.Ò00000, E.java:444-499): of its side's non-carriers within its fighter
+ * range, the one with the most enemy weight within 3,000 over its own side's there (itself included), + 3 x the
+ * fighter pressure on it (0.5 per enemy fighter within 1,000 + its radius, + the bays of enemy carriers sending
+ * fighters at it), x1.5 while it is down 4 s or more; only above its own weight. Sets [CarrierFighters.allyScore].
+ */
+internal fun VanillaSim.allyUnderPressure(cf: CarrierFighters, c: Agent): Int {
+    var best = -1; var bestS = 0f
+    for (x in agents) {
+        if (x === c || x.owner != c.owner || !alive(x) || carriers[x.index] != null) continue
+        if (dist(x, c) - x.ship.collisionRadius > cf.range) continue
+        var s = sideWeightNear(x.body.x, x.body.y, 1 - x.owner, 3000f, true, x) -
+            (sideWeightNear(x.body.x, x.body.y, x.owner, 3000f, false, x) + sizeWeight(x))
+        var p = 0f
+        val o = 1 - x.owner
+        if (o == 0 || o == 1) for (q in 0 until fighterLiveN[o]) {
+            val f = fighterList[fighterLive[o][q]]
+            if (length(f.body.x - x.body.x, f.body.y - x.body.y) < 1000f + x.ship.collisionRadius) p += 0.5f
+        }
+        for (cf2 in carriers) if (cf2 != null && cf2.carrier.owner != x.owner && alive(cf2.carrier) &&
+            (if (cf2.target >= 0) cf2.target else carrierOwnTarget(cf2.carrier)) == x.index) p += cf2.wings.size
+        s += 3f * p
+        if (max(x.overloadLeft(), if (x.venting()) x.ventLeft() else 0f) >= 4f) s *= 1.5f
+        if (s > sizeWeight(x) && s > bestS) { bestS = s; best = x.index }
+    }
+    cf.allyScore = bestS
+    return best
+}
+
+/**
+ * The size weight of side [side]'s ships within [r] of (x, y) (OO0O.super(Ship, ..., boolean) and
+ * OO0O.Ò00000(Ship, ..., true, true)): [fighters] counts its fighter wings' leaders (1 each); [skip] is left out.
+ */
+internal fun VanillaSim.sideWeightNear(x: Float, y: Float, side: Int, r: Float, fighters: Boolean, skip: Agent?): Float {
+    if (side != 0 && side != 1) return 0f
+    var s = 0f
+    for (q in 0 until fighterFoeN[side]) {
+        val e = agents[fighterFoes[side][q]]
+        if (e !== skip && length(e.body.x - x, e.body.y - y) <= r) s += sizeWeight(e)
+    }
+    if (fighters) for (w in wingList) {
+        val l = w.leader ?: continue
+        if (l.ship.owner == side && !l.dead && length(l.body.x - x, l.body.y - y) <= r) s += 1f
+    }
+    return s
+}
+
+/**
+ * A friend's fight (E.o00000 pair, E.java:331-425 and 624-650): of its side's ships within 3,000 and its fighter
+ * range (frigates skipped by a destroyer or bigger), the one whose target is biggest. Its fighters hold back (2) if
+ * both are under 0.5 flux, the fighters are no nearer the target than the friend, the friend stands off beyond 0.9
+ * of its gun range, the target isn't down over 3 s and the friend is within 120 degrees of the carrier as seen from
+ * the target, or the target is out of the carrier's range; else they go for that target (1, for 20 s). 0: no pair.
+ */
+internal fun VanillaSim.carrierPair(cf: CarrierFighters, c: Agent, time: Float): Int {
+    var friend: Agent? = null; var ft: Agent? = null; var bestOrd = 0
+    val big = c.ord() >= 3
+    for (x in agents) {
+        if (x.owner != c.owner || !alive(x)) continue
+        if (big && x.ship.hullClass == HullClass.FRIGATE) continue
+        val d = dist(c, x)
+        if (d > 3000f || d > cf.range) continue
+        val ti = if (x === c) carrierOwnTarget(c) else x.target
+        if (ti < 0) continue
+        val t = agents[ti]
+        if (t.owner == x.owner || !alive(t) || t.ord() <= bestOrd) continue
+        bestOrd = t.ord(); friend = x; ft = t
+    }
+    if (friend == null || ft == null) return 0
+    var stay = friend.flux() <= 0.5f && ft.flux() <= 0.5f
+    val d25 = dist(friend, ft)
+    var lead = 1e8f
+    for (w in cf.wings) { val l = w.leader ?: continue; lead = min(lead, length(l.body.x - ft.body.x, l.body.y - ft.body.y)) }
+    val gun = friend.ranges?.maxGun ?: friend.ship.gunReach
+    val down = max(ft.overloadLeft(), if (ft.venting()) ft.ventLeft() else 0f)
+    if (lead > d25 + friend.ship.collisionRadius || d25 < friend.ship.collisionRadius + ft.ship.collisionRadius + gun * 0.9f || down > 3f) stay = false
+    val a1 = angleOf(c.body.x - ft.body.x, c.body.y - ft.body.y)
+    val a2 = angleOf(friend.body.x - ft.body.x, friend.body.y - ft.body.y)
+    if (abs(shortestRotation(a1, a2)) >= 120f) stay = false
+    if (dist(c, ft) > cf.range) stay = true
+    if (stay) return 2
+    cf.target = ft.index; cf.targetUntil = time + 20f
+    return 1
+}
+
+/**
+ * Significant enemies near the carrier (Ship.java:2336-2397): the enemy size weight within 3,000 of it or of any of
+ * its wings' leaders reaches its own.
+ */
+internal fun VanillaSim.significantEnemies(cf: CarrierFighters, c: Agent): Boolean {
+    val o = 1 - c.owner
+    var e = sideWeightNear(c.body.x, c.body.y, o, 3000f, true, null)
+    for (w in cf.wings) { val l = w.leader ?: continue; e = max(e, sideWeightNear(l.body.x, l.body.y, o, 3000f, true, null)) }
+    return e >= sizeWeight(c)
 }
 
 /** Mean seconds per replacement over its bays (E.Object: B.getReplacementTime = refit / shared rate). */
@@ -457,7 +649,8 @@ internal fun VanillaSim.wingStep(w: Wing, time: Float) {
     w.flying = flying
     if (lead !== w.leader) { w.leader = lead; w.nextPick = time }
     if (c != null && cf != null && alive(c)) bayStep(w, cf, c, time)
-    if (lead != null && (time >= w.nextPick || (w.target >= 0 && !alive(agents[w.target])))) {
+    if (lead != null && (time >= w.nextPick || (w.target != -1 && !tAlive(w.target)) ||
+            (w.mode == FLY_ESCORT && w.escort >= 0 && !alive(agents[w.escort])))) {
         pickWing(w, lead, time)
         w.nextPick = time + if (w.mode == FLY_ATTACK) 1f else 2f
     }
@@ -516,8 +709,8 @@ internal fun launch(f: Fighter, c: Agent, time: Float) {
 /**
  * M.fighterNeedsRefit (M.java:458-539, RC7) on its weapons without ammo regeneration: every STRIKE weapon at 20 % ammo
  * or less (75 % near a carrier pulling its fighters back); a bomber with every limited-ammo weapon at 30 % or less;
- * else any limited-ammo weapon at 30 % or less while the carrier pulls its fighters back. Not modelled: the repair
- * return of a damaged fighter while no enemy is near its carrier (Ship.areSignificantEnemiesInRange).
+ * while the carrier pulls its fighters back, any limited-ammo weapon at 30 % or less, or damage to repair when no
+ * significant enemy is near the carrier, the wing is full, none of it returning, its bay idle and the rate >= 0.5.
  */
 internal fun VanillaSim.needsRefit(f: Fighter, w: Wing, cf: CarrierFighters, c: Agent): Boolean {
     var g = f.gun
@@ -535,71 +728,128 @@ internal fun VanillaSim.needsRefit(f: Fighter, w: Wing, cf: CarrierFighters, c: 
     }
     if (strike > 0 && strikeLow == strike) return true
     if (w.bomber && lim > 0 && limLow == lim) return true
-    return limLow > 0 && cf.pullBack
+    if (!cf.pullBack) return false
+    if (limLow > 0) return true
+    if (f.hp >= f.maxHp || w.left >= 0f || w.flying < w.size || sharedRate(cf) < 0.5f) return false
+    for (m in w.members) if (m.returning || m.landAt >= 0f) return false
+    return !significantEnemies(cf, c)
 }
+
+/** A target code's body, radius and liveness: an agent index (>= 0) or a fighter (-2 - its index). */
+internal fun VanillaSim.tBody(t: Int): Body = if (t >= 0) agents[t].body else fighterList[-2 - t].body
+internal fun VanillaSim.tRadius(t: Int): Float = if (t >= 0) agents[t].ship.collisionRadius else fighterList[-2 - t].ship.collisionRadius
+internal fun VanillaSim.tAlive(t: Int): Boolean = if (t >= 0) alive(agents[t]) else t <= -2 && !fighterList[-2 - t].dead
 
 /**
  * FighterAI.pickManeuver for the wing's leader (FighterAI.java:344-629, RC7). Carrier lost: fight on 10-20 s (the
- * player's side: at once), then retreat. Carrier pulling back, or a support wing: escort it. Else by role, each
- * candidate dropped when farther from the carrier than the wing's range + both radii (+1,000 for the current target,
- * isTooFar): bombers the carrier's target, else the nearest cruiser or capital, destroyer or bigger, any ship (with
- * non-STRIKE weapons); the others the carrier's target; then the nearest ship; none: escort the carrier. Ships only
- * (the sim's fighters don't target fighters: interceptors' fighter hunt is not modelled).
+ * player's side: at once; independent_of_carrier wings stay), then retreat. Carrier pulling back: escort it. The
+ * carrier's target a friend (an ally the module defends, or the carrier itself): escort it. Support wings escort the
+ * carrier. Else by role, each candidate dropped when farther from the carrier than the wing's range + both radii
+ * (+1,000 for the current target, isTooFar): bombers the carrier's target, the nearest cruiser or capital, destroyer
+ * or bigger, any ship (with non-STRIKE weapons); interceptors the nearest fighter, overridden by the carrier's target
+ * while they have a carrier; the others the carrier's target; then the nearest ship or fighter; none: escort the
+ * carrier.
  */
 internal fun VanillaSim.pickWing(w: Wing, lead: Fighter, time: Float) {
     val c = w.carrier
     val cf = if (c != null) carriers[c.index] else null
     val cAlive = c != null && alive(c)
     w.inRun = false
-    if (w.lost || (c != null && !cAlive)) {
+    if (!w.independent && (w.lost || (c != null && !cAlive))) {
         if (w.retreatAt == Float.MAX_VALUE) w.retreatAt = time + if (lead.ship.owner == 0) 0f else 10f + 10f * w.draw()
         if (time >= w.retreatAt || w.role == ROLE_SUPPORT || w.range <= 0f) { w.mode = FLY_RETREAT; w.target = -1; return }
     }
-    if (cAlive && (cf?.pullBack == true || w.role == ROLE_SUPPORT)) { w.mode = FLY_ESCORT; w.target = -1; return }
-    val ct = if (!cAlive || c == null) -1 else if (cf != null && cf.target >= 0 && time < cf.targetUntil && alive(agents[cf.target])) cf.target
-        else carrierOwnTarget(c)
-    var t = wingKeep(w, lead, ct)
-    if (w.bomber) {
-        if (t < 0) t = wingKeep(w, lead, nearestFoe(lead, 4))
-        if (t < 0) t = wingKeep(w, lead, nearestFoe(lead, 3))
-        if (t < 0 && hasNonStrike(lead)) t = wingKeep(w, lead, nearestFoe(lead, 0))
+    if (c == null || !cAlive) { wingAttack(w, lead, -1, false); return }
+    if (cf?.pullBack == true) { w.mode = FLY_ESCORT; w.escort = c.index; w.target = -1; return }
+    var ct = if (cf != null && cf.target >= 0 && time < cf.targetUntil && alive(agents[cf.target])) cf.target else carrierOwnTarget(c)
+    if (ct >= 0 && agents[ct].owner == lead.ship.owner) {
+        if (wingKeep(w, lead, ct) >= 0) { w.mode = FLY_ESCORT; w.escort = ct; w.target = -1; return }
+        ct = -1
     }
-    if (t < 0) t = wingKeep(w, lead, nearestFoe(lead, 0))
-    if (t < 0) {
-        // nothing in range: back to the carrier (pullBack: EscortTargetManeuverV3); without one, the nearest (Explore)
-        if (cAlive) { w.mode = FLY_ESCORT; w.target = -1; return }
-        t = nearestFoe(lead, 0)
+    if (w.role == ROLE_SUPPORT) { w.mode = FLY_ESCORT; w.escort = c.index; w.target = -1; return }
+    wingAttack(w, lead, ct, true)
+}
+
+/** The role's target pick ([pickWing]) given the carrier's enemy target [ct]; nothing: escort the carrier, if any. */
+internal fun VanillaSim.wingAttack(w: Wing, lead: Fighter, ct: Int, hasCarrier: Boolean) {
+    val x = lead.body.x; val y = lead.body.y
+    val foe = 1 - lead.ship.owner
+    var t = -1
+    when (w.role) {
+        ROLE_BOMBER -> {
+            t = wingKeep(w, lead, ct)
+            if (t == -1) t = wingKeep(w, lead, nearestShipTo(x, y, foe, 4))
+            if (t == -1) t = wingKeep(w, lead, nearestShipTo(x, y, foe, 3))
+            if (t == -1 && hasNonStrike(lead)) t = wingKeep(w, lead, nearestShipTo(x, y, foe, 0))
+        }
+        ROLE_INTERCEPTOR -> {
+            t = wingKeep(w, lead, nearestFighterTo(x, y, foe, Float.MAX_VALUE))
+            if (w.carrier != null) t = wingKeep(w, lead, ct)
+        }
+        else -> t = wingKeep(w, lead, ct)
     }
-    w.mode = if (t >= 0) FLY_ATTACK else FLY_ESCORT
+    if (t == -1) t = wingKeep(w, lead, nearestAny(x, y, foe))
+    if (t == -1) {
+        val c = w.carrier
+        if (hasCarrier && c != null) { w.mode = FLY_ESCORT; w.escort = c.index; w.target = -1; return }
+        t = nearestAny(x, y, foe)
+    }
+    w.mode = if (t != -1) FLY_ATTACK else FLY_ESCORT
+    w.escort = -1
     w.target = t
 }
 
 /** [t], or -1 when it is too far from the wing's carrier (FighterAI.isTooFar, FighterAI.java:653-670). */
 internal fun VanillaSim.wingKeep(w: Wing, lead: Fighter, t: Int): Int {
-    if (t < 0 || w.range <= 0f) return t
-    val e = agents[t]
+    if (t == -1 || w.range <= 0f) return t
+    val b = tBody(t)
     val c = w.carrier
     val fx = c?.body?.x ?: lead.body.x; val fy = c?.body?.y ?: lead.body.y
     val fr = c?.ship?.collisionRadius ?: lead.ship.collisionRadius
-    var reach = w.range + fr + e.ship.collisionRadius
+    var reach = w.range + fr + tRadius(t)
     if (t == w.target) reach += 1000f
-    return if (length(e.body.x - fx, e.body.y - fy) > reach) -1 else t
+    return if (length(b.x - fx, b.y - fy) > reach) -1 else t
 }
 
-/** The nearest live enemy ship to [f] at least [minOrd] in size (OO0O's nearest-target scans), -1: none. */
-internal fun VanillaSim.nearestFoe(f: Fighter, minOrd: Int): Int {
-    val own = f.ship.owner
-    if (own != 0 && own != 1) return -1
-    val foes = fighterFoes[1 - own]
+/** The nearest live ship of side [side] to (x, y), at least [minOrd] in size (OO0O's target scans), -1: none. */
+internal fun VanillaSim.nearestShipTo(x: Float, y: Float, side: Int, minOrd: Int): Int {
+    if (side != 0 && side != 1) return -1
+    val foes = fighterFoes[side]
     var best = -1; var bestD2 = Float.MAX_VALUE
-    for (q in 0 until fighterFoeN[1 - own]) {
+    for (q in 0 until fighterFoeN[side]) {
         val e = agents[foes[q]]
         if (minOrd > 0 && e.ord() < minOrd) continue
-        val dx = e.body.x - f.body.x; val dy = e.body.y - f.body.y
+        val dx = e.body.x - x; val dy = e.body.y - y
         val d2 = dx * dx + dy * dy
         if (d2 < bestD2) { bestD2 = d2; best = e.index }
     }
     return best
+}
+
+/** The nearest live fighter of side [side] to (x, y) within [r] (OO0O.super(Ship, Vector2f, float, boolean)), as a code. */
+internal fun VanillaSim.nearestFighterTo(x: Float, y: Float, side: Int, r: Float): Int {
+    if (side != 0 && side != 1) return -1
+    val live = fighterLive[side]
+    var best = -1; var bestD2 = if (r == Float.MAX_VALUE) Float.MAX_VALUE else r * r
+    for (q in 0 until fighterLiveN[side]) {
+        val f = fighterList[live[q]]
+        val dx = f.body.x - x; val dy = f.body.y - y
+        val d2 = dx * dx + dy * dy
+        if (d2 < bestD2) { bestD2 = d2; best = -2 - f.index }
+    }
+    return best
+}
+
+/** The nearest live ship or fighter of side [side] to (x, y) (OO0O.Ó00000(Ship, boolean)), as a code; -1: none. */
+internal fun VanillaSim.nearestAny(x: Float, y: Float, side: Int): Int {
+    val s = nearestShipTo(x, y, side, 0)
+    val f = nearestFighterTo(x, y, side, Float.MAX_VALUE)
+    if (s < 0) return f
+    if (f == -1) return s
+    val sb = agents[s].body; val fb = tBody(f)
+    val ds = (sb.x - x) * (sb.x - x) + (sb.y - y) * (sb.y - y)
+    val df = (fb.x - x) * (fb.x - x) + (fb.y - y) * (fb.y - y)
+    return if (df < ds) f else s
 }
 
 /** It has a weapon without the STRIKE hint (FighterAI.hasNonStrikeWeapons). */
@@ -610,130 +860,17 @@ internal fun VanillaSim.hasNonStrike(f: Fighter): Boolean {
     return false
 }
 
-/** A wing's leader: retreat (to its side's edge), escort its carrier, or its attack run. */
-internal fun VanillaSim.flyLeader(f: Fighter, w: Wing, time: Float) {
-    val c = w.carrier
-    when {
-        w.mode == FLY_RETREAT || (w.mode == FLY_ESCORT && (c == null || !alive(c))) -> {
-            f.target = -1
-            val ang = if (f.ship.owner == 0) 270f else 90f
-            val rad = Math.toRadians(ang.toDouble())
-            Motion.steerToVelocity(f.body, f.lim, cos(rad).toFloat() * f.lim.maxSpeed, sin(rad).toFloat() * f.lim.maxSpeed, DT)
-            Motion.turnToward(f.body, f.lim, ang, DT)
-        }
-        w.mode == FLY_ESCORT -> {
-            // EscortTargetManeuverV3 around the carrier (its internals not ported): a slot beside it (its bay's side,
-            // FighterWingFormation.getEscortLocation: the carrier's radius out, 4 fighter radii per rank)
-            f.target = -1
-            c!!
-            val side = if (w.bay % 2 == 0) 90f else -90f
-            val d = c.ship.collisionRadius + 4f * f.ship.collisionRadius * (1 + max(0, w.bay) / 2)
-            val rad = Math.toRadians((c.body.facing + side).toDouble())
-            steerTo(f, c.body.x + cos(rad).toFloat() * d, c.body.y + sin(rad).toFloat() * d, c.body.vx, c.body.vy, c.body.facing)
-        }
-        else -> attackRun(f, w, time)
-    }
-}
-
-/**
- * AttackRunManeuver (AttackRunManeuver.java:174-414, RC7): at full speed for the target (its lead point when
- * closing: relative velocity within ~70 degrees of the line), facing it; within 50 + its radius the pass
- * (POST_ATTACK_RUN, 1-2 s): it flies on along its velocity while turning to face the target, then comes back round.
- * Not modelled: the spread between wingmates and wings, the arrival-speed matching of a carrier's wings, the
- * attack-at-an-angle / keep-at-range / leader-no-swarm wing tags.
- */
-internal fun VanillaSim.attackRun(f: Fighter, w: Wing, time: Float) {
-    val tgt = w.target
-    if (tgt < 0) { Motion.step(f.body, f.lim, 0f, 0f, true, DT); f.target = -1; return }
-    val t = agents[tgt]
-    f.target = tgt
-    val tx = t.body.x; val ty = t.body.y
-    val dx = tx - f.body.x; val dy = ty - f.body.y
-    val d = length(dx, dy)
-    var ax = tx; var ay = ty
-    val rvx = f.body.vx - t.body.vx; val rvy = f.body.vy - t.body.vy
-    val rv = length(rvx, rvy)
-    if (d > 1f && rv > 1f && (dx * rvx + dy * rvy) / (d * rv) > 0.33f) {
-        // the lead point at 1,000/s (no attacking group: AttackRunManeuver.java:254-272), unless it strays over 0.75 d
-        val tt = d / 1000f
-        val lx = tx + t.body.vx * tt; val ly = ty + t.body.vy * tt
-        if (length(lx - tx, ly - ty) <= 0.75f * d) { ax = lx; ay = ly }
-    }
-    val r = t.ship.collisionRadius
-    w.inRun = d < w.attackRunRange + 0.75f * r
-    if (time >= f.postRunUntil && d < 50f + r) f.postRunUntil = time + 1f + fighterDraw(f.seed, f.draws++)
-    val face = angleOf(ax - f.body.x, ay - f.body.y)
-    val move = if (time < f.postRunUntil && f.body.speed > 1f) angleOf(f.body.vx, f.body.vy) else face
-    val rad = Math.toRadians(move.toDouble())
-    val v = f.lim.maxSpeed
-    Motion.steerToVelocity(f.body, f.lim, cos(rad).toFloat() * v, sin(rad).toFloat() * v, DT)
-    Motion.turnToward(f.body, f.lim, face, DT)
-}
-
-/**
- * A wingman (maneuvers/M.java, FighterWingFormation V slots): its slot behind the leader, alternating sides at
- * +-130 degrees, 4 leader radii per rank; it faces the wing's target once the target is within its weapon range +
- * 150 (+500 bombers) + half its radius + the role's swarm distance of the slot (bombers: only while the leader is on
- * its run), else its slot or the leader's facing. The swarm's break from formation is not modelled.
- */
-internal fun VanillaSim.flyWingman(f: Fighter, w: Wing, lead: Fighter?) {
-    if (lead == null) { Motion.step(f.body, f.lim, 0f, 0f, true, DT); return }
-    val k = f.slot
-    val heading = if (lead.body.speed <= 1f || w.bomber) lead.body.facing else angleOf(lead.body.vx, lead.body.vy)
-    val rank = (k + 1) / 2
-    val dist = 4f * lead.ship.collisionRadius * rank
-    val rad = Math.toRadians((heading + if (k % 2 == 1) 130f else -130f).toDouble())
-    val px = lead.body.x + cos(rad).toFloat() * dist; val py = lead.body.y + sin(rad).toFloat() * dist
-    val swarm = when (w.role) { ROLE_BOMBER -> 0f; ROLE_INTERCEPTOR -> 500f; ROLE_ASSAULT -> 75f; ROLE_SUPPORT -> 100f; else -> 200f }
-    var face = lead.body.facing
-    f.target = if (w.mode == FLY_ATTACK) w.target else -1
-    val tgt = f.target
-    if (tgt >= 0) {
-        val t = agents[tgt]
-        var g = f.gun
-        if (g == null) { g = gunOf[f.id]; f.gun = g }
-        val reach = (g?.shooter?.maxRange ?: 500f) + 150f + (if (w.bomber) 500f else 0f) + 0.5f * t.ship.collisionRadius + swarm
-        if (length(t.body.x - px, t.body.y - py) <= reach && (!w.bomber || w.inRun)) {
-            face = angleOf(t.body.x - f.body.x, t.body.y - f.body.y)
-        } else if (length(px - f.body.x, py - f.body.y) > swarm + 300f) face = angleOf(px - f.body.x, py - f.body.y)
-    } else if (length(px - f.body.x, py - f.body.y) > swarm + 300f) face = angleOf(px - f.body.x, py - f.body.y)
-    steerTo(f, px, py, lead.body.vx, lead.body.vy, face)
-}
-
-/**
- * Home to land (HeadToTargetWhileAvoidingEnemiesManeuver, then the landing maneuver O.java: within 200 of its landing
- * spot it lands, 3 s): it is out of the fight from there ([Fighter.landAt]). Its carrier lost: it stops returning.
- */
-internal fun VanillaSim.flyHome(f: Fighter, w: Wing, time: Float) {
-    f.target = -1
-    val c = w.carrier
-    if (c == null || !alive(c)) { f.returning = false; return }
-    val dx = c.body.x - f.body.x; val dy = c.body.y - f.body.y
-    val d = length(dx, dy)
-    if (d < 200f + 0.5f * c.ship.collisionRadius) {
-        f.dead = true; f.sink.gone = true; f.queue.clear(); f.holdFire = true
-        f.landAt = time + 3f
-        return
-    }
-    steerTo(f, c.body.x, c.body.y, c.body.vx, c.body.vy, angleOf(dx, dy))
-}
-
-/** Toward ([px], [py]) moving with ([vx], [vy]) (closing at up to 2/s of the gap, top speed at most), facing [face]. */
-internal fun steerTo(f: Fighter, px: Float, py: Float, vx: Float, vy: Float, face: Float) {
-    var dvx = vx + (px - f.body.x) * 2f
-    var dvy = vy + (py - f.body.y) * 2f
-    val s = length(dvx, dvy)
-    val v = f.lim.maxSpeed
-    if (s > v) { dvx *= v / s; dvy *= v / s }
-    Motion.steerToVelocity(f.body, f.lim, dvx, dvy, DT)
-    Motion.turnToward(f.body, f.lim, face, DT)
-}
-
 internal fun VanillaSim.fillFighterFoes() {
     fighterFoeN[0] = 0; fighterFoeN[1] = 0
     for (a in agents) {
         val o = a.owner
         if (o != 0 && o != 1 || !alive(a)) continue
         fighterFoes[o][fighterFoeN[o]++] = a.index
+    }
+    fighterLiveN[0] = 0; fighterLiveN[1] = 0
+    for (f in fighterList) {
+        val o = f.ship.owner
+        if (f.dead || o != 0 && o != 1) continue
+        fighterLive[o][fighterLiveN[o]++] = f.index
     }
 }

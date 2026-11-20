@@ -402,6 +402,14 @@ class VanillaSim(
         val seed = hash(id).toInt()
         var draws = 0
         var gun: Gun? = null
+        /** Its index in the run's fighters ([fighterList]): fighter targets are coded -2 - index. */
+        var index = 0
+        /** A wingman's swarm target (maneuvers/M: a target code, -1: none) and when it next re-picks. */
+        var swarm = -1
+        var swarmNext = 0f
+        /** Its guns' optimal (longest non-missile) and shortest ranges (the attack AI's, AttackRunManeuver :52-60). */
+        var optRange = 500f
+        var minRange = 500f
     }
 
     /** One shooter's guns: its volley, the hostile sinks it fires at, its flux gate and its damage system's uses. */
@@ -696,7 +704,8 @@ class VanillaSim(
                 if (gf != null && gf.holdFire) continue
                 // the ship's target as an index into the gun's targets (by agent index: no id lookup per step)
                 g.volley.shipTarget = when {
-                    a == null -> gf?.target?.takeIf { it >= 0 }?.let { gunIndex[gk][it] } ?: -1
+                    // a fighter's target: a ship (agent index) or a fighter (-2 - its index)
+                    a == null -> gf?.target?.let { t -> if (t >= 0) gunIndex[gk][t] else if (t <= -2) g.index[fighterList[-2 - t].id] ?: -1 else -1 } ?: -1
                     // a steered ship's target by index (what catTargets holds as its id this step; no map lookup)
                     a.cat && steer != null && steer.steers(a) -> steer.targetIndex(a).let { if (it >= 0) gunIndex[gk][it] else -1 }
                     a.cat -> catTargets[a.index]?.get(i)?.let { g.index[it] } ?: -1
@@ -951,6 +960,9 @@ class VanillaSim(
     /** Each carrier's fighter module by agent index (null: no wings), and every wing; set by [buildFighters]. */
     internal var carriers: Array<CarrierFighters?> = emptyArray()
     internal var wingList: Array<Wing> = emptyArray()
+    /** The live fighters of each side (indices into [fighterList]), filled with [fighterFoes] each step. */
+    internal var fighterLive: Array<IntArray> = Array(2) { IntArray(0) }
+    internal val fighterLiveN = IntArray(2)
 
     internal companion object {
         /** The zero-flux boost's turn rate (deg/s) and the time at zero flux before it comes on. */
