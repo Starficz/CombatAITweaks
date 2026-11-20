@@ -34,6 +34,14 @@ class Snapshot(
     /** Half the map's width and height (the map spans -half..half); 0: unknown (older snapshots). */
     val mapHalfW: Float = 0f,
     val mapHalfH: Float = 0f,
+    /** Hulks on the field at the capture ([Obstacle]); empty in older snapshots. */
+    val obstacles: List<Obstacle> = emptyList(),
+    /**
+     * Each side's AVOID task targets (CombatTaskManagerAPI.getAllAssignments, type AVOID: the enemy ships it orders
+     * its ships to keep away from), by owner 0 / 1; empty in older snapshots.
+     */
+    val avoid0: List<String> = emptyList(),
+    val avoid1: List<String> = emptyList(),
 ) {
     /** [inputs] with every ship's defences and point defense ([extraDefenses]). */
     fun fullInputs(): DamageInputs = DamageInputs(inputs.shooters, inputs.shots, inputs.missiles,
@@ -62,6 +70,9 @@ class Snapshot(
         w.key("vanilla").beginObj()
         for ((id, v) in vanilla) { w.key(id); SnapshotCodec.encVanillaInfo(w, v) }
         w.endObj()
+        if (obstacles.isNotEmpty()) { w.key("obstacles").beginArr(); for (o in obstacles) SnapshotCodec.encObstacle(w, o); w.endArr() }
+        if (avoid0.isNotEmpty()) { w.key("avoid0").beginArr(); for (id in avoid0) w.str(id); w.endArr() }
+        if (avoid1.isNotEmpty()) { w.key("avoid1").beginArr(); for (id in avoid1) w.str(id); w.endArr() }
         w.endObj()
         return w.toString()
     }
@@ -107,6 +118,9 @@ class Snapshot(
                 },
                 mapHalfW = if (o.has("mapW")) o.f("mapW") else 0f,
                 mapHalfH = if (o.has("mapH")) o.f("mapH") else 0f,
+                obstacles = if (o.has("obstacles")) o.objs("obstacles").map { SnapshotCodec.decObstacle(it) } else emptyList(),
+                avoid0 = if (o.has("avoid0")) o.arr("avoid0").map { it as String } else emptyList(),
+                avoid1 = if (o.has("avoid1")) o.arr("avoid1").map { it as String } else emptyList(),
             )
         }
     }

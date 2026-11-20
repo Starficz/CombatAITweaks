@@ -123,6 +123,8 @@ class VanillaSim(
          * step's with its mobility system's effect.
          */
         val boostOnAtCapture = ship.maxSpeed > ship.cruiseSpeed + 1f
+        /** Hidden from the other side by the fog of war now (captured; refreshed by [updateFog]). */
+        var hidden = ship.fogHidden
         val boostSpeed = if (ship.zeroFluxBoost >= 0f) ship.zeroFluxBoost else if (boostOnAtCapture) ship.maxSpeed - ship.cruiseSpeed else 0f
         /**
          * The boost's turn rate: vanilla adds a flat 10 (x zero_flux_boost_turn_rate_bonus_mult) before the turn-rate
@@ -502,6 +504,8 @@ class VanillaSim(
         var refitAt = -1f
         /** Docked by its drone launcher's recall ([droneOrder]); a deploy launches it again. */
         var docked = false
+        /** Hidden from the other side by the fog of war now (captured; refreshed by [updateFog]). */
+        var hidden = ship.fogHidden
     }
 
     /** One shooter's guns: its volley, the hostile sinks it fires at, its flux gate and its damage system's uses. */
@@ -599,6 +603,7 @@ class VanillaSim(
         val guns = ArrayList<Gun>()
         // hulks and phased ships, refilled each step (autofire's hulk-in-line hold)
         val hulkSet = HulkSet(agents.size)
+        hulkSet.extX = field.x; hulkSet.extY = field.y; hulkSet.extR = field.r; hulkSet.extN = field.n
         // key: whose captured weapons (a fighter slot rebuilt by its bay: a wingmate's)
         fun gun(id: String, owner: Int, tl: Timeline, def: SimDefense?, gate: FluxGate?, key: String = id) {
             val sh = inputs.shooterById[key] ?: return
@@ -781,6 +786,7 @@ class VanillaSim(
         // ran in the interpreter (57 % of the planner's CPU was "self time" in run()). Pure code motion: same order.
         /** Mobility ticks, decisions and movement, fighters, and this step's paths. */
         fun moveStep(i: Int, time: Float) {
+            field.drift()
             for (a in agents) { boostTick(a); a.mob?.let { tickMobility(a, it) } ?: run { a.lim = a.baseLim } }
             for (a in agents) engineDamage(a)
             for (a in agents) a.disp?.let { ds -> displacerTick(a, ds, time) }
@@ -807,6 +813,7 @@ class VanillaSim(
                 }
             }
             if (fighters.isNotEmpty()) flyFighters(fighters, time)
+            if (field.fogOn && i % FieldState.FOG_STEPS == 0) updateFog()
             for (a in agents) {
                 a.targets[i] = if (a.cat) catTargets[a.index]?.get(i) else a.target.takeIf { it >= 0 }?.let { agents[it].id }
                 a.tl.x[i] = a.body.x; a.tl.y[i] = a.body.y; a.tl.facing[i] = a.body.facing
@@ -1367,6 +1374,11 @@ class VanillaSim(
     internal val shotX = FloatArray(agents.size)
     internal val shotY = FloatArray(agents.size)
     internal val shotR = FloatArray(agents.size)
+
+    /** The hulks on the field at the capture and the fog of war (sim/vanilla/FieldState.kt). */
+    internal val field = FieldState(snap)
+    /** Each side's AVOID task targets by agent index ([avoided]), resolved on first use. */
+    internal val avoidSets = arrayOfNulls<BooleanArray>(2)
 
     /** This step's sim time (set by [run] at each step's start): what the hooks without a time argument read. */
     internal var now = 0f

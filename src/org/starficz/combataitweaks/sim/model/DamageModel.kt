@@ -371,6 +371,11 @@ class SimWeapon(
     val noManualFire: Boolean = false,
     /** Missile weapons: its missiles are MISSILE_FF (can hit allies), as seen on live shots; false unknown. */
     val missileFf: Boolean = false,
+    /**
+     * Its ordnance point cost on this ship (WeaponSpecAPI.getOrdnancePointCost with the captain's and the variant's
+     * stats; vanilla's fast missile racks AI weighs its missiles by it); -1 unknown (older snapshots: by mount size).
+     */
+    val op: Float = -1f,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else

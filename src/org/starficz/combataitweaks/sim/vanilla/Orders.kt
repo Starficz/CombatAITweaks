@@ -52,13 +52,15 @@ internal fun VanillaSim.orderEscortee(a: Agent): Int {
  * pickManeuver's part before the target (BasicShipAI.java:707-860, RC7; the order response _c66.java, admiral.md
  * 6.2): a retreat order runs the retreat maneuver; the map border (outside the escort's 100) strafes the last target at
  * 1200 or heads for the centre with AVOIDING_BORDER; an ordered escort escorts within 2000, else moves to it; an
- * intercept beyond 2700 moves to its target. True when it set the maneuver. Not modelled: AVOID tasks, objective
- * orders (capture / defend / rally points aren't in the snapshot), camp locations.
+ * intercept beyond 2700 moves to its target. True when it set the maneuver. Before the border: the nearest AVOID task
+ * target within 3500 sends it away ([avoidMove]). Not modelled: the order response's location orders (capture /
+ * defend / rally, oooO.taskResponse), camp locations.
  */
 internal fun VanillaSim.pickOrders(a: Agent, time: Float): Boolean {
     a.mv = 0
     a.inPursuit = false
     if (a.retreatOrder) { a.mv = MV_RETREAT; a.maneuverLeft = 3f + jitter(a, 0f); return true }
+    if (avoidMove(a, time)) return true
     val esc = orderEscortee(a)
     if (borderAvoid(a, time, esc >= 0)) return true
     if (esc >= 0) {
@@ -72,6 +74,44 @@ internal fun VanillaSim.pickOrders(a: Agent, time: Float): Boolean {
         return true
     }
     return false
+}
+
+/** Its side's AVOID task targets by agent index (the snapshot's [Snapshot.avoid0] / avoid1), resolved on first use. */
+internal fun VanillaSim.avoided(owner: Int): BooleanArray? {
+    if (owner !in 0..1) return null
+    val ids = if (owner == 0) snap.avoid0 else snap.avoid1
+    if (ids.isEmpty()) return null
+    return avoidSets[owner] ?: BooleanArray(agents.size) { k -> agents[k].id in ids }.also { avoidSets[owner] = it }
+}
+
+/**
+ * BasicShipAI's AVOID branch (BasicShipAI.java:707-766, RC7): the nearest enemy that is an AVOID task's target of its
+ * side within 3500 sends it 2000 away from that ship (its bearing from it, +-45 deg rolled), or, with the nearest enemy
+ * beyond 2500, to 2000 past that enemy on the line from the avoided ship; under a task order with a location, there
+ * instead; a move for 3 s.
+ */
+private fun VanillaSim.avoidMove(a: Agent, time: Float): Boolean {
+    val set = avoided(a.owner) ?: return false
+    var best = -1; var bestD = 3500f
+    for (e in agents) {
+        if (!set[e.index] || e.owner == a.owner || !alive(e)) continue
+        val d = dist(a, e)
+        if (d < bestD) { bestD = d; best = e.index }
+    }
+    if (best < 0) return false
+    val v = agents[best].body
+    var ang = Math.toRadians((angleOf(a.body.x - v.x, a.body.y - v.y) + 90f * roll01(a, time, 31) - 45f).toDouble())
+    var px = a.body.x + cos(ang).toFloat() * 2000f; var py = a.body.y + sin(ang).toFloat() * 2000f
+    val ne = nearestEnemy(a, 0)
+    if (ne >= 0 && dist(a, agents[ne]) > 2500f) {
+        val nb = agents[ne].body
+        ang = Math.toRadians(angleOf(nb.x - v.x, nb.y - v.y).toDouble())
+        px = nb.x + cos(ang).toFloat() * 2000f; py = nb.y + sin(ang).toFloat() * 2000f
+    }
+    val inf = a.info
+    if (inf != null && inf.assignment.isNotEmpty() && !inf.assignmentX.isNaN()) { px = inf.assignmentX; py = inf.assignmentY }
+    setMoveTo(a, px, py, 3f)
+    return true
 }
 
 /**

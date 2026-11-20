@@ -157,7 +157,34 @@ private fun ShipAPI.toSimShip(): SimShip {
         cr = currentCR,
         shipTargetId = shipTarget?.takeIf { it !== this && !it.isFighter }?.id,
         fogHidden = owner in 0..1 && Global.getCombatEngine()?.getFogOfWar(1 - owner)?.isVisible(this) == false,
+        // (fighters: their own; the sim lets only its wing leaders reveal)
+        sightRadius = if (isDrone || isStationModule) 0f else mutableStats.sightRadiusMod.computeEffective(3000f),
     )
+}
+
+/** The hulks on the field (not fighters or shuttle pods): the sim's line-of-fire, threat and burn-drive obstacles. */
+fun CombatEngineAPI.captureHulks(): List<Obstacle> {
+    val out = ArrayList<Obstacle>()
+    for (s in ships) {
+        if (!s.isHulk || s.isFighter || s.isShuttlePod) continue
+        out += Obstacle(s.location.x, s.location.y, s.velocity.x, s.velocity.y, s.collisionRadius, s.hullSize.ordinal)
+    }
+    return out
+}
+
+/** Side [owner]'s AVOID task targets (its task managers' assignments of type AVOID on ships). */
+fun CombatEngineAPI.captureAvoid(owner: Int): List<String> {
+    val fm = getFleetManager(owner) ?: return emptyList()
+    var out: ArrayList<String>? = null
+    for (ally in booleanArrayOf(false, true)) {
+        val tasks = runCatching { fm.getTaskManager(ally) }.getOrNull() ?: continue
+        for (a in tasks.allAssignments) {
+            if (a.type != CombatAssignmentType.AVOID) continue
+            val id = (a.target as? com.fs.starfarer.api.combat.DeployedFleetMemberAPI)?.ship?.id ?: continue
+            (out ?: ArrayList<String>().also { out = it }) += id
+        }
+    }
+    return out ?: emptyList()
 }
 
 /**
@@ -380,6 +407,8 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             retreating = ship.isRetreating,
             assignment = order?.name ?: "",
             assignmentTargetId = (tasks?.getAssignmentFor(ship)?.target as? com.fs.starfarer.api.combat.DeployedFleetMemberAPI)?.ship?.id,
+            assignmentX = tasks?.getAssignmentFor(ship)?.target?.location?.x ?: Float.NaN,
+            assignmentY = tasks?.getAssignmentFor(ship)?.target?.location?.y ?: Float.NaN,
             escortId = (ai?.aiFlags?.takeIf { it.hasFlag(AIFlags.ESCORT_OTHER_SHIP) }?.getCustom(AIFlags.ESCORT_OTHER_SHIP) as? ShipAPI)?.id,
             hullAtDeploy = ship.hullLevelAtDeployment,
             crSpent = run {
@@ -396,8 +425,8 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             enemyEscaping = getFleetManager(1 - ship.owner)?.let { f -> f.goal == com.fs.starfarer.api.fleet.FleetGoal.ESCAPE ||
                 f.getTaskManager(false)?.isInFullRetreat == true } == true,
             forceEngage = !isSimulation && getFleetManager(ship.owner)?.isCanForceShipsToEngageWhenBattleClearlyLost == true,
-            // (the comm channel, open 10 s after any CP spend, isn't in the API: command points only)
-            canRetreat = (tasks?.commandPointsLeft ?: 0) > 0 || tasks?.isInFullRetreat == true,
+            // command points left or the comm channel open (10 s after any CP spend: BaseBattleStrategy.java:480, 542)
+            canRetreat = (tasks?.commandPointsLeft ?: 0) > 0 || tasks?.isInFullRetreat == true || tasks?.commChannelOpen() == true,
             ownReserve = getFleetManager(ship.owner)?.reservesCopy?.sumOf { it.memberStrength.toDouble() }?.toFloat() ?: 0f,
             enemyReserve = getFleetManager(1 - ship.owner)?.reservesCopy?.sumOf { it.memberStrength.toDouble() }?.toFloat() ?: 0f,
             visibleToEnemy = getFogOfWar(1 - ship.owner)?.isVisible(ship) != false,
@@ -412,9 +441,17 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
     return out
 }
 
-/** Wing spec tags the fighter AI reads (FighterAI, AttackRunManeuver, maneuvers/M, EscortTargetManeuverV3; RC7). */
+/**
+ * CombatTaskManager.isCommChannelOpen: public on the implementation, not in CombatTaskManagerAPI, so read by reflection
+ * (ReflectionUtils caches the method; a failure reads as closed).
+ */
+private fun com.fs.starfarer.api.combat.CombatTaskManagerAPI.commChannelOpen(): Boolean =
+    runCatching { org.starficz.combataitweaks.ReflectionUtils.invoke(this, "isCommChannelOpen") as? Boolean }.getOrNull() == true
+
+/** Wing spec tags the fighter AI reads (FighterAI, AttackRunManeuver, maneuvers/M, EscortTargetManeuverV3; RC7), and ReserveWingStats'. */
 private val FIGHTER_AI_TAGS = setOf("attack_at_an_angle", "keep_at_range", "leader_no_swarm", "wingmen_no_swarm",
-    "rapid_reform", "match_leader_facing", "target_escort_target", "independent_of_carrier", "stay_in_front_of_ship")
+    "rapid_reform", "match_leader_facing", "target_escort_target", "independent_of_carrier", "stay_in_front_of_ship",
+    "rd_no_extra_craft")
 
 /**
  * A carrier's bays with a wing, for the vanilla sim's bay and carrier models ([BayInfo]): the wing's role, size,

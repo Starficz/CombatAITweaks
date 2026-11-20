@@ -6,6 +6,8 @@ import org.starficz.combataitweaks.capture.captureDamage
 import org.starficz.combataitweaks.capture.captureMissingDefenses
 import org.starficz.combataitweaks.capture.captureMotion
 import org.starficz.combataitweaks.capture.captureVanilla
+import org.starficz.combataitweaks.capture.captureAvoid
+import org.starficz.combataitweaks.capture.captureHulks
 import org.starficz.combataitweaks.trace.TraceRecorder
 import org.starficz.combataitweaks.sim.model.DT
 import org.starficz.combataitweaks.sim.motion.Pursuit
@@ -216,12 +218,14 @@ class Planner private constructor() {
         val steps = ceil(Tuning.horizon / DT).toInt()
         val cat = ids.filterTo(HashSet()) { it in damage.defenses && it in shipIds }
         val vanilla = engine.captureVanilla()
+        val hulks = engine.captureHulks()
+        val avoid0 = engine.captureAvoid(0); val avoid1 = engine.captureAvoid(1)
         // traced games keep a snapshot every few seconds for the offline runner (under the game's tuning), and the
         // last few in memory, for the ones whose search confirms a branch switch ([switchSnaps])
         TraceRecorder.get(engine)?.let { rec ->
             val traced = Snapshot(now, motion.ships, SimParams(steps), motion.targetingRadius, motion.ownTargetRadius,
                 damage, cat, extraDefenses = extra, extraPointDefense = extraPd, settings = Tuning.describe(), vanilla = vanilla,
-                mapHalfW = engine.mapWidth / 2f, mapHalfH = engine.mapHeight / 2f)
+                mapHalfW = engine.mapWidth / 2f, mapHalfH = engine.mapHeight / 2f, obstacles = hulks, avoid0 = avoid0, avoid1 = avoid1)
             if (rec.snapshotDue(now)) rec.recordSnapshot(traced)
             else {
                 recent[now] = traced
@@ -231,7 +235,7 @@ class Planner private constructor() {
         // no settings: a sim in the game runs under the live tuning (a non-empty one would reset it)
         return Snapshot(now, motion.ships, SimParams(steps), motion.targetingRadius, motion.ownTargetRadius, damage,
             cat, extraDefenses = extra, extraPointDefense = extraPd, vanilla = vanilla,
-            mapHalfW = engine.mapWidth / 2f, mapHalfH = engine.mapHeight / 2f)
+            mapHalfW = engine.mapWidth / 2f, mapHalfH = engine.mapHeight / 2f, obstacles = hulks, avoid0 = avoid0, avoid1 = avoid1)
     }
 
     private fun ensureThread() {

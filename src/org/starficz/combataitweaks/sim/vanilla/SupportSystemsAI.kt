@@ -274,7 +274,7 @@ private fun VanillaSim.flakTick(a: Agent, s: SupportSystem, time: Float) {
 /**
  * Vanilla's fast missile racks AI (FAST_RELOAD, RC7 ai/system/F.java:38-129): with a target; over its missile
  * weapons whose cooldown is >= 2 s + 5 x the use's flux share, the share of cooldown left (not mid-burst) >= the
- * system's minFractionToReload (0.5); weights by OP (the sim: mount size S1 M2 L4) x0.1 PD, x2 STRIKE, x1.5 missiles;
+ * system's minFractionToReload (0.5); weights by OP (older snapshots: mount size S1 M2 L4) x0.1 PD, x2 STRIKE, x1.5 missiles;
  * flux after the use <= the boosted weapons' weight share (x2 on a target down for 5 s). Effect (systems/E.java):
  * their cooldowns to the charge-up time.
  */
@@ -287,7 +287,8 @@ private fun VanillaSim.fastReloadAI(a: Agent, s: SupportSystem, time: Float) {
     val use = s.info.fluxPerUse / max(1f, st.maxFlux)
     var cd = 0f; var left = 0f; var total = 0f; var boosted = 0f
     for ((k, w) in g.shooter.weapons.withIndex()) {
-        var wt = when (w.size) { 3 -> 4f; 2 -> 2f; else -> 1f }
+        // its OP cost (older snapshots: mount size S1 M2 L4)
+        var wt = if (w.op >= 0f) w.op else when (w.size) { 3 -> 4f; 2 -> 2f; else -> 1f }
         if (w.pd) wt *= 0.1f
         if (w.strike) wt *= 2f
         if (w.weaponClass == WeaponClass.MISSILE) wt *= 1.5f
@@ -380,7 +381,7 @@ private fun VanillaSim.mineStrikeAI(a: Agent, s: SupportSystem, time: Float) {
         if (d > range + 200f) continue
         var n = 0f; var strike = false
         for (o in fighterList) if (!o.dead && (o.ship.carrierId ?: o.ship.id) == cid && length(o.body.x - f.body.x, o.body.y - f.body.y) <= 300f) {
-            n++; if (strikeFighter(o.ship)) strike = true
+            n++; if (strikeFighter(o)) strike = true
         }
         if (strike) n *= 2f
         if (d < 500f) n += 3f
@@ -423,8 +424,9 @@ private fun VanillaSim.recentRaw(e: Agent, time: Float): Float {
 private val MINE_INFO = MissileInfo(0f, 0f, 0f, 0f, 0f, 2f, 0f, 0f, 0f, false, false, isMine = true, mineRange = 175f,
     hitpoints = 500f, radius = 15f)
 
-/** A fighter armed for strikes (vanilla: a bomber wing, or STRIKE / DANGEROUS weapons; the sim: a STRIKE weapon). */
-internal fun VanillaSim.strikeFighter(f: SimShip): Boolean = inputs.shooterById[f.id]?.weapons?.any { it.strike } == true
+/** A fighter armed for strikes: a bomber wing (its bay's WingRole), or STRIKE / DANGEROUS weapons. */
+internal fun VanillaSim.strikeFighter(f: Fighter): Boolean =
+    f.wing?.bomber == true || inputs.shooterById[f.ship.id]?.weapons?.any { it.strike || it.dangerous } == true
 
 /**
  * Vanilla's interdictor AI (RC7 ai/system/OoOo.java:48-112): on its target (not phased) within 1,000 - 0.75 x the

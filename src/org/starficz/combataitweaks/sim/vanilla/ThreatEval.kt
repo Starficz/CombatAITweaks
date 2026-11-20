@@ -132,8 +132,8 @@ private fun sizeWeight(size: Int) = when (size) { 3 -> 4f; 2 -> 2f; else -> 1f }
 
 /**
  * The threat evaluator (_c57.java:449-488, RC7): every 0.25-0.5 s an entry per hostile ship within 10,000 (fighters
- * within 3,000 count in the total and the passive test only), listed when its aimed weight is over 0. Hulks blocking the
- * line (OO0O.super(..., true)) are not modelled.
+ * within 3,000 count in the total and the passive test only), listed when its aimed weight is over 0; a hulk on the line
+ * leaves an entry its blast danger only ([threatEntry]).
  */
 internal fun VanillaSim.threatEval(a: Agent, time: Float) {
     val vs = vsOf(a)
@@ -214,6 +214,11 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
     if (eDown > 7f || g == null) {
         vs.w[k] = w; vs.inReach[k] = w; vs.hit[k] = if (g == null) 0f else 100f; vs.reach[k] = 300f
         vs.mEta[k] = 1000f; vs.passive[k] = if (eDown > 7f) false else passive
+        return
+    }
+    // a hulk on the line between them leaves only the blast danger (_c57.java:580: the hulk check, OO0O.super(..., true))
+    if (hulkBlocks(e, a.index, e.body.x, e.body.y, a.body.x, a.body.y, a.body.x, a.body.y, a.ship.collisionRadius)) {
+        vs.w[k] = w; vs.inReach[k] = w; vs.hit[k] = 0f; vs.reach[k] = 300f; vs.mEta[k] = 1000f; vs.passive[k] = passive
         return
     }
     val front = a.def?.shield == ShieldKind.FRONT

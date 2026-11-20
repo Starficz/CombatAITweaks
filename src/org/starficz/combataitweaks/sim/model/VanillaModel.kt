@@ -44,6 +44,9 @@ class VanillaInfo(
     /** Its assignment (CombatAssignmentType name, "" none) and that assignment's target ship (null: none / a location). */
     val assignment: String = "",
     val assignmentTargetId: String? = null,
+    /** Its assignment target's location (AssignmentTargetAPI.getLocation: an objective, a waypoint, a ship); NaN none. */
+    val assignmentX: Float = Float.NaN,
+    val assignmentY: Float = Float.NaN,
     /** The ship it escorts at the capture (ESCORT_OTHER_SHIP's ship), null none. */
     val escortId: String? = null,
     /** Hull level at deployment; the admiral's CR retreat test at the capture (BaseBattleStrategy.java:948-953, RC7). */

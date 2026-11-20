@@ -56,6 +56,7 @@ object SnapshotCodec {
         w.key("cr"); w.num(x.cr)
         w.key("shipTargetId"); x.shipTargetId.let { n -> if (n == null) w.nul() else { w.str(n) } }
         w.key("fogHidden"); w.bool(x.fogHidden)
+        w.key("sightRadius"); w.num(x.sightRadius)
         w.endObj()
     }
 
@@ -106,6 +107,7 @@ object SnapshotCodec {
         cr = if (o.has("cr")) o.f("cr") else -1f,
         shipTargetId = if (o.has("shipTargetId")) (if (o.isNull("shipTargetId")) null else o.s("shipTargetId")) else null,
         fogHidden = if (o.has("fogHidden")) o.b("fogHidden") else false,
+        sightRadius = if (o.has("sightRadius")) o.f("sightRadius") else -1f,
     )
 
     fun encSystemInfo(w: JsonW, x: SystemInfo) {
@@ -332,6 +334,7 @@ object SnapshotCodec {
         w.key("doNotConserve"); w.bool(x.doNotConserve)
         w.key("noManualFire"); w.bool(x.noManualFire)
         w.key("missileFf"); w.bool(x.missileFf)
+        w.key("op"); w.num(x.op)
         w.endObj()
     }
 
@@ -401,6 +404,7 @@ object SnapshotCodec {
         doNotConserve = if (o.has("doNotConserve")) o.b("doNotConserve") else false,
         noManualFire = if (o.has("noManualFire")) o.b("noManualFire") else false,
         missileFf = if (o.has("missileFf")) o.b("missileFf") else false,
+        op = if (o.has("op")) o.f("op") else -1f,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -1063,6 +1067,8 @@ object SnapshotCodec {
         w.key("retreating"); w.bool(x.retreating)
         w.key("assignment"); w.str(x.assignment)
         w.key("assignmentTargetId"); x.assignmentTargetId.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("assignmentX"); w.num(x.assignmentX)
+        w.key("assignmentY"); w.num(x.assignmentY)
         w.key("escortId"); x.escortId.let { n -> if (n == null) w.nul() else { w.str(n) } }
         w.key("hullAtDeploy"); w.num(x.hullAtDeploy)
         w.key("crSpent"); w.bool(x.crSpent)
@@ -1102,6 +1108,8 @@ object SnapshotCodec {
         retreating = if (o.has("retreating")) o.b("retreating") else false,
         assignment = if (o.has("assignment")) o.s("assignment") else "",
         assignmentTargetId = if (o.has("assignmentTargetId")) (if (o.isNull("assignmentTargetId")) null else o.s("assignmentTargetId")) else null,
+        assignmentX = if (o.has("assignmentX")) o.f("assignmentX") else Float.NaN,
+        assignmentY = if (o.has("assignmentY")) o.f("assignmentY") else Float.NaN,
         escortId = if (o.has("escortId")) (if (o.isNull("escortId")) null else o.s("escortId")) else null,
         hullAtDeploy = if (o.has("hullAtDeploy")) o.f("hullAtDeploy") else 1f,
         crSpent = if (o.has("crSpent")) o.b("crSpent") else false,
@@ -1213,6 +1221,26 @@ object SnapshotCodec {
         formation = o.s("formation"),
         attackPositionOffset = if (o.has("attackPositionOffset")) o.f("attackPositionOffset") else 0f,
         tags = if (o.has("tags")) o.arr("tags").map { it as String } else emptyList(),
+    )
+
+    fun encObstacle(w: JsonW, x: Obstacle) {
+        w.beginObj()
+        w.key("x"); w.num(x.x)
+        w.key("y"); w.num(x.y)
+        w.key("vx"); w.num(x.vx)
+        w.key("vy"); w.num(x.vy)
+        w.key("radius"); w.num(x.radius)
+        w.key("ord"); w.int(x.ord)
+        w.endObj()
+    }
+
+    fun decObstacle(o: JObj): Obstacle = Obstacle(
+        x = o.f("x"),
+        y = o.f("y"),
+        vx = if (o.has("vx")) o.f("vx") else 0f,
+        vy = if (o.has("vy")) o.f("vy") else 0f,
+        radius = o.f("radius"),
+        ord = if (o.has("ord")) o.i("ord") else 2,
     )
 
 }

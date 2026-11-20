@@ -147,6 +147,12 @@ class SimShip(
     val shipTargetId: String? = null,
     /** Hidden from the other side by the fog of war at the capture (vanilla's attack module skips it). */
     val fogHidden: Boolean = false,
+    /**
+     * How far it reveals the fog for its side (the fog's updateVisibility, new/_c80.java:149-158, RC7: sightRadiusMod
+     * on 3,000; a fighter reveals only while it leads its wing); 0: it reveals nothing (drones, modules); -1 unknown
+     * (older snapshots: the captured visibility holds all horizon).
+     */
+    val sightRadius: Float = -1f,
 ) {
     val isFighter get() = hullClass == HullClass.FIGHTER
     val isModule get() = parentId != null
@@ -162,4 +168,18 @@ class Timeline(val steps: Int) {
 class SimParams(
     /** Frames to simulate. */
     val steps: Int,
+)
+
+/**
+ * A hulk on the field at the capture (ShipAPI.isHulk, not a fighter): where it is, its drift and collision radius,
+ * and its hull size ordinal (HullSize: FRIGATE 2 .. CAPITAL 5). Vanilla's line-of-fire hulk checks (OO0O.java:527-600),
+ * the threat evaluator's blocked entries (_c57.java:580) and the burn drives' hulk cones read them.
+ */
+class Obstacle(
+    val x: Float,
+    val y: Float,
+    val vx: Float = 0f,
+    val vy: Float = 0f,
+    val radius: Float,
+    val ord: Int = 2,
 )

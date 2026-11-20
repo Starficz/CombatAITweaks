@@ -421,7 +421,7 @@ private fun atkRanges(st: AttackState, ws: List<SimWeapon>, radius: Float) {
 
 /**
  * SELECT (AAM.java:569-662): every (group not on autofire and not locked out, enemy within the farthest reach and
- * not hidden by the fog of war at the capture) pair is evaluated ([atkEval]); the best score wins, the nearer on a
+ * not hidden by the fog of war now: [updateFog]) pair is evaluated ([atkEval]); the best score wins, the nearer on a
  * tie; plans against fighters only when no ship has one (they sort last). Flux-using groups only with [guns].
  */
 private fun VanillaSim.atkSelect(g: Gun, a: Agent, time: Float, i: Int, others: Boolean, guns: Boolean) {
@@ -433,7 +433,7 @@ private fun VanillaSim.atkSelect(g: Gun, a: Agent, time: Float, i: Int, others: 
     for (gi in st.groups.indices) if (atkCandidate(g, gi, time, others, guns)) { any = true; break }
     var found = false
     if (any) for (t in agents) {
-        if (t.owner == a.owner || t.owner !in 0..1 || !alive(t) || t.ship.fogHidden) continue
+        if (t.owner == a.owner || t.owner !in 0..1 || !alive(t) || t.hidden) continue
         val ti = g.index[t.id] ?: continue
         if (t.stepper == null || t.def == null) continue
         val d = dist(a, t)
@@ -443,7 +443,7 @@ private fun VanillaSim.atkSelect(g: Gun, a: Agent, time: Float, i: Int, others: 
     }
     if (any && !found) for (fi in fighterList.indices) {
         val f = fighterList[fi]
-        if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1 || f.ship.fogHidden) continue
+        if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1 || f.hidden) continue
         val ti = g.index[f.ship.id] ?: continue
         val d = length(f.body.x - a.body.x, f.body.y - a.body.y)
         if (d - a.ship.collisionRadius - f.ship.collisionRadius > reach) continue
@@ -1139,9 +1139,10 @@ private fun VanillaSim.ffDanger(a: Agent, skip: Int, fx: Float, fy: Float, tx: F
  * drift where they died) on the line (fx, fy) -> (tx, ty) toward a target at (cx, cy), radius [cr], no farther than
  * the target + its radius: blocked when the line passes within 0.8 x its radius (a hulk has no shield) and its edge
  * comes before the target's (less the target's radius), or 1 - distance / that radius > 0.1 with the hulk nearer
- * than the target. Simplified: radii for the exact bounds. Hulks from before the snapshot aren't captured.
+ * than the target. Simplified: radii for the exact bounds. The hulks already on the field at the capture count too
+ * ([capturedHulkBlocks]).
  */
-private fun VanillaSim.hulkBlocks(a: Agent, skip: Int, fx: Float, fy: Float, tx: Float, ty: Float,
+internal fun VanillaSim.hulkBlocks(a: Agent, skip: Int, fx: Float, fy: Float, tx: Float, ty: Float,
                                   cx: Float, cy: Float, cr: Float): Boolean {
     val toT = length(cx - fx, cy - fy)
     for (e in agents) {
@@ -1155,7 +1156,7 @@ private fun VanillaSim.hulkBlocks(a: Agent, skip: Int, fx: Float, fy: Float, tx:
         if (de - eR < toT - cr - cr) return true
         if (de <= toT && 1f - d / hr > 0.1f) return true
     }
-    return false
+    return capturedHulkBlocks(fx, fy, tx, ty, cx, cy, cr)
 }
 
 /**

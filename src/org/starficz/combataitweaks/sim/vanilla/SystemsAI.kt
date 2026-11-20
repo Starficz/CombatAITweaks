@@ -189,6 +189,7 @@ internal fun VanillaSim.burnPathClear(a: Agent, run: MobilityRun, target: Int, t
     // friendly-fire danger along the dash (A.java:238: speed, 2.5 s, the look-ahead)
     if (ffDanger(a, target, ex, ey, speed, 2.5f, look) > 0.1f) return false
     // a capital with its armor ahead fine and its hull up rams through: no enemy or hulk cone (A.java:258-263)
+    if (!burnRams(a) && capturedHulksAhead(a.body.x, a.body.y, a.body.facing, look, a.ord() - 1 - burnSizeDrop(a)) > 0) return false
     if (!burnRams(a)) for (e in agents) {
         // ships of size >= smaller(mine), one size smaller again for weak armor and again for low hull; the target
         // counts; hulks (the sim's dead ships, either side) too (A.java:279-291)
@@ -234,7 +235,7 @@ internal fun VanillaSim.bombersAhead(a: Agent, look: Float): Boolean {
         if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
         val dx = f.body.x - b.x; val dy = f.body.y - b.y
         if (length(dx, dy) > reach + f.ship.collisionRadius || abs(shortestRotation(b.facing, angleOf(dx, dy))) > 60f) continue
-        if (abs(shortestRotation(f.body.facing, angleOf(-dx, -dy))) > 105f || !strikeFighter(f.ship)) continue
+        if (abs(shortestRotation(f.body.facing, angleOf(-dx, -dy))) > 105f || !strikeFighter(f)) continue
         return true
     }
     return false
@@ -296,6 +297,7 @@ internal fun VanillaSim.burnStopClear(a: Agent, run: MobilityRun, t: Agent?): Bo
     val ux = cos(f).toFloat(); val uy = sin(f).toFloat()
     val ex = a.body.x + ux * look; val ey = a.body.y + uy * look
     if (ffDanger(a, t?.index ?: -1, ex, ey, speed, 1.5f, look) > 0.1f) return false
+    if (capturedHulksAhead(a.body.x, a.body.y, a.body.facing, 0.75f * look, a.ord() - 1 - burnSizeDrop(a)) > 0) return false
     for (e in agents) {
         // enemies to L / 2, hulks (the sim's dead ships) to 0.75 L (A.java:704-713)
         val live = alive(e)
@@ -1013,6 +1015,9 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Agent?, tim
         enemyAhead++
         if (t == null || e.index != t.index) enemyAhead2++
     }
+    // the hulks already on the field at the capture
+    val hulks = capturedHulksAhead(b.x, b.y, b.facing, range, sizeMin)
+    enemyAhead += hulks; enemyAhead2 += hulks
     var missile = false
     val xy = missileXY(a.owner)
     var k = 0

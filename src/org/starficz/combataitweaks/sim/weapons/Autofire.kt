@@ -239,7 +239,7 @@ class Volley(
      */
     private fun hulkInLine(k: Int, i: Int, sx: Float, sy: Float): Boolean {
         val hs = hulks ?: return false
-        if (hs.count == 0) return false
+        if (hs.count == 0 && hs.extN == 0) return false
         val w = weapons[k]
         val t = targets[current[k]]
         val mx = sx + w.mountX * mountCos - w.mountY * mountSin
@@ -252,6 +252,18 @@ class Volley(
             if (hk === t) continue
             val r = hk.target.collisionRadius
             val hx = hk.targetTimeline.x[i] - mx; val hy = hk.targetTimeline.y[i] - my
+            val along = (hx * tx + hy * ty) / dT
+            if (along <= 0f) continue
+            val dH = sqrt(hx * hx + hy * hy)
+            if (dH > dT + r) continue
+            val off = abs(hx * ty - hy * tx) / dT
+            if (off < 0.8f * r && dH - 0.8f * r < dT - t.target.collisionRadius - t.target.collisionRadius) return true
+        }
+        // the hulks already on the field at the capture (where they are this step)
+        val ex = hs.extX; val ey = hs.extY; val er = hs.extR
+        for (q in 0 until hs.extN) {
+            val r = er[q]
+            val hx = ex[q] - mx; val hy = ey[q] - my
             val along = (hx * tx + hy * ty) / dT
             if (along <= 0f) continue
             val dH = sqrt(hx * hx + hy * hy)
@@ -402,6 +414,11 @@ internal fun VanillaSim.fillHulks(hs: HulkSet, sinks: Array<FireControl>, ships:
 class HulkSet(n: Int) {
     val sinks = arrayOfNulls<FireControl>(n)
     var count = 0
+    /** The hulks on the field at the capture: positions now (the sim drifts them), radii, count. */
+    var extX = FloatArray(0)
+    var extY = FloatArray(0)
+    var extR = FloatArray(0)
+    var extN = 0
 }
 
 /**

@@ -129,13 +129,16 @@ private fun VanillaSim.clusterCand(a: Agent, e: Agent) = e.owner != a.owner && e
 
 /**
  * pickManeuver's fallbacks when the cluster picker has no say (BasicShipAI.java:878-920, RC7; OO0O.java:655-786): a
- * cruiser or capital takes the nearest enemy cruiser / capital within its longest range + 500; then a frigate the
- * nearest enemy, the others the nearest enemy destroyer or bigger at any range; then the nearest enemy.
+ * cruiser or capital takes the nearest enemy cruiser / capital (not an AVOID task's target: N.java:220-261, 648-675)
+ * within its longest range + 500; then a frigate the nearest enemy, the others the nearest enemy destroyer or bigger at
+ * any range; then the nearest enemy.
  */
 internal fun VanillaSim.fallbackTarget(a: Agent): Int {
     val big = a.ship.hullClass == HullClass.CRUISER || a.ship.hullClass == HullClass.CAPITAL
     if (big) {
-        val e = nearestEnemy(a, 4)
+        // (the AVOID filter lets a retreating ship or one with an escort order take them)
+        val skip = if (a.retreatOrder || orderEscortee(a) >= 0) null else avoided(a.owner)
+        val e = nearestEnemy(a, 4, skip)
         val reach = a.shooter?.maxRange ?: a.ship.weaponReach
         if (e >= 0 && dist(a, agents[e]) <= reach + 500f) return e
     }
@@ -143,11 +146,11 @@ internal fun VanillaSim.fallbackTarget(a: Agent): Int {
     return nearestEnemy(a, 0)
 }
 
-/** The nearest live enemy ship of at least hull ordinal [minOrd], or -1. */
-internal fun VanillaSim.nearestEnemy(a: Agent, minOrd: Int): Int {
+/** The nearest live enemy ship of at least hull ordinal [minOrd] (not one flagged in [skip]), or -1. */
+internal fun VanillaSim.nearestEnemy(a: Agent, minOrd: Int, skip: BooleanArray? = null): Int {
     var best = -1; var bestD = Float.MAX_VALUE
     for (e in agents) {
-        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.ord() < minOrd) continue
+        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.ord() < minOrd || (skip != null && skip[e.index])) continue
         val d = dist(a, e); if (d < bestD) { bestD = d; best = e.index }
     }
     return best

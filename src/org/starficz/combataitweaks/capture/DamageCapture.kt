@@ -229,6 +229,14 @@ private fun ShipAPI.pdBonus(w: WeaponAPI): Float =
         runCatching { hasListenerOfClass(PDIntegration.PDIDamageDealtMod::class.java) }.getOrDefault(false))
         1f + PDIntegration.DAMAGE_BONUS_PERCENT / 100f else 1f
 
+/** Weapons' OP costs, once per weapon (they don't change in combat). Main thread. */
+private val opCache = java.util.WeakHashMap<WeaponAPI, Float>()
+
+/** [w]'s ordnance point cost on this ship (WeaponSpecAPI.getOrdnancePointCost, captain and variant stats); -1 unknown. */
+private fun ShipAPI.opCost(w: WeaponAPI): Float = opCache.getOrPut(w) {
+    runCatching { w.spec.getOrdnancePointCost(captain?.stats, variant?.statsForOpCosts ?: mutableStats) }.getOrNull() ?: -1f
+}
+
 /** High Scatter Amplifier (HighScatterAmpDamageDealtMod, RC7): its beams deal hard flux on shields. */
 private fun ShipAPI.beamsHardFlux(): Boolean =
     runCatching { hasListenerOfClass(HighScatterAmp.HighScatterAmpDamageDealtMod::class.java) }.getOrDefault(false)
@@ -447,6 +455,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
             !w.hasAIHint(WeaponAPI.AIHints.PD_ALSO) && !w.hasAIHint(WeaponAPI.AIHints.STRIKE),
         size = when (w.size) { WeaponAPI.WeaponSize.SMALL -> 1; WeaponAPI.WeaponSize.MEDIUM -> 2; WeaponAPI.WeaponSize.LARGE -> 3; else -> 0 },
         hardpoint = w.slot.isHardpoint,
+        op = opCost(w),
         aimHint = if (w.hasAIHint(WeaponAPI.AIHints.DO_NOT_AIM) || w.hasAIHint(WeaponAPI.AIHints.GUIDED_POOR)) 1 else 0,
         group = getWeaponGroupFor(w)?.let { g -> weaponGroupsCopy.indexOf(g) } ?: -1,
         friendlyFire = WeaponCollision.canHitFriends(w.id) ?: true,
