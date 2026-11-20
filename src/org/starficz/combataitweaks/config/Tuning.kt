@@ -95,18 +95,22 @@ object Tuning {
      * A branch other than hold, a branch switch or a target-rule move must beat the incumbent's net value by at least
      * this (armor + hull points), and [switchGainShare] of the incumbent's numbers: the sims' noise can't flip a
      * choice (n59: 46 % of greedy vents and many drops rode a saving under 5 % or 30, and real losses were 1.5-2x the
-     * prediction).
+     * prediction). 75 since 2026-11-20 (150 before), with [switchMarginOnce] on: the user's pick after the A/B round
+     * of 2026-11-20 (see [switchMarginOnce]).
      */
-    val switchMinGain by knob("switchMinGain", 150f, 0f, 1000f, Group.PLAN)
-    /** The share of the incumbent's dealt + own cost a switch must gain (with the floor [switchMinGain]). */
-    val switchGainShare by knob("switchGainShare", 0.15f, 0f, 1f, Group.PLAN)
+    val switchMinGain by knob("switchMinGain", 75f, 0f, 1000f, Group.PLAN)
     /**
-     * A/B switch: where a branch switch pays the margin ([switchMinGain], [switchGainShare]). 0 (today's): twice, when
-     * each ship picks its best branch (it must beat hold by the margin) and again in the cluster's confirming sim; 1:
-     * once, in the cluster's confirming sim only (the best branch is the highest net value). An A/B arm:
-     * `switchMarginOnce=1 switchMinGain=75 switchGainShare=0.08`.
+     * The share of the incumbent's dealt + own cost a switch must gain (with the floor [switchMinGain]). 0.08 since
+     * 2026-11-20 (0.15 before), with [switchMarginOnce] on (see there).
      */
-    val switchMarginOnce by knob("switchMarginOnce", 0f, 0f, 1f, Group.PLAN)
+    val switchGainShare by knob("switchGainShare", 0.08f, 0f, 1f, Group.PLAN)
+    /**
+     * A/B switch: where a branch switch pays the margin ([switchMinGain], [switchGainShare]). 0 (before 2026-11-20):
+     * twice, when each ship picks its best branch (it must beat hold by the margin) and again in the cluster's
+     * confirming sim; 1 (default since 2026-11-20): once, in the cluster's confirming sim only (the best branch is the
+     * highest net value), with the margin lowered to 75 / 0.08. The user's pick after the A/B round of 2026-11-20 (6-seed traced runs; CAT hull lost / enemy lost: control 2.27/5.25 4W 1L 1D; vent vetoes off 2.29/6.00 6W; single switch margin 75/0.08 1.87/5.91 5W 1D; event margin off 3.77/4.61 4W 2L).
+     */
+    val switchMarginOnce by knob("switchMarginOnce", 1f, 0f, 1f, Group.PLAN)
     /**
      * The vent-now branch is offered from this flux level (n59: vents under 10 % flux were 41 %, 0.1-0.9 s, no gain).
      */
@@ -149,7 +153,7 @@ object Tuning {
     val marginWindow by knob("marginWindow", 1f, 0.25f, 3f, Group.JUDGE)
     /**
      * A/B switch: 1 judges shielded ships by the event margin ([org.starficz.combataitweaks.plan.Margin]); 0 by overload
-     * alone (the replay's `v3plan-nomargin` arm).
+     * alone (the replay's `v3plan-nomargin` arm). Stays on (with [marginWindow] 1 s) after the A/B round of 2026-11-20 (6-seed traced runs; CAT hull lost / enemy lost: control 2.27/5.25 4W 1L 1D; vent vetoes off 2.29/6.00 6W; single switch margin 75/0.08 1.87/5.91 5W 1D; event margin off 3.77/4.61 4W 2L): off lost twice.
      */
     val marginEvents by knob("marginEvents", 1f, 0f, 1f, Group.JUDGE)
 
@@ -275,7 +279,7 @@ object Tuning {
      * A/B switch: 1 (default) centres an advancing ship's ring on where its target will be when the ship gets there
      * ([org.starficz.combataitweaks.plan.Steer.leadTime]: (distance - range) / closing speed, at most [steerLeadCap]),
      * so it intercepts crossing or fleeing targets instead of chasing a pursuit curve; 0: the ring on the target's
-     * current position (before 2026-11-20).
+     * current position (before 2026-11-20). Stays on after the A/B round of 2026-11-20.
      */
     val steerLead by knob("steerLead", 1f, 0f, 1f, Group.STEER)
     /** The advance's lead looks at most this many seconds ahead ([steerLead]). */
@@ -334,9 +338,10 @@ object Tuning {
 
     /**
      * A/B switch: 1 keeps the frame AI's vent vetoes (a greedy vent's missile and fighter check, trace "g"; a planned
-     * vent's threat check, trace "v"); 0 vents on every approval the planner gives, with neither veto.
+     * vent's threat check, trace "v"); 0 (default since 2026-11-20) vents on every approval the planner gives, with
+     * neither veto. Off after the A/B round of 2026-11-20 (6-seed traced runs; CAT hull lost / enemy lost: control 2.27/5.25 4W 1L 1D; vent vetoes off 2.29/6.00 6W; single switch margin 75/0.08 1.87/5.91 5W 1D; event margin off 3.77/4.61 4W 2L).
      */
-    val ventVetoes by knob("ventVetoes", 1f, 0f, 1f, Group.VENT)
+    val ventVetoes by knob("ventVetoes", 0f, 0f, 1f, Group.VENT)
     /** Vent veto: share of a missile's damage counted (some miss or are shot down by allies' PD). */
     val vetoMissileLand by knob("vetoMissileLand", 0.5f, 0f, 1f, Group.VENT)
     /**

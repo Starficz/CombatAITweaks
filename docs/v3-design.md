@@ -1838,3 +1838,10 @@ way more." And shared target choice.
   `Steer.velocity`, so both change together. With 16 sampled headings the lead changes the flown heading only once the
   goal's bearing moves by about half a sector (11 deg).
 
+
+### New defaults after the A/B round (the user, 2026-11-20)
+- The A/B round of 2026-11-20 (6-seed traced runs; CAT hull lost / enemy lost): control 2.27 / 5.25, 4W 1L 1D; vent
+  vetoes off 2.29 / 6.00, 6W; single switch margin 75 / 0.08 1.87 / 5.91, 5W 1D; event margin off 3.77 / 4.61, 4W 2L.
+- Defaults now: `ventVetoes` 0 (the frame AI vents on every approval the planner gives), `switchMarginOnce` 1 with
+  `switchMinGain` 75 and `switchGainShare` 0.08 (the margin is paid once, in the cluster's confirming sim). Unchanged:
+  `marginEvents` 1 and `marginWindow` 1 s (off lost twice), `steerLead` 1.

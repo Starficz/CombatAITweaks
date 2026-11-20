@@ -59,8 +59,8 @@ internal fun netValueTests() {
     near(Judge.dealtAtEnd("P", r), 500f, 1e-2f, "net value: dealt is its share of the enemy's armor + hull")
     near(Judge.net("P", r), 500f - Judge.ownCost("P", r), 1e-2f, "net value: net is dealt less own cost")
     check(Judge.net("Q", r) == Float.NEGATIVE_INFINITY, "net value: a ship not simmed is worth nothing")
-    near(netMargin(10000f), 1500f, 1e-2f, "net value: the margin scales with the numbers (15 %)")
-    near(netMargin(100f), 150f, 1e-2f, "net value: the margin's floor")
+    near(netMargin(10000f), 800f, 1e-2f, "net value: the margin scales with the numbers (8 %)")
+    near(netMargin(100f), 75f, 1e-2f, "net value: the margin's floor")
 
     targetRuleTests()
     targetRuleSimTests()
@@ -145,10 +145,10 @@ private fun targetRuleSimTests() {
 }
 
 private fun ruleSearchTests() {
-    // the margin: a gain under 15 % of the incumbent's numbers (floor 150) isn't kept; back to closest needs any gain
-    check(!ruleAccepted(1000.0, 1100.0, 1000f, false), "rule search: a gain under the margin keeps the incumbent")
+    // the margin: a gain under 8 % of the incumbent's numbers (floor 75) isn't kept; back to closest needs any gain
+    check(!ruleAccepted(1000.0, 1050.0, 1000f, false), "rule search: a gain under the margin keeps the incumbent")
     check(ruleAccepted(1000.0, 1200.0, 1000f, false), "rule search: a gain over the margin is kept")
-    check(!ruleAccepted(0.0, 1400.0, 10000f, false), "rule search: the margin grows with the numbers")
+    check(!ruleAccepted(0.0, 700.0, 10000f, false), "rule search: the margin grows with the numbers")
     check(ruleAccepted(1000.0, 1001.0, 1000f, true), "rule search: back to closest needs any gain")
     check(!ruleAccepted(1000.0, 1000.0, 1000f, true), "rule search: a tie keeps the incumbent")
 
