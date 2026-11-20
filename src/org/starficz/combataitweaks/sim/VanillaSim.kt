@@ -257,6 +257,8 @@ class VanillaSim(
         var nextBehave = 0f
         /** Its maneuver is the pursuit (the PURSUING flag): set by the maneuver pick. */
         var pursuing = info?.flags?.contains("PURSUING") == true
+        /** The maneuver is vanilla's pursuit (_c71), not the strafe: set by [pickManeuver]'s far branch. */
+        var inPursuit = false
         /** Seconds of each use of its system in this run (the replay's system tally). */
         val sysStarts = ArrayList<Float>()
         // the phase cloak (phaseAi): phased, cooldown left, the can't-afford latch, last toggle, last attack uncloak

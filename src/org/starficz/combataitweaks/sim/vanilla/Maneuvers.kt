@@ -48,7 +48,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
     // the maneuver: a new pick when it ends (decisions.md §1)
     a.maneuverLeft -= dt
     val tgtGone = a.target < 0 || agents[a.target].stepper?.let { it.hull <= 0f } == true
-    if (a.maneuverLeft <= 0f || tgtGone) pickManeuver(a)
+    if (a.maneuverLeft <= 0f || tgtGone) pickManeuver(a, time)
     if (a.target < 0) { Motion.step(a.body, a.lim, 0f, 0f, true, DT); return }
     // inside the strafe: re-pick every 0.5-1 s (§1.2), slow geometry every 0.5-1 s (movement.md §4.1)
     if (time >= a.nextRepick) {
@@ -59,7 +59,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
         a.nextSlow = time + 0.75f
         slowGeometry(a, time)
     }
-    strafe(a, time)
+    if (a.inPursuit) pursue(a, time) else strafe(a, time)
 }
 
 /** decisions.md §2.1: the cluster picker. Returns (target, badTarget) or null when it has no say. */
@@ -117,7 +117,7 @@ internal fun VanillaSim.fallbackTarget(a: Agent): Int {
 }
 
 /** decisions.md §2.2-3.5: the target, the range R, the strafe's range argument and its duration. */
-internal fun VanillaSim.pickManeuver(a: Agent) {
+internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
     // the first pick of the run takes the live target the snapshot captured (maneuverLeft is already below 0 by
     // then: the step decrements it first, so "== 0" never held and every vanilla ship ignored its live target,
     // n46 seed 6: an Eagle fighting a Hammerhead 900 away switched to a cruiser 2,900 away and vented)
@@ -168,8 +168,59 @@ internal fun VanillaSim.pickManeuver(a: Agent) {
     }
     a.range = arg
     a.maneuverLeft = max(0.5f, dur + jitter)
-    // the far branch is vanilla's pursuit maneuver (_c71), which sets PURSUING every frame (0.5 s)
-    a.pursuing = far && !selfDown && !(selfHigh && (!fluxAdv || smaller) && !tgtDown) && !tgtDown && !cautiousAdvance
+    val farBranch = far && !selfDown && !(selfHigh && (!fluxAdv || smaller) && !tgtDown) && !tgtDown && !cautiousAdvance
+    // the far branch pursues (BasicShipAI.java:1321-1386, RC7) unless backing off: when behind the target (dot of
+    // its facing and the line to us < -0.25), at a frigate on a coin flip, or when not a frigate and not under heavy
+    // threat (the threat evaluator's gate, approximated: enemy weight in reach under half our own); 1.5 s (3 s vs a
+    // frigate). Otherwise the strafe at range (the sim's only far-branch move before v3.5 4b)
+    a.inPursuit = false
+    if (farBranch && time >= a.backOffFlagUntil) {
+        val tf = Math.toRadians(t.body.facing.toDouble())
+        val behind = (cos(tf).toFloat() * (a.body.x - t.body.x) + sin(tf).toFloat() * (a.body.y - t.body.y)) / max(1f, d) < -0.25f
+        val tFrigate = t.ship.hullClass == HullClass.FRIGATE
+        val coin = (hash(a.id + "pursue" + (time * 2f).toInt()) % 1000) / 1000f > 0.5f
+        var threat = 0f
+        for (e in agents) if (e.owner != a.owner && e.owner in 0..1 && alive(e) &&
+            dist(a, e) < e.threatRange() + e.ship.collisionRadius + a.ship.collisionRadius) threat += e.weight()
+        val calm = threat <= 0.5f * a.weight()
+        if (behind || (tFrigate && coin) || (calm && a.ship.hullClass != HullClass.FRIGATE)) {
+            a.inPursuit = true
+            a.maneuverLeft = max(0.5f, (if (tFrigate) 3f else 1.5f) + jitter)
+        }
+    }
+    // vanilla's pursuit sets PURSUING every frame (0.5 s)
+    a.pursuing = a.inPursuit
+}
+
+/**
+ * Vanilla's pursuit maneuver (movement.md 6.1; maneuvers/_c71.java, RC7), each step: face the lead point and thrust
+ * toward it while beyond the hold distance (hold0 = 0.75 x the attack range + 0.75 x both radii; hold = between
+ * 0.75 x the gun range + 0.75 radii and 1000 + 0.75 radii, at least hold0): forward while farther than 1.5 x hold0
+ * (unless the target is two or more sizes bigger), or farther than both the gun range + 0.75 radii and hold0; no thrust
+ * inside the hold; backwards when overloaded or venting. Not ported: the side bias toward allies, matching the
+ * target's lateral drift, the retreat flag.
+ */
+internal fun VanillaSim.pursue(a: Agent, time: Float) {
+    val t = agents[a.target]
+    val dt = DT * a.tm()
+    val r = a.ranges!!
+    val d = dist(a, t)
+    val rr = 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
+    val hold0 = 0.75f * r.base + rr
+    val heading = leadBearing(a, t)
+    a.backingOff = false
+    mobility(a, time, d > hold0 + 500f)
+    val cmd = strafeCmd
+    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    if (a.down()) cmd.back = true
+    else {
+        val muchBigger = t.ord() - a.ord() >= 2
+        if ((d > 1.5f * hold0 && !muchBigger) || (d > r.maxGun + rr && d > hold0)) {
+            val hx = cos(Math.toRadians(heading.toDouble())).toFloat(); val hy = sin(Math.toRadians(heading.toDouble())).toFloat()
+            if (hx * a.body.vx + hy * a.body.vy < 1.05f * a.lim.maxSpeed) cmd.fwd = true
+        }
+    }
+    applyAndTurn(a, cmd, heading, dt, time)
 }
 
 /** Every 0.5-1 s: enemies behind, the enemy-centroid side, the orbit side (movement.md §4.2). */
