@@ -198,6 +198,7 @@ private fun ShipAPI.toShooter(): SimShooter? {
         shipId = id, owner = owner, flux = fluxTracker.currFlux, hardFlux = fluxTracker.hardFlux,
         maxFlux = fluxTracker.maxFlux, dissipation = stats.fluxDissipation.modifiedValue, timeMult = tm,
         silenceTime = silence, damageVsSize = vsSize, weapons = weapons, systemThreat = systemThreat, system = system,
+        missileSpeed = stats.missileMaxSpeedBonus.toBonus(),
     )
 }
 

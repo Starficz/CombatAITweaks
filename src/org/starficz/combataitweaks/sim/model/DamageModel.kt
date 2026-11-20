@@ -373,6 +373,8 @@ class SimShooter(
     val systemThreat: SystemThreat? = null,
     /** Its ship system's timing, when the system boosts some of its weapons ([SimWeapon.boost]). */
     val system: ShooterSystem? = null,
+    /** The ship's missile max speed bonus (MutableShipStatsAPI.getMissileMaxSpeedBonus), on [MissileInfo.maxSpeed]. */
+    val missileSpeed: Bonus = Bonus.NONE,
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f

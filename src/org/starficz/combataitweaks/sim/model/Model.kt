@@ -140,6 +140,13 @@ class SimShip(
     val missilePanic: Boolean = false,
     /** Combat readiness now (0..1); -1: unknown (older snapshots). */
     val cr: Float = -1f,
+    /**
+     * Its ship target (ShipAPI.getShipTarget: for vanilla's AI the attack module's last plan target, which autofire
+     * prefers); null: none or unknown (older snapshots).
+     */
+    val shipTargetId: String? = null,
+    /** Hidden from the other side by the fog of war at the capture (vanilla's attack module skips it). */
+    val fogHidden: Boolean = false,
 ) {
     val isFighter get() = hullClass == HullClass.FIGHTER
     val isModule get() = parentId != null

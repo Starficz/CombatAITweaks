@@ -155,6 +155,8 @@ private fun ShipAPI.toSimShip(): SimShip {
         missilePanic = variant?.hasHullMod("missile_reload") == true ||
             hullSpec?.hints?.contains(ShipHullSpecAPI.ShipTypeHints.ALWAYS_PANIC) == true,
         cr = currentCR,
+        shipTargetId = shipTarget?.takeIf { it !== this && !it.isFighter }?.id,
+        fogHidden = owner in 0..1 && Global.getCombatEngine()?.getFogOfWar(1 - owner)?.isVisible(this) == false,
     )
 }
 

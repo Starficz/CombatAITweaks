@@ -54,6 +54,8 @@ object SnapshotCodec {
         w.key("hitpoints"); w.num(x.hitpoints)
         w.key("missilePanic"); w.bool(x.missilePanic)
         w.key("cr"); w.num(x.cr)
+        w.key("shipTargetId"); x.shipTargetId.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("fogHidden"); w.bool(x.fogHidden)
         w.endObj()
     }
 
@@ -102,6 +104,8 @@ object SnapshotCodec {
         hitpoints = if (o.has("hitpoints")) o.f("hitpoints") else 0f,
         missilePanic = if (o.has("missilePanic")) o.b("missilePanic") else false,
         cr = if (o.has("cr")) o.f("cr") else -1f,
+        shipTargetId = if (o.has("shipTargetId")) (if (o.isNull("shipTargetId")) null else o.s("shipTargetId")) else null,
+        fogHidden = if (o.has("fogHidden")) o.b("fogHidden") else false,
     )
 
     fun encSystemInfo(w: JsonW, x: SystemInfo) {
@@ -224,6 +228,7 @@ object SnapshotCodec {
         w.key("weapons"); run { w.beginArr(); for (e in x.weapons) { encSimWeapon(w, e) }; w.endArr() }
         w.key("systemThreat"); x.systemThreat.let { n -> if (n == null) w.nul() else { encSystemThreat(w, n) } }
         w.key("system"); x.system.let { n -> if (n == null) w.nul() else { encShooterSystem(w, n) } }
+        w.key("missileSpeed"); encBonus(w, x.missileSpeed)
         w.endObj()
     }
 
@@ -240,6 +245,7 @@ object SnapshotCodec {
         weapons = o.objs("weapons").map { decSimWeapon(it) },
         systemThreat = if (o.has("systemThreat")) (if (o.isNull("systemThreat")) null else decSystemThreat(o.obj("systemThreat"))) else null,
         system = if (o.has("system")) (if (o.isNull("system")) null else decShooterSystem(o.obj("system"))) else null,
+        missileSpeed = if (o.has("missileSpeed")) decBonus(o.obj("missileSpeed")) else Bonus.NONE,
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {
