@@ -52,6 +52,8 @@ object SnapshotCodec {
         w.key("fireRange"); w.num(x.fireRange)
         w.key("fireBeam"); w.bool(x.fireBeam)
         w.key("hitpoints"); w.num(x.hitpoints)
+        w.key("missilePanic"); w.bool(x.missilePanic)
+        w.key("cr"); w.num(x.cr)
         w.endObj()
     }
 
@@ -98,6 +100,8 @@ object SnapshotCodec {
         fireRange = if (o.has("fireRange")) o.f("fireRange") else -1f,
         fireBeam = if (o.has("fireBeam")) o.b("fireBeam") else false,
         hitpoints = if (o.has("hitpoints")) o.f("hitpoints") else 0f,
+        missilePanic = if (o.has("missilePanic")) o.b("missilePanic") else false,
+        cr = if (o.has("cr")) o.f("cr") else -1f,
     )
 
     fun encSystemInfo(w: JsonW, x: SystemInfo) {
@@ -283,6 +287,7 @@ object SnapshotCodec {
         w.key("group"); w.int(x.group)
         w.key("friendlyFire"); w.bool(x.friendlyFire)
         w.key("lessVsShields"); w.bool(x.lessVsShields)
+        w.key("hints"); w.int(x.hints)
         w.endObj()
     }
 
@@ -333,6 +338,7 @@ object SnapshotCodec {
         // burst beam with regenerating ammo)
         lessVsShields = if (o.has("lessVsShields")) o.b("lessVsShields") else
             o.s("mode") == "BURST_BEAM" && o.s("kind") == "FRAGMENTATION" && o.f("ammoPerSecond") > 0f,
+        hints = if (o.has("hints")) o.i("hints") else -1,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {

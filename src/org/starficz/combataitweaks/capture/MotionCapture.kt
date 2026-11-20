@@ -5,6 +5,7 @@ import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.combat.CombatAssignmentType
 import com.fs.starfarer.api.combat.CombatEngineAPI
 import com.fs.starfarer.api.combat.ShipAPI
+import com.fs.starfarer.api.combat.ShipHullSpecAPI
 import com.fs.starfarer.api.combat.ShipSystemAPI
 import com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags
 import com.fs.starfarer.api.combat.WeaponAPI
@@ -151,6 +152,9 @@ private fun ShipAPI.toSimShip(): SimShip {
         explosionRadius = shipExplosionRadius,
         zeroFluxBoost = mutableStats.zeroFluxSpeedBoost.modifiedValue,
         zeroFluxLevel = mutableStats.zeroFluxMinimumFluxLevel.modifiedValue,
+        missilePanic = variant?.hasHullMod("missile_reload") == true ||
+            hullSpec?.hints?.contains(ShipHullSpecAPI.ShipTypeHints.ALWAYS_PANIC) == true,
+        cr = currentCR,
     )
 }
 

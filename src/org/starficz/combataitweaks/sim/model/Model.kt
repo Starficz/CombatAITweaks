@@ -133,6 +133,13 @@ class SimShip(
     val fireBeam: Boolean = false,
     /** Hull points now (fighters: their hit points as targets); 0: unknown (older snapshots). */
     val hitpoints: Float = 0f,
+    /**
+     * Vanilla's attack module always panics with its missiles (AttackAIModule.java:805-806, RC7): the missile_reload
+     * hullmod or the hull's ALWAYS_PANIC hint.
+     */
+    val missilePanic: Boolean = false,
+    /** Combat readiness now (0..1); -1: unknown (older snapshots). */
+    val cr: Float = -1f,
 ) {
     val isFighter get() = hullClass == HullClass.FIGHTER
     val isModule get() = parentId != null
