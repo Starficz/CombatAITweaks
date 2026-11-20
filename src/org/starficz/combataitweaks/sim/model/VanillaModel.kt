@@ -26,6 +26,40 @@ class VanillaInfo(
     val flags: List<String>,
     /** Its phase cloak, or null (shields.md §4: vanilla's phase AI runs it for both sides). */
     val phase: PhaseInfo? = null,
+    /** Its fighter bays with a wing, in launch-bay order (carriers; empty: none, or older snapshots). */
+    val bays: List<BayInfo> = emptyList(),
+    /** Its fighters regroup around it (ShipAPI.isPullBackFighters); null: no bays, or older snapshots. */
+    val pullBackFighters: Boolean? = null,
+    /** Its carrier module's fighter target (AIFlags.CARRIER_FIGHTER_TARGET); null: none, or older snapshots. */
+    val carrierTarget: String? = null,
+)
+
+/**
+ * One of a carrier's fighter bays and its wing as captured (FighterLaunchBayAPI / FighterWingAPI; the game's wing
+ * M.java and bay B.java, RC7): what the vanilla sim's bay and carrier models start from (sim/vanilla/Fighters.kt).
+ */
+class BayInfo(
+    /** The wing's role (WingRole name): FIGHTER, BOMBER, INTERCEPTOR, ASSAULT or SUPPORT. */
+    val role: String,
+    /** Fighters in a full wing (FighterWingSpecAPI.getNumFighters). */
+    val size: Int,
+    /** Its members flying now (not returning or landing), the leader first. */
+    val members: List<String>,
+    /** Seconds to build one at rate 1: the wing's refit time x the carrier's fighterRefitTimeMult (B.java:161-162). */
+    val refit: Float,
+    /** The bay's replacement rate (B.getCurrRate; the carrier's shared rate is their mean, at least 0.3). */
+    val rate: Float,
+    /** Interval units left on the replacement under way (B.getTimeUntilNextReplacement; -1: none). */
+    val nextIn: Float,
+    /** Fast replacements banked (B.getFastReplacements: +1 per fighter that landed, B.java:499-503). */
+    val fast: Int,
+    /** The wing's engagement range from its carrier (FighterWingAPI.getRange) and its attack-run range. */
+    val range: Float,
+    val attackRunRange: Float,
+    /** Seconds until each returning member lands (its distance / top speed + the 3 s landing; 1.5: landing now). */
+    val returning: FloatArray = FloatArray(0),
+    /** The wing's spec id (a template for a bay with no member flying: another carrier's wing of the same kind). */
+    val wingId: String = "",
 )
 
 /** A ship's phase cloak as captured: what it costs, its cooldown, and whether the ship is phased now. */

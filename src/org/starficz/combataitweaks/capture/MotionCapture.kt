@@ -353,6 +353,41 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
                 org.starficz.combataitweaks.sim.model.PhaseInfo(c.fluxPerSecond, c.fluxPerUse, c.cooldown, c.cooldownRemaining, ship.isPhased,
                     baseTimeMult = baseTm, phasedTimeMult = baseTm * maxMult)
             },
+            bays = ship.captureBays(),
+            pullBackFighters = if (ship.launchBaysCopy.isEmpty()) null else ship.isPullBackFighters,
+            carrierTarget = ai?.aiFlags?.takeIf { it.hasFlag(AIFlags.CARRIER_FIGHTER_TARGET) }
+                ?.let { (it.getCustom(AIFlags.CARRIER_FIGHTER_TARGET) as? ShipAPI)?.id },
+        )
+    }
+    return out
+}
+
+/**
+ * A carrier's bays with a wing, for the vanilla sim's bay and carrier models ([BayInfo]): the wing's role, size,
+ * members flying (leader first), refit time (x fighterRefitTimeMult, B.java:161-162 RC7), the bay's rate, replacement
+ * clock and fast replacements, and when each returning member lands.
+ */
+private fun ShipAPI.captureBays(): List<BayInfo> {
+    val bays = launchBaysCopy
+    if (bays.isEmpty()) return emptyList()
+    val refitMult = mutableStats.fighterRefitTimeMult.modifiedValue
+    val out = ArrayList<BayInfo>(bays.size)
+    for (bay in bays) {
+        val w = bay.wing ?: continue
+        val leader = w.leader
+        val members = w.wingMembers.filter { it.isAlive && !it.isHulk && it.isCapturedForPrediction() }
+            .sortedBy { if (it === leader) 0 else 1 }.map { it.id }
+        val returning = w.returning.mapNotNull { r ->
+            val f = r.fighter ?: return@mapNotNull null
+            if (!f.isAlive || f.isHulk) null
+            else if (f.isLanding) 1.5f
+            else MathUtils.getDistance(f.location, location) / max(50f, f.maxSpeed) + 3f
+        }
+        out += BayInfo(
+            role = w.spec.role.name, size = w.spec.numFighters, members = members,
+            refit = w.spec.refitTime * refitMult, rate = bay.currRate, nextIn = bay.timeUntilNextReplacement,
+            fast = bay.fastReplacements, range = w.range, attackRunRange = w.spec.attackRunRange,
+            returning = returning.toFloatArray(), wingId = w.wingId ?: "",
         )
     }
     return out

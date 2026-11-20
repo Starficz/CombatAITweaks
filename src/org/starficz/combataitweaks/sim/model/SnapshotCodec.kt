@@ -871,6 +871,9 @@ object SnapshotCodec {
         w.key("automated"); w.bool(x.automated)
         w.key("flags"); run { w.beginArr(); for (e in x.flags) { w.str(e) }; w.endArr() }
         w.key("phase"); x.phase.let { n -> if (n == null) w.nul() else { encPhaseInfo(w, n) } }
+        w.key("bays"); run { w.beginArr(); for (e in x.bays) { encBayInfo(w, e) }; w.endArr() }
+        w.key("pullBackFighters"); x.pullBackFighters.let { n -> if (n == null) w.nul() else { w.bool(n) } }
+        w.key("carrierTarget"); x.carrierTarget.let { n -> if (n == null) w.nul() else { w.str(n) } }
         w.endObj()
     }
 
@@ -883,6 +886,9 @@ object SnapshotCodec {
         automated = o.b("automated"),
         flags = o.arr("flags").map { it as String },
         phase = if (o.has("phase")) (if (o.isNull("phase")) null else decPhaseInfo(o.obj("phase"))) else null,
+        bays = if (o.has("bays")) o.objs("bays").map { decBayInfo(it) } else emptyList(),
+        pullBackFighters = if (o.has("pullBackFighters")) (if (o.isNull("pullBackFighters")) null else o.b("pullBackFighters")) else null,
+        carrierTarget = if (o.has("carrierTarget")) (if (o.isNull("carrierTarget")) null else o.s("carrierTarget")) else null,
     )
 
     fun encWeaponInfo(w: JsonW, x: WeaponInfo) {
@@ -941,6 +947,36 @@ object SnapshotCodec {
         phasedNow = o.b("phasedNow"),
         baseTimeMult = if (o.has("baseTimeMult")) o.f("baseTimeMult") else -1f,
         phasedTimeMult = if (o.has("phasedTimeMult")) o.f("phasedTimeMult") else -1f,
+    )
+
+    fun encBayInfo(w: JsonW, x: BayInfo) {
+        w.beginObj()
+        w.key("role"); w.str(x.role)
+        w.key("size"); w.int(x.size)
+        w.key("members"); run { w.beginArr(); for (e in x.members) { w.str(e) }; w.endArr() }
+        w.key("refit"); w.num(x.refit)
+        w.key("rate"); w.num(x.rate)
+        w.key("nextIn"); w.num(x.nextIn)
+        w.key("fast"); w.int(x.fast)
+        w.key("range"); w.num(x.range)
+        w.key("attackRunRange"); w.num(x.attackRunRange)
+        w.key("returning"); w.floats(x.returning)
+        w.key("wingId"); w.str(x.wingId)
+        w.endObj()
+    }
+
+    fun decBayInfo(o: JObj): BayInfo = BayInfo(
+        role = o.s("role"),
+        size = o.i("size"),
+        members = o.arr("members").map { it as String },
+        refit = o.f("refit"),
+        rate = o.f("rate"),
+        nextIn = o.f("nextIn"),
+        fast = o.i("fast"),
+        range = o.f("range"),
+        attackRunRange = o.f("attackRunRange"),
+        returning = if (o.has("returning")) o.floats("returning") else FloatArray(0),
+        wingId = if (o.has("wingId")) o.s("wingId") else "",
     )
 
 }
