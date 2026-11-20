@@ -46,7 +46,8 @@ def trace_folders():
     """(name, folder) per seed: traces.txt lists run folders under work/tune-runs; every seed*-cat-* inside is one."""
     runs = os.path.join(work(), "tune-runs")
     out = []
-    for line in open(os.path.join(HERE, "traces.txt"), encoding="utf-8"):
+    # GOLDEN_TRACES: another list file (same format) to replay instead, e.g. an A/B arm's runs
+    for line in open(os.environ.get("GOLDEN_TRACES") or os.path.join(HERE, "traces.txt"), encoding="utf-8"):
         line = line.split("#", 1)[0].strip()
         if not line:
             continue
