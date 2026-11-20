@@ -52,6 +52,10 @@ object SnapshotCodec {
         w.key("fireRange"); w.num(x.fireRange)
         w.key("fireBeam"); w.bool(x.fireBeam)
         w.key("hitpoints"); w.num(x.hitpoints)
+        w.key("missilePanic"); w.bool(x.missilePanic)
+        w.key("cr"); w.num(x.cr)
+        w.key("shipTargetId"); x.shipTargetId.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("fogHidden"); w.bool(x.fogHidden)
         w.endObj()
     }
 
@@ -98,6 +102,10 @@ object SnapshotCodec {
         fireRange = if (o.has("fireRange")) o.f("fireRange") else -1f,
         fireBeam = if (o.has("fireBeam")) o.b("fireBeam") else false,
         hitpoints = if (o.has("hitpoints")) o.f("hitpoints") else 0f,
+        missilePanic = if (o.has("missilePanic")) o.b("missilePanic") else false,
+        cr = if (o.has("cr")) o.f("cr") else -1f,
+        shipTargetId = if (o.has("shipTargetId")) (if (o.isNull("shipTargetId")) null else o.s("shipTargetId")) else null,
+        fogHidden = if (o.has("fogHidden")) o.b("fogHidden") else false,
     )
 
     fun encSystemInfo(w: JsonW, x: SystemInfo) {
@@ -228,6 +236,7 @@ object SnapshotCodec {
         w.key("energyBonus"); w.num(x.energyBonus)
         w.key("energyBonusMinLevel"); w.num(x.energyBonusMinLevel)
         w.key("rangedSpec"); w.bool(x.rangedSpec)
+        w.key("missileSpeed"); encBonus(w, x.missileSpeed)
         w.endObj()
     }
 
@@ -252,6 +261,7 @@ object SnapshotCodec {
         energyBonus = if (o.has("energyBonus")) o.f("energyBonus") else 0f,
         energyBonusMinLevel = if (o.has("energyBonusMinLevel")) o.f("energyBonusMinLevel") else 0f,
         rangedSpec = if (o.has("rangedSpec")) o.b("rangedSpec") else false,
+        missileSpeed = if (o.has("missileSpeed")) decBonus(o.obj("missileSpeed")) else Bonus.NONE,
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {
@@ -304,6 +314,7 @@ object SnapshotCodec {
         w.key("dangerous"); w.bool(x.dangerous)
         w.key("bomb"); w.bool(x.bomb)
         w.key("firesOneBurst"); w.bool(x.firesOneBurst)
+        w.key("hints"); w.int(x.hints)
         w.endObj()
     }
 
@@ -359,6 +370,7 @@ object SnapshotCodec {
         dangerous = if (o.has("dangerous")) o.b("dangerous") else false,
         bomb = if (o.has("bomb")) o.b("bomb") else false,
         firesOneBurst = if (o.has("firesOneBurst")) o.b("firesOneBurst") else false,
+        hints = if (o.has("hints")) o.i("hints") else -1,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {

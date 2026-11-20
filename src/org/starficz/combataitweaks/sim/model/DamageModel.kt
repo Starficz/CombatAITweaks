@@ -324,7 +324,46 @@ class SimWeapon(
     val dangerous: Boolean = false,
     val bomb: Boolean = false,
     val firesOneBurst: Boolean = false,
-)
+    /**
+     * Vanilla's AI hints the attack module reads and its group's fire mode, as [WeaponHint] bits; -1: not captured
+     * (older snapshots: [hintBits] infers what the other fields tell).
+     */
+    val hints: Int = -1,
+) {
+    /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
+    val hintBits: Int = if (hints >= 0) hints else
+        (if (aimHint == 1) (if (noAim) WeaponHint.DO_NOT_AIM else WeaponHint.GUIDED_POOR) else 0) or
+            (if (ammo >= 0 && ammoPerSecond < 0.2f && !conservative) WeaponHint.DO_NOT_CONSERVE else 0)
+
+    fun hint(bit: Int): Boolean = hintBits and bit != 0
+}
+
+/**
+ * Bits of [SimWeapon.hints]: vanilla's weapon AI hints (WeaponAPI.AIHints) the attack module reads
+ * (AttackAIModule.java, RC7), and [ALTERNATING], the weapon's group firing in alternating mode.
+ */
+object WeaponHint {
+    const val DO_NOT_AIM = 1
+    const val GUIDED_POOR = 1 shl 1
+    const val DO_NOT_CONSERVE = 1 shl 2
+    const val CONSERVE_1 = 1 shl 3
+    const val CONSERVE_2 = 1 shl 4
+    const val CONSERVE_3 = 1 shl 5
+    const val CONSERVE_4 = 1 shl 6
+    const val CONSERVE_5 = 1 shl 7
+    const val CONSERVE_ALL = 1 shl 8
+    const val CONSERVE_FOR_ANTI_ARMOR = 1 shl 9
+    const val HEATSEEKER = 1 shl 10
+    const val ANTI_FTR = 1 shl 11
+    const val IMPORTANT = 1 shl 12
+    const val NO_MANUAL_FIRE = 1 shl 13
+    const val FIRE_WHEN_INEFFICIENT = 1 shl 14
+    const val BOMB = 1 shl 15
+    /** RANGE_FROM_SHIP_RADIUS or RANGE_FROM_TARGETING_OVAL: range measured from the ship's centre less its radius. */
+    const val RANGE_FROM_SHIP = 1 shl 16
+    /** Its weapon group fires alternating (WeaponGroupType.ALTERNATING), not linked. */
+    const val ALTERNATING = 1 shl 17
+}
 
 /** A ship or fighter that can shoot, with its flux budget (plan §5.6). */
 class SimShooter(
@@ -362,6 +401,8 @@ class SimShooter(
     val energyBonusMinLevel: Float = 0f,
     /** Ranged Specialization's listener: projectiles and beams (not missiles) +0..30 % from 800 to 1,600 flown. */
     val rangedSpec: Boolean = false,
+    /** The ship's missile max speed bonus (MutableShipStatsAPI.getMissileMaxSpeedBonus), on [MissileInfo.maxSpeed]. */
+    val missileSpeed: Bonus = Bonus.NONE,
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f

@@ -53,6 +53,7 @@ import org.starficz.combataitweaks.sim.model.SubmunitionInfo
 import org.starficz.combataitweaks.sim.systems.WeaponClass
 import org.starficz.combataitweaks.sim.model.WeaponPhase
 import org.starficz.combataitweaks.sim.systems.refireDelay
+import com.fs.starfarer.api.loading.WeaponGroupType
 import java.util.WeakHashMap
 import kotlin.math.cos
 import kotlin.math.max
@@ -212,6 +213,7 @@ private fun ShipAPI.toShooter(): SimShooter? {
         energyBonus = if (ewm) stats.energyWeaponFluxBasedBonusDamageMagnitude.value().coerceAtLeast(0f) else 0f,
         energyBonusMinLevel = stats.energyWeaponFluxBasedBonusDamageMinLevel.value(),
         rangedSpec = runCatching { hasListenerOfClass(RangedSpecialization.RangedSpecDamageDealtMod::class.java) }.getOrDefault(false),
+        missileSpeed = stats.missileMaxSpeedBonus.toBonus(),
     )
 }
 
@@ -446,7 +448,33 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         dangerous = w.hasAIHint(WeaponAPI.AIHints.DANGEROUS),
         bomb = w.hasAIHint(WeaponAPI.AIHints.BOMB),
         firesOneBurst = spec.hasTag("fires_one_burst"),
+        hints = weaponHints(w, getWeaponGroupFor(w)?.type == WeaponGroupType.ALTERNATING),
     )
+}
+
+/** The [WeaponHint] bits of [w] (its AI hints the attack module reads, and its group's alternating mode). */
+private fun weaponHints(w: WeaponAPI, alternating: Boolean): Int {
+    var bits = if (alternating) WeaponHint.ALTERNATING else 0
+    fun bit(h: WeaponAPI.AIHints, b: Int) { if (w.hasAIHint(h)) bits = bits or b }
+    bit(WeaponAPI.AIHints.DO_NOT_AIM, WeaponHint.DO_NOT_AIM)
+    bit(WeaponAPI.AIHints.GUIDED_POOR, WeaponHint.GUIDED_POOR)
+    bit(WeaponAPI.AIHints.DO_NOT_CONSERVE, WeaponHint.DO_NOT_CONSERVE)
+    bit(WeaponAPI.AIHints.CONSERVE_1, WeaponHint.CONSERVE_1)
+    bit(WeaponAPI.AIHints.CONSERVE_2, WeaponHint.CONSERVE_2)
+    bit(WeaponAPI.AIHints.CONSERVE_3, WeaponHint.CONSERVE_3)
+    bit(WeaponAPI.AIHints.CONSERVE_4, WeaponHint.CONSERVE_4)
+    bit(WeaponAPI.AIHints.CONSERVE_5, WeaponHint.CONSERVE_5)
+    bit(WeaponAPI.AIHints.CONSERVE_ALL, WeaponHint.CONSERVE_ALL)
+    bit(WeaponAPI.AIHints.CONSERVE_FOR_ANTI_ARMOR, WeaponHint.CONSERVE_FOR_ANTI_ARMOR)
+    bit(WeaponAPI.AIHints.HEATSEEKER, WeaponHint.HEATSEEKER)
+    bit(WeaponAPI.AIHints.ANTI_FTR, WeaponHint.ANTI_FTR)
+    bit(WeaponAPI.AIHints.IMPORTANT, WeaponHint.IMPORTANT)
+    bit(WeaponAPI.AIHints.NO_MANUAL_FIRE, WeaponHint.NO_MANUAL_FIRE)
+    bit(WeaponAPI.AIHints.FIRE_WHEN_INEFFICIENT, WeaponHint.FIRE_WHEN_INEFFICIENT)
+    bit(WeaponAPI.AIHints.BOMB, WeaponHint.BOMB)
+    bit(WeaponAPI.AIHints.RANGE_FROM_SHIP_RADIUS, WeaponHint.RANGE_FROM_SHIP)
+    bit(WeaponAPI.AIHints.RANGE_FROM_TARGETING_OVAL, WeaponHint.RANGE_FROM_SHIP)
+    return bits
 }
 
 // --------------------------------------------------------------------------------------------------------- missiles
