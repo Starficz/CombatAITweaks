@@ -57,6 +57,9 @@ class Volley(
     /** Every weapon back to a full magazine and ready (a relaunched fighter). */
     fun rearm() = gunnery.rearm()
 
+    /** Point defense fires weapon [k] once ([Gunnery.pdShot]): the seconds of fire it stands for, 0 when it can't. */
+    fun pdShot(k: Int): Float = gunnery.pdShot(k)
+
     /**
      * Weapons the damage model has disabled (index as the shooter's weapons; null: none): they don't fire, a burst under
      * way goes into its cooldown (O0oO.java:723-729).

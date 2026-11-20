@@ -767,6 +767,23 @@ class Gunnery(
         }
     }
 
+    /**
+     * Point defense fires weapon [k] at a missile (its twin in [PdFire]): one shot of its cycle when it is ready and has
+     * ammo; the weapon then cools down for a shot's share of its cycle (its ammo and cycle are the same weapon's).
+     * Continuous beams always fire. Returns the seconds of fire the shot stands for, 0 when it can't fire.
+     */
+    fun pdShot(k: Int): Float {
+        val w = weapons[k]; val st = states[k]
+        if (w.mode == FireMode.BEAM) return DT
+        if (st.phase != WeaponPhase.READY || st.ammo == 0) return 0f
+        if (st.ammo > 0) st.ammo--
+        val cycle = if (w.mode == FireMode.BURST_BEAM) w.chargeUp + w.burstDuration + w.cooldown
+            else (w.chargeUp + w.burstDelay * (w.burstSize - 1) + w.cooldown) / w.burstSize.coerceAtLeast(1)
+        val per = max(DT, cycle)
+        st.phase = WeaponPhase.COOLDOWN; st.timeLeft = per
+        return per
+    }
+
     /** Every weapon back to a full magazine and ready (a relaunched fighter). */
     fun rearm() {
         for (k in states.indices) {

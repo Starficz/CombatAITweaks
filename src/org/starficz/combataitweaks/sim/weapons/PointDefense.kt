@@ -201,6 +201,13 @@ class PdFire(
      */
     fun engaged(k: Int, i: Int): Boolean = heldAt[k] >= i - 2
 
+    /**
+     * The ship's gun model ([Volley]) and per PD weapon its twin there (-1: none, PD_ONLY): a twin fires on its own
+     * cycle and ammo ([Volley.pdShot]) and is skipped while disabled; others fire continuously at their sustained DPS.
+     */
+    var gun: Volley? = null
+    var gunTwin: IntArray? = null
+
     private fun resolveBefore(i: Int) {
         if (candStep in 0 until i) { resolve(candStep); candStep = -1; cCount = 0 }
     }
@@ -284,15 +291,27 @@ class PdFire(
         val aimed = abs(shortestRotation(turret[k], bearing)) <= max(0.75f * t.missileRadius / d * RAD_TO_DEG, 0.5f)
         wasAimed[k] = aimed
         if (!aimed) return
-        val flux = (fluxOf?.get(k) ?: w.fluxPerSecond) * DT
+        // its cycle and ammo through its twin in the gun model (vanilla: one weapon, one tracker; private.java's PD
+        // fire goes through the same weapon), PD_ONLY ones continuously at their sustained DPS
+        val perSec = fluxOf?.get(k) ?: w.fluxPerSecond
         val g = gate
-        if (flux > 0f && g != null) { if (!free || !g.affords(flux)) return; g.spend(flux) }
+        if (perSec > 0f && g != null && (!free || !g.affords(perSec * DT))) return
+        val v = gun; val tw = gunTwin?.get(k) ?: -1
+        var secs = DT
+        if (v != null && tw >= 0) {
+            val dis = v.disabled
+            if (dis != null && tw < dis.size && dis[tw]) return
+            secs = v.pdShot(tw)
+            if (secs <= 0f) return
+        }
+        val flux = perSec * secs
+        if (flux > 0f && g != null) { if (!g.affords(flux)) return; g.spend(flux) }
         onTarget[k] += DT
         val kNow = max(1f, w.inaccuracy - onTarget[k] / 15f)
         val p = hitChance(w, kNow, mx, my, sx, sy, ux, uy, pd.shipRadius, x, y, cData[o + 2], cData[o + 3], cData[o + 4],
             cData[o + 5], t.missileRadius, out)
         if (p <= 0f) return
-        t.land(s + max(1, ceil(out[0] / DT).toInt()), w.dps * DT * p)
+        t.land(s + max(1, ceil(out[0] / DT).toInt()), w.dps * secs * p)
     }
 
     companion object {
@@ -378,6 +397,7 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense): PdFire
         val twin = IntArray(ws.size) { -1 }
         for (q in pd.weapons.indices) { val k = twinOf(pd.weapons[q]); if (k >= 0) twin[k] = q }
         g.pdTwin = twin; g.pdFire = fire
+        fire.gun = g.volley; fire.gunTwin = IntArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]) }
     }
     return fire
 }
