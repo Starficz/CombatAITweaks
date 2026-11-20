@@ -122,7 +122,9 @@ internal class FullEffect(
  */
 internal object SystemEffects {
     private val engine = HashMap<String, FloatArray>()
-    /** id -> per hull size ordinal: [hull, armor, shield, upkeep, time, target] factors. */
+    /** Ids already read for engine effects without any (no re-reading while they stay on). */
+    private val noEngine = HashSet<String>()
+    /** id -> per hull size ordinal: [hull, armor, shield, upkeep, time, target] factors ([NOTHING]: read, none found). */
     private val learned = HashMap<String, Array<FloatArray?>>()
     /** id -> per hull size ordinal: the fallbacks (profile, statics), computed once. */
     private val fallback = HashMap<String, Array<FullEffect?>>()
@@ -130,6 +132,8 @@ internal object SystemEffects {
     private val mines = HashMap<String, FloatArray>()
     /** id -> the drone strike's missile damage (its script's weapon), NaN: unreadable. */
     private val droneDamage = HashMap<String, Float>()
+
+    private val NOTHING = FloatArray(0)
 
     /** The engine modifiers learned for [systemId] (15 floats), or null. */
     @Synchronized
@@ -149,7 +153,7 @@ internal object SystemEffects {
         val size = ship.hullSize?.ordinal ?: 0
         val st = ship.mutableStats
         val effect = SystemProfiles.effectId(id)
-        if (main && id !in engine) {
+        if (main && id !in engine && id !in noEngine) {
             val out = FloatArray(15)
             var any = false
             for ((k, stat) in listOf(st.maxSpeed, st.acceleration, st.deceleration, st.turnAcceleration, st.maxTurnRate).withIndex()) {
@@ -160,7 +164,7 @@ internal object SystemEffects {
             if (any) {
                 engine[id] = out
                 Global.getLogger(SystemEffects::class.java).info("CAT learned engine effect of $id: ${out.joinToString(",")}")
-            }
+            } else noEngine += id
         }
         val slots = learned.getOrPut(id) { arrayOfNulls(ShipAPI.HullSize.values().size) }
         if (slots[size] != null) return
@@ -175,7 +179,7 @@ internal object SystemEffects {
                 if (!mod.isNone) { target = f(mod); break }
             }
         }
-        if (mods.all { it.isNone } && target < 0f) return
+        if (mods.all { it.isNone } && target < 0f) { slots[size] = NOTHING; return }
         val out = floatArrayOf(f(mods[0]), f(mods[1]), f(mods[2]), f(mods[3]), f(mods[4]), target)
         slots[size] = out
         Global.getLogger(SystemEffects::class.java).info("CAT learned full effect of $id (${ship.hullSize}): ${out.joinToString(",")}")
@@ -192,7 +196,7 @@ internal object SystemEffects {
         val size = ship.hullSize?.ordinal ?: 0
         val fb = fallback.getOrPut(id) { arrayOfNulls(ShipAPI.HullSize.values().size) }
         val base = fb[size] ?: fallbackOf(ship, sys, aiType).also { fb[size] = it }
-        val l = learned[id]?.get(size)
+        val l = learned[id]?.get(size)?.takeIf { it.isNotEmpty() }
         // the temporal shell's script reads the ship's own TEMPORAL_SHELL_MODIFIER (skills): per ship, not per id
         val time = when {
             l != null -> l[4]

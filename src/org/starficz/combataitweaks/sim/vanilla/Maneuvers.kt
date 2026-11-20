@@ -1174,7 +1174,9 @@ internal fun VanillaSim.applyAndTurn(a: Agent, cmd: Cmd, wantFacing: Float, dt: 
         }
         val backOff = a.backingOff || time < a.backOffFlagUntil
         mobilityAI(a, time, a.target, wantFacing, dvx, dvy, !a.backingOff, backOff)
-        // burn drive / microburn: forced forward, no strafing; burn drive: no turning
+        // the spec's restrictions (burn drive / microburn: thrusters locked, forced forward, no strafing; burn drive:
+        // no turning)
+        if (run.noAccel) { cmd.fwd = false; cmd.back = false; cmd.decel = false }
         if (run.forward) { cmd.fwd = true; cmd.back = false; cmd.decel = false }
         if (run.noStrafe) { cmd.left = false; cmd.right = false }
         if (run.noTurn) desiredFacing = b.facing
@@ -1187,7 +1189,7 @@ internal fun VanillaSim.applyAndTurn(a: Agent, cmd: Cmd, wantFacing: Float, dt: 
     // phased: the ship's own clock runs at x3 (dt above), and PhaseCloakStats cuts its top speed with hard flux
     // (x 0.33 + 0.67 (1 - min(1, hard / 0.5))); a snapshot taken phased has that cut in its captured top speed.
     val l = if (!a.phased || a.info?.phase == null) base
-        else EngineLimits(base.maxSpeed * phaseSpeedMult(a.hard()) / a.capturedPhaseSpeedMult, base.acceleration,
+        else EngineLimits(base.maxSpeed * phaseSpeedMult(a.info?.phase, a.hard()) / a.capturedPhaseSpeedMult, base.acceleration,
             base.deceleration, base.strafeFactor, base.turnAcceleration, base.maxTurnRate)
     fun push(dirDeg: Float, acc: Float, bleed: Float) {
         b.vx += cos(Math.toRadians(dirDeg.toDouble())).toFloat() * acc * dt

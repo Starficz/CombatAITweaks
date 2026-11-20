@@ -25,7 +25,8 @@ enum class MobilityKind { JETS, PLASMA_JETS, BURN, MICROBURN }
  */
 fun mobilityKind(info: SystemInfo): MobilityKind? = when (info.aiType) {
     "" -> mobilityKind(info.id)
-    "MANEUVERING_JETS" -> if (info.id == "plasmajets" || (info.engineMods?.let { it[0] > 75f } == true)) MobilityKind.PLASMA_JETS
+    "MANEUVERING_JETS" -> if (info.id == "plasmajets" || info.scriptName == "PlasmaJetsStats" ||
+        (info.engineMods?.let { it[0] > 75f } == true)) MobilityKind.PLASMA_JETS
         else MobilityKind.JETS
     "BURN_DRIVE_TOGGLE" -> MobilityKind.BURN
     "BURN_DRIVE" -> MobilityKind.MICROBURN
@@ -114,16 +115,28 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
     private var nextEval = 0.25f * phase
     /** The effect level the charge-down started from (the scripts leave accel / turn accel at their last values in OUT). */
     private var outLevel = 1f
-    /** combat_burn: a burn drive that may turn (no noTurning in ship_systems.csv); its stop rules differ (A.java:648-665). */
-    val turnAllowed = kind != MobilityKind.BURN || info.id == "combat_burn"
+    /**
+     * A burn drive that may turn (the spec's isTurningAllowed: combat_burn); its stop rules differ (A.java:648-665).
+     * Older snapshots without the restrictions: by id (combat_burn).
+     */
+    val turnAllowed = !info.flag(SysFlags.NO_TURN, kind == MobilityKind.BURN && info.id != "combat_burn")
     /** The burn drive's target off-angle at its use (A.java:392), for the early stop's 45-deg rule. */
     var offAtUse = 0f
 
     val on get() = state == State.IN || state == State.ACTIVE
-    val forward get() = on && (kind == MobilityKind.BURN || kind == MobilityKind.MICROBURN)
-    val noTurn get() = on && kind == MobilityKind.BURN && !turnAllowed
-    val noStrafe get() = on && (kind == MobilityKind.BURN || kind == MobilityKind.MICROBURN)
-    val noShield get() = on && kind == MobilityKind.BURN
+    // the spec's restrictions while charging up or active (systems/return.java:405-450, RC7); older snapshots by kind
+    private val burnLike = kind == MobilityKind.BURN || kind == MobilityKind.MICROBURN
+    private val alwaysAccel = info.flag(SysFlags.ALWAYS_ACCEL, burnLike)
+    private val accelLocked = info.flag(SysFlags.NO_ACCEL, burnLike)
+    private val strafeLocked = info.flag(SysFlags.NO_STRAFE, burnLike)
+    private val shieldLocked = info.flag(SysFlags.NO_SHIELD, kind == MobilityKind.BURN)
+    /** isAlwaysAccelerate: full ahead. */
+    val forward get() = on && alwaysAccel
+    /** !isAccelerateAllowed: accelerate, backwards and decelerate blocked ([forward] still pushes ahead). */
+    val noAccel get() = on && accelLocked
+    val noTurn get() = on && !turnAllowed
+    val noStrafe get() = on && strafeLocked
+    val noShield get() = on && shieldLocked
 
     /** Effect level: ramps 0 to 1 over the charge-up, 1 while active, 1 to 0 over the charge-down. */
     fun level(): Float = when (state) {
@@ -162,8 +175,24 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
         if (hasPost) post = POST_BOOST
     }
 
-    /** MicroBurnStats' residual plasma (microburn only: microburn_omega, nova_burst, orion_device have none). */
-    private val hasPost = kind == MobilityKind.MICROBURN && (info.id == "microburn" || info.id.isEmpty())
+    /**
+     * MicroBurnStats' residual plasma: by the stats script (microburn_omega, nova_burst, orion_device run others and
+     * have none); older snapshots without it: by id.
+     */
+    private val hasPost = kind == MobilityKind.MICROBURN &&
+        (if (info.script.isNotEmpty()) info.scriptName == "MicroBurnStats" else info.id == "microburn" || info.id.isEmpty())
+
+    /**
+     * The vanilla script whose numbers the effect falls back to when nothing was learned: by statsScriptClassName
+     * (BurnDriveStats, MicroBurnStats, ManeuveringJetsStats, PlasmaJetsStats), else by the AI type's kind.
+     */
+    private val scriptKind = when (info.scriptName) {
+        "BurnDriveStats" -> MobilityKind.BURN
+        "MicroBurnStats" -> MobilityKind.MICROBURN
+        "ManeuveringJetsStats" -> MobilityKind.JETS
+        "PlasmaJetsStats" -> MobilityKind.PLASMA_JETS
+        else -> kind
+    }
 
     /** Activates it (the caller has checked [ready] and paid [SystemInfo.fluxPerUse]). */
     fun use() {
@@ -210,9 +239,9 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
                     m[s * 3] = learned[s * 3] * k; m[s * 3 + 1] = learned[s * 3 + 1] / 100f * k
                     m[s * 3 + 2] = 1f + (learned[s * 3 + 2] - 1f) * k
                 }
-            } else when (kind) {
+            } else when (scriptKind) {
                 MobilityKind.JETS, MobilityKind.PLASMA_JETS -> {
-                    val plasma = kind == MobilityKind.PLASMA_JETS
+                    val plasma = scriptKind == MobilityKind.PLASMA_JETS
                     if (!out) { m[0] = if (plasma) 125f else 50f; m[12] = 15f; m[13] = 1f }
                     val pct = (if (plasma) 3.75f else 2f) * lvl
                     m[4] = pct; m[7] = pct
@@ -238,9 +267,15 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
             captured.strafeFactor, inv(captured.turnAcceleration, 3), inv(captured.maxTurnRate, 4))
     }
 
-    /** The top speed while fully on (the burn AIs' dash speed): learned, else vanilla's numbers for the kind. */
+    /**
+     * The burn AIs' dash speed (A.java:75-80, RC7): the stats script applied at level 1 to fresh hull-spec stats, so
+     * the hull spec's top speed with the system's modifiers; older snapshots: [activeSpeed] of [baseSpeed].
+     */
+    fun dashSpeed(baseSpeed: Float): Float = activeSpeed(if (info.hullSpeed > 0f) info.hullSpeed else baseSpeed)
+
+    /** The top speed while fully on: learned, else vanilla's numbers for the script (or kind). */
     fun activeSpeed(baseSpeed: Float): Float = info.engineMods?.let { m -> (baseSpeed * (1f + m[1] / 100f) + m[0]) * m[2] }
-        ?: (baseSpeed + when (kind) { MobilityKind.BURN -> 200f; MobilityKind.MICROBURN -> 600f; MobilityKind.PLASMA_JETS -> 125f; else -> 50f })
+        ?: (baseSpeed + when (scriptKind) { MobilityKind.BURN -> 200f; MobilityKind.MICROBURN -> 600f; MobilityKind.PLASMA_JETS -> 125f; else -> 50f })
 
     /** The engine limits with the system's effect ([effect]). */
     fun limits(base: EngineLimits): EngineLimits {
@@ -272,7 +307,7 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
         if (kind != MobilityKind.BURN || !on || activeFor <= 3f) return false
         if (!v.targetDist.isNaN()) {
             if (!turnAllowed && abs(abs(v.targetOff) - offAtUse) > 45f) return true
-            if (turnAllowed && !v.backOff && v.closingSpeed < 0.2f * v.speed && v.speed >= 0.9f * activeSpeed(v.maxSpeed)) return true
+            if (turnAllowed && !v.backOff && v.closingSpeed < 0.2f * v.speed && v.speed >= 0.9f * dashSpeed(v.maxSpeed)) return true
         } else if (activeFor > 10f) return true
         return !v.pathSafe
     }
@@ -317,7 +352,7 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
     private fun burnWant(v: MobilityView): Boolean {
         if (abs(v.angularVelocity) >= max(5f, v.turnAcceleration * 0.5f)) return false
         if (!v.pathSafe) return false
-        val speed = v.maxSpeed + if (kind == MobilityKind.MICROBURN) 600f else 200f
+        val speed = if (info.hullSpeed > 0f) dashSpeed(v.maxSpeed) else v.maxSpeed + if (kind == MobilityKind.MICROBURN) 600f else 200f
         val reach = if (kind == MobilityKind.MICROBURN) (info.burstPotential.takeIf { it > 0f } ?: 400f)
             else info.inTime * speed * 0.5f + info.activeDur * speed + v.collisionRadius
         if (v.targetDist.isNaN()) return !v.engaged && v.speed >= 0.95f * v.maxSpeed

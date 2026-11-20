@@ -500,7 +500,7 @@ private fun VanillaSim.phaseRest(a: Agent, vs: VsState, ph: PhaseInfo, st: Defen
     if (armorHit && lowHull) danger = true
     // the phased BACK_OFF: in danger, hard flux at 80 % of the speed floor's level, a bigger target facing it (2-4 s)
     // (not during an attack run, its 1 s timeout or in a good spot: null.java:385-395)
-    if (danger && a.hard() > 0.4f && t != null && t.ord() > a.ord() && phased && time >= a.backOffFlagUntil &&
+    if (danger && a.hard() > 0.8f * phaseFloorFlux(ph) && t != null && t.ord() > a.ord() && phased && time >= a.backOffFlagUntil &&
         !vs.attackRun && time >= vs.attackRunTimeout && !vs.goodSpot &&
         abs(shortestRotation(t.body.facing, angleOf(a.body.x - t.body.x, a.body.y - t.body.y))) <= 15f)
         a.backOffFlagUntil = max(a.backOffFlagUntil, time + 2f + 2f * roll01(a, time, 8))
@@ -551,8 +551,11 @@ private fun VanillaSim.phaseAttackRun(a: Agent, vs: VsState, ph: PhaseInfo, st: 
         val toGo = length(bx - a.body.x, by - a.body.y)
         val hard = a.hard()
         var speed = a.cruiseLim.maxSpeed + closing(a, t) / max(0.01f, a.tm())
-        val mult = 0.33f + 0.67f * (1f - hard / 0.5f)
-        speed *= (0.33f + mult) / 2f / mult
+        val floorAt = phaseFloorFlux(ph)
+        if (floorAt > 0f) {
+            val mult = phaseFloor(ph) + phaseSpan(ph) * (1f - hard / floorAt)
+            speed *= (phaseFloor(ph) + mult) / 2f / mult
+        }
         if (speed > 10f && (hard < 0.25f || was)) {
             val tt = toGo / speed
             val maxF = max(1f, st.maxFlux)
@@ -630,7 +633,7 @@ private fun VanillaSim.phaseChoose(a: Agent, vs: VsState, ph: PhaseInfo, st: Def
     if (!phased && danger) { phaseToggle(a, vs, ph, st, time); return }
     val sysBusy = a.ship.system != null && time < a.sysActiveUntil
     if (!phased && !danger && sysBusy) return
-    if (!phased && armorHit && far && phaseSpeedMult(hard) > 0.7f) { phaseToggle(a, vs, ph, st, time); return }
+    if (!phased && armorHit && far && phaseSpeedMult(ph, hard) > 0.7f) { phaseToggle(a, vs, ph, st, time); return }
     if (!phased && approach) { phaseToggle(a, vs, ph, st, time); return }
     if (!phased) return
     val facing = a.body.facing
@@ -1088,5 +1091,18 @@ internal fun VanillaSim.doNotUseFlux(a: Agent, time: Float, t: Agent?): Boolean 
     return abs(shortestRotation(a.body.facing, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))) > 30f
 }
 
-/** PhaseCloakStats.getSpeedMult at full effect: hard flux over 0.5 cuts a phased ship's top speed to 0.33. */
-internal fun VanillaSim.phaseSpeedMult(hard: Float) = 0.33f + 0.67f * (1f - min(1f, hard / 0.5f))
+/**
+ * PhaseCloakStats.getSpeedMult at full effect: hard flux at the ship's floor level ([PhaseInfo.minSpeedFlux], 0.5 base)
+ * cuts a phased ship's top speed to MIN_SPEED_MULT ([PhaseInfo.minSpeedMult], 0.33). The phase AI reads the same
+ * statics (null.java:372-412, RC7). Older snapshots without them: 0.33 at 0.5.
+ */
+internal fun phaseSpeedMult(ph: PhaseInfo?, hard: Float): Float {
+    val at = phaseFloorFlux(ph)
+    if (at <= 0f) return phaseFloor(ph)
+    return phaseFloor(ph) + phaseSpan(ph) * (1f - min(1f, hard / at))
+}
+
+/** The phased top speed's floor (MIN_SPEED_MULT), its span to 1, and the hard flux level it is reached at. */
+internal fun phaseFloor(ph: PhaseInfo?) = if (ph != null && ph.minSpeedMult >= 0f) ph.minSpeedMult else 0.33f
+internal fun phaseSpan(ph: PhaseInfo?) = if (ph != null && ph.minSpeedMult >= 0f) 1f - ph.minSpeedMult else 0.67f
+internal fun phaseFloorFlux(ph: PhaseInfo?) = if (ph != null && ph.minSpeedFlux >= 0f) ph.minSpeedFlux else 0.5f
