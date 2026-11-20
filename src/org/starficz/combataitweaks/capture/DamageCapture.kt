@@ -328,7 +328,11 @@ private fun ShipAPI.damageFactor(w: WeaponAPI): Float {
  * One weapon, with its ship's system off: [sys] takes the system's part out of the live values and gives its boost.
  */
 private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWeapon? {
-    if (w.isDecorative || w.slot.isDecorative || w.slot.isHidden || w.isPermanentlyDisabled) return null
+    // HIDDEN slots are real guns, only not drawn: nearly every fighter's (talon's vulcan and swarmer, broadsword's
+    // lightmgs, hoplon's annihilators). Dropping them left ~92% of sim fighters unarmed (fighter raw 0.1M sim vs 3.5M
+    // real, 6 seeds). A system slot or SYSTEM weapon (drone strike's terminator) belongs to the ship system's model.
+    if (w.isDecorative || w.slot.isDecorative || w.slot.isSystemSlot || w.hasAIHint(WeaponAPI.AIHints.SYSTEM) ||
+        w.isPermanentlyDisabled) return null
     if (w.type == WeaponAPI.WeaponType.LAUNCH_BAY) return null
     if (w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)) return null
     if (w.usesAmmo() && w.ammo <= 0 && w.ammoPerSecond <= 0f) return null
@@ -727,7 +731,9 @@ private fun ShipAPI.capturePointDefense(): PointDefense? {
     val vsMissiles = stats.damageToMissiles.modifiedValue
     val list = ArrayList<PdWeapon>()
     for (w in allWeapons) {
-        if (w.isDecorative || w.slot.isDecorative || w.slot.isHidden || w.isPermanentlyDisabled || w.isDisabled) continue
+        // HIDDEN slots count (fighters' guns), as in captureWeapon
+        if (w.isDecorative || w.slot.isDecorative || w.slot.isSystemSlot || w.hasAIHint(WeaponAPI.AIHints.SYSTEM) ||
+            w.isPermanentlyDisabled || w.isDisabled) continue
         if (!(w.hasAIHint(WeaponAPI.AIHints.PD) || w.hasAIHint(WeaponAPI.AIHints.PD_ONLY))) continue
         if (w.hasAIHint(WeaponAPI.AIHints.STRIKE)) continue
         if (w.usesAmmo() && w.ammo <= 0) continue
