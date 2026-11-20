@@ -824,4 +824,5 @@ Not modelled: the mote attractor (`floatsuper`; the Ziggurat's motes are a conti
 generator for); the Threat / Dweller CUSTOM systems (construction swarm, energy lash, convulsive lunge, darkened gaze,
 tenebrous expulsion: their own AI scripts and entities); systems with aiType NONE (chiral figment, cryoflux,
 extraction protocol, fragment volley, incursion mode, infernium injector, shrouded vortex, travel drive: the vanilla
-AI never uses them); orders (the snapshot has no assignment targets), so every order branch of the system AIs is off.
+AI never uses them); the system AIs' order branches (the assignment's kind and location are captured since the v3.5
+merge, VanillaInfo.assignment / assignmentX / assignmentY, and the maneuvers read them, but those branches aren't ported).

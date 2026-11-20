@@ -66,7 +66,7 @@ class MobilityView {
     /** Share of the last ~5 s spent backing off, and the hard flux level's slope over it (per second). */
     var backingOffAvg = 0f
     var hardSlope = 0f
-    /** Inside some enemy ship's reach (the sim's stand-in for the threat evaluator's threat > 0, not all passive). */
+    /** The threat evaluator's level over 0 ([threatLevel]: some enemy weapon in reach aiming at it). */
     var threatened = false
     /** The system's flux per use as a share of the max flux. */
     var useLevel = 0f

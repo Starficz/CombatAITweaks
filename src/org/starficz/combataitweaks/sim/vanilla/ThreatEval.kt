@@ -169,17 +169,20 @@ internal fun VsState.underThreat() = threatLevel() > 3.5f
 
 /**
  * _c57.java:414-447: the own size factor (DEFAULT 1, FIGHTER 0.5, FRIGATE 0.5, DESTROYER 0.75, CRUISER 1.25, CAPITAL 2)
- * x (2 - the enemy share of strength within 1,500); strength by the hull's weight (fleet points stand-in), enemies x a
- * quarter of their aimed / in-reach ratio, own side (itself included) x a quarter.
+ * x (2 - the enemy share of strength within 1,500, _c57.java:350-411): the others' deployed member strength
+ * ([deployedStrength]; the hull's weight without a captured one), enemies x a quarter of their aimed / in-reach ratio,
+ * its own side x a quarter; itself its hull's fleet strength x a quarter (the captured member strength; its weight
+ * without one). Fighter wings (their fleet points x the share flying) are left out.
  */
 private fun VanillaSim.threatNorm(a: Agent, vs: VsState): Float {
-    var own = a.weight() * 0.25f; var foe = 0f
+    val self = a.info?.strength ?: -1f
+    var own = (if (self >= 0f) self else a.weight()) * 0.25f; var foe = 0f
     for (e in agents) {
         if (e === a || !alive(e) || e.owner !in 0..1 || dist(a, e) > 1500f) continue
-        if (e.owner == a.owner) own += e.weight() * 0.25f
+        if (e.owner == a.owner) own += deployedStrength(e) * 0.25f
         else {
             val r = if (vs.inReach[e.index] > 0f) vs.w[e.index] / vs.inReach[e.index] else 0f
-            foe += e.weight() * 0.25f * r
+            foe += deployedStrength(e) * 0.25f * r
         }
     }
     val share = if (foe + own > 0f) foe / (foe + own) else 0f
