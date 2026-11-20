@@ -798,7 +798,26 @@ Read in the RC7 decompile (`decomp-rc7/src/com/fs/starfarer/combat/ai/system/*`,
 - **Fortress shield** (`intsuper.java:62-118`) as §2. **Entropy amplifier** (`O0OO.java:50-127`): the target within
   the reach - 0.75 radii, flux + cost <= 0.75 (unless the cost alone is >= 0.75), wanted in gun range or with an ally
   within 1,500 + its radius of the target; x1.3 damage taken on it (EntropyAmplifierStats).
-- Still not modelled: highThreat (the threat evaluator, retired in v3.5) and its DO_NOT_VENT, flares, canister flak,
-  fast missile racks, mine strike's own model (the generic threat-hint hit stands in), interdictor (engine flameout:
-  no engine damage in the sim), targeting feed, dynamic stabilizer, mote attractor, drone launchers, reserve
-  deployment, recall device, forge vats.
+- Support systems are in §16.
+
+## 16. Support systems and the hooks other modules fill (v3.5)
+
+`sim/systems/SupportSystems.kt`, `sim/vanilla/SupportSystemsAI.kt` (RC7 classes): FLARE `E` (FlareAI decoys: each
+guided missile within 300 of a flare rolls once per flare, `effectChance` 0.1 standard / 0.3 seeker / 0.2 fighter),
+FLARE_JAMMER `_c72` (fighters), CANISTER_FLAK `_c68`, FAST_RELOAD `F` (effect `systems/E`: cooldowns to the charge-up),
+AMMO_RELOAD `Q` (effect `systems/null`: launchers refilled), MINE_STRIKE `nullsuper` (MineStrikeStats' heavy mine,
+fuse 3 s, live 5 s), INTERDICTOR `OoOo`, TARGETING_FEED `S`, RESERVE_DEPLOYMENT `_c73`, RECALL_DEVICE `if`,
+DRONE_LAUNCHER_PD / _STANDARD `int`. `V` wraps the phase-cloak AI (`combat/ai/null`); `float` / `OO0o` are the
+HIGH_ENERGY_FOCUS (legacy) / DYNAMIC_STABILIZER AIs, which no vanilla hull uses.
+
+Nullable hooks on `VanillaSim` (null: the sim's stand-in, the behaviour before them): `threatLevelOf` (threat total /
+k from the threat evaluator: highThreat > 0.5, someThreat > 0.1), `criticalThreatOf` (the primary threat under
+IN_CRITICAL_DPS_DANGER), `weaponDisabledOf` / `engineDisabledOf` (the damper omega's rule), `flameOutEngines` (the
+interdictor), `fighterSystem` (targeting feed, reserve deployment, recall device, drone orders: the fighters model).
+`Agent.delayStrikeFireUntil` is DELAY_STRIKE_FIRE for the attack module.
+
+Not modelled: the mote attractor (`floatsuper`; the Ziggurat's motes are a continuous missile swarm the sim has no
+generator for); the Threat / Dweller CUSTOM systems (construction swarm, energy lash, convulsive lunge, darkened gaze,
+tenebrous expulsion: their own AI scripts and entities); systems with aiType NONE (chiral figment, cryoflux,
+extraction protocol, fragment volley, incursion mode, infernium injector, shrouded vortex, travel drive: the vanilla
+AI never uses them); orders (the snapshot has no assignment targets), so every order branch of the system AIs is off.
