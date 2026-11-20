@@ -597,6 +597,7 @@ class VanillaSim(
             n
         }
         launchMine = { t, m -> missiles[t.id]?.launch(m); liveAt = -1 }
+        incomingOf = { a -> queues[a.id] }
         // vanilla's missile-threat count for a ship: every hostile live missile (those flying at its side's ships)
         missileThreats = { a, within ->
             var n = 0
@@ -1032,12 +1033,16 @@ class VanillaSim(
     internal var missileDamageNear: (Agent, Float) -> Float = { _, _ -> 0f }
     /** A flare cloud at (x, y) for side own ([MissileSim.decoy]); set by [run]. */
     internal var missileDecoy: (own: Int, x: Float, y: Float, reach: Float, p: Float, cloud: Int) -> Int = { _, _, _, _, _, _ -> 0 }
+    /** The hits queued for a ship (its landing queue); set by [run]. */
+    internal var incomingOf: (Agent) -> PriorityQueue<Hit>? = { null }
     /** A mine laid by a ship's system ([MissileSim.launch] into its target's missiles); set by [run]. */
     internal var launchMine: (target: Agent, mine: InFlightMissile) -> Unit = { _, _ -> }
 
     // Hooks other modules fill in (null: not available, today's behaviour; docs/vanilla-ai/systems.md §16)
     /** Vanilla's threat evaluator (_c57, sim/vanilla/ThreatEval.kt): a ship's threat total / k (k = 2 + bravery). */
     internal var threatLevelOf: ((Agent) -> Float)? = null
+    /** With the threat evaluator: the primary threat's agent index while IN_CRITICAL_DPS_DANGER is set, else -1. */
+    internal var criticalThreatOf: ((Agent) -> Int)? = null
     /** A weapon of a ship disabled now (by index into its shooter's weapons). */
     internal var weaponDisabledOf: ((Agent, Int) -> Boolean)? = null
     /** The share of a ship's engines disabled now (0..1). */

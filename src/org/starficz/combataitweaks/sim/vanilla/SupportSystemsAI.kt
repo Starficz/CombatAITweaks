@@ -77,6 +77,24 @@ internal fun VanillaSim.shieldCovers(a: Agent, dir: Float): Boolean {
     return abs(shortestRotation(facing, dir)) <= def.shieldArc / 2f
 }
 
+/**
+ * The damper omega's disabled weight (P.java:200-226, RC7): mount weights (S1 M2 L4) of its disabled weapons + the
+ * share of its engines disabled x all the weights; 0 without the damage model's hooks ([VanillaSim.weaponDisabledOf],
+ * [VanillaSim.engineDisabledOf]).
+ */
+internal fun VanillaSim.disabledWeight(a: Agent): Float {
+    val wd = weaponDisabledOf; val ed = engineDisabledOf
+    if (wd == null && ed == null) return 0f
+    val ws = a.shooter?.weapons ?: return 0f
+    var dis = 0f; var all = 0f
+    for (k in ws.indices) {
+        val w = when (ws[k].size) { 3 -> 4f; 2 -> 2f; else -> 1f }
+        all += w
+        if (wd?.invoke(a, k) == true) dis += w
+    }
+    return dis + (ed?.invoke(a) ?: 0f) * all
+}
+
 private fun VanillaSim.roll(a: Agent, salt: String, time: Float) = (hash(a.id + salt + (time * 8f).toInt()) % 1000) / 1000f
 
 // ------------------------------------------------------------------------------------------------ support systems

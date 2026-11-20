@@ -112,7 +112,7 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, target: Int, desiredFa
     v.desiredFacing = desiredFacing; v.desiredVx = dvx; v.desiredVy = dvy
     v.flux = a.flux(); v.hardFlux = a.hard()
     v.engaged = engaged; v.backOff = backOff
-    v.threatened = inEnemyReach(a)
+    v.threatened = threatLevel(a) > 0f
     v.useLevel = if (st != null) run.info.fluxPerUse / max(1f, st.maxFlux) else 0f
     v.backingOffAvg = a.backOffAvg; v.hardSlope = a.hardSlope
     // the nearest enemy ship (frigate or bigger): moving away faster than 20 su/s?
@@ -188,15 +188,19 @@ internal fun VanillaSim.burnPathClear(a: Agent, run: MobilityRun, target: Int, t
     val ex = a.body.x + ux * look; val ey = a.body.y + uy * look
     // friendly-fire danger along the dash (A.java:238: speed, 2.5 s, the look-ahead)
     if (ffDanger(a, target, ex, ey, speed, 2.5f, look) > 0.1f) return false
-    for (e in agents) {
-        // ships of size >= smaller(mine), one size smaller again for weak armor and again for low hull; the target counts
-        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.ship.hullClass == HullClass.FIGHTER ||
+    // a capital with its armor ahead fine and its hull up rams through: no enemy or hulk cone (A.java:258-263)
+    if (!burnRams(a)) for (e in agents) {
+        // ships of size >= smaller(mine), one size smaller again for weak armor and again for low hull; the target
+        // counts; hulks (the sim's dead ships, either side) too (A.java:279-291)
+        val live = alive(e)
+        if ((live && (e.owner == a.owner || e.owner !in 0..1)) || e.ship.hullClass == HullClass.FIGHTER ||
             e.ord() < a.ord() - 1 - burnSizeDrop(a)) continue
         val dx = e.body.x - a.body.x; val dy = e.body.y - a.body.y
         val d = length(dx, dy)
-        if (d > look + a.ship.collisionRadius + e.ship.collisionRadius || d < 1f) continue
+        if (d > look + (if (live) a.ship.collisionRadius + e.ship.collisionRadius else 0f) || d < 1f) continue
         if (abs(shortestRotation(a.body.facing, angleOf(dx, dy))) <= 15f) return false
     }
+    if (bombersAhead(a, look)) return false
     val xy = missileXY(a.owner)
     var k = 0
     while (k < xy.size) {
@@ -214,6 +218,38 @@ internal fun VanillaSim.burnPathClear(a: Agent, run: MobilityRun, target: Int, t
         if (dist(a, t) > mr + extra) return true
     }
     return !burnSurrounded(a, target, ex, ey, ex, ey, look)
+}
+
+/** A capital whose armor ahead is fine and hull isn't low (A.java:258-263; no flameout-on-impact drive): it rams. */
+internal fun VanillaSim.burnRams(a: Agent) = a.ship.hullClass == HullClass.CAPITAL && armorFine(a) && !lowHull(a)
+
+/**
+ * Strike-armed enemy fighters (vanilla: bomber wings or STRIKE / DANGEROUS weapons, refitted) within [look] + my
+ * radius + 500 in a 120-deg cone ahead, facing me within 105 deg (OO0O.java:2591-2620, RC7).
+ */
+internal fun VanillaSim.bombersAhead(a: Agent, look: Float): Boolean {
+    val b = a.body
+    val reach = look + a.ship.collisionRadius + 500f
+    for (f in fighterList) {
+        if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
+        val dx = f.body.x - b.x; val dy = f.body.y - b.y
+        if (length(dx, dy) > reach + f.ship.collisionRadius || abs(shortestRotation(b.facing, angleOf(dx, dy))) > 60f) continue
+        if (abs(shortestRotation(f.body.facing, angleOf(-dx, -dy))) > 105f || !strikeFighter(f.ship)) continue
+        return true
+    }
+    return false
+}
+
+/**
+ * The burn drives' dodge (A.java:590-605, _c78.java:536-550): a dangerous volume within 1,000 and a missileDir the
+ * ship can't take on its shield (no shield, down, over 0.95 flux, or the missile outside its arc).
+ */
+internal fun VanillaSim.burnDodge(a: Agent, time: Float): Boolean {
+    val dir = missileDir(a)
+    if (dir.isNaN()) return false
+    val shielded = a.def?.shield != null && a.def.shield != ShieldKind.NONE
+    if (shielded && a.flux() <= 0.95f && shieldCovers(a, dir)) return false
+    return dangerNear(a, time, incomingOf(a), 1000f)
 }
 
 /**
@@ -261,13 +297,16 @@ internal fun VanillaSim.burnStopClear(a: Agent, run: MobilityRun, t: Agent?): Bo
     val ex = a.body.x + ux * look; val ey = a.body.y + uy * look
     if (ffDanger(a, t?.index ?: -1, ex, ey, speed, 1.5f, look) > 0.1f) return false
     for (e in agents) {
-        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.ship.hullClass == HullClass.FIGHTER ||
+        // enemies to L / 2, hulks (the sim's dead ships) to 0.75 L (A.java:704-713)
+        val live = alive(e)
+        if ((live && (e.owner == a.owner || e.owner !in 0..1)) || e.ship.hullClass == HullClass.FIGHTER ||
             e.ord() < a.ord() - 1 - burnSizeDrop(a)) continue
         val dx = e.body.x - a.body.x; val dy = e.body.y - a.body.y
         val d = length(dx, dy)
-        if (d > 0.5f * look + a.ship.collisionRadius + e.ship.collisionRadius || d < 1f) continue
+        if (d > (if (live) 0.5f * look + a.ship.collisionRadius + e.ship.collisionRadius else 0.75f * look) || d < 1f) continue
         if (abs(shortestRotation(a.body.facing, angleOf(dx, dy))) <= 15f) return false
     }
+    if (bombersAhead(a, look)) return false
     val xy = missileXY(a.owner)
     var k = 0
     while (k < xy.size) {
@@ -411,7 +450,8 @@ internal fun VanillaSim.damperAI(a: Agent, dm: Damper, time: Float, incoming: Pr
     }
     if (time < dm.nextEval || dm.charges < 1f || a.down()) return
     dm.nextEval = time + 0.1f
-    if (!damperWants(a, time, incoming)) return
+    // the omega's rule (P.java:200-226): the shield's overload-avoidance drop with disabled weapons / engines weighing over 0.33
+    if (!damperWants(a, time, incoming) && !(dm.omega && disabledWeight(a) > 0.33f && evalDrop(a, time, incoming))) return
     dm.charges -= 1f
     val m = if (a.ord() >= 4) 0.5f else 0.33f
     val armorMult = (def.armor?.armorDamageTakenMult ?: 1f) * m
@@ -702,8 +742,11 @@ internal fun VanillaSim.disruptorAI(a: Agent, dz: Disruptor, time: Float) {
         want = abs(shortestRotation(facing, toMe)) <= min(tdef.shieldArc + 20f, active + 40f) / 2f
         if (!want) want = alliesInCone(a, angleOf(t.body.x - a.body.x, t.body.y - a.body.y), 60f, 2000f)
     }
-    if (!want) return
+    // or IN_CRITICAL_DPS_DANGER with the target its primary threat (_c67.java:133-135; the threat evaluator's hook)
+    if (!want && criticalThreatOf?.invoke(a) != ti) return
     if (dz.info.fluxPerUse > 0f) st.addFlux(dz.info.fluxPerUse)
+    // DELAY_STRIKE_FIRE for half the charge-up on a shielded or phased target (_c67.java:140-142)
+    if (t.stepper?.shieldUp == true || t.phased) a.delayStrikeFireUntil = time + 0.5f * dz.inTime / max(0.01f, a.tm())
     // DO_NOT_VENT while active (IN + ACTIVE + OUT), the last 0.5 s flag outliving it by ~0.3 s
     a.doNotVentUntil = max(a.doNotVentUntil, time + (dz.info.inTime + dz.info.activeDur + dz.info.outTime) / max(0.01f, a.tm()) + 0.3f)
     dz.target = ti
@@ -741,13 +784,16 @@ internal fun VanillaSim.entropyAI(a: Agent, en: Entropy, time: Float) {
     val use = en.info.fluxPerUse / max(1f, st.maxFlux)
     if ((a.flux() + use > 0.75f && use < 0.75f) || st.flux + en.info.fluxPerUse > st.maxFlux) return
     val reach = a.ranges?.maxGun ?: a.ship.weaponReach
-    var want = reach >= d + rr
+    // in reach, unless IN_CRITICAL_DPS_DANGER with the target its primary threat (O0OO.java:97, 110; the hook)
+    var want = reach >= d + rr && criticalThreatOf?.invoke(a) != ti
     if (!want) for (f in agents) {
         if (f === a || f.owner != a.owner || !alive(f) || f.ship.hullClass == HullClass.FIGHTER) continue
         if (dist(f, t) < 1500f + t.ship.collisionRadius) { want = true; break }
     }
     if (!want) return
     if (en.info.fluxPerUse > 0f) st.addFlux(en.info.fluxPerUse)
+    // DELAY_STRIKE_FIRE for half the charge-up on a shielded or phased target (O0OO.java:112-114)
+    if (t.stepper?.shieldUp == true || t.phased) a.delayStrikeFireUntil = time + 0.5f * en.inTime / max(0.01f, a.tm())
     val k = 1f / max(0.01f, a.tm())
     en.target = ti
     en.from = time + 0.5f * en.inTime * k
@@ -848,7 +894,8 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Agent?, ti
         val v = mobView
         val aligned = v.desiredVx.isNaN() || (v.desiredVx * v.desiredVx + v.desiredVy * v.desiredVy < 1e-6f) ||
             abs(shortestRotation(angleOf(v.desiredVx, v.desiredVy), b.facing)) < 5f
-        return !inEnemyReach(a) && settledFull && aligned
+        // (then the dodge: A.java:590-605)
+        return (threatLevel(a) <= 0f && settledFull && aligned) || burnDodge(a, time)
     }
     val flux = a.flux(); val tf = t.flux()
     // moving well away from the enemy centroid lifts the flux guard (A.java:345, var41)
@@ -865,8 +912,9 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Agent?, ti
     val d = dist(a, t)
     val rr = 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
     val off = abs(shortestRotation(b.facing, angleOf(t.body.x - b.x, t.body.y - b.y)))
-    val tol = 5f
-    val facingTgt = off <= (30f + tol) / 2f
+    // facing the target: within (30 + tol) / 2 with tol 5 when its weapons are on it (|off| <= 5 frigate, 11 others:
+    // maneuvers/V.java:36-62), else 30 (A.java:375-384): either way within 30 deg
+    val facingTgt = off <= 30f
     val band = d > 0.25f * range && d <= 0.7f * range
     // lead: the target's miss distance from the dash segment, 1.3 rr .. 0.75 gun range + rr, within +-80 deg
     val gun = a.ranges?.maxGun ?: a.ship.weaponReach
@@ -921,7 +969,8 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Agent?, ti
     if (sameSize && selfLowFlux && tgtHighFlux && band && lead) return true
     // R6: chasing a longer-reach or carrier target that runs or is faster
     if (want && far && carrierOrLong && (faster || opening) && !tgtBigger && facingTgt && far2) return true
-    return false
+    // the dodge: a dangerous volume within 1,000 the shield can't take (A.java:590-605)
+    return burnDodge(a, time)
 }
 
 /**
@@ -954,10 +1003,12 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Agent?, tim
     val sizeMin = a.ord() - 1 - burnSizeDrop(a)
     var enemyAhead = 0; var enemyAhead2 = 0
     for (e in agents) {
-        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.ship.hullClass == HullClass.FIGHTER || e.ord() < sizeMin) continue
+        // enemies, and hulks (the sim's dead ships, either side: _c78.java's hulk cone)
+        val live = alive(e)
+        if ((live && (e.owner == a.owner || e.owner !in 0..1)) || e.ship.hullClass == HullClass.FIGHTER || e.ord() < sizeMin) continue
         val dx = e.body.x - b.x; val dy = e.body.y - b.y
         val d = length(dx, dy)
-        if (d > range + a.ship.collisionRadius + e.ship.collisionRadius || d < 1f) continue
+        if (d > range + (if (live) a.ship.collisionRadius + e.ship.collisionRadius else 0f) || d < 1f) continue
         if (abs(shortestRotation(b.facing, angleOf(dx, dy))) > 15f) continue
         enemyAhead++
         if (t == null || e.index != t.index) enemyAhead2++
@@ -987,7 +1038,7 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Agent?, tim
     val ahead2 = a.reckless || allied >= 2f * enemy
     if (t == null) {
         // (1) coast out: no threat, settled at full speed, not engaged
-        return !inEnemyReach(a) && pathOK && ahead && settledFull && !a.backingOff
+        return (threatLevel(a) <= 0f && pathOK && ahead && settledFull && !a.backingOff) || (pathOK && ahead && burnDodge(a, time))
     }
     val flux = a.flux(); val tf = t.flux()
     if (flux > 0.75f) return false
@@ -1001,7 +1052,8 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Agent?, tim
     val d = dist(a, t)
     val rr = 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
     val off = abs(shortestRotation(b.facing, angleOf(t.body.x - b.x, t.body.y - b.y)))
-    val facingTgt = off <= (30f + 5f) / 2f
+    // within 30 deg (the aimed test's tolerance: maneuvers/V.java, _c78.java:338-346)
+    val facingTgt = off <= 30f
     val band = d > 0.25f * range && d <= 0.7f * range
     val gun = a.ranges?.maxGun ?: a.ship.weaponReach
     val along = ((t.body.x - b.x) * ux + (t.body.y - b.y) * uy).coerceIn(0f, reachEnd)
@@ -1034,7 +1086,8 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Agent?, tim
     if (want && ((sameSize && selfLowFlux && tgtHighFlux) || tgtSmaller) && (far1 || (far2 && tgtSmaller && armorOk && !low)) && facingTgt && pathOK2 && ahead) return true
     if (sameSize && selfLowFlux && tgtHighFlux && band && lead && pathOK2 && ahead) return true
     if (want && far && carrierOrLong && (faster || opening) && !tgtBigger && facingTgt && far2 && (pathOK || tgtSmaller) && pathOK2 && ahead2) return true
-    return false
+    // the dodge (_c78.java:536-550)
+    return pathOK && ahead && burnDodge(a, time)
 }
 
 /**
@@ -1064,11 +1117,11 @@ internal fun VanillaSim.displacerTick(a: Agent, ds: Displacer, time: Float) {
  * Vanilla's PhaseDisplacerAI (systems.md §10.2, RC7 _c71.java:54-238) at its 0.25-0.5 s interval, on the maneuver's
  * thrust as the heading; ready only once the last use's charge-down is over. Nothing without a clear destination
  * (its range along the movement direction, [displacerDestOk]). Modelled: the coast-out hop with every charge (no
- * target, no threat, heading within 20 deg of the movement), the retreat hop, the defensive hop (losing > 1 % hull
- * per second with an enemy in reach or a missile due, or flux > 0.8 in reach), the chase hops, the destination check.
- * Not modelled: orders, highThreat and its DO_NOT_VENT (the threat evaluator: v3.5 decision, retired-switches
- * threatEval), collision directions, the dangerous-volume dodge with a missile outside the shield; PURSUING as
- * [Agent.pursuing] (a CAT ship: its target backing off). A teleporter runs [teleporterAI].
+ * target, no threat, heading within 20 deg of the movement), the retreat hop, the defensive hop ([hopDefensive]:
+ * highThreat, collisions, hull loss, the dangerous-volume dodge, flux > 0.8 under some threat), highThreat's
+ * DO_NOT_VENT, the chase hops, the destination check. The threat level comes from the threat evaluator when it is
+ * connected ([VanillaSim.threatLevelOf]; else the in-reach stand-in, never high). Not modelled: orders (not captured);
+ * PURSUING as [Agent.pursuing] (a CAT ship: its target backing off). A teleporter runs [teleporterAI].
  */
 internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, heading: Float, retreating: Boolean, target: Int) {
     if (ds.teleporter) { teleporterAI(a, ds, time, heading, retreating, target); return }
@@ -1080,6 +1133,9 @@ internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, headin
     val hullDrop = ds.lastHull >= 0f && (ds.lastHull - hull) / maxHull / interval > 0.01f
     ds.lastHull = hull
     if (!ds.ready(time) || !alive(a)) return
+    // DO_NOT_VENT every frame it is ready under a high threat below 0.99 flux (_c71.java:59-61): to the next
+    // evaluation + the flag's 0.5 s
+    if (a.flux() < 0.99f && threatLevel(a) > 0.5f) a.doNotVentUntil = max(a.doNotVentUntil, ds.nextEval + 0.5f)
     val b = a.body
     // the heading: the maneuver's (NaN: none); the movement direction: the velocity (the facing when slow)
     val s = b.speed
@@ -1091,13 +1147,12 @@ internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, headin
     // the system's destination must be clear before any rule (_c71.java:120-123)
     if (!displacerDestOk(a, dx, dy)) return
     fun use() { ds.use(time, a.tm(), dx, dy); a.sysStarts += time }
-    val threat = inEnemyReach(a)
+    val lvl = threatLevel(a)
     // coast out with every charge: no target, not engaged, nothing threatening (_c71.java:114-119)
-    if (ds.full && aligned20 && target < 0 && !threat) { use(); return }
+    if (ds.full && aligned20 && target < 0 && lvl <= 0f) { use(); return }
     if (retreating && aligned20) { use(); return }
-    // the defensive hop (vanilla's threat evaluator, RC7 _c15.java:156-160, was ported and dropped in v3.5 by the
-    // user's decision: the sim's in-reach test stands in for threat > 0 and someThreat)
-    if (((threat || missileEtaAt(a) < 2f) && hullDrop) || (threat && a.flux() > 0.8f)) { use(); return }
+    // the defensive hop (_c71.java:146-157; the threat level: [threatLevel])
+    if (hopDefensive(a, time, lvl, hullDrop, 0.8f)) { use(); return }
     if (target < 0 || retreating) return
     val t = agents[target]
     if (!alive(t)) return
@@ -1123,6 +1178,23 @@ internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, headin
 }
 
 /**
+ * The displacer's and teleporter's defensive rule (_c71.java:146-157, B.java:206-226, RC7): a high threat; a
+ * collision coming (collisionDir, no asteroids in the sim); losing over 1 % hull per second with a threat, a collision
+ * or a missile (missileDir); a dangerous volume within my radius + 200 with a missile outside my raised shield; or
+ * some threat above [fluxLimit] flux. (The teleporter's back-off flux clause, its 2 s damage statistic, is left out.)
+ */
+internal fun VanillaSim.hopDefensive(a: Agent, time: Float, lvl: Float, hullDrop: Boolean, fluxLimit: Float): Boolean {
+    if (lvl > 0.5f) return true
+    val coll = !collisionDir(a).isNaN()
+    if (coll) return true
+    val dir = missileDir(a)
+    if ((lvl > 0f || !dir.isNaN()) && hullDrop) return true
+    if (!dir.isNaN() && a.stepper?.shieldUp == true && !shieldCovers(a, dir) &&
+        dangerNear(a, time, incomingOf(a), a.ship.collisionRadius + 200f)) return true
+    return lvl > 0.1f && a.flux() > fluxLimit
+}
+
+/**
  * The displacer's destination check (_c71.java:248-282, RC7): no ship (no fighters) within its radius + mine + 50, no
  * allied ship facing it (within 15 deg of its facing) within the radii + 500, no hostile missile within my radius +
  * 300 (vanilla: + the missile's radius, and only one closing on the point).
@@ -1145,11 +1217,10 @@ internal fun VanillaSim.displacerDestOk(a: Agent, x: Float, y: Float): Boolean {
 /**
  * Vanilla's phase teleporter AI (AI type PHASE_TELEPORTER_2: RC7 combat/ai/system/B.java, identified by its
  * teleporter-type system and its newer code; [I]) at its 0.25-0.5 s interval: the retreat jump (the full range along
- * the heading); the defensive jump (losing > 1 % hull per second with an enemy in reach or a missile due, or in reach
- * at flux > 1 - its use - 0.1) to the first clear point ([teleportDestOk]) on a ring of my radius + the target's reach
- * + 300 + its radius (no target: the range) around the heading (backing off: behind), then +-30 deg steps; then
- * [teleportAttack]. Not modelled: orders, highThreat, collisions, the dangerous-volume dodge, the back-off flux clause
- * (its 2 s damage statistic).
+ * the heading); the defensive jump ([hopDefensive], flux limit 1 - its use - 0.1) to the first clear point
+ * ([teleportDestOk]) on a ring of my radius + the target's reach + 300 + its radius (no target: the range) around the
+ * heading (backing off: behind), then +-30 deg steps; then [teleportAttack]. Not modelled: orders (not captured), the
+ * back-off flux clause (its 2 s statistic, of unknown meaning).
  */
 internal fun VanillaSim.teleporterAI(a: Agent, ds: Displacer, time: Float, heading: Float, retreating: Boolean, target: Int) {
     if (time < ds.nextEval) return
@@ -1166,9 +1237,8 @@ internal fun VanillaSim.teleporterAI(a: Agent, ds: Displacer, time: Float, headi
         val h = Math.toRadians(heading.toDouble())
         teleport(a, ds, time, b.x + cos(h).toFloat() * ds.range, b.y + sin(h).toFloat() * ds.range); return
     }
-    val threat = inEnemyReach(a)
     val useLevel = ds.fluxPerUse / max(1f, st.maxFlux)
-    if (((threat || missileEtaAt(a) < 2f) && hullDrop) || (threat && a.flux() > 1f - useLevel - 0.1f)) {
+    if (hopDefensive(a, time, threatLevel(a), hullDrop, 1f - useLevel - 0.1f)) {
         val dir0 = if (a.backingOff) b.facing + 180f else if (!heading.isNaN()) heading else 360f * ((hash(a.id + "tp" + (time * 4f).toInt()) % 1000) / 1000f)
         val ring = a.ship.collisionRadius + (if (t != null) t.threatRange() + 300f + t.ship.collisionRadius else ds.range)
         for (k in 0..11) {
