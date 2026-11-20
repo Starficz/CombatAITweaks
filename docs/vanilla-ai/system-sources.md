@@ -52,6 +52,46 @@ thresholds (flux 0.75 / 0.85 / 0.95, look-ahead 3x, 2,200, 1,500, the damper's `
    `PhaseCloakStats.MIN_SPEED_MULT`. Mobility dash speed: the burn AI applies the stats script to fresh hull-spec stats
    (A.java:75-80, ifsuper.java:70-75): use the learned mods on `hullSpec.engineSpec.maxSpeed`.
 
+## Now read from (2026-11-20, branch v3.5-merge)
+The capture fills the new SystemInfo / SystemThreat / ShooterSystem / PhaseInfo / SimWeapon fields; each defaults to
+-1 / "" / false, which older snapshots decode to, and the sim then uses vanilla's constants (marked "older snapshots"
+in the code). Order of sources: the API, learned, a system profile, reflection last.
+- **Spec values, per system id** (`capture/SystemSpecs.kt` SystemSpecs, API): `restrict` bits (`SysFlags`: no shield /
+  vent / firing / turn / strafe / accel, always-accelerate, hard flux, vulnerable charge-up / -down, no (hard)
+  dissipation), `randomRange`, `weaponTypes` (`WeaponTypes` bits; ANY for a spec without a list), `minReload`,
+  `reloadBaseOnly`, `script` (statsScriptClassName), and the system weapon's spec (`getWeaponId` -> WeaponSpecAPI and
+  its MissileSpecAPI: burst, max range, flight time, flameout, behaviorSpec effectChance / effectRange or the proximity
+  fuse's range, damage per shot).
+- **Full effect** (`SystemEffects`, the one learner; EngineEffects and SystemProfiles.learn folded into it): the
+  modifiers under "<id> effect" when the ship's system (or right-click system) is ACTIVE at level 1: the 15 engine
+  values (per id), hull / armor / shield damage taken, shield upkeep, time mult (per id and hull size), the targeting
+  feed's fighter weapon damage. A snapshot taken with the system fully on learns first, so it carries its live values.
+  Unseen: the system profile (system_profiles.csv: damper by size, damper_omega, fortressshield), then the public
+  statics by script (DamperFieldOmegaStats.INCOMING_DAMAGE_MULT, TemporalShellStats with the ship's
+  TEMPORAL_SHELL_MODIFIER, EntropyAmplifierStats.DAM_MULT, TargetingFeedStats.DAMAGE_INCREASE_PERCENT,
+  AcausalDisruptorStats.DISRUPTION_DUR), then reflection on the script instance for the vanilla static names by AI
+  type (INCOMING_DAMAGE_MULT / DamperFieldStats' private `mag`, the loose FortressShieldStats.DAMAGE_MULT,
+  MAX_TIME_MULT, DAM_MULT, DAMAGE_INCREASE_PERCENT, DISRUPTION_DUR).
+- **Reach**: disruptor / entropy amplifier `AcausalDisruptorStats.getMaxRange(ship)` / `EntropyAmplifierStats
+  .getMaxRange(ship)` (the statics their AIs call); mine strike `MineStrikeStatsAIInfoProvider.getMineRange(ship)`,
+  else `MineStrikeStats.getRange`; others `spec.getRange(stats)`; the EMP's `SystemThreat.sysRange`.
+- **Mine strike's mine**: fuse from `getFuseTime()`; damage, explosion range, hitpoints and radius learned from the first
+  live system-spawned mine (no weapon) of a MINE_STRIKE ship; life `MineStrikeStats.LIVE_TIME` for that script.
+- **Drone strike**: damage from the script's own weapon (DroneStrikeStats' protected `weapon`, reflection; the hint
+  otherwise); next use after `inTime + activeDur + outTime + cooldownDur` (SystemThreat).
+- **Phase cloak**: `minSpeedMult` (PhaseCloakStats.MIN_SPEED_MULT, 1 if FLUX_LEVEL_AFFECTS_SPEED is off) and
+  `minSpeedFlux` (the dynamic PHASE_CLOAK_FLUX_LEVEL_FOR_MIN_SPEED_MOD on BASE_FLUX_LEVEL_FOR_MIN_SPEED), the statics the
+  phase AI reads too; a cloak with its own script: its learned time mult.
+- **Mobility**: `hullSpeed` (hullSpec.engineSpec.maxSpeed) for the burn AIs' dash speed; fallbacks and microburn's
+  residual plasma by script (BurnDriveStats, MicroBurnStats, ManeuveringJetsStats, PlasmaJetsStats).
+- **ShooterSystem**: `aiType` (lidar by LIDAR_ARRAY), `weaponTypes` (the weapon-boost AI's set). **SimWeapon**
+  `baseAmmo` (weapon spec max ammo) for reloadBaseAmmoAmountOnly.
+
+Fixes beyond reading the numbers: damper_omega x0.5 for every size (old snapshots too); fast missile racks' AI interval
+0.5-1 s (F.java); lidar by AI type. Not done: measuring a custom disruptor / entropy script's effect on its target
+(the target's overload or damage-taken modifier) -- the static names by reflection stand in; the drone strike's and
+the mine's damage type stay vanilla's (energy / HE); CanisterFlakPlugin's internal timings (0.6 s, 1.5 s) stay.
+
 ## API
 ShipSystemSpecAPI has `getSpecJson()` (the parsed `.system` JSON, custom keys included), timing / charges / flux
 getters, `getRange(stats)`, `getRandomRange`, `getWeaponId`, `getWeaponTypes`, `getMinFractionToReload`,
