@@ -23,6 +23,34 @@ class Disruptor(val info: SystemInfo) {
     var target = -1
 }
 
+/** A system run by vanilla's entropy amplifier AI (AI type ENTROPY_AMPLIFIER: entropyamplifier, a mod's). */
+fun isEntropy(info: SystemInfo) = if (info.aiType.isNotEmpty()) info.aiType == "ENTROPY_AMPLIFIER" else info.id == "entropyamplifier"
+
+/**
+ * One ship's entropy amplifier (EntropyAmplifierStats): its target (locked at the use) takes x(1 + 0.3 x effect level)
+ * shield, armor and hull damage over IN 0.5 + ACTIVE 10 + OUT 1 s (the ramps as steps at their midpoints); reach 1,500
+ * x the system range bonus; cooldown 10 s.
+ */
+class Entropy(val info: SystemInfo, phase: Float) {
+    private val timed = info.inTime + info.activeDur + info.outTime > 0f
+    val inTime = if (timed) info.inTime else 0.5f
+    val activeDur = if (timed) info.activeDur else 10f
+    val outTime = if (timed) info.outTime else 1f
+    val cooldown = if (timed) info.cooldownDur else 10f
+    val range = if (info.range > 0f) info.range else 1500f
+    var readyAt = if (info.state in 1..4) info.readyIn.coerceAtMost(1e9f) else 0f
+    var nextEval = 0.25f * phase
+    /** The amplified target's agent index (-1: none), the sim-time window of its x1.3. */
+    var target = -1
+    var from = -1f
+    var until = -1f
+
+    companion object {
+        /** EntropyAmplifierStats.DAM_MULT. */
+        const val DAM_MULT = 1.3f
+    }
+}
+
 /** A system run by vanilla's DamperFieldAI (AI type DAMPER_FIELD: damper, damper_omega, a mod's). */
 fun isDamper(info: SystemInfo) = if (info.aiType.isNotEmpty()) info.aiType == "DAMPER_FIELD" else info.id == "damper" || info.id == "damper_omega"
 

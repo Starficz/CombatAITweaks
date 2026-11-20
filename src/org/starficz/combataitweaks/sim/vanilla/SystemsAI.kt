@@ -703,6 +703,50 @@ internal fun VanillaSim.disruptorAI(a: Agent, dz: Disruptor, time: Float) {
 }
 
 /**
+ * Vanilla's entropy amplifier AI (RC7 combat/ai/system/O0OO.java:50-127, every 0.25-0.5 s) and its effect
+ * ([Entropy]): on the ship's target (not phased, not a fighter, not already amplified) within the reach - 0.75 x the
+ * radii, with flux + the use's cost <= 0.75 (unless the cost alone is 0.75 or more) and the flux to pay it; wanted
+ * when its gun range reaches the target (+ 0.75 x the radii) or an ally of its is within 1,500 + the target's radius
+ * of it. Not modelled: IN_CRITICAL_DPS_DANGER, the phase attack-run flags, DELAY_STRIKE_FIRE, a missile reach for
+ * short-ranged ships.
+ */
+internal fun VanillaSim.entropyAI(a: Agent, en: Entropy, time: Float) {
+    if (en.target >= 0) {
+        val ts = agents[en.target].stepper
+        val on = time >= en.from && time < en.until && alive(a)
+        ts?.takenMult = if (on) Entropy.DAM_MULT else 1f
+        if (time >= en.until || !alive(a)) { ts?.takenMult = 1f; en.target = -1 }
+    }
+    if (time < en.nextEval) return
+    en.nextEval = time + 0.25f + 0.25f * ((hash(a.id + "ea" + (time * 4f).toInt()) % 1000) / 1000f)
+    if (time < en.readyAt || a.down() || a.phased) return
+    val ti = targetOf(a)
+    if (ti < 0) return
+    val t = agents[ti]
+    val st = a.stepper ?: return
+    if (!alive(t) || t.phased || t.ship.hullClass == HullClass.FIGHTER || (t.stepper?.takenMult ?: 1f) > 1f) return
+    val d = dist(a, t)
+    val rr = 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
+    if (d + rr > en.range) return
+    val use = en.info.fluxPerUse / max(1f, st.maxFlux)
+    if ((a.flux() + use > 0.75f && use < 0.75f) || st.flux + en.info.fluxPerUse > st.maxFlux) return
+    val reach = a.ranges?.maxGun ?: a.ship.weaponReach
+    var want = reach >= d + rr
+    if (!want) for (f in agents) {
+        if (f === a || f.owner != a.owner || !alive(f) || f.ship.hullClass == HullClass.FIGHTER) continue
+        if (dist(f, t) < 1500f + t.ship.collisionRadius) { want = true; break }
+    }
+    if (!want) return
+    if (en.info.fluxPerUse > 0f) st.addFlux(en.info.fluxPerUse)
+    val k = 1f / max(0.01f, a.tm())
+    en.target = ti
+    en.from = time + 0.5f * en.inTime * k
+    en.until = time + (en.inTime + en.activeDur + 0.5f * en.outTime) * k
+    en.readyAt = time + (en.inTime + en.activeDur + en.outTime + en.cooldown) * k
+    a.sysStarts += time
+}
+
+/**
  * Any ally of [a] (a ship, or a fighter of its side) within [range] of it and [half] degrees of bearing [dir]
  * (OO0O.super(ship, loc, angle, arc, range, false, false), RC7 OO0O.java:3027-3049: allied weight > 0).
  */

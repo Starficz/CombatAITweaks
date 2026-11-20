@@ -153,6 +153,11 @@ class DefenseResolver(
             get() = state.phaseUpkeep
             set(v) { state.phaseUpkeep = v }
 
+        /** A multiplier on all damage it takes (shield, armor, hull) from an enemy's system: an entropy amplifier's x1.3. */
+        var takenMult: Float
+            get() = state.takenMult
+            set(v) { state.takenMult = v }
+
         /** Adds soft flux now (a phase cloak's cost per use), up to the max. */
         fun addFlux(f: Float) { state.flux = min(defense.maxFlux, state.flux + f); if (f > 0f) state.noteRise() }
 
@@ -379,6 +384,8 @@ class DefenseResolver(
 
         /** The ship's AI holds the shield down (the vanilla sim's shield AI); false in every other run. */
         var aiDown = false
+        /** [Stepper.takenMult]: 1 in every other run. */
+        var takenMult = 1f
         /** Phased (the vanilla sim's phase AI): hits pass through, no fire, no shield, [phaseUpkeep] flux per second. */
         var phased = false
         var phaseUpkeep = 0f
@@ -415,7 +422,7 @@ class DefenseResolver(
             if (def.shield == ShieldKind.NONE) return 0f
             val d = hit.damage * def.shieldKindMult[hit.kind.ordinal] * def.shieldDeliveryMult[hit.delivery.ordinal]
             val taken = if (sysEffect()) cur()!!.shieldDamageTakenMult else def.shieldDamageTakenMult
-            return d * rules.shieldMult[hit.kind.ordinal] * taken * def.fluxPerDamage
+            return d * rules.shieldMult[hit.kind.ordinal] * taken * def.fluxPerDamage * takenMult
         }
 
         fun takeOnShield(hit: Hit, amount: Float, at: Float) {
@@ -487,7 +494,7 @@ class DefenseResolver(
         /** [localAngle]: where the hit comes from, relative to the ship's facing. */
         fun takeOnArmor(hit: Hit, localAngle: Float) {
             val ratio = def.kindMult[hit.kind.ordinal] * def.deliveryMult[hit.delivery.ordinal]
-            val damage = hit.damage * ratio
+            val damage = hit.damage * ratio * takenMult
             val strength = hit.hitStrength * ratio
             val beam = hit.delivery == Delivery.BEAM
             val g = grid
