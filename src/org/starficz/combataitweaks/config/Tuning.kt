@@ -288,6 +288,13 @@ object Tuning {
      * only if the refined velocity scores at least as well); 0: the best sample as is (22.5 deg steps, before).
      */
     val steerInterp by knob("steerInterp", 1f, 0f, 1f, Group.STEER)
+    /**
+     * A/B switch: 1 (default since 2026-11-20) hands vanilla's ship AI CAT's target each frame
+     * (BasicShipAI.setTargetOverride, taken at its next target pick), so the facing, weapons and systems vanilla still
+     * runs work on the ship the plan advances on, as the sim's CAT ships do. 0: vanilla picks its own (before; it
+     * differed from CAT's in 16 % of records, and those ships faced ~50 deg off CAT's target).
+     */
+    val catTargetOverride by knob("catTargetOverride", 1f, 0f, 1f, Group.STEER)
     /** The advance's lead looks at most this many seconds ahead ([steerLead]). */
     val steerLeadCap by knob("steerLeadCap", 2f, 0f, 10f, Group.STEER)
     /** The advance's lead: the closing speed counts at least this (su/s), so a target running as fast stays capped. */

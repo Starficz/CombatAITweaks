@@ -13,7 +13,7 @@ internal fun tuningTests() {
         check(Tuning.knobs.map { it.key }.toSet().size == Tuning.knobs.size, "tuning: keys are unique")
         // the A/B switches' defaults (the user's picks after the A/B round of 2026-11-20): margin on, vetoes off,
         // the switch margin paid once at 75 / 0.08, the lead on
-        val defaults = mapOf("marginEvents" to 1f, "ventVetoes" to 0f, "switchMarginOnce" to 1f, "steerLead" to 1f,
+        val defaults = mapOf("marginEvents" to 1f, "ventVetoes" to 0f, "switchMarginOnce" to 1f, "steerLead" to 1f, "catTargetOverride" to 1f,
             "switchMinGain" to 75f, "switchGainShare" to 0.08f, "marginWindow" to 1f)
         for ((key, d) in defaults) {
             val k = Tuning.knobs.first { it.key == key }

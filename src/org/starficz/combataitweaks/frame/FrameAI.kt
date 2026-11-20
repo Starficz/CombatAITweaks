@@ -63,6 +63,8 @@ class ControlAudit {
 class V3ShipAI(ship: ShipAPI, config: ShipAIConfig, val frame: FrameAI) : BasicShipAI(ship as Ship, config) {
     override fun advance(amount: Float) {
         frame.beforeVanilla()
+        // vanilla's target pick takes the override (BasicShipAI.java:811, :917, RC4) and clears it after: set every frame
+        if (Tuning.catTargetOverride != 0f) frame.catTarget()?.let { setTargetOverride(it) }
         super.advance(amount)
         frame.afterVanilla()
     }
@@ -82,6 +84,23 @@ class FrameAI(val ship: ShipAPI) {
     /** Game time of its last run, to tell when the game replaced the AI (the planner's log counts those). */
     var lastRun = -1f
         private set
+
+    /**
+     * The planner's target for this ship, for vanilla's AI to face and fire on ([Tuning.catTargetOverride]); null: no
+     * fresh orders, the player flies it, or the target is gone (vanilla keeps its own).
+     */
+    fun catTarget(): ShipAPI? {
+        if (!ship.isAlive || ship.isHulk) return null
+        val engine = com.fs.starfarer.api.Global.getCombatEngine() ?: return null
+        if (engine.isUIAutopilotOn && engine.playerShip === ship) return null
+        val orders = Planner.existing(engine)?.orders() ?: return null
+        val now = engine.getTotalElapsedTime(false)
+        if (now - orders.snapTime > Tuning.maxOrderAge) return null
+        val id = orders.target[ship.id] ?: return null
+        val view = FrameView.of(engine, now)
+        val t = view.index(id) ?: return null
+        return view.ships[t].takeIf { it.isAlive && !it.isHulk && it.owner != ship.owner }
+    }
 
     /** Before vanilla's AI: last frame's commands have been processed, so the audit compares now. */
     fun beforeVanilla() {
