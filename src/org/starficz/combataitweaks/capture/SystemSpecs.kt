@@ -197,11 +197,12 @@ internal object SystemEffects {
         val fb = fallback.getOrPut(id) { arrayOfNulls(ShipAPI.HullSize.values().size) }
         val base = fb[size] ?: fallbackOf(ship, sys, aiType).also { fb[size] = it }
         val l = learned[id]?.get(size)?.takeIf { it.isNotEmpty() }
-        // the temporal shell's script reads the ship's own TEMPORAL_SHELL_MODIFIER (skills): per ship, not per id
+        // the temporal shell's script reads the ship's own TEMPORAL_SHELL_MODIFIER (skills): per ship, not per id, so
+        // ahead of what was learned for the id and hull size (from another ship, its captain's skills)
         val time = when {
-            l != null -> l[4]
             spec.statsScriptClassName == TemporalShellStats::class.java.name ->
                 ship.mutableStats.dynamic.getValue(Stats.TEMPORAL_SHELL_MODIFIER, TemporalShellStats.MAX_TIME_MULT)
+            l != null -> l[4]
             else -> base.timeMult
         }
         if (l == null) return if (time == base.timeMult) base else
