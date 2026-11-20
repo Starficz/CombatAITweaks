@@ -497,39 +497,28 @@ internal fun VanillaSim.autofireState(g: VanillaSim.Gun, a: VanillaSim.Agent, ti
 
 /**
  * Vanilla's autofire flux discipline for ships its AI fires (translation of obfuscated code:
- * `combat.ai.attack.AutofireManagerV2`, every 0.4–0.7 s per weapon group; the sim treats each weapon as a group
- * and re-decides every 0.5 s):
- * - weapons that cost no flux always fire (vanilla: while flux < 0.95);
- * - cheapest first, weapons whose sustained flux fits in half the net dissipation (dissipation - shield upkeep)
- *   always fire;
- * - the rest: off with less than 10 s of firing left in the free flux; else off above a flux level threshold and
- *   back on 0.1 below it. The threshold is 0.2, + 0.07 x (own size - target size + 1) when the target is at least
- *   the ship's size, + 0.25 against a slower target ([bonus]: the caller decides). Left out: - 5 x recent damage.
- *
- * With [vanilla] (the vanilla sim; docs/vanilla-ai/shields.md §5.2, AutofireManagerV2:36-231): weapons in index
- * order; the budget share is max(0.1, 0.5 - slope) of the net dissipation (upkeep only while the shield is up), slope
- * = the flux level's regression slope over the last 5 s; hard-flux mode (flux < 0.9, all of it hard and the shield up,
- * or no shield; net > 0) gives a share of 2 and fires a weapon that still doesn't fit when one shot costs under 0.33
- * of the free flux; a weapon already firing stays on while the slope is negative; the threshold is lowered by 5 x
- * slope and gets the +0.25 (own speed + 20 > the threat's, assumed) whenever the target is at least the ship's size.
- * (n43 seed 8: the sim's Odyssey held its 1092-range energy gun off above 0.2 flux; the real one, its flux all hard
- * under fire, fired it at 0.59-0.70.)
+ * `combat.ai.attack.AutofireManagerV2`, every 0.4–0.7 s per weapon group; the sim re-decides every 0.5 s;
+ * docs/vanilla-ai/shields.md §5.2, AutofireManagerV2:36-231): the budget share is max(0.1, 0.5 - slope) of the net
+ * dissipation (upkeep only while the shield is up), slope = the flux level's regression slope over the last 5 s;
+ * hard-flux mode (flux < 0.9, all of it hard and the shield up, or no shield; net > 0) gives a share of 2 and fires a
+ * weapon that still doesn't fit when one shot costs under 0.33 of the free flux; a weapon already firing stays on while
+ * the slope is negative; the threshold (0.2, + 0.07 x (own size - target size + 1) when the target is at least the
+ * ship's size) is lowered by 5 x slope and gets the +0.25 against a slower target ([toggleVanilla]). Fighters and drones
+ * run their own manager ([fighter]). (n43 seed 8: the sim's Odyssey held its 1092-range energy gun off above 0.2 flux;
+ * the real one, its flux all hard under fire, fired it at 0.59-0.70.) Before the v3.5 merge a simplified rule (and a
+ * worst-case threshold bonus for enemies) remained for callers without `vanilla = true`; none were left.
  */
 class FireDiscipline(
     private val ownClass: HullClass,
     private val dissipation: Float,
     private val upkeep: Float,
-    /** Added to the threshold: [SLOWER_TARGET] for enemies (conservative: they fire as long as vanilla ever does). */
-    private val bonus: Float = 0f,
-    /** Vanilla's full rule (see above); false: the older simplified one. */
-    private val vanilla: Boolean = false,
     /** No shield (and not a phase ship): hard-flux mode whenever flux < 0.9 and net > 0. */
     private val shieldless: Boolean = false,
     /** Fighters and drones: their own manager (attack/_c59.java, ooOO, RC7: AttackAIModule.java:85-88). */
     val fighter: Boolean = false,
 ) {
     /** The vanilla ship rule (AutofireManagerV2) applies. */
-    val vanillaRule: Boolean get() = vanilla && !fighter
+    val vanillaRule: Boolean get() = !fighter
     // the flux level at the last [SLOPE_SAMPLES] decisions (every 0.5 s: 5 s), for the slope
     private val history = FloatArray(SLOPE_SAMPLES)
     private var samples = 0
@@ -549,27 +538,16 @@ class FireDiscipline(
         return if (den <= 0f) 0f else (n * sxy - sx * sy) / den
     }
 
-    // the weapons by sustained flux cost, cheapest first: sorted once per weapon list (it doesn't change)
-    private var orderOf: List<SimWeapon>? = null
-    /** Whether [toggle] has run: a missile starts off unless the ship is already over the threshold. */
+    // each weapon's sustained flux/s: computed once per weapon list (it doesn't change)
+    private var costsOf: List<SimWeapon>? = null
+    /** Whether [toggle] has run: a conserve group starts off unless the ship is already over the threshold. */
     private var toggled = false
-    private var order = IntArray(0)
     private var costs = FloatArray(0)
 
-    private fun orderFor(weapons: List<SimWeapon>): IntArray {
-        if (orderOf === weapons) return order
-        val n = weapons.size
-        val c = FloatArray(n) { perSecond(weapons[it]) }
-        val o = IntArray(n) { it }
-        // insertion sort: stable like sortedBy, and a ship has few weapons
-        for (a in 1 until n) {
-            val k = o[a]
-            var b = a - 1
-            while (b >= 0 && c[o[b]] > c[k]) { o[b + 1] = o[b]; b-- }
-            o[b + 1] = k
-        }
-        orderOf = weapons; order = o; costs = c
-        return o
+    private fun costsFor(weapons: List<SimWeapon>) {
+        if (costsOf === weapons) return
+        costs = FloatArray(weapons.size) { perSecond(weapons[it]) }
+        costsOf = weapons
     }
 
     /** The ship's state for the vanilla rule this decision (set by [Volley]; see its fields of the same meaning). */
@@ -582,33 +560,7 @@ class FireDiscipline(
     fun toggle(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray, noFlux: Boolean = false,
                inBurst: BooleanArray? = null, ineligible: BooleanArray? = null) {
         if (fighter) { toggleFighter(weapons, gate, target, enabled, noFlux, inBurst); return }
-        if (vanilla) { toggleVanilla(weapons, gate, target, enabled, noFlux, inBurst, ineligible); return }
-        val level = gate.level()
-        var budget = max(0f, dissipation - upkeep) * NEUTRAL_SHARE
-        val order = orderFor(weapons)
-        val costs = costs
-        var threshold = BASE_THRESHOLD + bonus
-        if (target != null && target.ordinal >= ownClass.ordinal) {
-            threshold += SIZE_STEP * max(0, ownClass.ordinal - target.ordinal + 1)
-        }
-        val firstToggle = !toggled
-        toggled = true
-        for (k in order) {
-            val cost = costs[k]
-            // limited-ammo, flux-free weapons (missiles) run vanilla's inverted threshold: on only above it, under
-            // pressure (AutofireManagerV2, docs/vanilla-ai/shields.md §5.2). Before, they fired whenever flux < 0.95,
-            // so every ready missile went at once (the fire gap report: ~95% of the forecast's excess damage)
-            if (cost <= 0f && weapons[k].conservative) {
-                if (level > threshold) enabled[k] = true
-                else if (level < max(0.05f, threshold - 0.1f) || firstToggle) enabled[k] = false
-                continue
-            }
-            if (cost <= 0f) { enabled[k] = level < 0.95f; continue }
-            if (cost <= budget) { enabled[k] = true; budget -= cost; continue }
-            if (gate.available() / cost < MIN_SECONDS) { enabled[k] = false; continue }
-            if (level > threshold) enabled[k] = false
-            else if (level < max(0.05f, threshold - 0.1f)) enabled[k] = true
-        }
+        toggleVanilla(weapons, gate, target, enabled, noFlux, inBurst, ineligible)
     }
 
     /**
@@ -631,13 +583,13 @@ class FireDiscipline(
         history[samples % SLOPE_SAMPLES] = level
         samples++
         val slope = slope()
-        orderFor(weapons)
+        costsFor(weapons)
         val costs = costs
         val shieldOn = gate.shieldUp()
         val net = dissipation - (if (shieldOn) upkeep else 0f) - drain
         val hardMode = level < 0.9f && net > 0f && (((shieldOn || phased) && level <= gate.hardLevel() + 0.01f) || shieldless)
         val share = if (hardMode) 2f else max(0.1f, 0.5f - slope)
-        var threshold = BASE_THRESHOLD + bonus
+        var threshold = BASE_THRESHOLD
         if (target != null && target.ordinal >= ownClass.ordinal) {
             threshold += SIZE_STEP * max(0, ownClass.ordinal - target.ordinal + 1)
             if (slower || target == HullClass.FIGHTER) threshold += SLOWER_TARGET
@@ -707,7 +659,7 @@ class FireDiscipline(
                               noFlux: Boolean, firing: BooleanArray?) {
         val level = gate.level()
         val free = gate.available()
-        orderFor(weapons)
+        costsFor(weapons)
         var minSecs = 2f
         var threshold = BASE_THRESHOLD
         if (target != null && target.ordinal >= ownClass.ordinal) {
@@ -768,7 +720,6 @@ class FireDiscipline(
     companion object {
         const val SLOPE_SAMPLES = 10
         const val EVERY_STEPS = 10
-        const val NEUTRAL_SHARE = 0.5f
         const val MIN_SECONDS = 10f
         const val BASE_THRESHOLD = 0.2f
         const val SIZE_STEP = 0.07f

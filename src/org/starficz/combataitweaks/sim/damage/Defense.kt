@@ -97,12 +97,6 @@ class DefenseResolver(
     private val moduleTimelines: Map<String, Timeline>,
     /** Armor grid copies come from here when given (a lean run). */
     private val scratch: Scratch? = null,
-    /**
-     * How a system on at the snapshot ([SimDefense.system]) counts: false for the protected ship (its effect ends
-     * before its charge-down: it doesn't count on more), true for an enemy it fires at (the whole on-time: the worst
-     * case for the protected ship's trade). Its restrictions last the whole on-time either way.
-     */
-    private val systemWorstCase: Boolean = false,
     /** The branch's own system for this ship, in place of the captured one (null: as captured). */
     private val ownSystem: SystemPlan? = null,
     /** Spread hits from one direction over lanes across the hull ([SimDefense.laneCells]); false: one cell per ray. */
@@ -122,9 +116,9 @@ class DefenseResolver(
         private val ventMinFlux: Float = 0f,
     ) {
         val out = DefenseOutcome(timeline.steps, detail)
-        private val state = State(defense, rules, scratch, systemWorstCase,
+        private val state = State(defense, rules, scratch,
             if (ownSystem != null) ownSystem.system else defense.system, spreadHits)
-        private val modules = defense.modules.map { State(it, rules, scratch, systemWorstCase, spreadHits = spreadHits) }
+        private val modules = defense.modules.map { State(it, rules, scratch, spreadHits = spreadHits) }
         private val held = ArrayList<Hit>()
         private var scheduledVent = false
         /** The ship's time mult this step (a phase ship's changes as it cloaks; [VanillaSim] sets it). */
@@ -337,7 +331,7 @@ class DefenseResolver(
 
     /** One ship's (or module's) mutable defences. */
     private class State(
-        val def: SimDefense, val rules: DamageRules, scratch: Scratch?, systemWorstCase: Boolean,
+        val def: SimDefense, val rules: DamageRules, scratch: Scratch?,
         val sys: DefenseSystem? = def.system,
         val spreadHits: Boolean = false,
     ) : FluxGate {
@@ -384,11 +378,12 @@ class DefenseResolver(
         var ventPending = false
 
         // a system on at the snapshot (or the branch's planned use): its effect, then its restrictions, until these
-        // engine times
-        private val sysEffectFrom = if (sys == null || systemWorstCase) 0f else sys.effectFrom
+        // engine times; the effect ends before its charge-down (the ship doesn't count on more), the restrictions last
+        // the whole on-time
+        private val sysEffectFrom = sys?.effectFrom ?: 0f
         private val sysEffectUntil = when {
             sys == null -> 0f
-            systemWorstCase || sys.onLeft == Float.MAX_VALUE -> sys.onLeft
+            sys.onLeft == Float.MAX_VALUE -> sys.onLeft
             else -> sys.onLeft - sys.chargeDown
         }
         private val sysOnUntil = sys?.onLeft ?: 0f

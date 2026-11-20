@@ -633,7 +633,7 @@ class VanillaSim(
             val pass = targetPass.getOrPut(targets) { TargetPass(targets) }
             val v = Volley(sh, tl, targets, -1,
                 def?.let {
-                    FireDiscipline(it.hullClass, it.dissipation, it.upkeep, vanilla = true,
+                    FireDiscipline(it.hullClass, it.dissipation, it.upkeep,
                         shieldless = it.shield == ShieldKind.NONE && snap.vanilla[id]?.phase == null)
                 } ?: FireDiscipline(HullClass.FIGHTER, sh.dissipation, 0f, fighter = true), autoUseSystem = true,
                 shipRadius = snap.ships.firstOrNull { it.id == id }?.collisionRadius ?: 0f, aimFallback = aimFallback(id),

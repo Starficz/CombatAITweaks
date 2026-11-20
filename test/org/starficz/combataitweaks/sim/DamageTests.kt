@@ -61,8 +61,8 @@ private fun hit(
 
 private fun resolve(
     def: SimDefense, hits: List<Hit>, plan: ShieldPlan = ShieldPlan.NORMAL, steps: Int = 200,
-    systemWorstCase: Boolean = false, ownFire: ((Int, FluxGate) -> Unit)? = null,
-) = DefenseResolver(def, rules, still(steps), FloatArray(steps) { Float.NaN }, emptyMap(), systemWorstCase = systemWorstCase)
+    ownFire: ((Int, FluxGate) -> Unit)? = null,
+) = DefenseResolver(def, rules, still(steps), FloatArray(steps) { Float.NaN }, emptyMap())
     .resolve(hits.sortedBy { it.time }, plan, ownFire)
 
 /** Systems on at the snapshot on the defending ship (plan §11b): effect window, restrictions, flux. */
@@ -73,11 +73,9 @@ private fun defenseSystems() {
         noShield = true, noVent = true, noFiring = true)
     // no shield and no armor: an energy hit of 100 goes straight to hull x the hull damage-taken mult
     val bare = defense(shield = ShieldKind.NONE, armor = null, system = damper)
-    fun lost(time: Float, worst: Boolean = false) =
-        resolve(bare, listOf(hit(time, 100f, DamageKind.ENERGY)), systemWorstCase = worst).hullLost.last()
+    fun lost(time: Float) = resolve(bare, listOf(hit(time, 100f, DamageKind.ENERGY))).hullLost.last()
     near(lost(1f), 33f, 0.01f, "defense system: its effect counts while it is on")
     near(lost(3.1f), 100f, 0.01f, "defense system: the protected ship doesn't count on its charge-down")
-    near(lost(3.1f, worst = true), 33f, 0.01f, "defense system: an enemy's counts to the end (worst case)")
     near(lost(4f), 100f, 0.01f, "defense system: no effect once it ends")
     // with armor: the grid's armor and hull mults are the system's
     val armored = defense(shield = ShieldKind.NONE, system = damper)
@@ -129,11 +127,10 @@ private fun defenseSystems() {
     // a planned use (+DEFENSE): the effect only after its charge-up (0.25 s here), for the protected ship
     val planned = damper.let { DefenseSystem(3.5f, 0.25f, 1f, 0.33f, 0.33f, 0f, noShield = true, noVent = true,
         noFiring = true, effectFrom = 0.25f) }
-    fun plannedLost(time: Float, worst: Boolean = false) = DefenseResolver(defense(shield = ShieldKind.NONE, armor = null),
-        rules, still(200), FloatArray(200) { Float.NaN }, emptyMap(), systemWorstCase = worst, ownSystem = SystemPlan(planned))
+    fun plannedLost(time: Float) = DefenseResolver(defense(shield = ShieldKind.NONE, armor = null),
+        rules, still(200), FloatArray(200) { Float.NaN }, emptyMap(), ownSystem = SystemPlan(planned))
         .resolve(listOf(hit(time, 100f, DamageKind.ENERGY)), ShieldPlan.NORMAL).hullLost.last()
     near(plannedLost(0.1f), 100f, 0.01f, "defense system: a planned use protects only after its charge-up")
-    near(plannedLost(0.1f, worst = true), 33f, 0.01f, "defense system: an enemy's from the start (worst case)")
     near(plannedLost(1f), 33f, 0.01f, "defense system: the branch's planned use replaces the captured system")
     // a branch keeping it off: SystemPlan(null) drops a captured system
     val dropped = DefenseResolver(bare, rules, still(200), FloatArray(200) { Float.NaN }, emptyMap(), ownSystem = SystemPlan(null))
@@ -809,13 +806,13 @@ private fun noFluxDiscipline() {
         override fun available() = 9000f
     }
     val on = BooleanArray(2) { true }
-    FireDiscipline(HullClass.DESTROYER, 500f, 0f, vanilla = true).toggle(ws, gate, null, on, noFlux = true)
+    FireDiscipline(HullClass.DESTROYER, 500f, 0f).toggle(ws, gate, null, on, noFlux = true)
     check(!on[0] && on[1], "discipline: DO_NOT_USE_FLUX switches a flux-using group off, keeps a free one on")
     val off = BooleanArray(2) { false }
-    FireDiscipline(HullClass.DESTROYER, 500f, 0f, vanilla = true).toggle(ws, gate, null, off, noFlux = true)
+    FireDiscipline(HullClass.DESTROYER, 500f, 0f).toggle(ws, gate, null, off, noFlux = true)
     check(!off[0] && !off[1], "discipline: DO_NOT_USE_FLUX turns nothing on")
     val normal = BooleanArray(2) { false }
-    FireDiscipline(HullClass.DESTROYER, 500f, 0f, vanilla = true).toggle(ws, gate, null, normal)
+    FireDiscipline(HullClass.DESTROYER, 500f, 0f).toggle(ws, gate, null, normal)
     check(normal[0], "discipline: without it, low flux turns the flux-using group on")
 }
 
