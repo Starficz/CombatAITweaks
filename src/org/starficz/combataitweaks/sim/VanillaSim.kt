@@ -231,6 +231,11 @@ class VanillaSim(
         var doNotVentUntil = if (info?.flags?.contains("DO_NOT_VENT") == true) 0.5f else -1f
         var backOffFlagUntil = if (info?.flags?.contains("BACK_OFF") == true) 0.5f else -1f
         /**
+         * DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS until (sim time): the vent module's B back-off sets it with BACK_OFF
+         * (new.java:446-448, RC7; the flag's default 0.5 s); autofire reads it ([Volley.nonEssential]).
+         */
+        var nonEssentialUntil = if (info?.flags?.contains("DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS") == true) 0.5f else -1f
+        /**
          * The engine's "corner cheese" stand-off (CombatEngine.checkCornerCheese, oO0O.java:303-322): its target sits in
          * a map corner, so it gets BACK_OFF + BACK_OFF_MIN_RANGE 3,700 every second; kept all horizon against that
          * target (the sim dropped BACK_OFF after 0.5 s and closed: n49 seed 1, 153 of 296 snapshots).
@@ -491,12 +496,15 @@ class VanillaSim(
         /** The least of its PD weapons' hold reaches (range + 50): a live missile within it holds every one. */
         val pdReach = pd.minOfOrNull { shooter.weapons[it].range + 50f } ?: 0f
         val hold = BooleanArray(shooter.weapons.size)
+        /** Its point defense against missiles, and per weapon its twin there (-1: none): a PD gun busy with a missile. */
+        var pdFire: PdFire? = null
+        var pdTwin: IntArray? = null
         /**
          * Missiles the ship AI fires itself, never on autofire: STRIKE, limited to 20 rounds or fewer, or not aimable
          * (DO_NOT_AIM / GUIDED_POOR, missile-fire.md §1 eligible(): n46 seed 6, an Executor's Locusts autofired 12k in
          * 10 s in the sim).
          */
-        val manual = shooter.weapons.indices.filter { k -> shooter.weapons[k].let { w ->
+        var manual = shooter.weapons.indices.filter { k -> shooter.weapons[k].let { w ->
             w.missile != null && (w.strike || w.ammo in 0..20 ||
                 w.aimHint == 1 || (w.aimHint == 2 && w.mode == FireMode.GUIDED_MISSILE && w.ammo > 20)) } }.toIntArray()
         val force = BooleanArray(shooter.weapons.size)
@@ -517,7 +525,9 @@ class VanillaSim(
          * weapons that aren't PD or DO_NOT_CONSERVE (missiles too); their latches (true: may start firing).
          */
         val regen = shooter.weapons.indices.filter { k -> shooter.weapons[k].let { w ->
-            w.lessVsShields || (w.ammo >= 0 && w.maxAmmo in 1..100000 && w.ammoPerSecond > 0f && !w.pd &&
+            // missiles too; not DO_NOT_CONSERVE ones outside the shield rule (private.java:135-181); a USE_LESS_VS_SHIELDS
+            // weapon without regen also latches (it never fires on a covering shield)
+            w.lessVsShields || (w.ammo >= 0 && w.maxAmmo in 1..100000 && w.ammoPerSecond > 0f && !w.pd && !w.doNotConserve &&
                 !w.hint(WeaponHint.DO_NOT_CONSERVE)) } }.toIntArray()
         val regenOk = BooleanArray(shooter.weapons.size) { true }
     }
@@ -535,7 +545,7 @@ class VanillaSim(
 
         // fire: a sink per ship with defences, each shooter's volley over the hostile ones
         val sinkOf = LinkedHashMap<String, FireControl>()
-        for (a in agents) if (a.def != null) sinkOf[a.id] = FireControl(a.def, a.owner, a.tl)
+        for (a in agents) if (a.def != null) sinkOf[a.id] = FireControl(a.def, a.owner, a.tl).also { s -> shieldViewFor(a)?.let { s.shield = it } }
         // the fire audit: what each shooter fired (projectiles, missiles) and what of it landed, per step
         val firedBy = HashMap<String, FloatArray>()
         val landedBy = HashMap<String, FloatArray>()
@@ -564,6 +574,8 @@ class VanillaSim(
             when { n == 0 -> 1f; n == 1 -> 0.88f; n <= 3 -> 0.6f; else -> 0.4f }
         }
         val guns = ArrayList<Gun>()
+        // hulks and phased ships, refilled each step (autofire's hulk-in-line hold)
+        val hulkSet = HulkSet(agents.size)
         // key: whose captured weapons (a fighter slot rebuilt by its bay: a wingmate's)
         fun gun(id: String, owner: Int, tl: Timeline, def: SimDefense?, gate: FluxGate?, key: String = id) {
             val sh = inputs.shooterById[key] ?: return
@@ -574,8 +586,10 @@ class VanillaSim(
                 def?.let {
                     FireDiscipline(it.hullClass, it.dissipation, it.upkeep, vanilla = true,
                         shieldless = it.shield == ShieldKind.NONE && snap.vanilla[id]?.phase == null)
-                } ?: FireDiscipline(HullClass.OTHER, sh.dissipation, 0f), autoUseSystem = true)
+                } ?: FireDiscipline(HullClass.FIGHTER, sh.dissipation, 0f, fighter = true), autoUseSystem = true,
+                shipRadius = snap.ships.firstOrNull { it.id == id }?.collisionRadius ?: 0f, aimFallback = aimFallback(id))
             val own = if (gate == null) ShooterFlux(sh, spent = FloatArray(steps)) else null
+            v.hulks = hulkSet
             guns += Gun(id, sh, tl, v, targets.withIndex().associate { (k, f) -> f.target.shipId to k }, targets,
                 gate ?: own!!, own)
         }
@@ -591,7 +605,7 @@ class VanillaSim(
         val pdOfSide = HashMap<Int, ArrayList<PdFire>>()
         for (a in agents) {
             val pd = inputs.pointDefense[a.id]?.takeIf { it.weapons.isNotEmpty() } ?: continue
-            pdOfSide.getOrPut(a.owner) { ArrayList() } += PdFire(pd, a.tl, null, silent = { !alive(a) || a.down() || a.phased })
+            pdOfSide.getOrPut(a.owner) { ArrayList() } += pdFireFor(a, pd)
         }
         // fighters' PD guns too (n57: ~5-9 % of missile damage taken in carrier fights)
         for (f in fighters) {
@@ -625,6 +639,10 @@ class VanillaSim(
         val launchedConsumed = IntArray(sinkIds.size)
         val missileConsumed = IntArray(sinkIds.size)
         val queueOf = Array(agents.size) { queues[agents[it].id] }
+        // missiles run into other hostile ships on the way (engine collisions; v3.5 4c): those ships take the hit
+        missileBlockers(sinkOf) { k, h -> queueOf[k]?.add(h) }.let { blk -> for (ms in missiles.values) ms.blockers = blk }
+        // missiles whose target died re-acquire the nearest hostile ship (MissileAI.acquireAndPrepare)
+        val missileRepick = nearestMissileSim(missiles)
         // each gun's ship; the missile sims in the map's order with their target's owner (the PD hold)
         val gunAgent = Array(guns.size) { agentById[guns[it].id] }
         val gunFighter = Array(guns.size) { fighterById[guns[it].id] }
@@ -760,6 +778,8 @@ class VanillaSim(
         /** Every gun fires on live flux; damage systems. */
         fun fireStep(i: Int, time: Float) {
             // fire on live flux; a damage system on the ship's target when it is in its range and arc
+            for (sk in sinkList.indices) sinkList[sk].phasedNow = sinkAgent[sk].phased
+            fillHulks(hulkSet, sinkList, sinkAgent)
             for (gk in guns.indices) {
                 val g = guns[gk]
                 val a = gunAgent[gk]
@@ -803,12 +823,19 @@ class VanillaSim(
                         }
                         val near = if (best2 == Float.POSITIVE_INFINITY) Float.MAX_VALUE else sqrt(best2)
                         val hold = g.hold
-                        for (k in g.pd) hold[k] = near <= g.shooter.weapons[k].range + 50f
+                        // a PD gun with a twin in the ship's PD holds off ships while that twin has a missile target
+                        // (private.java:235-247: missiles first); others by the nearest missile's distance
+                        val tw = g.pdTwin; val pf = g.pdFire
+                        for (k in g.pd) hold[k] = if (tw != null && pf != null && tw[k] >= 0) pf.engaged(tw[k], i)
+                            else near <= g.shooter.weapons[k].range + 50f
                         g.volley.hold = hold
+                        g.volley.missileNear = near <= g.pdReach
                     }
                 }
                 // the attack module (one plan: a missile volley or switched-off guns), forced on for the plan it
                 // chooses; missiles the ship AI fires itself are held off autofire otherwise
+                // the missiles the ship AI fires itself: AutofireManagerV2's live group vote (Volley.manualNow)
+                if (a != null && a.info != null) g.volley.manualNow(i)?.let { g.manual = it }
                 val msl = a != null && g.manual.isNotEmpty()
                 val gunsOn = a != null && a.info != null
                 if (a != null && (msl || gunsOn)) {
@@ -825,6 +852,7 @@ class VanillaSim(
                 // vanilla's DO_NOT_USE_FLUX reaches autofire too (vanilla ships; CAT ships fly their own AI)
                 if (a != null && !a.cat) g.volley.noFlux = doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)
                 a?.stepper?.let { st -> if (st.weaponsHit) componentHolds(g, st) }
+                if (a != null) autofireState(g, a, time)
                 g.volley.step(i, g.gate)
                 SimDebug.ship?.let { pre -> if (a != null && a.id.startsWith(pre) && i % 10 == 0) debugGuns(g, a, time) }
                 val threat = g.shooter.systemThreat
@@ -931,11 +959,15 @@ class VanillaSim(
                 val lf = launchedConsumed[sk]
                 for (k in lf until sink.launched.size) ms.launch(sink.launched[k])
                 launchedConsumed[sk] = sink.launched.size
+                ms.targetPhased = tgt.phased
+                if (!alive(tgt)) ms.retargetLive(missileRepick)
                 ms.advanceTo(i)
                 val mf = missileConsumed[sk]
                 for (k in mf until ms.hits.size) q += ms.hits[k]
                 missileConsumed[sk] = ms.hits.size
             }
+            // hostile missiles that meet destroy each other (lost from their next step)
+            missileClash(missileSims)
             if (fighters.isNotEmpty()) fighterDamage(fighters, time, stepEnd)
         }
         /** Shield aims, the phase, shield, disruptor and damper AIs, CAT shield rules, burn-drive shields. */

@@ -59,6 +59,9 @@ class ShooterSystem(
     /** Charges regained per second, and progress (0..1) toward the next one. */
     val regen: Float = 0f,
     val regenProgress: Float = 0f,
+    /** The system's spec id (blank: older snapshots) and its charge-up (engine seconds; 0 unknown). */
+    val id: String = "",
+    val chargeUp: Float = 0f,
 )
 
 /**
@@ -74,6 +77,9 @@ class SystemClock(private val sys: ShooterSystem, private val autoUse: Boolean) 
     private var lastTime = 0f
 
     fun isOn(time: Float): Boolean = time < onUntil
+
+    /** Seconds since the current use began (while on; a use on at the snapshot began before 0). */
+    fun sinceUse(time: Float): Float = if (sys.onTime == Float.MAX_VALUE) Float.MAX_VALUE else time - (onUntil - sys.onTime)
 
     /** Its last charge of several (vanilla's weapon-boost AI keeps it, R.java:129). */
     fun lastCharge(time: Float): Boolean {

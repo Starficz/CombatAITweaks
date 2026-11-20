@@ -32,8 +32,11 @@ class Volley(
     private val discipline: FireDiscipline? = null,
     /** Fire a weapon-boosting system whenever it is ready and a boosted weapon could fire (vanilla AI does). */
     autoUseSystem: Boolean = false,
+    /** The shooter's collision radius and aim accuracy fallback ([Gunnery]). */
+    shipRadius: Float = 0f,
+    aimFallback: Float = 0f,
 ) {
-    private val gunnery = Gunnery(shooter, timeline, autoUseSystem)
+    private val gunnery = Gunnery(shooter, timeline, autoUseSystem, shipRadius, aimFallback)
     /** The shooter's time mult this step (a phase ship's changes as it cloaks). */
     var timeMult: Float
         get() = gunnery.timeMult
@@ -48,6 +51,31 @@ class Volley(
 
     fun cycling(k: Int): Boolean = gunnery.cycling(k)
 
+    /** Weapon [k]'s barrel angle now (ship-local). */
+    fun angle(k: Int): Float = gunnery.angle(k)
+
+    /** Every weapon back to a full magazine and ready (a relaunched fighter). */
+    fun rearm() = gunnery.rearm()
+
+    /** Point defense fires weapon [k] once ([Gunnery.pdShot]): the seconds of fire it stands for, 0 when it can't. */
+    fun pdShot(k: Int): Float = gunnery.pdShot(k)
+
+    /**
+     * Weapons the damage model has disabled (index as the shooter's weapons; null: none): they don't fire, a burst under
+     * way goes into its cooldown (O0oO.java:723-729).
+     */
+    var disabled: BooleanArray?
+        get() = gunnery.disabled
+        set(v) { gunnery.disabled = v }
+
+    /** Hulks and untargetable (phased) ships on the field this step (the vanilla sim fills it); null: none. */
+    var hulks: HulkSet? = null
+    /** Per weapon: a hulk lies in its line of fire (private.java:496-498), refreshed at its target pick. */
+    private val hulkBlocked = BooleanArray(weapons.size)
+    /** Per weapon: its group is ineligible for autofire (AutofireManagerV2.java:239-308), refreshed every 0.5 s. */
+    private val ineligible = BooleanArray(weapons.size)
+    private var manualSet: IntArray? = null
+    private var eligibleAt = -1
     /** Weapon [k]'s cooldown left and ammo now (the attack module's candidate test). */
     fun cooldownLeft(k: Int): Float = gunnery.cooldownLeft(k)
     fun ammoLeft(k: Int): Int = gunnery.ammoLeft(k)
@@ -84,88 +112,322 @@ class Volley(
      * with a flux-using weapon (AutofireManagerV2.java:88, :231, RC7) and leaves the rest as they were.
      */
     var noFlux = false
+    /**
+     * Vanilla's DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS on the ship this step (the vanilla sim sets it from the vent
+     * module's B back-off, new.java:446-448, RC7): a flux-using group that doesn't fit the budget goes off at once
+     * (AutofireManagerV2.java:149-152). (AttackAIModule.java:195-198 also sets it, but its latch starts true and is never
+     * cleared, so that site is dead code.)
+     */
+    var nonEssential = false
+    /** The ship's own max speed + 20 is over its target's, or the target is a fighter (V2:203; true: unknown). */
+    var slowerTarget = true
+    /** Flux per second its phase cloak or system drinks this step (V2:57-63: out of the net dissipation). */
+    var fluxDrain = 0f
+    /** Phased this step (V2:69: hard-flux mode counts it as a shield). */
+    var phased = false
+    /** A hostile missile threatens the ship (V2 :89 `var3`, the collision module's missile danger): PD groups stay on. */
+    var missileNear = false
     private val merged = BooleanArray(weapons.size)
+    private val inBurst = BooleanArray(weapons.size)
 
     fun step(i: Int, gate: FluxGate) {
-        if (i % RETARGET_STEPS == 0 || aimPending) { retarget(i); aimPending = false }
+        retarget(i, aimPending); aimPending = false
+        gunnery.shipSink = if (shipTarget >= 0) targets[shipTarget] else null
         if (discipline != null && i % FireDiscipline.EVERY_STEPS == 0) {
             val t = if (shipTarget >= 0) targets[shipTarget].target.hullClass else null
-            discipline.toggle(weapons, gate, t, enabled!!, noFlux)
+            for (k in weapons.indices) inBurst[k] = if (discipline.fighter) gunnery.firing(k) else gunnery.inBurst(k)
+            if (discipline.vanillaRule) eligibility(i)
+            discipline.drain = fluxDrain; discipline.phased = phased; discipline.missileNear = missileNear
+            discipline.nonEssential = nonEssential; discipline.slower = slowerTarget
+            discipline.toggle(weapons, gate, t, enabled!!, noFlux, inBurst, if (discipline.vanillaRule) ineligible else null)
         }
         val h = hold
         val f = force
         val b = blocked
-        if (h == null && f == null && b == null) gunnery.step(i, gate, sinkOf, enabled)
+        var anyHulk = false
+        for (k in weapons.indices) if (hulkBlocked[k]) { anyHulk = true; break }
+        if (h == null && f == null && b == null && !anyHulk) gunnery.step(i, gate, sinkOf, enabled)
         else {
             for (k in weapons.indices) {
                 val w = weapons[k]
-                val lineBlocked = b != null && current[k] >= 0 && b[current[k]] && w.friendlyFire &&
-                    (w.mode == FireMode.PROJECTILE || w.mode == FireMode.GUIDED_MISSILE)
+                // every collision class but the *_NO_FF / fighter-only ones checks the line, beams (RAY) included
+                // (private.java:500-529, RC7); the sim used to exempt beams
+                val lineBlocked = (b != null && current[k] >= 0 && b[current[k]] && w.friendlyFire) || hulkBlocked[k]
                 merged[k] = (f != null && f[k] && !lineBlocked) || ((enabled?.get(k) ?: true) && !(h != null && h[k]) && !lineBlocked)
             }
             gunnery.step(i, gate, sinkOf, merged)
         }
     }
 
-    private fun retarget(i: Int) {
+    /** Per weapon: the step it next re-chooses its target (vanilla's per-weapon interval, private.java:112-129). */
+    private val nextPick = IntArray(weapons.size)
+    /** Per weapon: the slot's size class for the interval: 0.25 small or PD, 0.5 medium, 1 large (private.java:50-58). */
+    private val pickMult = FloatArray(weapons.size) { k ->
+        val w = weapons[k]
+        if (w.pd || w.size <= 1) 0.25f else if (w.size == 2) 0.5f else 1f
+    }
+    private val seed = shooter.shipId.hashCode()
+    // per target, this retarget pass: the effective radius from the shooter (stamped by step)
+    private var fightersOnly = false
+    private var mountCos = 1f
+    private var mountSin = 0f
+
+    /**
+     * Vanilla's autofire target choice per weapon (private.java:112-129, 188-216, 235-358, RC7), each weapon on its own
+     * clock: with a target, every (0.5 + 0.5 rand) x 0.25 s (small or PD), 0.5 (medium) or 1 (large); without one every
+     * 0.05-0.1 s. A weapon keeps its target while it is in range, arc and aimed (the fire test), switching to the ship's
+     * target when that one is in range and arc; otherwise it searches: the ship's target if in range and arc, else the
+     * one needing the least turn from the barrel to its aim point. Before v3.5 4c every weapon re-chose every 0.4 s and
+     * kept any target still in range and arc. [all]: every weapon now (a missile volley's aim override).
+     */
+    private fun retarget(i: Int, all: Boolean) {
+        var due = all
+        if (!due) for (k in weapons.indices) if (i >= nextPick[k]) { due = true; break }
+        if (!due) return
         val sx = timeline.x[i]; val sy = timeline.y[i]; val sf = timeline.facing[i]
+        mountCos = kotlin.math.cos(sf * DEG_TO_RAD); mountSin = kotlin.math.sin(sf * DEG_TO_RAD)
+        // nothing within any weapon's reach: every pick comes out empty (exact cull: the search's own range test)
+        var anyNear = false
+        val reach = shooter.maxRange + 200f
+        for (t in targets.indices) {
+            val tt = targets[t]
+            if (tt.gone) continue
+            val dx = tt.targetTimeline.x[i] - sx; val dy = tt.targetTimeline.y[i] - sy
+            val r = reach + tt.target.hitRadius
+            if (dx * dx + dy * dy <= r * r) { anyNear = true; break }
+        }
         val aim = aimAt
-        val pri = if (priority == -2) shipTarget else priority
         for (k in weapons.indices) {
-            val ov = aim?.get(k) ?: -1
-            if (ov >= 0 && fits(k, targets[ov], i, sx, sy, sf) >= 0f) { current[k] = ov; continue }
-            if (pri >= 0 && fits(k, targets[pri], i, sx, sy, sf) >= 0f) { current[k] = pri; continue }
-            val cur = current[k]
-            if (cur >= 0 && fits(k, targets[cur], i, sx, sy, sf) >= 0f) continue
-            var best = -1
-            var bestTurn = Float.MAX_VALUE
-            for (t in targets.indices) {
-                val bearing = fits(k, targets[t], i, sx, sy, sf)
-                if (bearing < 0f) continue
-                val turn = abs(shortestRotation(gunnery.angle(k), bearing - 360f))
-                if (turn < bestTurn) { bestTurn = turn; best = t }
-            }
-            current[k] = best
+            if (!all && i < nextPick[k]) continue
+            if (anyNear) pick(k, i, sx, sy, sf, aim) else current[k] = -1
+            val h = (seed * 31 + k) * 1103515245 + i * 12345
+            val r = ((h ushr 8) and 0xFFFF) / 65535f
+            val secs = if (current[k] >= 0) (0.5f + 0.5f * r) * pickMult[k] else 0.05f + 0.05f * r
+            nextPick[k] = i + max(1, kotlin.math.round(secs / DT).toInt())
         }
     }
 
+    private fun pick(k: Int, i: Int, sx: Float, sy: Float, sf: Float, aim: IntArray?) {
+        pickTarget(k, i, sx, sy, sf, aim)
+        hulkBlocked[k] = current[k] >= 0 && hulkInLine(k, i, sx, sy)
+    }
+
     /**
-     * Whether weapon [k] can engage [t] at step [i]: in range (its range now, + the target's radius) and arc. Returns the
-     * ship-local bearing to it + 360 (so always >= 0), or -1 when it can't.
+     * A hulk (or an untargetable, phased ship) in weapon [k]'s line to its target (OO0O.java:531-580, RC7): no farther
+     * than the target + its radius, within 0.8 x its radius of the line (shields are down on both), and its near edge
+     * ahead of the target's by the target's radius.
      */
-    private fun fits(k: Int, t: FireControl, i: Int, sx: Float, sy: Float, sf: Float): Float {
+    private fun hulkInLine(k: Int, i: Int, sx: Float, sy: Float): Boolean {
+        val hs = hulks ?: return false
+        if (hs.count == 0) return false
         val w = weapons[k]
+        val t = targets[current[k]]
+        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
+        val my = sy + w.mountX * mountSin + w.mountY * mountCos
+        val tx = t.targetTimeline.x[i] - mx; val ty = t.targetTimeline.y[i] - my
+        val dT = sqrt(tx * tx + ty * ty)
+        if (dT < 1f) return false
+        for (q in 0 until hs.count) {
+            val hk = hs.sinks[q] ?: continue
+            if (hk === t) continue
+            val r = hk.target.collisionRadius
+            val hx = hk.targetTimeline.x[i] - mx; val hy = hk.targetTimeline.y[i] - my
+            val along = (hx * tx + hy * ty) / dT
+            if (along <= 0f) continue
+            val dH = sqrt(hx * hx + hy * hy)
+            if (dH > dT + r) continue
+            val off = abs(hx * ty - hy * tx) / dT
+            if (off < 0.8f * r && dH - 0.8f * r < dT - t.target.collisionRadius - t.target.collisionRadius) return true
+        }
+        return false
+    }
+
+    /**
+     * AutofireManagerV2's eligibility vote per group (AutofireManagerV2.java:239-308, RC7), on live ammo: weapons with
+     * ammo left vote by size (S1 M3 L7); PD, non-missile, or missile with > 20 rounds that isn't DO_NOT_AIM/GUIDED_POOR
+     * (or NO_MANUAL_FIRE) are "ok"; a STRIKE weapon with ammo regenerating < 0.05/s makes the group ineligible; eligible
+     * when ok >= the rest and ok > 0. Ineligible groups are off autofire and their missiles are the ship AI's to fire
+     * ([manualNow]). Every 0.5 s (vanilla 0.4-0.7 s).
+     */
+    private fun eligibility(i: Int) {
+        if (i < eligibleAt) return
+        eligibleAt = i + FireDiscipline.EVERY_STEPS
+        var changed = manualSet == null
+        for (g0 in weapons.indices) {
+            // each group once, at its first weapon (weapons without a group alone)
+            val grp = weapons[g0].group
+            if (grp >= 0) { var seen = false; for (q in 0 until g0) if (weapons[q].group == grp) { seen = true; break }; if (seen) continue }
+            var ok = 0; var rest = 0; var strike = false
+            for (k in weapons.indices) {
+                if (if (grp < 0) k != g0 else weapons[k].group != grp) continue
+                val w = weapons[k]
+                val ammo = gunnery.ammoLeft(k)
+                if (w.strike && w.ammo >= 0 && w.ammoPerSecond < 0.05f) strike = true
+                if (ammo == 0) continue
+                val missile = w.missile != null || w.weaponClass == org.starficz.combataitweaks.sim.systems.WeaponClass.MISSILE
+                val good = w.pd || !missile || ((ammo < 0 || ammo > 20) && w.aimHint != 1) || w.noManualFire
+                val wt = when (w.size) { 2 -> 3; 3 -> 7; else -> 1 }
+                if (good) ok += wt else rest += wt
+            }
+            val off = strike || !(ok >= rest && ok > 0)
+            for (k in weapons.indices) {
+                if (if (grp < 0) k != g0 else weapons[k].group != grp) continue
+                if (ineligible[k] != off) { ineligible[k] = off; changed = true }
+            }
+        }
+        if (changed) {
+            var n = 0
+            for (k in weapons.indices) if (ineligible[k] && weapons[k].missile != null) n++
+            val out = IntArray(n); n = 0
+            for (k in weapons.indices) if (ineligible[k] && weapons[k].missile != null) out[n++] = k
+            manualSet = out
+        }
+    }
+
+    /** The missiles the ship AI fires itself now (in groups ineligible for autofire); null before the first vote. */
+    fun manualNow(i: Int): IntArray? {
+        if (discipline?.vanillaRule == true) eligibility(i)
+        return manualSet
+    }
+
+    private fun pickTarget(k: Int, i: Int, sx: Float, sy: Float, sf: Float, aim: IntArray?) {
+        // the attack module's plan target when it sets one (AAM.java:308), else the ship's target
+        val pri = if (priority == -2) shipTarget else priority
+        val ov = aim?.get(k) ?: -1
+        if (ov >= 0 && fits(k, ov, i, sx, sy, sf) >= 0f) { current[k] = ov; return }
+        val cur = current[k]
+        val w = weapons[k]
+        // a PD weapon low on regenerating single-shot ammo keeps it for missiles: no ships, fighters only with ANTI_FTR
+        // (private.java:249-260)
+        val ammo = gunnery.ammoLeft(k)
+        fightersOnly = false
+        if (w.pd && w.ammoPerSecond > 0f && ammo in 0..10 && w.reloadSize <= 1f && ammo < w.maxAmmo) {
+            if (!w.antiFighter) { current[k] = -1; return }
+            fightersOnly = true
+        }        // keep a target it is on (PD weapons re-search: missiles first, private.java:189)
+        if (cur >= 0 && !targets[cur].gone && !w.pd && gunnery.onTarget(k)) {
+            if (pri >= 0 && pri != cur && fits(k, pri, i, sx, sy, sf) >= 0f) current[k] = pri
+            return
+        }
+        if (pri >= 0 && fits(k, pri, i, sx, sy, sf) >= 0f) { current[k] = pri; return }
+        var best = -1
+        var bestTurn = Float.MAX_VALUE
+        for (t in targets.indices) {
+            val bearing = fits(k, t, i, sx, sy, sf)
+            if (bearing < 0f) continue
+            val turn = abs(shortestRotation(gunnery.angle(k), bearing - 360f))
+            if (turn < bestTurn) { bestTurn = turn; best = t }
+        }
+        current[k] = best
+    }
+
+    /**
+     * Whether weapon [k] can engage target [ti] at step [i] (the search's test, private.java:286-330, RC7): the hint
+     * rules for frigates and fighters; the mount within range + effR of its centre; its aim point ([Gunnery.leadFor])
+     * inside the slot's arc + 0.875 x effR / distance (rad) each side (DO_NOT_AIM: any). Returns the ship-local bearing
+     * from the mount to the aim point + 360 (so >= 0), or -1. Before v3.5 4c: from the ship's centre, the shield circle
+     * as the target, its centre as the aim point.
+     */
+    private fun fits(k: Int, ti: Int, i: Int, sx: Float, sy: Float, sf: Float): Float {
+        val w = weapons[k]
+        val t = targets[ti]
         if (t.gone) return -1f
         if (w.strike && !w.vsFrigates && t.target.hullClass == HullClass.FRIGATE) return -1f
         // fighters (gunnery.md §5): not for STRIKE weapons (unless PD), nor ammo-limited missiles (unless they don't aim
         // or are PD)
         if (t.target.hullClass == HullClass.FIGHTER) {
-            if (w.strike && !w.pd) return -1f
-            if (w.missile != null && w.ammo >= 0 && !w.noAim && !w.pd) return -1f
-        }
-        val dx = t.targetTimeline.x[i] - sx; val dy = t.targetTimeline.y[i] - sy
-        val dist = sqrt(dx * dx + dy * dy)
-        val r = t.target.hitRadius
+            if (w.strike && !w.pd && !w.antiFighter) return -1f
+            if (w.missile != null && w.ammo >= 0 && !w.noAim && !w.pd && !w.antiFighter) return -1f
+        } else if (fightersOnly) return -1f
+        val tx = t.targetTimeline.x[i]; val ty = t.targetTimeline.y[i]
+        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
+        val my = sy + w.mountX * mountSin + w.mountY * mountCos
+        val cdx = tx - mx; val cdy = ty - my
+        // cheap cull first: beyond range + the largest possible effR (shield radius + 10)
+        val far = gunnery.range(k) + t.target.hitRadius + 10f
+        if (cdx * cdx + cdy * cdy > far * far) return -1f
+        // effR from the mount (private.java:312)
+        val r = t.effRadius(mx, my, i)
+        val dist = sqrt(cdx * cdx + cdy * cdy)
         if (dist > gunnery.range(k) + r) return -1f
+        gunnery.prepareSink(t, i, sx, sy)
+        gunnery.leadFor(k, w)
+        val dx = gunnery.leadX - mx; val dy = gunnery.leadY - my
         val local = shortestRotation(sf, angleOf(dx, dy))
         if (!w.noAim) {
             val off = abs(shortestRotation(w.slotAngle, local))
-            // inside the arc itself the target's angular radius (>= 0) can't put it out: asin only near the edges
-            if (!(off <= w.arc / 2f && r >= 0f)) {
-                // the angular radius is at most 90 (asin <= pi/2; 90.001 covers float rounding): a target further off
-                // than that is out without the asin (perf: most targets of most weapons are out of arc)
-                if (off > w.arc / 2f + 90.001f) return -1f
-                val angularRadius = if (dist > r) asin(r / dist) * RAD_TO_DEG else 90f
-                if (off > w.arc / 2f + angularRadius) return -1f
-            }
+            val d = max(1f, sqrt(dx * dx + dy * dy))
+            if (off > w.arc / 2f + 0.875f * r / d * RAD_TO_DEG) return -1f
         }
         return local + 360f
     }
 
     companion object {
-        /** Vanilla re-chooses every 0.25–0.5 s; the sim every 0.4 s. */
+        /** Before v3.5 4c the sim re-chose every 0.4 s (still the fleet forecast's CAT retarget elsewhere). */
         const val RETARGET_STEPS = 8
     }
+}
+
+/** Fills [hs] with this step's hulks (dead ships) and untargetable (phased) ships among the sims' ships. */
+internal fun VanillaSim.fillHulks(hs: HulkSet, sinks: Array<FireControl>, ships: Array<VanillaSim.Agent>) {
+    hs.count = 0
+    for (q in sinks.indices) {
+        val a = ships[q]
+        if (a.ship.isFighter || !(a.phased || !alive(a))) continue
+        hs.sinks[hs.count++] = sinks[q]
+    }
+}
+
+/** Hulks and untargetable ships this step, as targets' [FireControl]s (their paths and radii): [Volley.hulks]. */
+class HulkSet(n: Int) {
+    val sinks = arrayOfNulls<FireControl>(n)
+    var count = 0
+}
+
+/**
+ * [a]'s live shield for autofire's effective radius ([FireControl.effRadius]): its omni shield's aim or its front
+ * shield's offset, NaN while down; null without a shield or a defence stepper.
+ */
+internal fun VanillaSim.shieldViewFor(a: VanillaSim.Agent): ShieldView? {
+    val d = a.def ?: return null
+    val st = a.stepper ?: return null
+    if (d.shield == ShieldKind.NONE) return null
+    return object : ShieldView {
+        override fun facing(i: Int): Float {
+            if (!st.shieldUp) return Float.NaN
+            val f = a.tl.facing[i]
+            return if (d.shield == ShieldKind.OMNI && !a.omniNow.isNaN()) a.omniNow else f + d.shieldOffset
+        }
+        override fun arc(): Float = d.shieldArc
+    }
+}
+
+/**
+ * Ship.getAimAccuracy for a snapshot that has none (older ones): its PD weapons' lead inaccuracy (2 - the aim stat - the
+ * weapon's bonus, the largest is the closest to the ship's), else 0 (the default).
+ */
+internal fun VanillaSim.aimFallback(id: String): Float {
+    val pd = inputs.pointDefense[id] ?: return 0f
+    var k = 0f
+    for (w in pd.weapons) if (w.inaccuracy > k) k = w.inaccuracy
+    return if (k > 1f) k else 0f
+}
+
+/**
+ * The vanilla sim's per-step inputs to [a]'s autofire discipline (AutofireManagerV2, RC7): its target's speed against
+ * its own (+0.25 threshold), the flux its phase cloak and mobility system drink (net dissipation), phased (hard-flux
+ * mode) and DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS. The missile threat is set with the PD hold.
+ */
+internal fun VanillaSim.autofireState(g: VanillaSim.Gun, a: VanillaSim.Agent, time: Float) {
+    val v = g.volley
+    val t = if (a.target >= 0) agents[a.target] else null
+    v.slowerTarget = t == null || a.lim.maxSpeed + 20f > t.lim.maxSpeed
+    val st = a.stepper
+    val run = a.mob
+    v.phased = a.phased
+    v.fluxDrain = (if (a.phased && st != null) st.phaseUpkeep else 0f) +
+        (if (run != null && run.on) run.info.fluxPerSecond else 0f)
+    v.nonEssential = time < a.nonEssentialUntil
 }
 
 /**
@@ -198,7 +460,11 @@ class FireDiscipline(
     private val vanilla: Boolean = false,
     /** No shield (and not a phase ship): hard-flux mode whenever flux < 0.9 and net > 0. */
     private val shieldless: Boolean = false,
+    /** Fighters and drones: their own manager (attack/_c59.java, ooOO, RC7: AttackAIModule.java:85-88). */
+    val fighter: Boolean = false,
 ) {
+    /** The vanilla ship rule (AutofireManagerV2) applies. */
+    val vanillaRule: Boolean get() = vanilla && !fighter
     // the flux level at the last [SLOPE_SAMPLES] decisions (every 0.5 s: 5 s), for the slope
     private val history = FloatArray(SLOPE_SAMPLES)
     private var samples = 0
@@ -241,8 +507,17 @@ class FireDiscipline(
         return o
     }
 
-    fun toggle(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray, noFlux: Boolean = false) {
-        if (vanilla) { toggleVanilla(weapons, gate, target, enabled, noFlux); return }
+    /** The ship's state for the vanilla rule this decision (set by [Volley]; see its fields of the same meaning). */
+    var drain = 0f
+    var phased = false
+    var missileNear = false
+    var nonEssential = false
+    var slower = true
+
+    fun toggle(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray, noFlux: Boolean = false,
+               inBurst: BooleanArray? = null, ineligible: BooleanArray? = null) {
+        if (fighter) { toggleFighter(weapons, gate, target, enabled, noFlux, inBurst); return }
+        if (vanilla) { toggleVanilla(weapons, gate, target, enabled, noFlux, inBurst, ineligible); return }
         val level = gate.level()
         var budget = max(0f, dissipation - upkeep) * NEUTRAL_SHARE
         val order = orderFor(weapons)
@@ -271,8 +546,22 @@ class FireDiscipline(
         }
     }
 
+    /**
+     * AutofireManagerV2.o00000 (AutofireManagerV2.java:44-237, RC7) per group in group order:
+     * - DO_NOT_USE_FLUX: a group that uses flux goes off, nothing else (:88, :231);
+     * - a group with a PD weapon stays on while flux < 0.95 or a missile threatens (`must`, :89), and so does a group
+     *   with half its weight (S1 M2 L4) mid-burst or firing a burst beam (:90-122); both spend their flux/s;
+     * - fits = no flux used, or its flux/s < (net - spent) x share; hard-flux mode: or one volley < 0.33 x free flux
+     *   below 0.9 (:131-147); not fitting under DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS: off at once (:149-152);
+     * - fitting (not an inverted conserve group): on, spent (:157-162); else under 10 s of free flux (x1.5 with PD): off;
+     *   on with a falling slope: stays on (inverted groups too, :178); else the threshold, inverted for conserve groups
+     *   that use no flux (:181-227). The threshold's +0.25 needs a slower target or a fighter (:203).
+     * Net dissipation = dissipation - shield upkeep (shield up) - the phase cloak's and the system's flux/s (:53-63).
+     * Before v3.5 4c the sim kept flux-free groups on only below 0.95 (vanilla: always), had no `must` or burst guard,
+     * always gave the +0.25 and never took cloak/system flux out of the budget.
+     */
     private fun toggleVanilla(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray,
-                              noFlux: Boolean) {
+                              noFlux: Boolean, inBurst: BooleanArray?, ineligible: BooleanArray?) {
         val level = gate.level()
         history[samples % SLOPE_SAMPLES] = level
         samples++
@@ -280,12 +569,13 @@ class FireDiscipline(
         orderFor(weapons)
         val costs = costs
         val shieldOn = gate.shieldUp()
-        val net = dissipation - if (shieldOn) upkeep else 0f
-        val hardMode = level < 0.9f && net > 0f && ((shieldOn && level <= gate.hardLevel() + 0.01f) || shieldless)
+        val net = dissipation - (if (shieldOn) upkeep else 0f) - drain
+        val hardMode = level < 0.9f && net > 0f && (((shieldOn || phased) && level <= gate.hardLevel() + 0.01f) || shieldless)
         val share = if (hardMode) 2f else max(0.1f, 0.5f - slope)
         var threshold = BASE_THRESHOLD + bonus
         if (target != null && target.ordinal >= ownClass.ordinal) {
-            threshold += SIZE_STEP * max(0, ownClass.ordinal - target.ordinal + 1) + SLOWER_TARGET
+            threshold += SIZE_STEP * max(0, ownClass.ordinal - target.ordinal + 1)
+            if (slower || target == HullClass.FIGHTER) threshold += SLOWER_TARGET
         }
         threshold = max(0f, threshold - 5f * slope)
         val firstToggle = !toggled
@@ -295,33 +585,103 @@ class FireDiscipline(
         // per weapon group in group-index order (AutofireManagerV2): the group's summed flux/s and per-shot cost, one
         // decision for all its weapons (the sim used to decide per weapon: n49 seed 6, an Executor's two 400 flux/s
         // HE beams each passed the 10 s free-flux test that the 800 flux/s group fails)
-        for (members in groupsFor(weapons)) {
-            var cost = 0f; var shot = 0f; var conserve = false
-            for (k in members) { cost += costs[k]; shot += weapons[k].fluxCost; if (weapons[k].conservative) conserve = true }
-            fun set(on: Boolean) { for (k in members) enabled[k] = on }
+        val groups = groupsFor(weapons)
+        for (gi in groups.indices) {
+            val members = groups[gi]
+            val cost = groupCost[gi]
+            var shot = 0f; var conserve = false; var usesFlux = false; var hasPd = false
+            var burstW = 0f; var totalW = 0f
+            for (k in members) {
+                val w = weapons[k]
+                shot += w.fluxCost
+                // vanilla's conserve (AttackAIModule.java:1792): limited ammo that never regenerates; the capture's flag
+                // also takes regen under 0.2/s (audit row 25)
+                if (w.conservative && w.ammoPerSecond <= 0f) conserve = true
+                if (costs[k] > 0f || w.fluxCost > 0f) usesFlux = true
+                if (w.pd) hasPd = true
+                val wt = when (w.size) { 2 -> 2f; 3 -> 4f; else -> 1f }
+                totalW += wt
+                if (inBurst != null && inBurst[k]) burstW += wt
+            }
             val on = enabled[members[0]]
             // DO_NOT_USE_FLUX: a group with a flux-using weapon off, the others untouched
-            if (noFlux) { if (members.any { weapons[it].fluxCost > 0f }) set(false); continue }
-            if (cost <= 0f && conserve) {
-                if (level > threshold) set(true)
-                else if (level < max(0.05f, threshold - 0.1f) || firstToggle) set(false)
-                continue
-            }
-            if (cost <= 0f) { set(level < 0.95f); continue }
-            var fits = cost < (net - spent) * share
+            if (noFlux) { if (usesFlux) set(members, enabled, false); continue }
+            var must = hasPd && (missileNear || level < 0.95f)
+            if (on && burstW / max(1f, totalW) >= 0.5f) must = true
+            if (must) { set(members, enabled, true); spent += cost; continue }
+            val inverted = conserve && !usesFlux
+            var fits = !usesFlux || cost < (net - spent) * share
             if (hardMode && !fits) fits = level < 0.9f && shot < 0.33f * free
-            if (fits) { set(true); spent += cost; continue }
-            if (free / cost < MIN_SECONDS) { set(false); continue }
+            if (!fits && nonEssential) { if (on && usesFlux) set(members, enabled, false); continue }
+            // not eligible for autofire (V2 :153): off (its missiles are the ship AI's to fire)
+            if (ineligible != null && ineligible[members[0]]) { set(members, enabled, false); continue }
+            if (fits && !inverted) { set(members, enabled, true); spent += cost; continue }
+            val secs = if (cost > 0f) free / cost * (if (hasPd) 1.5f else 1f) else 30f
+            if (secs < MIN_SECONDS) { set(members, enabled, false); continue }
             if (on && slope < 0f) { spent += cost; continue }
-            if (level > threshold) set(false)
-            else if (level < max(0.05f, threshold - 0.1f)) { set(true); spent += cost }
+            if (level > threshold) set(members, enabled, inverted)
+            else if (level < max(0.05f, threshold - 0.1f)) {
+                set(members, enabled, !inverted)
+                if (!inverted) spent += cost
+            } else if (inverted && firstToggle) set(members, enabled, false)
+        }
+    }
+
+    private fun set(members: IntArray, enabled: BooleanArray, on: Boolean) { for (k in members) enabled[k] = on }
+
+    /**
+     * Fighters' and drones' autofire manager (attack/_c59.java:71-170, RC7), per group every 0.4-0.7 s: DO_NOT_USE_FLUX
+     * turns flux users off; a group stays on while one of its weapons fires or a missile threatens its PD;
+     * DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS turns flux users off; otherwise an on group goes off under 2 s of free flux
+     * (+0.5 x (5 - size gap) vs a target at least its size) or above the threshold (0.2 + 0.07 x size gap, +0.25 vs a
+     * slower target or a fighter), and an off one comes on when it uses no flux or flux is 0.1 under the threshold. Its
+     * eligibility vote (STRIKE, few-round missiles) is left out: the fighter AI fires those on its attack runs, which the
+     * sim stands in for with autofire. Before v3.5 4c fighters ran the old simplified rule.
+     */
+    private fun toggleFighter(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray,
+                              noFlux: Boolean, firing: BooleanArray?) {
+        val level = gate.level()
+        val free = gate.available()
+        orderFor(weapons)
+        var minSecs = 2f
+        var threshold = BASE_THRESHOLD
+        if (target != null && target.ordinal >= ownClass.ordinal) {
+            val gap = max(0, ownClass.ordinal - target.ordinal + 1).toFloat()
+            threshold += SIZE_STEP * gap
+            minSecs += 0.5f * (5f - gap)
+            if (slower || target == HullClass.FIGHTER) threshold += SLOWER_TARGET
+        }
+        val groups = groupsFor(weapons)
+        for (gi in groups.indices) {
+            val members = groups[gi]
+            val cost = groupCost[gi]
+            var usesFlux = false; var hasPd = false; var anyFiring = false
+            for (k in members) {
+                val w = weapons[k]
+                if (costs[k] > 0f || w.fluxCost > 0f) usesFlux = true
+                if (w.pd) hasPd = true
+                if (firing != null && firing[k]) anyFiring = true
+            }
+            if (noFlux) { if (usesFlux) set(members, enabled, false); continue }
+            if ((missileNear && hasPd) || anyFiring) { set(members, enabled, true); continue }
+            if (nonEssential) { if (usesFlux) set(members, enabled, false); continue }
+            val secs = if (cost > 0f) free / cost else 30f
+            var on = enabled[members[0]]
+            if (on && (secs < minSecs || level > threshold)) { set(members, enabled, false); on = false }
+            if (!on && (!usesFlux || level < threshold - 0.1f)) set(members, enabled, true)
         }
     }
 
     private var groupsOf: List<SimWeapon>? = null
     private var groups: List<IntArray> = emptyList()
+    /** Each group's flux/s as vanilla's group record has it (AttackAIModule.java:1814-1819, below). */
+    private var groupCost = FloatArray(0)
 
-    /** The weapons by group, in group order; weapons with no group (older snapshots) each on their own, in order. */
+    /**
+     * The weapons by group, in group order; weapons with no group (older snapshots) each on their own, in order. A
+     * group's flux/s sums its weapons' derived flux/s; a PD weapon's is the mean of its in-burst and sustained flux/s
+     * (AttackAIModule.java:1814-1816, RC7).
+     */
     private fun groupsFor(weapons: List<SimWeapon>): List<IntArray> {
         if (groupsOf === weapons) return groups
         val byGroup = java.util.TreeMap<Int, MutableList<Int>>()
@@ -331,6 +691,11 @@ class FireDiscipline(
             if (g >= 0) byGroup.getOrPut(g) { ArrayList() } += k else single += intArrayOf(k)
         }
         groups = byGroup.values.map { it.toIntArray() } + single
+        groupCost = FloatArray(groups.size) { gi ->
+            var c = 0f
+            for (k in groups[gi]) { val w = weapons[k]; c += if (w.pd) 0.5f * (perSecond(w) + burstPerSecond(w)) else perSecond(w) }
+            c
+        }
         groupsOf = weapons
         return groups
     }
@@ -349,6 +714,13 @@ class FireDiscipline(
             FireMode.BEAM -> w.fluxCost
             FireMode.BURST_BEAM -> w.fluxCost / max(0.1f, w.chargeUp + w.burstDuration + w.cooldown)
             else -> w.fluxCost / max(0.1f, w.chargeUp + w.burstDelay * (w.burstSize - 1) + w.cooldown)
+        }
+
+        /** Flux per second while a burst lasts (the spec's derived flux/s; the sustained one without bursts). */
+        fun burstPerSecond(w: SimWeapon): Float = when {
+            w.mode == FireMode.BURST_BEAM -> w.fluxCost / max(0.1f, w.burstDuration)
+            w.mode != FireMode.BEAM && w.burstSize > 1 -> w.fluxCost / max(0.1f, w.burstDelay * (w.burstSize - 1))
+            else -> perSecond(w)
         }
     }
 }

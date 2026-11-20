@@ -10,7 +10,8 @@ import org.starficz.combataitweaks.sim.model.*
  * instrumentation: only the runner creates one; the game never does, and every hook is a no-op without it.
  */
 class FireAudit {
-    enum class Fate { NONE, LANDED, LEAD_MISS, PD, EXPIRED }
+    /** BLOCKED: a missile that ran into another ship on its way (v3.5 4c). */
+    enum class Fate { NONE, LANDED, LEAD_MISS, PD, EXPIRED, BLOCKED }
 
     /** One shot (or one launched missile, MIRV warheads included) at [target]. */
     class Shot(

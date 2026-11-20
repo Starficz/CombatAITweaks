@@ -1061,8 +1061,8 @@ internal fun VanillaSim.regenHolds(g: Gun, me: Body?, i: Int, agentById: Map<Str
     for (k in g.regen) {
         val w = ws[k]
         val ammo = g.volley.ammoLeft(k)
+        var covers = false
         if (w.lessVsShields) {
-            var covers = false
             val t = g.volley.targetOf(k)
             val e = if (t >= 0) ta[t].let { if (it >= 0) agents[it] else null } else null
             val st = e?.stepper
@@ -1082,7 +1082,8 @@ internal fun VanillaSim.regenHolds(g: Gun, me: Body?, i: Int, agentById: Map<Str
             if (ammo <= 1) g.regenOk[k] = false
             if (!g.regenOk[k] && (ammo >= 0.34f * w.maxAmmo || ammo >= 5 || w.maxAmmo < 12)) g.regenOk[k] = true
         }
-        if (!g.regenOk[k]) g.hold[k] = true
+        // plus shouldFire's own hold at 75 % on a covering shield (private.java:581, RC7)
+        if (!g.regenOk[k] || (covers && ammo >= 0 && (ammo <= 1 || ammo <= 0.75f * w.maxAmmo))) g.hold[k] = true
         else if (k !in g.pd && k !in g.manual) g.hold[k] = false
     }
     g.volley.hold = g.hold
