@@ -183,5 +183,6 @@ internal fun ShipAPI.captureShooterSystem(): ShooterSystem? {
         maxCharges = if (hasCharges) sys.maxAmmo else Int.MAX_VALUE,
         regen = if (hasCharges) sys.ammoPerSecond * tm else 0f,
         regenProgress = if (hasCharges) sys.ammoReloadProgress else 0f,
+        chargeUp = sys.chargeUpDur / tm,
     )
 }
