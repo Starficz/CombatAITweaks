@@ -219,8 +219,11 @@ class VanillaSim(
         var escapeFor = false
         var highT = 0f
         var nextVentCheck = 0.5f * phase
-        /** DO_NOT_VENT set by its displacer AI's highThreat (sim time it lasts until). */
-        var doNotVentUntil = -1f
+        /**
+         * DO_NOT_VENT set by its displacer AI's highThreat (sim time it lasts until); a captured flag lasts its default
+         * 0.5 s (ShipwideAIFlags.FLAG_DURATION) unless something sets it again (the phase AI while cloaked).
+         */
+        var doNotVentUntil = if (info?.flags?.contains("DO_NOT_VENT") == true) 0.5f else -1f
         var backOffFlagUntil = if (info?.flags?.contains("BACK_OFF") == true) 0.5f else -1f
         /**
          * The engine's "corner cheese" stand-off (CombatEngine.checkCornerCheese, oO0O.java:303-322): its target sits in
