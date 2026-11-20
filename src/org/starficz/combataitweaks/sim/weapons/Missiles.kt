@@ -109,6 +109,24 @@ class MissileSim(
         /** HeatseekerAI's orbit radius offset (0-100), rolled at its first step. */
         var radiusOffset = Float.NaN
         fun roll(): Float { rng = rng * 1103515245 + 12345; return ((rng ushr 8) and 0xFFFF) / 65535f }
+        /** Per-missile rolls (seeded like [offset]): armed after flameout (Missile.java:242), its MIRV split range. */
+        val armedFizzling = m.info.dudChance <= 0f || roll() > m.info.dudChance
+        val splitRange = m.info.mirv?.let { it.splitRange - it.splitRangeRange / 2f + it.splitRangeRange * roll() } ?: 0f
+        /** DEMScript's per-missile values for a launcher's DEM (its rolls), else the captured ones. */
+        val dem0 = m.info.dem
+        val demMinDelay = demRolled(dem0?.minDelay, 0)
+        val demTrigger = demRolled(dem0?.triggerDistance, 1)
+        val demPrefMin = demRolled(dem0?.preferredMin, 2)
+        val demPrefMax = demRolled(dem0?.preferredMax, 3)
+        val demTargeting = demRolled(dem0?.targetingTime, 4)
+        private fun demRolled(mid: Float?, q: Int): Float {
+            if (mid == null) return 0f
+            val h = dem0!!.rollHalf
+            return if (q < h.size && h[q] > 0f) mid - h[q] + 2f * h[q] * roll() else mid
+        }
+        /** A proximity mine primed at this flight time (NaN: not yet); hit by a hostile missile (destroyed). */
+        var primedAt = Float.NaN
+        var clashed = false
     }
 
     fun run(missiles: List<InFlightMissile>) {
@@ -149,6 +167,8 @@ class MissileSim(
         val lifespan = info.maxFlightTime + info.flameoutTime
         val tracks = f.tracks
         if (f.flight < 0f) { f.flight += DT; return false }
+        // destroyed by a hostile missile it ran into ([missileClash])
+        if (f.clashed) { intercepted++; audit?.missileEnd(m, FireAudit.Fate.BLOCKED); return true }
         // a triggered DEM flies on until its sequence ends (DEMScript sets its flight time to 10000)
         if (f.flight >= lifespan && f.dem == DemState.WAIT) { audit?.missileEnd(m, FireAudit.Fate.EXPIRED); return true }
         if (tracks != null) {
@@ -170,8 +190,11 @@ class MissileSim(
 
         val mirv = info.mirv
         // MirvAI checks the split while fizzling too (MirvAI.java:156-159, RC7; the sim used to need powered flight)
-        if (mirv != null && f.flight >= mirv.minTimeToSplit &&
-            dist < mirv.splitRange + target.collisionRadius && facingWithinSplit(f, mirv, dx, dy, dist)) {
+        // its split range rolled per missile (MirvAI.java:130); canSplitEarly: past 1 s and due to arrive within the
+        // minimum time to split (:140-157)
+        if (mirv != null && (f.flight >= mirv.minTimeToSplit || (mirv.canSplitEarly && f.flight > 1f &&
+                splitEta(f, mirv, dist, tx, ty, tvx, tvy) < mirv.minTimeToSplit - f.flight)) &&
+            dist < f.splitRange + target.collisionRadius && facingWithinSplit(f, mirv, dx, dy, dist)) {
             split(f, mirv, i, tx, ty, queue, subShots)
             return true
         }
@@ -180,8 +203,8 @@ class MissileSim(
             info.isMine -> mine(f, dist, time)
             info.dem != null && f.dem != DemState.WAIT -> dem(f, info.dem, dist, dx, dy, time, i)
             else -> {
-                if (info.dem != null && (f.flight >= info.dem.minDelay || angleTriggered(f, info.dem, tx, ty)) &&
-                    dist - target.hitRadius < info.dem.triggerDistance) {
+                if (info.dem != null && (f.flight >= f.demMinDelay || angleTriggered(f, info.dem, tx, ty)) &&
+                    dist - target.hitRadius < f.demTrigger) {
                     f.dem = DemState.TURN_TO_TARGET
                     false
                 } else guided(f, powered, tx, ty, tvx, tvy, dist, time, i)
@@ -293,6 +316,32 @@ class MissileSim(
         live += Flight(m).also { it.tracks = tracksFor(m) }
     }
 
+    /** The side whose ship this sim's missiles fly at (all of them belong to the other side). */
+    internal val targetSide get() = targetOwner
+
+    internal fun hasLive(): Boolean = live.isNotEmpty()
+
+    /** [missileClash] between this sim's live missiles and [o]'s (hostile to them). */
+    internal fun clashWith(o: MissileSim) {
+        for (p in live.indices) {
+            val f = live[p]
+            if (f.flight < 0f || f.clashed || f.m.info.isMine) continue
+            for (q in o.live.indices) {
+                val g = o.live[q]
+                if (g.flight < 0f || g.clashed || g.m.owner == f.m.owner || g.m.info.isMine) continue
+                val r = f.m.radius + g.m.radius
+                val dx = g.x - f.x
+                if (dx > r || dx < -r) continue
+                val dy = g.y - f.y
+                if (dx * dx + dy * dy > r * r) continue
+                f.hp -= g.m.damage; g.hp -= f.m.damage
+                if (f.hp <= 0f) f.clashed = true
+                if (g.hp <= 0f) g.clashed = true
+                if (f.clashed) break
+            }
+        }
+    }
+
     /**
      * This sim's target is gone (a hulk): every live missile that steers re-acquires the nearest hostile ship
      * (MissileAI.java:197-199, 312-350, RC7: isTargetValid fails, acquireAndPrepare picks the nearest to the missile;
@@ -311,7 +360,7 @@ class MissileSim(
             val m = f.m
             val moved = InFlightMissile(f.x, f.y, f.vx, f.vy, f.facing, f.angVel, m.owner, m.damage, m.emp, m.kind, m.softFlux,
                 info, f.flight, to.target.shipId, m.conservative, f.dem, f.demElapsed, m.sourceId, f.hp, m.radius,
-                m.spawnX, m.spawnY)
+                m.spawnX, m.spawnY, m.friendlyFire)
             to.live += Flight(moved).also { nf -> nf.tracks = to.tracksFor(moved); nf.next = f.next; nf.seeking = false }
             live[k] = live[live.size - 1]; live.removeAt(live.size - 1)
         }
@@ -377,24 +426,28 @@ class MissileSim(
         val start = -((i + 1) * DT)
         val sub = mirv.sub
         for (k in 0 until n) {
-            // vanilla picks random angles inside the arc unless evenSpread; the even spread is their expected layout
-            val angle = if (n == 1) base else base - mirv.arc / 2f + mirv.arc / (n - 1) * k
+            // MirvAI.java:238-258: a random angle in the arc unless evenSpread, +- half the spread inaccuracy, speed
+            // spreadSpeed + spreadSpeedRange x rand (rolled per missile, seeded; the capture's spreadSpeed is the midpoint)
+            var angle = if (mirv.evenSpread) { if (n == 1) base else base - mirv.arc / 2f + mirv.arc / (n - 1) * k }
+                else base - mirv.arc / 2f + mirv.arc * f.roll()
+            angle += (f.roll() - 0.5f) * mirv.spreadInaccuracy
+            val spd = mirv.spreadSpeed - mirv.spreadSpeedRange / 2f + mirv.spreadSpeedRange * f.roll()
             val a = angle * DEG_TO_RAD
             val ux = cos(a); val uy = sin(a)
             val subMissile = sub.missile
             if (subMissile != null) {
                 queue += InFlightMissile(
                     x = f.x, y = f.y,
-                    vx = f.vx + ux * mirv.spreadSpeed, vy = f.vy + uy * mirv.spreadSpeed,
+                    vx = f.vx + ux * spd, vy = f.vy + uy * spd,
                     // missile submunitions face the target when spawned
                     facing = normalizeAngle(angleOf(tx - f.x, ty - f.y)), angularVelocity = 0f,
                     owner = f.m.owner, damage = sub.damage, emp = sub.emp, kind = sub.kind, softFlux = false,
                     info = subMissile, flightTime = start, targetId = target.shipId,
-                    conservative = f.m.conservative, sourceId = f.m.sourceId, spawnX = f.x, spawnY = f.y,
+                    conservative = f.m.conservative, sourceId = f.m.sourceId, spawnX = f.x, spawnY = f.y, friendlyFire = f.m.friendlyFire,
                 )
                 audit?.missileChild(f.m, queue.last())
             } else {
-                val speed = if (sub.speed > 0f) sub.speed else mirv.spreadSpeed
+                val speed = if (mirv.spreadSpeedRange > 0f || sub.speed <= 0f) spd else sub.speed
                 subShots += InFlightShot(
                     x = f.x, y = f.y, vx = f.vx + ux * speed, vy = f.vy + uy * speed,
                     owner = f.m.owner, damage = sub.damage, hitStrength = sub.damage, emp = sub.emp,
@@ -408,8 +461,30 @@ class MissileSim(
         }
     }
 
+    /** MirvAI's ETA for canSplitEarly (MirvAI.java:140-154): (distance - radius - 0.75 split range) / closing, else 1000. */
+    private fun splitEta(f: Flight, mirv: MirvInfo, dist: Float, tx: Float, ty: Float, tvx: Float, tvy: Float): Float {
+        val gap = max(0f, dist - target.collisionRadius - f.splitRange * 0.75f)
+        val closing = if (dist > 1e-3f) ((f.vx - tvx) * (tx - f.x) + (f.vy - tvy) * (ty - f.y)) / dist else 0f
+        return if (closing > 10f) gap / closing else 1000f
+    }
+
     private fun mine(f: Flight, dist: Float, time: Float): Boolean {
         f.x += f.vx * DT; f.y += f.vy * DT
+        val info = f.m.info
+        if (info.mineTrigger > 0f) {
+            // GuidedProximityFuseAI.java:100-211 (RC7): primed once within its range + the target's radius, it goes off
+            // after its delay where it is then; the target takes it if within the blast (the explosion's radius, or
+            // the trigger range when unknown) + its radius
+            if (f.primedAt.isNaN()) {
+                if (dist < info.mineTrigger + target.hitRadius) f.primedAt = f.flight
+                if (f.primedAt.isNaN() || info.mineDelay > 0f) return false
+            }
+            if (f.flight - f.primedAt < info.mineDelay) return false
+            val blast = if (info.mineRange > 0f) info.mineRange else info.mineTrigger
+            if (dist <= blast + target.collisionRadius) hit(f, time, 1f, Delivery.MISSILE)
+            else audit?.missileEnd(f.m, FireAudit.Fate.EXPIRED)
+            return true
+        }
         if (dist <= target.hitRadius + f.m.info.mineRange * 1.1f) {
             hit(f, time, 1f, Delivery.MISSILE)
             return true
@@ -443,6 +518,9 @@ class MissileSim(
             else steer(f, info, tx, ty, tvx, tvy, dist)
             if (brake == null) { f.x += f.vx * DT; f.y += f.vy * DT } else thrust(f, info, brake)
         }
+        // after flameout its collision class is the spec's afterFlameoutCollisionClass (Missile.java:604): NONE flies
+        // through everything
+        if (!powered && !info.flameoutCollides) return false
         val bl = blockers
         if (bl != null && f.flight >= info.armingTime && bl.absorb(m, x0, y0, f.x, f.y, time, i)) {
             audit?.missileEnd(m, FireAudit.Fate.BLOCKED); return true
@@ -451,15 +529,19 @@ class MissileSim(
         if (dist > target.hitRadius + MISSILE_RADIUS) return false
         if (f.flight < info.armingTime) return false
         var scale = 1f
+        var soft = m.softFlux
         if (!powered) {
+            // a dud after flameout (dudProbabilityOnFlameout, Missile.java:242, :466): it bumps off without damage
+            if (!f.armedFizzling) { audit?.missileEnd(m, FireAudit.Fate.EXPIRED); return true }
             val sinceFlameout = f.flight - info.maxFlightTime
             if (sinceFlameout > info.flameoutTime - info.fadeTime && info.fadeTime > 0f) {
                 val fade = ((info.flameoutTime - sinceFlameout) / info.fadeTime).coerceIn(0f, 1f)
                 if (info.noCollisionWhileFading && fade < 1f) { audit?.missileEnd(m, FireAudit.Fate.EXPIRED); return true }
-                if (info.reduceDamageWhileFading) scale = fade
+                // fading damage is scaled and soft flux (Missile.java:636-638)
+                if (info.reduceDamageWhileFading && fade < 1f) { scale = fade; soft = true }
             }
         }
-        hit(f, time, scale, Delivery.MISSILE)
+        hit(f, time, scale, Delivery.MISSILE, soft)
         return true
     }
 
@@ -476,7 +558,7 @@ class MissileSim(
             DemState.SIGNAL -> {
                 demMove(f, p, dist, bearing)
                 f.demElapsed += DT
-                if (f.demElapsed >= p.targetingTime) { f.dem = DemState.FIRE; f.demElapsed = 0f }
+                if (f.demElapsed >= f.demTargeting) { f.dem = DemState.FIRE; f.demElapsed = 0f }
             }
             DemState.FIRE -> {
                 val surface = dist - target.hitRadius
@@ -534,8 +616,8 @@ class MissileSim(
         val a = f.facing * DEG_TO_RAD
         val speed = sqrt(f.vx * f.vx + f.vy * f.vy)
         when {
-            surface < p.preferredMin -> { f.vx -= cos(a) * info.acceleration * DT; f.vy -= sin(a) * info.acceleration * DT }
-            surface > p.preferredMax -> { f.vx += cos(a) * info.acceleration * DT; f.vy += sin(a) * info.acceleration * DT }
+            surface < f.demPrefMin -> { f.vx -= cos(a) * info.acceleration * DT; f.vy -= sin(a) * info.acceleration * DT }
+            surface > f.demPrefMax -> { f.vx += cos(a) * info.acceleration * DT; f.vy += sin(a) * info.acceleration * DT }
             speed > info.maxSpeed * p.allowedDriftFraction && speed > 0f -> {
                 val brake = min(speed, info.acceleration * DT)
                 f.vx -= f.vx / speed * brake; f.vy -= f.vy / speed * brake
@@ -545,11 +627,11 @@ class MissileSim(
         f.x += f.vx * DT; f.y += f.vy * DT
     }
 
-    private fun hit(f: Flight, time: Float, scale: Float, delivery: Delivery) {
+    private fun hit(f: Flight, time: Float, scale: Float, delivery: Delivery, soft: Boolean = f.m.softFlux) {
         val m = f.m
         hits += pool.hit(
             time = time, damage = m.damage * scale, hitStrength = m.damage * scale, emp = m.emp * scale,
-            kind = m.kind, delivery = delivery, softFlux = m.softFlux, conservative = m.conservative,
+            kind = m.kind, delivery = delivery, softFlux = soft, conservative = m.conservative,
             fromX = f.x, fromY = f.y, sourceId = m.sourceId,
         )
         audit?.missileHit(m, hits[hits.size - 1])
@@ -767,7 +849,8 @@ class MissileSim(
  * The vanilla sim's [MissileBlockers]: a missile's step against every live, unphased ship hostile to it other than its
  * target (vanilla's engine collides a missile with the first ship in its path); within the ship's autofire effective
  * radius ([FireControl.effRadius]: its shield if up and facing, else its hull) the nearest along the step takes the hit,
- * handed to [deliver] with its agent index. Fighters, allies (MISSILE_FF) and flares are not modelled.
+ * handed to [deliver] with its agent index; MISSILE_FF missiles also hit their own side's ships (not the launcher), and
+ * hostile fighters take it within their collision radius (their hit queue). Flares aren't in the sim (no flare model).
  */
 internal fun VanillaSim.missileBlockers(sinks: Map<String, FireControl>, deliver: (Int, Hit) -> Unit): MissileBlockers {
     val sinkAt = Array(agents.size) { sinks[agents[it].id] }
@@ -776,7 +859,8 @@ internal fun VanillaSim.missileBlockers(sinks: Map<String, FireControl>, deliver
         val len2 = dx * dx + dy * dy
         var hitK = -1; var best = 2f
         for (a in agents) {
-            if (a.owner == m.owner || a.owner !in 0..1 || a.id == m.targetId || a.phased || !alive(a)) continue
+            // MISSILE_FF also hits its own side (A.java:74-79: MISSILE_FF vs SHIP any owner), never its launcher
+            if ((a.owner == m.owner && (!m.friendlyFire || a.id == m.sourceId)) || a.owner !in 0..1 || a.id == m.targetId || a.phased || !alive(a)) continue
             val s = sinkAt[a.index] ?: continue
             val ax = a.body.x - x0; val ay = a.body.y - y0
             val t = if (len2 <= 1e-6f) 0f else ((ax * dx + ay * dy) / len2).coerceIn(0f, 1f)
@@ -787,10 +871,41 @@ internal fun VanillaSim.missileBlockers(sinks: Map<String, FireControl>, deliver
             val r = s.effRadius(x0, y0, i)
             if (q2 <= r * r) { best = t; hitK = a.index }
         }
-        if (hitK < 0) false else {
-            deliver(hitK, Hit(time - DT + best * DT, m.damage, m.damage, m.emp, m.kind, Delivery.MISSILE, m.softFlux,
-                m.conservative, x0, y0, m.sourceId))
-            true
+        // hostile fighters in the path (MISSILE_* vs FIGHTER, hostile only): within their collision radius
+        var hitF = -1
+        val fs = fighterList
+        for (q in fs.indices) {
+            val fi = fs[q]
+            if (fi.dead || fi.ship.owner == m.owner || fi.ship.owner !in 0..1) continue
+            val ax = fi.body.x - x0; val ay = fi.body.y - y0
+            val t = if (len2 <= 1e-6f) 0f else ((ax * dx + ay * dy) / len2).coerceIn(0f, 1f)
+            if (t >= best) continue
+            val qx = ax - dx * t; val qy = ay - dy * t
+            val r = fi.ship.collisionRadius
+            if (qx * qx + qy * qy <= r * r) { best = t; hitF = q }
+        }
+        val h = if (hitK < 0 && hitF < 0) null else Hit(time - DT + best * DT, m.damage, m.damage, m.emp, m.kind,
+            Delivery.MISSILE, m.softFlux, m.conservative, x0, y0, m.sourceId)
+        when {
+            h == null -> false
+            hitF >= 0 -> { fs[hitF].queue += h; true }
+            else -> { deliver(hitK, h); true }
+        }
+    }
+}
+
+/**
+ * Hostile missiles that meet destroy each other (translation of obfuscated code: the collision matrix
+ * combat/E/A.java:74-79, RC7: MISSILE_FF / MISSILE_NO_FF pairs collide, hostile only): every step, each live missile
+ * of a sim against those of sims holding the other side's missiles, within both radii; each takes the other's damage
+ * on its hitpoints and is lost when they run out.
+ */
+internal fun missileClash(sims: Array<MissileSim>) {
+    for (a in sims.indices) {
+        if (!sims[a].hasLive()) continue
+        for (b in a + 1 until sims.size) {
+            if (!sims[b].hasLive() || sims[b].targetSide == sims[a].targetSide) continue
+            sims[a].clashWith(sims[b])
         }
     }
 }

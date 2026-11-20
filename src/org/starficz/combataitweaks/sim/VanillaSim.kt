@@ -874,6 +874,8 @@ class VanillaSim(
                 for (k in mf until ms.hits.size) q += ms.hits[k]
                 missileConsumed[sk] = ms.hits.size
             }
+            // hostile missiles that meet destroy each other (lost from their next step)
+            missileClash(missileSims)
             if (fighters.isNotEmpty()) fighterDamage(fighters, i, time, stepEnd, refillAt)
         }
         /** Shield aims, the phase, shield, disruptor and damper AIs, CAT shield rules, burn-drive shields. */

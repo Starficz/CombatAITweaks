@@ -253,7 +253,7 @@ class FireControl(
                 facing = normalizeAngle(worldAngle), angularVelocity = 0f, owner = shooter.owner,
                 damage = w.damage * vsSize, emp = w.emp * vsSize, kind = w.kind, softFlux = w.softFlux,
                 info = info, flightTime = -time, targetId = target.shipId, conservative = w.conservative,
-                sourceId = shooter.shipId, spawnX = mx, spawnY = my,
+                sourceId = shooter.shipId, spawnX = mx, spawnY = my, friendlyFire = w.missileFf,
             )
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, onTarget, 1f, null, launched[launched.size - 1])
             return
