@@ -889,7 +889,7 @@ class VanillaSim(
                     // a fighter's target: a ship (agent index) or a fighter (-2 - its index)
                     a == null -> gf?.target?.let { t -> if (t >= 0) gunIndex[gk][t] else if (t <= -2) g.index[fighterList[-2 - t].id] ?: -1 else -1 } ?: -1
                     // a steered ship's target by index (what catTargets holds as its id this step; no map lookup)
-                    a.cat && steer != null && steer.steers(a) -> steer.targetIndex(a).let { if (it >= 0) gunIndex[gk][it] else -1 }
+                    a.cat && steer != null && steer.steers(a) -> steer.gunTarget(a, time).let { if (it >= 0) gunIndex[gk][it] else -1 }
                     a.cat -> catTargets[a.index]?.get(i)?.let { g.index[it] } ?: -1
                     else -> a.target.takeIf { it >= 0 }?.let { gunIndex[gk][it] } ?: -1
                 }
@@ -1291,6 +1291,11 @@ class VanillaSim(
             return closing[a.index]
         }
 
+        /** Vanilla's own target per CAT ship ([ShadowTarget]): what its body faces and its guns prefer while vanilla faces it. */
+        val shadow = ShadowTarget(this@VanillaSim)
+        /** The target [a]'s guns prefer at [time]: vanilla's own ([ShadowTarget]: vanilla faces it, the guns follow). */
+        fun gunTarget(a: Agent, time: Float): Int = shadow.of(a, time, target[a.index])
+
         fun targetId(a: Agent): String? = target[a.index].takeIf { it >= 0 }?.let { agents[it].id }
         /** [targetId] as an agent index (-1: none). */
         fun targetIndex(a: Agent): Int = target[a.index]
@@ -1412,7 +1417,10 @@ class VanillaSim(
             // at the target, before); without a target, to the steering's
             val sh = shadowStrafe(a, target[a.index], time)
             val shx = sh?.get(0) ?: d[0]; val shy = sh?.get(1) ?: d[1]
-            val face = sh?.get(2) ?: d[2]
+            var face = sh?.get(2) ?: d[2]
+            // the facing is vanilla's maneuver's on vanilla's own target ([ShadowTarget]) when that isn't CAT's
+            val vt = shadow.of(a, time, target[a.index])
+            if (vt != target[a.index]) shadowStrafe(a, vt, time)?.let { face = it[2] }
             // its displacer: vanilla's system AI runs under V3ShipAI too (CAT's retreat isn't the game's: isRetreating()
             // stays false); the heading vanilla's system AI reads is its own maneuver's: the shadow's, as for the jets
             a.disp?.let { ds ->

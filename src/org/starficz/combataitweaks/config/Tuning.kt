@@ -228,6 +228,14 @@ object Tuning {
     val overloadLookback by knob("overloadLookback", 2f, 0.5f, 5f, Group.CALIBRATION)
     /** An overload this early (seconds) reads its exposure from the run's first this many seconds instead. */
     val overloadMinLookback by knob("overloadMinLookback", 0.5f, 0.1f, 2f, Group.CALIBRATION)
+    /**
+     * The sim's CAT ships re-pick vanilla's own target ([org.starficz.combataitweaks.sim.vanilla.ShadowTarget]: what
+     * vanilla faces while it has the facing) every this many seconds, with the sim's vanilla target pick. Vanilla re-picks
+     * at each maneuver's end (2-8 s) and the strafe's slow update. Real CAT ships' vanilla target switched 0.064 times
+     * per ship-second, median hold 6.5 s (base5 traces); base5 replays (enemy deaths sim / real 439): CAT's target 655,
+     * re-pick 3 s 628, 6 s 622, and 6 s also had the lower plan dealt and enemy hull errors.
+     */
+    val shadowRepick by knob("shadowRepick", 6f, 0.5f, 20f, Group.CALIBRATION)
 
     // ---------------------------------------------------------------- Target rules
 
