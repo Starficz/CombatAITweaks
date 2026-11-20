@@ -105,6 +105,16 @@ internal fun MutableStat.valueWithout(id: String): Float {
     return (view.base + view.base * percent / 100f + flat) * mult
 }
 
+/** The stat's value with every modifier under any of [ids] left out (MutableStat.recompute's formula). */
+internal fun MutableStat.valueWithout(ids: Collection<String>): Float {
+    if (ids.none { it in flatMods || it in percentMods || it in multMods }) return modifiedValue
+    var flat = 0f; var percent = 0f; var mult = 1f
+    for ((k, m) in flatMods) if (k !in ids) flat += m.value
+    for ((k, m) in percentMods) if (k !in ids) percent += m.value
+    for ((k, m) in multMods) if (k !in ids) mult *= m.value
+    return (baseValue + baseValue * percent / 100f + flat) * mult
+}
+
 /**
  * The system on now whose effect and restrictions the defence capture handles: the right-click system first, then the
  * ship system (a damper can sit in either: `DamperFieldStats.getDamper`). Not a phase cloak: phasing is its own case.

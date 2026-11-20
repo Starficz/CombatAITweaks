@@ -36,6 +36,9 @@ class MotionCapture(
     val ownTargetRadius: Map<String, Map<String, Float>> = emptyMap(),
 )
 
+/** Engine damage's modifier id on the engine stats (ship/_c85.java:54 ENGINE_DAMAGE_KEY, :437; RC4). */
+private const val ENGINE_DAMAGE_PENALTY = "engine_damage_penalty"
+
 /** Toggle systems (burn drive toggle and the like) have no fixed active time; assume they stay on this long. */
 private const val TOGGLE_ACTIVE_TIME = 10f
 
@@ -90,18 +93,16 @@ private fun ShipAPI.toSimShip(): SimShip {
     // snapshots, the sim flew the fleets together at fly-in speed, forecast contact ~15 s early and seeded the retreat
     // search with a false failing time (2026-11-19, agents/freeze57: the start-of-battle freezes)
     val travelEffect = travelDrive?.takeIf { it.isOn || it.effectLevel > 0f }?.specAPI?.id?.let { SystemProfiles.effectId(it) }
-    val sysEffect = ownEffect ?: travelEffect
-    fun com.fs.starfarer.api.combat.MutableStat.noSys(): Float {
-        if (ownEffect == null && travelEffect == null) return modifiedValue
-        val view = StatView.of(this)
-        var (flat, percent, mult) = view.sumsWithout(ownEffect ?: travelEffect!!, null)
-        if (ownEffect != null && travelEffect != null) {
-            val t = view.modifierOf(travelEffect)
-            flat -= t.flat; percent -= t.percent; if (t.mult != 0f) mult /= t.mult
-        }
-        return (view.base + view.base * percent / 100f + flat) * mult
-    }
-    val topSpeed = if (sysEffect == null) maxSpeed else mutableStats.maxSpeed.noSys()
+    // Always from the stats, never the engine controller's effective getters (ShipAPI.getMaxSpeed() & co.): those
+    // include engine damage's "engine_damage_penalty" mult (1 - disabled share on all five stats,
+    // ship/_c85.java:426-450), which the sim applies again from the captured engine components (Defense.engineMult),
+    // and read 1 for everything while the engines are disabled (_c85.java:499-505).
+    val leftOut = listOfNotNull(ownEffect, travelEffect, ENGINE_DAMAGE_PENALTY)
+    // (the effective getters' floor of 1, _c85.java:522-544)
+    fun com.fs.starfarer.api.combat.MutableStat.noSys(): Float = valueWithout(leftOut).coerceAtLeast(1f)
+    var topSpeed = mutableStats.maxSpeed.noSys()
+    // a fighter of a carrier pulling its fighters back keeps up with it (_c85.java:511-516; returning ones aren't captured)
+    wing?.sourceShip?.takeIf { isFighter && it.isPullBackFighters }?.let { topSpeed = max(topSpeed, it.maxSpeed + 20f) }
     val cruise = if (isEngineBoostActive) topSpeed - mutableStats.zeroFluxSpeedBoost.modifiedValue else topSpeed
 
     return SimShip(
@@ -121,10 +122,10 @@ private fun ShipAPI.toSimShip(): SimShip {
         facing = facing,
         angularVelocity = angularVelocity,
         maxSpeed = topSpeed,
-        acceleration = if (sysEffect == null) acceleration else mutableStats.acceleration.noSys(),
-        deceleration = if (sysEffect == null) deceleration else mutableStats.deceleration.noSys(),
-        turnAcceleration = if (sysEffect == null) turnAcceleration else mutableStats.turnAcceleration.noSys(),
-        maxTurnRate = if (sysEffect == null) maxTurnRate else mutableStats.maxTurnRate.noSys(),
+        acceleration = mutableStats.acceleration.noSys(),
+        deceleration = mutableStats.deceleration.noSys(),
+        turnAcceleration = mutableStats.turnAcceleration.noSys(),
+        maxTurnRate = mutableStats.maxTurnRate.noSys(),
         timeMult = mutableStats.timeMult.modifiedValue,
         cruiseSpeed = cruise.coerceAtLeast(0f),
         engineClean = true,
