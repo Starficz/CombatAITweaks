@@ -856,7 +856,7 @@ class VanillaSim(
         /** Shield aims, the phase, shield, disruptor and damper AIs, CAT shield rules, burn-drive shields. */
         fun defenceStep(i: Int, time: Float) {
             // omni shields: vanilla's aim (both sides: CAT ships keep vanilla's shield facing)
-            for (a in agents) if (a.def?.shield == ShieldKind.OMNI && alive(a)) a.omni[i] = omniAim(a)
+            for (a in agents) if (a.def?.shield == ShieldKind.OMNI && alive(a)) a.omni[i] = omniAim(a, time, i)
             // phase cloaks (both sides: vanilla's phase AI runs CAT's too)
             for (a in agents) if (a.info?.phase != null && a.stepper != null) phaseAi(a, time, queues[a.id])
             // vanilla ships' shield AI (shields.md), on this step's threats

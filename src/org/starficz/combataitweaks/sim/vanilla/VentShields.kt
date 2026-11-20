@@ -377,81 +377,174 @@ internal fun VanillaSim.phaseAi(a: Agent, time: Float, incoming: PriorityQueue<H
     st.phaseUpkeep = if (a.phased) ph.fluxPerSecond else 0f
 }
 
+// ------------------------------------------------------------------------------------------------ shield AIs
+
 /**
- * Vanilla's shield AI (shields.md, simplified): up on a threat signal (an enemy ship whose reach covers it, a
- * missile or a hit inbound, damage in the last 0.5 s); an omni shield drops the moment the signal goes, a front
- * shield 0.5 s later. Omni: down above 0.8 flux once flux has been over 0.5 for ord(size) s. Front: not raised
- * above 0.8 flux, but kept up once up.
+ * Vanilla's shield AIs for vanilla ships, every step (omni J.java:50-313, front Q.java:37-144, RC7): first the
+ * threat evaluator and the ship's own eval (every ship, the vent module reads them), the behaviour module's shield flag
+ * ([shieldBleed]); then, unless overloaded or venting: DO_NOT_USE_SHIELDS drops it, the overload-avoidance drop
+ * ([evalDrop]), DO_NOT_USE_FLUX, and the omni / front rules. A dropped shield can't come back for 0.35 s (its OUT
+ * state; the AI raises only an idle shield).
  */
 internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<Hit>?) {
     val st = a.stepper ?: return
     val def = a.def ?: return
-    // the threat evaluator and the ship's own eval (the vent module reads them; ThreatEval.kt)
     threatEval(a, time)
     ownEval(a, time, incoming)
-    if (def.shield == ShieldKind.NONE) return
     shieldBleed(a, time, incoming)
-    val flux = a.flux()
-    if (flux > 0.5f) { if (a.flux50Since < 0f) a.flux50Since = time } else a.flux50Since = -1f
-    val threat = time - a.lastDamage < 0.5f ||
-        (incoming != null && incoming.isNotEmpty() && incoming.peek().time < time + def.unfoldTime + 1f) ||
-        // a missile flying at it due within the raise time + 1 s (vanilla's eval hasIncoming / minEta; the sim
-        // saw a missile only when it landed: n49 seed 2, a Gryphon at zero flux left its shield off for a DEM)
-        missileEtaAt(a) < def.unfoldTime + 1f ||
-        agents.any { e -> e.owner != a.owner && e.owner in 0..1 && alive(e) && !e.down() &&
-            dist(a, e) < e.threatRange() + e.ship.collisionRadius + a.ship.collisionRadius }
-    if (threat) a.lastThreat = time
-    val omni = def.shield == ShieldKind.OMNI
-    val wasDown = st.shieldDown
-    var down = !(threat || (!omni && time - a.lastThreat < 0.5f))
-    // ...except for a dying ship under threat: hull under 150 x size keeps it up (J.java:261, :284, RC7; only the
-    // drops below still apply)
-    val dying = st.hull < 150f * a.ord() && threat
-    if (omni && !dying && flux > 0.8f && a.flux50Since >= 0f && time - a.flux50Since >= a.ord()) down = true
-    if (!omni && wasDown && flux > 0.8f) down = true
-    // (DO_NOT_USE_FLUX, which also drops it, comes only from the threat-flee maneuvers, shields.md §5.1, not the
-    // strafe's back-off: n41 seed 1's Enforcer backed off with its shield up, taking hard flux)
-    if (evalDrop(a, time, incoming)) down = true
-    if (omni && a.target >= 0 && doNotUseFlux(a, time, agents[a.target])) down = true
-    // the behaviour module's hard-flux bleed holds it down outright (J.java:61, Q.java:49: before any danger check)
-    if (time < a.noShieldUntil) down = true
-    st.shieldDown = down
+    if (def.shield == ShieldKind.NONE) return
+    val vs = vsOf(a)
+    if (!vs.aiOnInit) { vs.aiOnInit = true; if (!def.shieldOn && !a.down()) st.shieldDown = true }
+    if (a.down()) {
+        // the shield is off through an overload or vent; the AI raises it again after
+        st.shieldDown = true
+        vs.fluxHoldT = 0f; vs.onT = 0f; vs.frontFluxT = 0f
+        return
+    }
+    val on = !st.shieldDown
+    if (time < a.noShieldUntil) { if (on) shieldOff(a, vs, time); return }
+    if (evalDrop(a, time, incoming) && on) {
+        shieldOff(a, vs, time)
+        if (def.shield == ShieldKind.OMNI) vs.fluxHoldT = 0f else vs.frontFluxT = 0f
+        return
+    }
+    if (def.shield == ShieldKind.OMNI) omniShieldAi(a, vs, time, on) else frontShieldAi(a, vs, time, on)
+}
+
+private fun VanillaSim.shieldOff(a: Agent, vs: VsState, time: Float) {
+    a.stepper?.shieldDown = true
+    vs.offAt = time
+}
+
+/** Idle: off, and its 0.35 s OUT state since the last toggle-off over. */
+private fun VsState.idle(time: Float) = time - offAt >= 0.35f
+
+/**
+ * The omni AI's rules (J.java:78-308): DO_NOT_USE_FLUX drops it; a threat signal (an active listed threat, a missile
+ * coming, damage in the last 0.5 s, a hit due within the raise time + 1 s) raises it, its absence drops it at once.
+ * After ord(size) s above 0.5 flux (counted from its last raise) it drops and stays down above 0.8 flux (0.9 with a
+ * missile coming); low hull (< 150 x ord) with a signal keeps it up; a shield more than (arc + 120) / 2 off the aim
+ * point drops and comes back snapped to it.
+ */
+private fun VanillaSim.omniShieldAi(a: Agent, vs: VsState, time: Float, on: Boolean) {
+    val st = a.stepper ?: return
+    val def = a.def ?: return
+    if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { if (on) shieldOff(a, vs, time); return }
+    val md = missileDirOf(a, (time / DT + 0.5f).toInt())
+    val signal = (vs.total > 0f && !vs.allPassiveA) || !md.isNaN() || time - a.lastDamage <= 0.5f ||
+        (vs.hasIncomingShield && vs.minEta < def.unfoldTime + 1f)
+    if (!signal && on) { shieldOff(a, vs, time); vs.fluxHoldT = 0f; return }
+    val aim = aimShipOf(a, vs)
+    var wantUp = signal && !vs.drop
+    var conserve = false
+    if (a.flux() > 0.5f) {
+        vs.fluxHoldT += DT * a.tm()
+        val lim = if (md.isNaN()) 0.2f else 0.1f
+        if (aim >= 0 && st.maxFlux - st.flux < st.maxFlux * lim && vs.fluxHoldT > a.ord()) { wantUp = false; conserve = true }
+    } else vs.fluxHoldT = 0f
+    val lowHull = st.hull < 150f * a.ord()
+    if (on && !(lowHull && signal)) {
+        if (wantUp) { if (omniMisaligned(a, vs, aim)) shieldOff(a, vs, time) }
+        else if (conserve) shieldOff(a, vs, time)
+    } else if (!on && vs.idle(time) && (wantUp || (lowHull && signal))) {
+        st.shieldDown = false
+        vs.fluxHoldT = 0f
+    }
+}
+
+/** The aim point more than (active arc + 120) / 2 off the shield (vs a phased ship: + 10, a close phaser's arc >= 30). */
+private fun VanillaSim.omniMisaligned(a: Agent, vs: VsState, aim: Int): Boolean {
+    val def = a.def ?: return false
+    if (vs.desired.isNaN() || vs.rel.isNaN()) return false
+    var tol = 120f
+    var arc = def.shieldArc
+    if (aim >= 0 && agents[aim].phased) {
+        tol = 10f
+        if (closePhaser(a, agents[aim])) arc = max(arc, 30f)
+    }
+    val facing = normalizeAngle(a.body.facing + vs.rel)
+    return abs(shortestRotation(facing, vs.desired)) > (arc + tol) / 2f
+}
+
+/** A phased frigate within 700, or destroyer within 400, of the edge (0.75 x radii) (J.java:136-144). */
+private fun VanillaSim.closePhaser(a: Agent, e: Agent): Boolean {
+    val edge = dist(a, e) - 0.75f * (a.ship.collisionRadius + e.ship.collisionRadius)
+    return (e.ship.hullClass == HullClass.FRIGATE && edge < 700f) || (e.ship.hullClass == HullClass.DESTROYER && edge < 400f)
 }
 
 /**
- * Vanilla's behaviour-module hard-flux bleed (N.java:60-165, RC7; AIFlags.DO_NOT_USE_SHIELDS, held 1 s and renewed):
- * a shielded ship (no phase cloak) that backs off (5 s mean of BACKING_OFF > 0.95) or opens the range to its nearest
- * enemy (> 5 per s over 5 s), with hard flux not falling (or the shield already off with flux), and safe (no missile
- * due within the raise time, damage taken over the last 5 s under a sliver of the hull per s, no big hull damage
- * inbound), drops its shield to bleed hard flux. Every frame, a missile about to hit (ETA < 2 s), a dangerous volume
- * inbound (missiles and big shots: armor damage over half the rating or a quarter of the hull), low hull with an
- * enemy in reach, or inbound hull damage over the sliver clears it. Evaluated every 0.25-0.75 s.
+ * The ship the omni shield faces (J.java:102-132): the primary threat; when that is out of its reach (+ radii + 100),
+ * the heaviest active listed threat within its own reach, if any.
+ */
+private fun VanillaSim.aimShipOf(a: Agent, vs: VsState): Int {
+    val p = vs.primary
+    if (p < 0) return -1
+    val pe = agents[p]
+    if (vs.reach[p] + a.ship.collisionRadius + pe.ship.collisionRadius + 100f >= dist(a, pe)) return p
+    var best = -1; var bw = 0f
+    for (e in agents) {
+        val k = e.index
+        if (!vs.listed[k] || vs.passive[k]) continue
+        if (vs.reach[k] + a.ship.collisionRadius + e.ship.collisionRadius + 100f < dist(a, e)) continue
+        if (vs.w[k] > bw) { bw = vs.w[k]; best = k }
+    }
+    return if (best >= 0) best else p
+}
+
+/**
+ * The front AI's rules (Q.java:61-139): DO_NOT_USE_FLUX drops it; up on an active threat, a hit due within the raise
+ * time + 1 s, damage in the last 0.5 s or a missile coming (seen from 10 x its radius), down 0.5 s after the last;
+ * not raised under 20 % free flux unless the hull is under 50 x ord; above 0.5 flux 3 s with nothing active it drops.
+ */
+private fun VanillaSim.frontShieldAi(a: Agent, vs: VsState, time: Float, on: Boolean) {
+    val st = a.stepper ?: return
+    val def = a.def ?: return
+    val dt = DT * a.tm()
+    if (on) vs.onT += dt else vs.onT = 0f
+    if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { if (on) shieldOff(a, vs, time); return }
+    val imminent = (vs.hasIncomingShield && vs.minEta < def.unfoldTime + 1f) || time - a.lastDamage <= 0.5f
+    val active = vs.total > 0f && !vs.allPassiveB
+    val missile = !missileDirOf(a, (time / DT + 0.5f).toInt()).isNaN()
+    if (on && !active && !imminent && !missile && vs.onT > 0.5f) { shieldOff(a, vs, time); return }
+    if (!on || active || missile || imminent) vs.onT = 0f
+    val lowHull = st.hull < 50f * a.ord()
+    val free = st.maxFlux - st.flux
+    if ((free >= 0.2f * st.maxFlux || lowHull) && !on && vs.idle(time)) {
+        if (active || imminent || missile) st.shieldDown = false
+    } else if (free / max(1f, st.maxFlux) < 0.5f) {
+        vs.frontFluxT += dt
+        if ((free < 0.2f * st.maxFlux || lowHull) && vs.frontFluxT > 3f && !active && !missile && !imminent && on) {
+            shieldOff(a, vs, time); vs.frontFluxT = 0f
+        }
+    } else if (on && vs.allPassiveB && !missile && !imminent) shieldOff(a, vs, time)
+}
+
+/**
+ * The behaviour module's DO_NOT_USE_SHIELDS (N.java:61-163, RC7; held 1 s and renewed), for vanilla ships. Cleared every
+ * frame by low hull under any threat, a missile coming, a dangerous volume inbound (the ship's own eval), or hull DPS
+ * aimed at it over a sliver of the hull (1-2 %: hp x (0.1 + mean armor x 0.1) x 0.1). Every 0.25-0.75 s: a shielded
+ * ship (no phase cloak) backing off (5 s mean of BACKING_OFF > 0.95) or opening the range to its nearest enemy (> 5 per
+ * s), with hard flux not falling (or the shield off with flux), and safe (no dangerous missile within the raise time,
+ * the 5 s damage taken under the sliver, none of the above) drops its shield to bleed hard flux. A cloaked phase ship
+ * with hard flux > 0.3, backing off and not getting out of range before half its hard-flux headroom, vents when the
+ * allies around it weigh under half of itself.
  */
 internal fun VanillaSim.shieldBleed(a: Agent, time: Float, incoming: PriorityQueue<Hit>?) {
     val st = a.stepper ?: return
     val def = a.def ?: return
-    val rating = def.armor?.rating ?: 0f
-    val armorFrac = if (rating > 0f) max(0f, 1f - st.armorLostMax / rating) else 0f
-    // var5: a sliver of the hull (1-2 %), as damage per second or inbound hull damage
-    val sliver = st.hull * (0.1f + armorFrac * 0.1f) * 0.1f
-    // the incoming-ordnance assessor (C.java:405-520): missiles and shots big for the hull, as armor and hull damage
-    var bigArmor = 0f; var bigHull = 0f
-    if (incoming != null) for (h in incoming) {
-        val armorDmg = h.damage * inputs.rules.armorMult[h.kind.ordinal]
-        if (h.delivery != Delivery.MISSILE && armorDmg <= 0.25f * st.hull && armorDmg <= 0.05f * def.maxHull) continue
-        bigArmor += armorDmg
-        bigHull += h.damage * inputs.rules.hullMult[h.kind.ordinal]
-    }
-    val eta = missileEtaAt(a)
-    val danger = eta < 2f || bigArmor > 0.5f * rating || bigArmor > 0.25f * st.hull
-    val hullDanger = bigHull > sliver
-    val cleared = danger || (st.hull < 150f * a.ord() && inEnemyReach(a))
+    val vs = vsOf(a)
+    val sliver = st.hull * (0.1f + avgArmorFraction(a, time) * 0.1f) * 0.1f
+    val md = !missileDirOf(a, (time / DT + 0.5f).toInt()).isNaN()
+    val cleared = (st.hull < 150f * a.ord() && vs.total > 0f) || md || vs.evalBig
+    val hullDanger = vs.evalHullDps > sliver
     if (cleared || hullDanger) { a.noShieldUntil = -1f; a.noShieldAtSnapshot = false }
     if (time < a.nextBehave) return
-    a.nextBehave = time + 0.25f + 0.5f * (((a.index * 73856093) xor ((time * 1000f).toInt() * 19349663)) and 0xFFFF) / 65535f
-    if (cleared || a.ship.isPhaseShip) return
+    a.nextBehave = time + 0.25f + 0.5f * roll01(a, time, 11)
+    if (cleared) return
+    if (a.ship.isPhaseShip) { phaseVent(a, vs, time); return }
+    if (def.shield == ShieldKind.NONE) return
     val raise = def.unfoldTime * (if (def.shield == ShieldKind.OMNI) 0.25f else 1f)
-    val safe = !hullDanger && a.takenHist.mean(5f) <= sliver && eta > raise
+    val safe = !hullDanger && a.takenHist.mean(5f) <= sliver && missileThreats(a, raise) <= 0
     val fluxUp = (a.hardHist.slope(5f) > -0.02f && a.hard() > 0.03f) || (!st.shieldUp && a.flux() > 0.01f)
     when (bleedDecision(safe, fluxUp, a.backingHist.mean(5f), a.nearestHist.slope(5f))) {
         // until the 5 s windows hold real samples (the first 5 s: prefilled, damage taken unknown), only renew the
@@ -460,6 +553,48 @@ internal fun VanillaSim.shieldBleed(a: Agent, time: Float, incoming: PriorityQue
         1 -> if (time >= BLEED_WARMUP || a.noShieldAtSnapshot) a.noShieldUntil = time + 1f
         -1 -> { a.noShieldUntil = -1f; a.noShieldAtSnapshot = false }
     }
+}
+
+/** The phased vent (N.java:117-153). */
+private fun VanillaSim.phaseVent(a: Agent, vs: VsState, time: Float) {
+    val st = a.stepper ?: return
+    if (!a.phased || a.down() || a.hard() <= 0.3f) return
+    var outFirst = true
+    var toward = a.body.facing
+    val p = vs.primary
+    if (p >= 0) {
+        val e = agents[p]
+        val inside = vs.reach[p] - dist(a, e)
+        val hs = a.hardHist.slope(5f)
+        val full = if (hs > 0f) (1f - a.hard()) / hs else 10000f
+        val rs = a.nearestHist.slope(5f)
+        outFirst = rs > 0f && inside / rs < full * 0.5f
+        toward = angleOf(e.body.x - a.body.x, e.body.y - a.body.y)
+    }
+    if (a.backingHist.mean(5f) <= 0.95f || outFirst) return
+    val arc = 360f - max(0f, a.hard() - 0.25f) * 180f
+    val range = a.ship.collisionRadius + 750f
+    var allies = 0f
+    for (e in agents) {
+        if (e === a || e.owner != a.owner || !alive(e) || e.ship.isModule) continue
+        if (dist(a, e) > range) continue
+        if (arc < 360f && abs(shortestRotation(toward, angleOf(e.body.x - a.body.x, e.body.y - a.body.y))) > arc / 2f) continue
+        allies += e.weight()
+    }
+    if (allies < a.weight() / 2f) { a.phased = false; a.phaseCd = a.info?.phase?.cooldown ?: 0f; st.phased = false; st.vent() }
+}
+
+/** The armor grid's mean fraction left (getAverageArmorFraction): its captured cells less the armor lost so far. */
+private fun VanillaSim.avgArmorFraction(a: Agent, time: Float): Float {
+    val ai = a.def?.armor ?: return 0f
+    val st = a.stepper ?: return 0f
+    val n = ai.width * ai.height
+    if (n <= 0 || ai.rating <= 0f) return 0f
+    var sum = 0f
+    for (c in ai.cells) sum += c
+    val i = (time / DT).toInt() - 1
+    val lost = if (i >= 0 && i < st.out.armorHpLost.size) st.out.armorHpLost[i] else 0f
+    return ((sum - lost) / (n * ai.rating / 15f)).coerceIn(0f, 1f)
 }
 
 /** The behaviour module's statistics window (5 s): before it passes, the bleed rule's histories are the prefill. */
@@ -478,40 +613,69 @@ internal fun bleedDecision(safe: Boolean, fluxUp: Boolean, backing: Float, range
 }
 
 /**
- * Vanilla's overload-avoidance drop (shields.md §1.4.2, simplified): from 0.2 flux, the seconds the shield can still
- * tank ((free flux + soft flux x (1 - flux level)) / incoming shield flux per second) against the ship's limit
- * (frigate 1 s, capital 3 s, else 2 s). The incoming rate is the larger of the last second's landed hits and the
- * hits queued for the next second, as shield flux. Kept up when a dangerous volume is already inbound (bigShotInArc,
- * all queued hits), when low on hull with the armor gone (or a front shield), or when the armor isn't clearly better
- * than the free flux and the shield lasts over ord(size) s.
+ * Vanilla's overload-avoidance drop (C.java:234-390, RC7), every 0.05-0.1 s from 0.2 flux: over the shield's active
+ * arc around its facing (down: 20 deg toward a missile coming or the primary threat; the front's facing), a dangerous
+ * volume inbound (the strict test: armor damage over half the rating and a quarter of the hull, or over 4 x the
+ * rating) keeps it up; else the seconds the shield can still tank ((free + soft x (1 - level)) / incoming shield flux
+ * per second, from the hits inbound and the firing weapons pointed at it) against the limit (frigate 1 s, capital 3 s,
+ * else 2 s; shortened when the hull would last under 3 s). Kept up when low on hull with the armor gone (or a front
+ * shield), or when the armor isn't clearly better than the free flux and the shield lasts over ord(size) s.
  */
 internal fun VanillaSim.evalDrop(a: Agent, time: Float, incoming: PriorityQueue<Hit>?): Boolean {
+    val vs = vsOf(a)
+    if (time < vs.nextDropEval) return vs.drop
+    vs.nextDropEval = time + 0.05f + 0.05f * roll01(a, time, 12)
+    vs.drop = false
     val st = a.stepper ?: return false
     val def = a.def ?: return false
+    if (def.shield == ShieldKind.NONE) return false
+    vs.hasIncomingShield = vs.hasIncoming
     val level = st.flux / max(1f, st.maxFlux)
     if (level < 0.2f) return false
-    var past = 0f
-    for (x in a.shieldIn) past += x
-    var next = 0f
-    // bigShotInArc: a dangerous volume already inbound keeps the shield up to block it (no drop): armor damage of
-    // everything inbound > half the armor rating and a quarter of the hull, or > 4x the armor rating
-    var inboundArmor = 0f
-    if (incoming != null) for (h in incoming) {
-        if (h.time < time + 1f) next += st.shieldFluxOf(h)
-        inboundArmor += h.damage * inputs.rules.armorMult[h.kind.ordinal]
+    val up = st.shieldUp
+    val omni = def.shield == ShieldKind.OMNI
+    val facing = when {
+        up && omni -> normalizeAngle(a.body.facing + (if (vs.rel.isNaN()) def.shieldOffset else vs.rel))
+        up -> normalizeAngle(a.body.facing + def.shieldOffset)
+        else -> {
+            val md = missileDirOf(a, (time / DT + 0.5f).toInt())
+            val p = vs.primary
+            if (!md.isNaN()) (if (omni) md else a.body.facing)
+            else if (p >= 0) (if (omni) angleOf(agents[p].body.x - a.body.x, agents[p].body.y - a.body.y) else a.body.facing)
+            else return false
+        }
     }
-    val rating0 = def.armor?.rating ?: 0f
-    if ((inboundArmor > 0.5f * rating0 && inboundArmor > 0.25f * st.hull) || inboundArmor > 4f * rating0) return false
-    val rate = max(past * (1f / (SHIELD_RATE_STEPS * DT)), next)
-    if (rate <= 0f) return false
-    val soft = max(0f, st.flux - st.hardFlux)
-    val tank = (st.maxFlux - st.flux + soft * min(1f, 1f - level)) / rate
+    val arc = if (up) max(20f, def.shieldArc) else 20f
     val rating = def.armor?.rating ?: 0f
-    val armor = if (rating > 0f) max(0f, (1f - st.armorLostMax / rating) - 0.5f) * 2f else 0f
+    val armor = max(0f, rating - st.armorLostMax)
+    vs.clearScan()
+    val big = projScan(a, vs, incoming, time, facing, arc, 1e5f, armor)
+    vs.hasIncomingShield = vs.scanAny
+    if ((big > rating * 0.5f && big > st.hull * 0.25f) || big > rating * 4f) { vs.bigInArc = true; return false }
+    vs.bigInArc = false
+    vs.minEta = vs.scanEta
+    weaponScan(a, vs, time, facing, arc, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
+    vs.drop = dropWanted(a, st, level, shieldFluxDpsOf(a, vs), hullDpsOf(a, vs) - vs.dps[5], armor, rating)
+    return vs.drop
+}
+
+/** [evalDrop]'s tank test (C.java:322-383). */
+private fun dropWanted(a: Agent, st: DefenseResolver.Stepper, level: Float, rate: Float,
+                       hullDps0: Float, armor: Float, rating: Float): Boolean {
+    val def = a.def ?: return false
+    val soft = max(0f, st.flux - st.hardFlux) * min(1f, 1f - level)
+    val tank = if (rate > 0f) (st.maxFlux - st.flux + soft) / rate else 10000f
+    val armorFrac = if (rating > 0f) max(0f, armor / rating - 0.5f) * 2f else 0f
     val lowHull = st.hull < 150f * a.ord()
-    if (lowHull && (armor < 0.2f || def.shield == ShieldKind.FRONT)) return false
-    if (armor - 0.2f < 1f - level && tank > a.ord()) return false
-    val limit = when (a.ship.hullClass) { HullClass.FRIGATE -> 1f; HullClass.CAPITAL -> 3f; else -> 2f }
+    if (lowHull && (armorFrac < 0.2f || def.shield == ShieldKind.FRONT)) return false
+    if (armorFrac - 0.2f < 1f - level && tank > a.ord()) return false
+    val armorPts = armorFrac * rating
+    var hullDps = hullDps0 - armorPts
+    hullDps *= hullDps / max(1f, hullDps + armorPts)
+    if (hullDps < 0f) hullDps = 0f
+    val ttd = st.hull / max(hullDps, 1f)
+    var limit = when (a.ship.hullClass) { HullClass.FRIGATE -> 1f; HullClass.CAPITAL -> 3f; else -> 2f }
+    if (ttd < 3f) limit = max(limit * 0.25f, limit - (3f - ttd))
     return tank < limit
 }
 
@@ -552,53 +716,87 @@ internal fun VanillaSim.catDrop(a: Agent, time: Float, step: Int, incoming: Prio
         def.shield == ShieldKind.FRONT, limit)
 }
 
+// ------------------------------------------------------------------------------------------------ omni aim
+
 /**
- * Vanilla's omni shield aim (shields.md §2.1, if.java:194-253): at the primary threat (the enemy with the highest
- * threat: weapon-size weights S1 M2 L4 of its weapons in range x 1.05 + radii, full when it is on this ship, a
- * quarter otherwise), leaning toward the second one by min((arc - 10) x 0.6, the angle between) / 2; the shield
- * turns there at 100 / radius rad/s. The sim used to snap it each step onto the shooter landing the most this step
- * (n51 seed 8: a real Odyssey's shield stayed on a close Omen while a Fury behind it landed 17k; the sim blocked
- * the Fury). Not modelled: facing an inbound missile.
+ * Vanilla's omni shield facing (J.java:199-259 for the aim point, the facing tracker _c78.java for the turn), both
+ * sides: the aim is the ship it faces ([aimShipOf]), leaned toward the heaviest other listed threat by
+ * min((active arc - 10) x 0.6, the angle between) / 2; a missile coming instead, unless the threat is high and no
+ * dangerous volume is in the arc; with no ship, the missile, else (up) the nearest enemy within 1,000 or ahead. The
+ * facing is held relative to the hull and turns at 100 / radius rad/s (or the hull's counter-rotation - 5 deg/s); a
+ * shield that is down snaps to the aim when raised (forceFacing), so here it follows the aim while down.
  */
-internal fun VanillaSim.omniAim(a: Agent): Float {
+internal fun VanillaSim.omniAim(a: Agent, time: Float, step: Int): Float {
     val def = a.def!!
-    if (a.omniNow.isNaN()) a.omniNow = normalizeAngle(a.body.facing + def.shieldOffset)
-    var best = -1; var bestT = 0f; var second = -1; var secondT = 0f
-    for (e in agents) {
-        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.ship.hullClass == HullClass.FIGHTER) continue
-        val d = dist(a, e) - a.ship.collisionRadius - e.ship.collisionRadius
-        // the weights of its weapons whose range x 1.05 reaches d: by reach, longest first, summed until one falls
-        // short (sums of 1, 2 and 4 are exact in any order, so the same t as the weapon-order loop)
-        val thr = e.threatReach
-        var t = 0f
-        var k = 0
-        while (k < thr.size && d <= thr[k]) { t = e.threatCum[k]; k++ }
-        if (t <= 0f) continue
-        if (targetOf(e) != a.index) t *= 0.25f
-        if (t > bestT) { second = best; secondT = bestT; best = e.index; bestT = t }
-        else if (t > secondT) { second = e.index; secondT = t }
-    }
-    if (best >= 0) {
-        val p0 = agents[best]
-        var aim = angleOf(p0.body.x - a.body.x, p0.body.y - a.body.y)
-        if (second >= 0) {
-            val s0 = agents[second]
-            val b = angleOf(s0.body.x - a.body.x, s0.body.y - a.body.y)
-            val diff = shortestRotation(aim, b)
-            aim += min((def.shieldArc - 10f) * 0.6f, abs(diff)) * 0.5f * (if (diff >= 0f) 1f else -1f)
+    val st = a.stepper
+    val vs = vsOf(a)
+    threatEval(a, time)
+    if (vs.rel.isNaN()) vs.rel = if (a.omniNow.isNaN()) def.shieldOffset else shortestRotation(a.body.facing, a.omniNow)
+    val on = st?.shieldUp == true
+    val md = missileDirOf(a, step)
+    val aim = aimShipOf(a, vs)
+    var desired = Float.NaN
+    if (md.isNaN() || (!vs.bigInArc && vs.underThreat())) {
+        if (aim >= 0) desired = leanedAim(a, vs, aim, if (on) def.shieldArc else 0f)
+        else if (!md.isNaN()) desired = md
+        else if (on) desired = nearestWithin(a, 1000f)
+    } else desired = md
+    vs.desired = desired
+    val facing = a.body.facing
+    if (desired.isNaN()) {
+        vs.noAimFor += DT * a.tm()
+        if (vs.noAimFor > 15f) vs.rel = def.shieldOffset
+    } else {
+        vs.noAimFor = 0f
+        if (!on) vs.rel = shortestRotation(facing, desired)
+        else {
+            val world = normalizeAngle(facing + vs.rel)
+            val need = shortestRotation(world, desired)
+            val av = a.body.angularVelocity
+            var rate = Math.toDegrees(100.0 / max(1f, def.hitRadius)).toFloat()
+            if (av != 0f && need != 0f && (av > 0f) != (need > 0f)) rate = max(rate, abs(av) - 5f)
+            val stepA = rate * DT * a.tm()
+            vs.rel = shortestRotation(facing, normalizeAngle(world + need.coerceIn(-stepA, stepA)))
         }
-        val rate = Math.toDegrees(100.0 / max(1f, def.hitRadius)).toFloat()
-        val turn = shortestRotation(a.omniNow, aim)
-        val step = rate * DT * a.tm()
-        a.omniNow = normalizeAngle(a.omniNow + turn.coerceIn(-step, step))
     }
+    a.omniNow = normalizeAngle(facing + vs.rel)
     return a.omniNow
+}
+
+/** The aim at [aim] leaned toward the heaviest other listed threat (J.java:203-225). */
+private fun VanillaSim.leanedAim(a: Agent, vs: VsState, aim: Int, activeArc: Float): Float {
+    val p = agents[aim]
+    var ang = angleOf(p.body.x - a.body.x, p.body.y - a.body.y)
+    var second = -1; var sw = 0f
+    for (e in agents) {
+        val k = e.index
+        if (k == aim || !vs.listed[k]) continue
+        if (vs.w[k] > sw) { sw = vs.w[k]; second = k }
+    }
+    if (second >= 0) {
+        val s = agents[second]
+        val b = angleOf(s.body.x - a.body.x, s.body.y - a.body.y)
+        val diff = shortestRotation(ang, b)
+        ang += min((activeArc - 10f) * 0.6f, abs(diff)) * 0.5f * (if (diff >= 0f) 1f else -1f)
+    }
+    return normalizeAngle(ang)
+}
+
+/** Toward the nearest enemy ship within [r] (OO0O.Ö00000(ship, r)), else straight ahead. */
+private fun VanillaSim.nearestWithin(a: Agent, r: Float): Float {
+    var best: Agent? = null; var bd = r
+    for (e in agents) {
+        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
+        val d = dist(a, e)
+        if (d < bd) { bd = d; best = e }
+    }
+    return best?.let { angleOf(it.body.x - a.body.x, it.body.y - a.body.y) } ?: a.body.facing
 }
 
 /**
  * Vanilla's DO_NOT_USE_FLUX, approximated (shields.md §5.1: set by the threat-flee maneuver while the ship doesn't
  * face within 30 deg of the threat, not by the strafe's back-off): backing off (CAT ships: retreating) and facing
- * more than 30 deg away from [t] (or no target). It stops manual fire and drops an omni shield.
+ * more than 30 deg away from [t] (or no target). It stops manual fire and drops a shield.
  */
 internal fun VanillaSim.doNotUseFlux(a: Agent, time: Float, t: Agent?): Boolean {
     val backing = if (a.cat) steering?.mode(a, time) == SteerMode.RETREAT else a.backingOff
