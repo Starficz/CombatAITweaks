@@ -395,6 +395,47 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             visibleToEnemy = getFogOfWar(1 - ship.owner)?.isVisible(ship) != false,
             carrier = ship.variant?.isCarrier == true && ship.launchBaysCopy.size >= 0.66f * ship.numFighterBays,
             noAutoEscort = ship.hullSpec.hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.NO_AUTO_ESCORT),
+            bays = ship.captureBays(),
+            pullBackFighters = if (ship.launchBaysCopy.isEmpty()) null else ship.isPullBackFighters,
+            carrierTarget = ai?.aiFlags?.takeIf { it.hasFlag(AIFlags.CARRIER_FIGHTER_TARGET) }
+                ?.let { (it.getCustom(AIFlags.CARRIER_FIGHTER_TARGET) as? ShipAPI)?.id },
+        )
+    }
+    return out
+}
+
+/** Wing spec tags the fighter AI reads (FighterAI, AttackRunManeuver, maneuvers/M, EscortTargetManeuverV3; RC7). */
+private val FIGHTER_AI_TAGS = setOf("attack_at_an_angle", "keep_at_range", "leader_no_swarm", "wingmen_no_swarm",
+    "rapid_reform", "match_leader_facing", "target_escort_target", "independent_of_carrier", "stay_in_front_of_ship")
+
+/**
+ * A carrier's bays with a wing, for the vanilla sim's bay and carrier models ([BayInfo]): the wing's role, size,
+ * members flying (leader first), refit time (x fighterRefitTimeMult, B.java:161-162 RC7), the bay's rate, replacement
+ * clock and fast replacements, and when each returning member lands.
+ */
+private fun ShipAPI.captureBays(): List<BayInfo> {
+    val bays = launchBaysCopy
+    if (bays.isEmpty()) return emptyList()
+    val refitMult = mutableStats.fighterRefitTimeMult.modifiedValue
+    val out = ArrayList<BayInfo>(bays.size)
+    for (bay in bays) {
+        val w = bay.wing ?: continue
+        val leader = w.leader
+        val members = w.wingMembers.filter { it.isAlive && !it.isHulk && it.isCapturedForPrediction() }
+            .sortedBy { if (it === leader) 0 else 1 }.map { it.id }
+        val returning = w.returning.mapNotNull { r ->
+            val f = r.fighter ?: return@mapNotNull null
+            if (!f.isAlive || f.isHulk) null
+            else if (f.isLanding) 1.5f
+            else MathUtils.getDistance(f.location, location) / max(50f, f.maxSpeed) + 3f
+        }
+        out += BayInfo(
+            role = w.spec.role.name, size = w.spec.numFighters, members = members,
+            refit = w.spec.refitTime * refitMult, rate = bay.currRate, nextIn = bay.timeUntilNextReplacement,
+            fast = bay.fastReplacements, range = w.range, attackRunRange = w.spec.attackRunRange,
+            returning = returning.toFloatArray(), wingId = w.wingId ?: "",
+            formation = w.spec.formation?.name ?: "V", attackPositionOffset = w.spec.attackPositionOffset,
+            tags = w.spec.tags.filter { it in FIGHTER_AI_TAGS },
         )
     }
     return out
