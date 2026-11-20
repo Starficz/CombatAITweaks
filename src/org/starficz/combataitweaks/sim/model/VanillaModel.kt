@@ -41,6 +41,8 @@ class VanillaInfo(
     val nonCombatOrders: Boolean = false,
     /** Retreating at the capture (ShipAPI.isRetreating: a retreat order, RetreatManeuver). */
     val retreating: Boolean = false,
+    /** A CAT ship whose frame AI was steering a retreat at the capture (the planner's retreat resume margin). */
+    val catRetreating: Boolean = false,
     /** Its assignment (CombatAssignmentType name, "" none) and that assignment's target ship (null: none / a location). */
     val assignment: String = "",
     val assignmentTargetId: String? = null,

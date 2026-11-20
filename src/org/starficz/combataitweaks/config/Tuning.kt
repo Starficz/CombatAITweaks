@@ -315,6 +315,14 @@ object Tuning {
     /** Retreat once the planner's latest safe retreat time is less than this many seconds away (§8). */
     val retreatBuffer by knob("retreatBuffer", 1f, 0f, 5f, Group.RETREAT, exposed = true)
     /**
+     * A ship the last plan had retreating keeps retreating (published "now") unless the new plan's retreat time is at
+     * least this many seconds away; 0: off (before 2026-11-20). Without it the retreat flipped back and forth (0.22
+     * flips per ship-second, a retreat's median 1 s: the next snapshot saw it safer and sent it back), while the sims
+     * fly one plan and assume a retreat holds. The flip-backs' new retreat times: median 2.2 s, a quarter past 3.7 s,
+     * 24 % never (base2 traces).
+     */
+    val retreatResume by knob("retreatResume", 3f, 0f, 10f, Group.RETREAT)
+    /**
      * The retreat field stops falling back once every enemy ship is this many seconds (at its top speed) out of reach;
      * 0: off.
      */

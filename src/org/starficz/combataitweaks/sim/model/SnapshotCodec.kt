@@ -1139,6 +1139,7 @@ object SnapshotCodec {
         w.key("nonCombat"); w.bool(x.nonCombat)
         w.key("nonCombatOrders"); w.bool(x.nonCombatOrders)
         w.key("retreating"); w.bool(x.retreating)
+        w.key("catRetreating"); w.bool(x.catRetreating)
         w.key("assignment"); w.str(x.assignment)
         w.key("assignmentTargetId"); x.assignmentTargetId.let { n -> if (n == null) w.nul() else { w.str(n) } }
         w.key("assignmentX"); w.num(x.assignmentX)
@@ -1180,6 +1181,7 @@ object SnapshotCodec {
         nonCombat = if (o.has("nonCombat")) o.b("nonCombat") else false,
         nonCombatOrders = if (o.has("nonCombatOrders")) o.b("nonCombatOrders") else false,
         retreating = if (o.has("retreating")) o.b("retreating") else false,
+        catRetreating = if (o.has("catRetreating")) o.b("catRetreating") else false,
         assignment = if (o.has("assignment")) o.s("assignment") else "",
         assignmentTargetId = if (o.has("assignmentTargetId")) (if (o.isNull("assignmentTargetId")) null else o.s("assignmentTargetId")) else null,
         assignmentX = if (o.has("assignmentX")) o.f("assignmentX") else Float.NaN,

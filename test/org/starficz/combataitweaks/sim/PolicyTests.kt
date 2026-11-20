@@ -14,3 +14,14 @@ internal fun policyTests() {
     check(flown.retreatAt("b") < 0f, "policy: a retreat due within the buffer starts at once")
     check(flown.retreatAt("c") >= NEVER, "policy: no retreat stays never, lead or not")
 }
+
+internal fun retreatResumeTests() {
+    val resume = org.starficz.combataitweaks.config.Tuning.retreatResume
+    check(org.starficz.combataitweaks.plan.retreatingBy(1.5f, 1f), "retreat resume: published 1.5 s, 1 s later: retreating (buffer 1)")
+    check(!org.starficz.combataitweaks.plan.retreatingBy(3f, 1f), "retreat resume: published 3 s, 1 s later: still advancing")
+    check(!org.starficz.combataitweaks.plan.retreatingBy(NEVER, 5f), "retreat resume: never stays advancing")
+    near(org.starficz.combataitweaks.plan.resumeHeld(resume - 0.5f, true), 0f, 1e-6f, "retreat resume: a retreating ship stays retreating under the margin")
+    near(org.starficz.combataitweaks.plan.resumeHeld(resume + 0.5f, true), resume + 0.5f, 1e-6f, "retreat resume: past the margin it advances again")
+    check(org.starficz.combataitweaks.plan.resumeHeld(NEVER, true) >= NEVER, "retreat resume: never (safe all horizon) advances again")
+    near(org.starficz.combataitweaks.plan.resumeHeld(1.5f, false), 1.5f, 1e-6f, "retreat resume: an advancing ship keeps the plan's time")
+}

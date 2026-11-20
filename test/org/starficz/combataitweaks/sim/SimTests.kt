@@ -63,6 +63,7 @@ fun main() {
     shieldBleedTests()
     ventDangerTests()
     policyTests()
+    retreatResumeTests()
     attackLockTests()
     println()
     println("UNIT TESTS: $passed ok, $failed failed")

@@ -44,6 +44,13 @@ enum class Branch(val code: String) {
  * and a share [Tuning.switchGainShare], so the sims' noise (dealt depends on what every other ship does) can't flip a
  * choice.
  */
+/** A ship published to retreat at [published] (relative to that snapshot) is retreating [dt] s later (the frame AI's rule). */
+fun retreatingBy(published: Float, dt: Float): Boolean = published < NEVER && published - dt < Tuning.retreatBuffer
+
+/** [t] as published for a ship that [wasRetreating]: it resumes advancing only when [t] is [Tuning.retreatResume] away. */
+fun resumeHeld(t: Float, wasRetreating: Boolean): Float =
+    if (Tuning.retreatResume > 0f && wasRetreating && t < Tuning.retreatResume) 0f else t
+
 fun netMargin(scale: Float): Float = maxOf(Tuning.switchMinGain, Tuning.switchGainShare * scale)
 
 /**
@@ -133,6 +140,9 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     fun bracket(id: String, b: Branch): Bracket? = all[b]!![id]
 
     private var lastSnapTime = -1f
+    /** The retreat times last published (relative to that snapshot), and the ships they had retreating by now. */
+    private var lastPublished: Map<String, Float> = emptyMap()
+    private val retreating = HashSet<String>()
     // per ship and branch, the last sim it flew that branch (and that sim's snapshot time): quiet-gap vent times read
     // it, not a sim where it vented at t = 0 and its flux reads low
     private val lastBy = Branch.entries.associateWith { HashMap<String, Map<String, VanillaSim.Result>>() }
@@ -191,6 +201,11 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     fun run(snap: Snapshot, maxSims: Int, onSim: (Step) -> Unit = {}): Int {
         val dt = if (lastSnapTime < 0f) 0f else snap.time - lastSnapTime
         lastSnapTime = snap.time
+        // ships retreating now: as captured from the frame AI, else (older snapshots) the frame AI's rule on the last
+        // published times (the replay's search is fresh each snapshot: none)
+        retreating.clear()
+        for (id in snap.cat) if (snap.vanilla[id]?.catRetreating == true) retreating += id
+        for ((id, p) in lastPublished) if (retreatingBy(p, dt)) retreating += id
         val inputs = snap.fullInputs()
         options.clear()
         for (id in snap.cat) {
@@ -426,7 +441,14 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     private fun flown(id: String): Bracket? = all[chosenOf(id)]!![id] ?: brackets[id]
 
     /** Each ship's published retreat time (seconds from the current snapshot; [NEVER]: none), in its flown branch. */
-    fun published(): Map<String, Float> = brackets.keys.associateWith { flown(it)!!.published() }
+    fun published(): Map<String, Float> =
+        brackets.keys.associateWith { resumeHeld(it, flown(it)!!.published()) }.also { lastPublished = it }
+
+    /**
+     * [t] as published: a ship the last plan had retreating stays retreating ("now") unless [t] is at least
+     * [Tuning.retreatResume] away ([NEVER] included), so a retreat isn't undone by the next snapshot seeing it safer.
+     */
+    internal fun resumeHeld(id: String, t: Float): Float = resumeHeld(t, id in retreating)
 
     fun unsaveable(id: String): Boolean = flown(id)?.unsaveable == true
 
@@ -495,7 +517,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         val branch = HashMap<String, Branch>()
         for (id in snap.cat) branch[id] = switch[id] ?: chosenOf(id)
         return planOf(snap, byId, branch, if (ruleSwitch.isEmpty()) rules else rules + ruleSwitch) { id, b ->
-            (all[b]!![id] ?: brackets[id])?.published() ?: NEVER
+            resumeHeld(id, (all[b]!![id] ?: brackets[id])?.published() ?: NEVER)
         }.also { it.lead = Tuning.retreatBuffer }   // the frame AI retreats this much before the published time
     }
 

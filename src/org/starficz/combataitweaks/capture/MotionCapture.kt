@@ -435,6 +435,7 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             nonCombat = ship.isNonCombat(false),
             nonCombatOrders = ship.isNonCombat(true),
             retreating = ship.isRetreating,
+            catRetreating = org.starficz.combataitweaks.frame.V3Ships.of(ship)?.retreatingNow == true,
             assignment = order?.name ?: "",
             assignmentTargetId = (tasks?.getAssignmentFor(ship)?.target as? com.fs.starfarer.api.combat.DeployedFleetMemberAPI)?.ship?.id,
             assignmentX = tasks?.getAssignmentFor(ship)?.target?.location?.x ?: Float.NaN,
