@@ -326,8 +326,10 @@ class SimWeapon(
     /** Its weapon group's index on the ship (-1: unknown, older snapshots): vanilla's autofire discipline is per group. */
     val group: Int = -1,
     /**
-     * Its shots can hit allies (collision class PROJECTILE_FF / MISSILE_FF, learned from live shots; true when not
-     * seen yet or in older snapshots): vanilla's friendly-fire hold applies to it (gunnery.md §6).
+     * Vanilla's friendly-fire hold applies to it (gunnery.md §6): its projectile collision class isn't one the hold
+     * leaves out ([org.starficz.combataitweaks.sim.weapons.CollisionRules.holdsForAllies], from the weapon's spec;
+     * before 2026-11-20 learned from the first live shot seen, PROJECTILE_FF / MISSILE_FF only); true in older
+     * snapshots.
      */
     val friendlyFire: Boolean = true,
     /**
@@ -369,7 +371,10 @@ class SimWeapon(
     /** DO_NOT_CONSERVE and NO_MANUAL_FIRE hints. */
     val doNotConserve: Boolean = false,
     val noManualFire: Boolean = false,
-    /** Missile weapons: its missiles are MISSILE_FF (can hit allies), as seen on live shots; false unknown. */
+    /**
+     * Missile weapons: its missiles hit allies they meet (MISSILE_FF, HITS_SHIPS_AND_ASTEROIDS...:
+     * [org.starficz.combataitweaks.sim.weapons.CollisionRules.hitsAllies], from the weapon's spec); false unknown.
+     */
     val missileFf: Boolean = false,
     /**
      * Its ordnance point cost on this ship (WeaponSpecAPI.getOrdnancePointCost with the captain's and the variant's
@@ -562,7 +567,7 @@ class InFlightMissile(
     /** Where it was spawned (a DEM's trigger angle measures from it); NaN: unknown (older snapshots). */
     val spawnX: Float = Float.NaN,
     val spawnY: Float = Float.NaN,
-    /** MISSILE_FF: it can hit the launching side's ships too. */
+    /** Its collision class hits the launching side's ships too (MISSILE_FF, HITS_SHIPS_AND_ASTEROIDS...). */
     val friendlyFire: Boolean = false,
 )
 

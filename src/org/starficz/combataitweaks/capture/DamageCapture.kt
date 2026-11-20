@@ -41,6 +41,7 @@ import org.starficz.combataitweaks.sim.model.InFlightMissile
 import org.starficz.combataitweaks.sim.model.InFlightShot
 import org.starficz.combataitweaks.sim.model.MirvInfo
 import org.starficz.combataitweaks.sim.model.MissileInfo
+import org.starficz.combataitweaks.sim.weapons.CollisionRules
 import org.starficz.combataitweaks.sim.weapons.PdWeapon
 import org.starficz.combataitweaks.sim.weapons.PointDefense
 import org.starficz.combataitweaks.sim.model.ShieldKind
@@ -116,7 +117,6 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
 
     val missiles = ArrayList<InFlightMissile>()
     for (proj in projectiles) {
-        WeaponCollision.learn(proj)
         if (proj.isFading || proj.isExpired) continue
         if (proj is MissileAPI) {
             if (!proj.isFlare) proj.toInFlight()?.let { missiles += it }
@@ -441,6 +441,9 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         else -> damage * burst / max(0.1f, cycle)
     }
     val (mx, my) = toLocal(w.location)
+    // its shots' collision class from the spec (a fighter's: collisionClassByFighter), what vanilla's AI reads; a
+    // projectile spec the getter can't handle (a damaging explosion on a non-fighter casts wrongly, J.java:1212): unknown
+    val collisionClass = runCatching { w.projectileCollisionClass }.getOrNull()?.name
 
     return SimWeapon(
         mountX = mx, mountY = my,
@@ -470,7 +473,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         op = opCost(w),
         aimHint = if (w.hasAIHint(WeaponAPI.AIHints.DO_NOT_AIM) || w.hasAIHint(WeaponAPI.AIHints.GUIDED_POOR)) 1 else 0,
         group = getWeaponGroupFor(w)?.let { g -> weaponGroupsCopy.indexOf(g) } ?: -1,
-        friendlyFire = WeaponCollision.canHitFriends(w.id) ?: true,
+        friendlyFire = CollisionRules.holdsForAllies(collisionClass),
         lessVsShields = w.hasAIHint(WeaponAPI.AIHints.USE_LESS_VS_SHIELDS),
         slotId = w.slot.id ?: "",
         antiFighter = w.hasAIHint(WeaponAPI.AIHints.ANTI_FTR),
@@ -491,7 +494,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         beamBurst = if (w.isBurstBeam) beamSpec?.burstDuration ?: 0f else 0f,
         doNotConserve = w.hasAIHint(WeaponAPI.AIHints.DO_NOT_CONSERVE),
         noManualFire = w.hasAIHint(WeaponAPI.AIHints.NO_MANUAL_FIRE),
-        missileFf = missileSpec != null && WeaponCollision.canHitFriends(w.id) == true,
+        missileFf = missileSpec != null && CollisionRules.hitsAllies(collisionClass),
     )
 }
 
@@ -692,7 +695,7 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
         kind = damageType.toKind(), softFlux = false, info = info, flightTime = flightTime, targetId = targetId,
         demState = demState, demElapsed = demElapsed, hitpoints = hitpoints, radius = collisionRadius,
         spawnX = spawnLocation?.x ?: Float.NaN, spawnY = spawnLocation?.y ?: Float.NaN,
-        friendlyFire = collisionClass == com.fs.starfarer.api.combat.CollisionClass.MISSILE_FF,
+        friendlyFire = CollisionRules.hitsAllies(collisionClass?.name),
     )
 }
 

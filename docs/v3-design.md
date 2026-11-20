@@ -1345,8 +1345,8 @@ Fixes this round (all `VanillaSimParams` switches):
     across the hull (0, +-0.3, +-0.6 of its half-width seen from that ray) instead of one cell per ray (one cell took
     ~31 % more hull than the same real hits at their real points, agents/vanillahull54). Older snapshots spread over
     the neighbouring rays (+-15, +-30 deg).
-  - Missile friendly-fire hold (missileFfHold; SimWeapon.friendlyFire, learned per weapon id from live shots'
-    collision class by capture/WeaponCollision): guided missiles that can hit allies hold on a blocked line like
+  - Missile friendly-fire hold (missileFfHold; SimWeapon.friendlyFire, from each weapon's projectile
+    collision class from the weapon spec, sim/weapons/CollisionRules): guided missiles that can hit allies hold on a blocked line like
     projectiles (n54b seed 4: a 30-missile frag salvo fired through an ally the real atlas held for).
   - Drone strike missile term (droneStrikeMissileFilter): vanilla's threat count within 10 s (MissileSim.threatCount)
     plus its heavy-missile count within 1,500 (MissileSim.heavyCount, N.Ô00000: damage >= 200, frag x 0.33, closing),
