@@ -65,7 +65,12 @@ internal fun VanillaSim.boostTick(a: Agent) {
     // vanilla (String.java:250-283, 405-425): the timer runs while the flux level is at or below the minimum; any
     // increase that takes flux above it (shield upkeep, firing, hits) resets it; venting / overloaded reset it
     val rose = st != null && st.risePeak >= 0f && st.risePeak / maxF > level
-    val zero = st != null && !a.down() && st.flux / maxF <= level + 1e-4f
+    // a ship with launch bays whose fighters aren't pulled back is held at a flux floor above the zero-flux level
+    // (Ship.java:2574-2597, RC4: Helmsmanship's level + a frame's dissipation + min(100, 1 % of max flux)): no boost.
+    // Carriers ran 1.2-1.4x real speed without it (condor 75 vs 53.5)
+    val pulledBack = carriers.getOrNull(a.index)?.pullBack ?: a.info?.pullBackFighters
+    val floor = pulledBack == false
+    val zero = !floor && st != null && !a.down() && st.flux / maxF <= level + 1e-4f
     a.zeroFor = if (zero && !rose) a.zeroFor + DT else 0f
     a.baseLim = if (zero && a.zeroFor >= BOOST_DELAY) a.boostedLim else a.cruiseLim
 }
