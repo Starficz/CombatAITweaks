@@ -622,6 +622,7 @@ private fun ShipAPI.capturePointDefense(): PointDefense? {
             speed = if (w.isBeam) PdWeapon.BEAM_SPEED else w.projectileSpeed.coerceAtLeast(100f), spread = spread,
             dps = dpsVsMissiles,
             inaccuracy = if (bestLeading) 1f else (baseK - w.spec.autofireAccBonus).coerceAtLeast(1f),
+            fluxPerSecond = w.sustainedFluxPerSecond,
         )
     }
     return if (list.isEmpty()) null else PointDefense(list, collisionRadius)

@@ -400,6 +400,9 @@ class VanillaSim(
         /** The least of its PD weapons' hold reaches (range + 50): a live missile within it holds every one. */
         val pdReach = pd.minOfOrNull { shooter.weapons[it].range + 50f } ?: 0f
         val hold = BooleanArray(shooter.weapons.size)
+        /** Its point defense against missiles, and per weapon its twin there (-1: none): a PD gun busy with a missile. */
+        var pdFire: PdFire? = null
+        var pdTwin: IntArray? = null
         /**
          * Missiles the ship AI fires itself, never on autofire: STRIKE, limited to 20 rounds or fewer, or not aimable
          * (DO_NOT_AIM / GUIDED_POOR, missile-fire.md §1 eligible(): n46 seed 6, an Executor's Locusts autofired 12k in
@@ -508,7 +511,7 @@ class VanillaSim(
         val pdOfSide = HashMap<Int, ArrayList<PdFire>>()
         for (a in agents) {
             val pd = inputs.pointDefense[a.id]?.takeIf { it.weapons.isNotEmpty() } ?: continue
-            pdOfSide.getOrPut(a.owner) { ArrayList() } += PdFire(pd, a.tl, null, silent = { !alive(a) || a.down() || a.phased })
+            pdOfSide.getOrPut(a.owner) { ArrayList() } += pdFireFor(a, pd)
         }
         // fighters' PD guns too (n57: ~5-9 % of missile damage taken in carrier fights)
         for (f in fighters) {
@@ -721,7 +724,11 @@ class VanillaSim(
                         }
                         val near = if (best2 == Float.POSITIVE_INFINITY) Float.MAX_VALUE else sqrt(best2)
                         val hold = g.hold
-                        for (k in g.pd) hold[k] = near <= g.shooter.weapons[k].range + 50f
+                        // a PD gun with a twin in the ship's PD holds off ships while that twin has a missile target
+                        // (private.java:235-247: missiles first); others by the nearest missile's distance
+                        val tw = g.pdTwin; val pf = g.pdFire
+                        for (k in g.pd) hold[k] = if (tw != null && pf != null && tw[k] >= 0) pf.engaged(tw[k], i)
+                            else near <= g.shooter.weapons[k].range + 50f
                         g.volley.hold = hold
                         g.volley.missileNear = near <= g.pdReach
                     }

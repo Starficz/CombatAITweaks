@@ -32,6 +32,8 @@ class PdWeapon(
      * accuracy bonus, at least 1; 1 with "best target leading" (Integrated Point Defense AI).
      */
     val inaccuracy: Float,
+    /** Sustained flux per second while it fires (0: unknown, older snapshots: none). */
+    val fluxPerSecond: Float = 0f,
 ) {
     companion object {
         const val BEAM_SPEED = 1e6f
@@ -72,6 +74,20 @@ class PdFire(
      * phased); null: never.
      */
     private val silent: (() -> Boolean)? = null,
+    /**
+     * The step-wise engagement (the vanilla sim, where every missile flies step by step together): each step's eligible
+     * missiles are gathered and each weapon picks among them as vanilla's autofire does ([resolve]). False: the older
+     * first-come claim with a fixed [ACQUIRE] (missiles flown one after another).
+     */
+    private val stepwise: Boolean = false,
+    /** The ship's flux: PD shots pay it like any weapon (B/E.deductEnergy); null: free. */
+    private val gate: FluxGate? = null,
+    /** Per weapon: its flux/s (from the gun model when the snapshot has none); null: [PdWeapon.fluxPerSecond]. */
+    private val fluxOf: FloatArray? = null,
+    /** Whether the ship's autofire has its flux-using weapons off (DO_NOT_USE_FLUX); null: never. */
+    private val noFlux: (() -> Boolean)? = null,
+    /** Seed for the weapons' random picks (stable per ship). */
+    private val seed: Int = 0,
 ) {
     private val steps = timeline.steps
     private val n = pd.weapons.size
@@ -96,10 +112,22 @@ class PdFire(
         private val out = FloatArray(1)
 
         /** The damage this ship's PD lands on the missile in step [i] (fleet-wide PD sums it over the defenders). */
-        fun landingAt(i: Int): Float = if (pending.isEmpty()) 0f else pending[i]
+        fun landingAt(i: Int): Float {
+            if (stepwise) resolveBefore(i)
+            return if (pending.isEmpty()) 0f else pending[i]
+        }
+
+        /** Adds [d] to the damage landing on it at step [land] (the step-wise resolution). */
+        internal fun land(land: Int, d: Float) {
+            if (pending.isEmpty()) pending = scratch?.floats(steps) ?: FloatArray(steps)
+            if (land < steps) pending[land] += d
+        }
+
+        internal val missileRadius get() = radius
 
         /** Step [i]: the missile at (x, y) with velocity (vx, vy) and acceleration (ax, ay); free PD weapons shoot. */
         fun engage(i: Int, x: Float, y: Float, vx: Float, vy: Float, ax: Float, ay: Float) {
+            if (stepwise) { register(this, i, x, y, vx, vy, ax, ay); return }
             if ((i >= offFrom && i < offUntil) || silent?.invoke() == true) {
                 // venting: no weapon fires, and whatever was acquiring loses it
                 if (near) { java.util.Arrays.fill(inRange, 0f); java.util.Arrays.fill(firing, 0f); near = false }
@@ -150,9 +178,128 @@ class PdFire(
         }
     }
 
+    // ------------------------------------------------------------------ step-wise engagement (the vanilla sim)
+
+    // per weapon: turret angle (ship-local), current missile, time on it, next re-pick step, last step it held a missile,
+    // whether it was aimed at its missile last step
+    private val turret = FloatArray(n) { pd.weapons[it].slotAngle }
+    private val cur = arrayOfNulls<Track>(n)
+    private val onTarget = FloatArray(n)
+    private val nextPick = IntArray(n)
+    private val heldAt = IntArray(n) { -10 }
+    private val wasAimed = BooleanArray(n)
+    // the step being gathered and its candidates: track, weapon, and the state to aim at it (STRIDE floats each)
+    private var candStep = -1
+    private var cCount = 0
+    private var cTrack = arrayOfNulls<Track>(16)
+    private var cK = IntArray(16)
+    private var cData = FloatArray(16 * STRIDE)
+
+    /**
+     * Whether PD weapon [k] held a missile target lately (its gun then leaves ships alone): the last resolved step, i - 2
+     * while the guns of step i fire (step i - 1 resolves when the missiles fly step i).
+     */
+    fun engaged(k: Int, i: Int): Boolean = heldAt[k] >= i - 2
+
+    private fun resolveBefore(i: Int) {
+        if (candStep in 0 until i) { resolve(candStep); candStep = -1; cCount = 0 }
+    }
+
+    /** Gathers [t] at step [i] as a candidate of every PD weapon with it in range and arc (+15 deg wide, :435). */
+    private fun register(t: Track, i: Int, x: Float, y: Float, vx: Float, vy: Float, ax: Float, ay: Float) {
+        resolveBefore(i)
+        if ((i >= offFrom && i < offUntil) || silent?.invoke() == true) return
+        val sx = timeline.x[i]; val sy = timeline.y[i]
+        val r = reach + t.missileRadius
+        val cdx = x - sx; val cdy = y - sy
+        if (cdx * cdx + cdy * cdy > r * r) return
+        candStep = i
+        val facing = timeline.facing[i]
+        val c = kotlin.math.cos(facing * DEG_TO_RAD); val s = kotlin.math.sin(facing * DEG_TO_RAD)
+        for (k in 0 until n) {
+            val w = pd.weapons[k]
+            val mx = sx + w.mountX * c - w.mountY * s
+            val my = sy + w.mountX * s + w.mountY * c
+            val dx = x - mx; val dy = y - my
+            val wr = w.range + t.missileRadius
+            if (dx * dx + dy * dy > wr * wr) continue
+            if (w.arc < 360f && abs(shortestRotation(facing + w.slotAngle, angleOf(dx, dy))) > w.arc / 2f + 7.5f) continue
+            if (cCount == cK.size) {
+                cTrack = cTrack.copyOf(cCount * 2); cK = cK.copyOf(cCount * 2); cData = cData.copyOf(cCount * 2 * STRIDE)
+            }
+            cTrack[cCount] = t; cK[cCount] = k
+            val o = cCount * STRIDE
+            cData[o] = x; cData[o + 1] = y; cData[o + 2] = vx; cData[o + 3] = vy; cData[o + 4] = ax; cData[o + 5] = ay
+            cData[o + 6] = mx; cData[o + 7] = my; cData[o + 8] = facing
+            cCount++
+        }
+    }
+
+    /**
+     * Each PD weapon's fire at step [s] (translation of obfuscated code, private.java:76-133, 188-216, 393-455, RC7): it
+     * re-picks every (0.5-1) x 0.25 s, keeping a missile it is aimed at, else a RANDOM eligible one; without one it
+     * polls every 0.05-0.1 s. Its turret slews at its turn rate; it fires once within 0.75 x the missile's radius / its
+     * distance (rad) of it, paying its flux (none while the ship's autofire is under DO_NOT_USE_FLUX); time on target
+     * sharpens the lead (k - t / 15). Replaces the first-come claim and a fixed 0.3 s acquire.
+     */
+    private fun resolve(s: Int) {
+        val sx = timeline.x[s]; val sy = timeline.y[s]
+        val ux = FireControl.velocityX(timeline, s); val uy = FireControl.velocityY(timeline, s)
+        val free = noFlux?.invoke() != true
+        for (k in 0 until n) {
+            // this weapon's candidates: whether its current missile is one, and how many there are
+            var count = 0; var curAt = -1
+            for (q in 0 until cCount) if (cK[q] == k) { if (cTrack[q] === cur[k]) curAt = q; count++ }
+            if (count == 0) { if (cur[k] != null && s >= nextPick[k]) { cur[k] = null; onTarget[k] = 0f }; continue }
+            var at = curAt
+            if (s >= nextPick[k] || cur[k] == null) {
+                val h = (seed * 31 + k) * 1103515245 + s * 12345
+                val r = ((h ushr 8) and 0xFFFF) / 65536f
+                if (at < 0 || !wasAimed[k]) {
+                    var pick = (r * count).toInt().coerceIn(0, count - 1)
+                    for (q in 0 until cCount) if (cK[q] == k) { if (pick == 0) { at = q; break }; pick-- }
+                }
+                nextPick[k] = s + max(1, kotlin.math.round((0.5f + 0.5f * r) * 0.25f / DT).toInt())
+            }
+            if (at < 0) continue
+            val t = cTrack[at]!!
+            if (t !== cur[k]) { cur[k] = t; onTarget[k] = 0f }
+            heldAt[k] = s
+            fireAt(k, t, at * STRIDE, s, sx, sy, ux, uy, free)
+        }
+    }
+
+    private val out = FloatArray(1)
+
+    private fun fireAt(k: Int, t: Track, o: Int, s: Int, sx: Float, sy: Float, ux: Float, uy: Float, free: Boolean) {
+        val w = pd.weapons[k]
+        val x = cData[o]; val y = cData[o + 1]
+        val mx = cData[o + 6]; val my = cData[o + 7]
+        val dx = x - mx; val dy = y - my
+        val d = max(1f, sqrt(dx * dx + dy * dy))
+        val bearing = shortestRotation(cData[o + 8], angleOf(dx, dy))
+        val turn = shortestRotation(turret[k], bearing)
+        val maxTurn = w.turnRate * DT
+        turret[k] = normalizeAngle(turret[k] + turn.coerceIn(-maxTurn, maxTurn))
+        val aimed = abs(shortestRotation(turret[k], bearing)) <= max(0.75f * t.missileRadius / d * RAD_TO_DEG, 0.5f)
+        wasAimed[k] = aimed
+        if (!aimed) return
+        val flux = (fluxOf?.get(k) ?: w.fluxPerSecond) * DT
+        val g = gate
+        if (flux > 0f && g != null) { if (!free || !g.affords(flux)) return; g.spend(flux) }
+        onTarget[k] += DT
+        val kNow = max(1f, w.inaccuracy - onTarget[k] / 15f)
+        val p = hitChance(w, kNow, mx, my, sx, sy, ux, uy, pd.shipRadius, x, y, cData[o + 2], cData[o + 3], cData[o + 4],
+            cData[o + 5], t.missileRadius, out)
+        if (p <= 0f) return
+        t.land(s + max(1, ceil(out[0] / DT).toInt()), w.dps * DT * p)
+    }
+
     companion object {
-        /** Seconds a missile must be in range and arc before a PD weapon fires at it. */
+        /** Seconds a missile must be in range and arc before a PD weapon fires at it (the first-come engagement). */
         const val ACQUIRE = 0.3f
+        /** Floats per step-wise candidate. */
+        private const val STRIDE = 9
         /** A PD projectile's own radius, added to the missile's. */
         const val SHOT_RADIUS = 5f
         private val EMPTY = FloatArray(0)
@@ -207,4 +354,30 @@ class PdFire(
             return p * track
         }
     }
+}
+
+/**
+ * [a]'s point defense in the vanilla sim: step-wise, paying flux from its defence (its gun model's flux/s for weapons
+ * the snapshot has none for, matched by mount), silent while it is dead, down or phased, held by DO_NOT_USE_FLUX; its
+ * gun learns which of its weapons are twins of these ([VanillaSim.Gun.pdTwin]).
+ */
+internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense): PdFire {
+    val ws = a.shooter?.weapons ?: emptyList()
+    fun twinOf(p: PdWeapon): Int {
+        for (k in ws.indices) if (abs(ws[k].mountX - p.mountX) < 0.5f && abs(ws[k].mountY - p.mountY) < 0.5f) return k
+        return -1
+    }
+    val fluxOf = FloatArray(pd.weapons.size) { q ->
+        val p = pd.weapons[q]
+        if (p.fluxPerSecond > 0f) p.fluxPerSecond else twinOf(p).let { k -> if (k >= 0) FireDiscipline.perSecond(ws[k]) else 0f }
+    }
+    val g = gunOf[a.id]
+    val fire = PdFire(pd, a.tl, null, silent = { !alive(a) || a.down() || a.phased }, stepwise = true,
+        gate = a.stepper?.gate, fluxOf = fluxOf, noFlux = g?.let { gg -> { gg.volley.noFlux } }, seed = a.id.hashCode())
+    if (g != null) {
+        val twin = IntArray(ws.size) { -1 }
+        for (q in pd.weapons.indices) { val k = twinOf(pd.weapons[q]); if (k >= 0) twin[k] = q }
+        g.pdTwin = twin; g.pdFire = fire
+    }
+    return fire
 }

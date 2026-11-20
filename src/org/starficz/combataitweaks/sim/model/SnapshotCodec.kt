@@ -857,6 +857,7 @@ object SnapshotCodec {
         w.key("spread"); w.num(x.spread)
         w.key("dps"); w.num(x.dps)
         w.key("inaccuracy"); w.num(x.inaccuracy)
+        w.key("fluxPerSecond"); w.num(x.fluxPerSecond)
         w.endObj()
     }
 
@@ -871,6 +872,7 @@ object SnapshotCodec {
         spread = o.f("spread"),
         dps = o.f("dps"),
         inaccuracy = o.f("inaccuracy"),
+        fluxPerSecond = if (o.has("fluxPerSecond")) o.f("fluxPerSecond") else 0f,
     )
 
     fun encVanillaInfo(w: JsonW, x: VanillaInfo) {

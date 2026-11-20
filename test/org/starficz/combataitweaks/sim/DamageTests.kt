@@ -709,6 +709,13 @@ private fun pointDefense() {
     val a2 = MissileSim(defense(), 0, still(400, y = 40f), fleetPd = listOf(sharedPd)).also { it.run(listOf(missile(1500f, y = 40f, info = missileInfo(hp = 150f)))) }
     check(a1.intercepted + a2.intercepted == 1, "pd fleet: one ally weapon engages one missile at a time across targets") {
         "${a1.intercepted} ${a2.intercepted}" }
+    // the step-wise engagement (the vanilla sim): the same ally shoots the light missile down as it flies step by step
+    val stepPd = PdFire(beamPd, still(400, x = 300f, y = 150f), null, stepwise = true)
+    val stepped = MissileSim(defense(), 0, still(400), fleetPd = listOf(stepPd))
+    stepped.launch(light)
+    for (i in 0 until 400) stepped.advanceTo(i)
+    check(stepped.hits.isEmpty() && stepped.intercepted == 1, "pd step-wise: an ally's PD shoots down the missile") {
+        "${stepped.hits.size} ${stepped.intercepted}" }
     // a defender that is down (dead, venting, overloaded, phased) is silent
     val downPd = PdFire(beamPd, still(400, x = 300f, y = 150f), null, silent = { true })
     val through = MissileSim(defense(), 0, still(400), fleetPd = listOf(downPd)).also { it.run(listOf(light)) }
