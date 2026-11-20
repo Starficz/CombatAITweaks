@@ -181,7 +181,8 @@ class VanillaSim(
         /** DO_NOT_BACK_OFF: captured (all horizon), or set for 5 s by its burn drive's long dash (A.java:570). */
         val doNotBackOffFlag = info?.flags?.contains("DO_NOT_BACK_OFF") == true
         var doNotBackOffUntil = -1f
-        fun doNotBackOff(time: Float) = doNotBackOffFlag || time < doNotBackOffUntil
+        /** (with the side's strengths captured, [battleLost] re-evaluates the flag: the captured one holds 1 s) */
+        fun doNotBackOff(time: Float) = (doNotBackOffFlag && (time < 1f || (info?.strength ?: -1f) < 0f)) || time < doNotBackOffUntil
         val phase = (hash(id) % 1000) / 1000f
         /** Its quantum disruptor (AcausalDisruptorStats, ai/system/While.java); null: none. */
         val disruptor = ship.system?.takeIf { isDisruptor(it) }?.let { Disruptor(it) }
@@ -279,6 +280,37 @@ class VanillaSim(
         var orbitFlipped = false
         var strafeRoll = false
         var approachT = 0f
+        /**
+         * The maneuver beside the strafe and the pursuit ([pickManeuver]): 0 none, [MV_ESCORT] (the escortee [escortee],
+         * its slot offset, next slot pick), [MV_MOVE] (to [moveX], [moveY]), [MV_RETREAT] (retreat ordered / captured,
+         * [travel]: its travel drive is on).
+         */
+        var mv = 0
+        /** Its assignment's target ship and ordered escortee as agent indices (-2: not resolved yet, -1: none). */
+        var orderTarget = -2
+        var orderEscort = -2
+        var escortee = -1
+        var slotX = 0f
+        var slotY = 0f
+        var slotNext = 0f
+        var moveX = 0f
+        var moveY = 0f
+        var retreatOrder = info?.retreating == true
+        var travel = false
+        /** AVOIDING_BORDER until; collision avoidance active until, its heading (NaN none), its next check. */
+        var borderUntil = if (info?.flags?.contains("AVOIDING_BORDER") == true) 1f else -1f
+        var avoidUntil = -1f
+        var avoidHeading = Float.NaN
+        var avoidNext = 0f
+        /** The live broadside offset (maneuvers/V.java, re-scored every 0.5-1 s) and its preferred side's roll until. */
+        var broadside = ship.bestFacingOffset
+        var broadsideNext = 0f
+        /** The strafe's crowd flag (StrafeTargetManeuverV2.java:418-452): crowded, back away through the escape gap. */
+        var crowded = false
+        /** A front shield's facing shift toward the biggest other threat (StrafeTargetManeuverV2.java:647-660). */
+        var coverShift = 0f
+        /** The strafe may take the safe-vent stand-off (pickManeuver's last strafe argument: not when harassing). */
+        var ventStandoff = true
         /** The orbit update's next time (every 0.2-0.4 s), and the side out of an ally's line of fire (+1: it crosses on the left). */
         var orbitNext = 0f
         var allySide = 0

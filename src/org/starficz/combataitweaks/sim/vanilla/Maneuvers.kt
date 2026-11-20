@@ -37,8 +37,11 @@ import org.starficz.combataitweaks.sim.weapons.*
 
 internal fun VanillaSim.decide(a: Agent, time: Float) {
     val dt = DT * a.tm()
+    // the admiral's per-ship retreat on its ~1 s tick (the statistics' cadence)
+    if (time >= a.nextStat) admiralRetreat(a, time)
     sampleStats(a, time)
     stalledBackOff(a, time)
+    collisionCheck(a, time)
     updateThreat(a, time)
     // the vent module (decisions.md §5.1): high-flux timer every step, the checks every 0.5-1 s
     if (a.flux() > 0.7f) a.highT += dt else { a.highT = 0f; a.highTLimit = 4f + 6f * roll(a, time, 9) }
@@ -48,16 +51,26 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
     }
     // the maneuver: a new pick when it ends (decisions.md §1)
     a.maneuverLeft -= dt
-    val tgtGone = a.target < 0 || agents[a.target].stepper?.let { it.hull <= 0f } == true
+    val tgtGone = when (a.mv) {
+        MV_ESCORT -> !alive(agents[a.escortee])
+        MV_MOVE, MV_RETREAT -> false
+        else -> a.target < 0 || agents[a.target].stepper?.let { it.hull <= 0f } == true
+    }
     if (a.maneuverLeft <= 0f || tgtGone) pickManeuver(a, time)
+    when (a.mv) {
+        MV_RETREAT -> { retreatMove(a, time); return }
+        MV_ESCORT -> { escortMove(a, time); return }
+        MV_MOVE -> { moveToMove(a, time); return }
+    }
     if (a.target < 0) { Motion.step(a.body, a.lim, 0f, 0f, true, DT); return }
     // the strafe's slow update every 0.5-1 s (StrafeTargetManeuverV2.java:376-466, RC7): the re-pick clears badTarget
     // and sets it only from a pick (a null pick keeps the target); the pursuit keeps its target (maneuvers/super.java)
     if (time >= a.nextRepick) {
         a.nextRepick = time + 0.75f
-        if (!a.inPursuit) {
+        // (an ordered target is kept: keepTarget, StrafeTargetManeuverV2.java:380-383)
+        if (!a.inPursuit && orderTarget(a) != a.target) {
             a.badTarget = false
-            cluster(a)?.let { (t, bad) -> a.target = t; a.badTarget = bad }
+            cluster(a, time)?.let { (t, bad) -> a.target = t; a.badTarget = bad }
         }
     }
     if (time >= a.nextSlow) {
@@ -72,7 +85,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
  * no say: under two candidates, or none exposed. badTarget is the nearest's partial min dot (the inner loop stops at
  * the first other candidate outside it) under 0.5.
  */
-internal fun VanillaSim.cluster(a: Agent): Pair<Int, Boolean>? {
+internal fun VanillaSim.cluster(a: Agent, time: Float): Pair<Int, Boolean>? {
     var n = 0
     var sx = 0f; var sy = 0f; var sw = 0f
     for (e in agents) {
@@ -105,7 +118,7 @@ internal fun VanillaSim.cluster(a: Agent): Pair<Int, Boolean>? {
     // the facing ship with the nearest's flag; the nearest instead (bad) when the facing one isn't already its target
     var tgt = f
     var bad = nearestBad
-    if (f.index != a.target && nearest != null && nearest !== f) { tgt = nearest; bad = true }
+    if (f.index != a.target && nearest != null && nearest !== f && a.borderUntil < time) { tgt = nearest; bad = true }
     if (a.reckless) bad = false
     return tgt.index to bad
 }
@@ -141,14 +154,14 @@ internal fun VanillaSim.nearestEnemy(a: Agent, minOrd: Int): Int {
 }
 
 /** pickManeuver's target (decisions.md §2.2): the captured live target first, then the cluster picker, then the fallbacks. */
-internal fun VanillaSim.pickTarget(a: Agent) {
+internal fun VanillaSim.pickTarget(a: Agent, time: Float) {
     // the first pick of the run takes the live target the snapshot captured (maneuverLeft is already below 0 by
     // then: the step decrements it first, so "== 0" never held and every vanilla ship ignored its live target,
     // n46 seed 6: an Eagle fighting a Hammerhead 900 away switched to a cruiser 2,900 away and vented)
     val first = a.target < 0 && !a.picked
     a.picked = true
     val live = if (first) a.ship.maneuverTargetId?.let { id -> agents.firstOrNull { it.id == id && it.owner != a.owner } } else null
-    val pick = cluster(a)
+    val pick = cluster(a, time)
     if (live != null) { a.target = live.index; a.badTarget = pick?.takeIf { it.first == live.index }?.second ?: false }
     else if (pick != null) { a.target = pick.first; a.badTarget = pick.second }
     else { a.target = fallbackTarget(a); a.badTarget = false }
@@ -199,10 +212,14 @@ internal fun VanillaSim.maneuverRange(a: Agent, t: Agent, harass: Boolean, moveI
  * 8 s) and the target disabled (the pursuit when aligned). Durations get vanilla's +-0.5 s jitter (a stable roll).
  */
 internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
-    pickTarget(a)
-    a.inPursuit = false
     a.pursuing = false
+    a.ventStandoff = true
+    if (pickOrders(a, time)) return
+    pickTarget(a, time)
+    // an ordered intercept / strike target within 2700 is forced (_c66.java; BasicShipAI.java:810-829)
+    orderTarget(a).takeIf { it >= 0 && dist(a, agents[it]) < 2700f }?.let { a.target = it; a.badTarget = false }
     if (a.target < 0) return
+    if (autoEscort(a, time)) return
     val t = agents[a.target]
     val d = dist(a, t)
     val radii = radii(a, t)
@@ -210,8 +227,11 @@ internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
     val tf = Math.toRadians(t.body.facing.toDouble())
     val tfx = cos(tf).toFloat(); val tfy = sin(tf).toFloat()
     var behind = (tfx * (a.body.x - t.body.x) + tfy * (a.body.y - t.body.y)) / max(1f, d) < -0.25f
-    val harass0 = (a.personality == "cautious" || a.personality == "timid") && !a.aggressive && a.ord() <= t.ord() &&
+    // harass: a HARASS assignment, or cautious / timid vs a ship its size or bigger (BasicShipAI.java:947-984)
+    val harass0 = (a.info?.assignment == "HARASS" ||
+        ((a.personality == "cautious" || a.personality == "timid") && a.ord() <= t.ord())) && !a.aggressive &&
         a.info?.automated != true
+    if (harass0) a.ventStandoff = false
     // HARASS_MOVE_IN (BasicShipAI.java:1093-1102): behind the target with a friend beyond it, for 3 + size s
     if (harass0 && time >= a.harassMoveInUntil && behind && friendsBeyond(a, t, d) > 0) a.harassMoveInUntil = time + 3f + a.ord()
     val moveIn = harass0 && time < a.harassMoveInUntil
@@ -256,7 +276,8 @@ private fun VanillaSim.pickManeuverRest(a: Agent, t: Agent, time: Float, range: 
     val tThreat = t.threatRange()
     val bearing = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
     // maneuvers.V: is its best facing (nearly) nose-on? (5 deg frigates, 11 others); not: the strafe stands in for the pursuit
-    val aligned = abs(a.ship.bestFacingOffset) <= if (a.ship.hullClass == HullClass.FRIGATE) 5f else 11f
+    a.broadside = broadsideOffset(a, time)
+    val aligned = abs(a.broadside) <= if (a.ship.hullClass == HullClass.FRIGATE) 5f else 11f
     val noPursue = time < a.backOffFlagUntil || a.backingOff
     // B6: facing it within 60 deg and near: strafe toward the side with more allied weight
     if (abs(shortestRotation(bearing, a.body.facing)) < 60f && d < max(tThreat, range) + radii + 1500f) {
@@ -303,7 +324,7 @@ private fun VanillaSim.pickManeuverRest(a: Agent, t: Agent, time: Float, range: 
 }
 
 /** Starts the strafe at [arg] for [dur] (+-0.5 s), with an explicit strafe side ([side] != 0) until its slow update. */
-private fun VanillaSim.setStrafe(a: Agent, arg: Float, dur: Float, side: Int, d: Float, time: Float) {
+internal fun VanillaSim.setStrafe(a: Agent, arg: Float, dur: Float, side: Int, d: Float, time: Float) {
     a.range = arg
     a.maneuverLeft = max(0.5f, dur + jitter(a, d))
     a.inPursuit = false
@@ -319,7 +340,7 @@ private fun VanillaSim.setStrafe(a: Agent, arg: Float, dur: Float, side: Int, d:
 }
 
 /** Starts vanilla's pursuit (maneuvers/super.java, RC7) with speed cap [frac] for [dur] (+-0.5 s). */
-private fun VanillaSim.setPursuit(a: Agent, t: Agent, frac: Float, dur: Float, d: Float, time: Float) {
+internal fun VanillaSim.setPursuit(a: Agent, t: Agent, frac: Float, dur: Float, d: Float, time: Float) {
     a.maneuverLeft = max(0.5f, dur + jitter(a, d))
     a.inPursuit = true
     a.pursuing = true
@@ -335,7 +356,7 @@ internal fun VanillaSim.hullLevelOf(e: Agent): Float =
     e.stepper?.let { st -> e.def?.let { st.hull / max(1f, it.maxHull) } } ?: 1f
 
 /** setManeuver's +-0.5 s jitter, as a stable per-ship roll. */
-private fun VanillaSim.jitter(a: Agent, d: Float) = (hash(a.id + d.toInt() / 100) % 1000) / 1000f - 0.5f
+internal fun VanillaSim.jitter(a: Agent, d: Float) = (hash(a.id + d.toInt() / 100) % 1000) / 1000f - 0.5f
 
 /** A deterministic roll in [0, 1) per ship, time and [salt] (stands in for vanilla's Math.random()). */
 internal fun VanillaSim.roll(a: Agent, time: Float, salt: Int): Float {
@@ -658,7 +679,9 @@ internal fun VanillaSim.slowGeometry(a: Agent, time: Float) {
         side = if (l > r) 1 else if (r > l) -1 else 0
     }
     a.sideCentroid = side
-    a.covers = shieldCovers(a, t)
+    a.covers = shieldCovers(a, t, time)
+    a.broadside = broadsideOffset(a, time)
+    a.crowded = crowded(a, t)
     a.inDanger = inDanger(a, time)
     if (aheadOfFriends(a, t)) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f)
 }
@@ -792,8 +815,12 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     if (a.doNotBackOff(time)) { backOff = false; fluxDisadv = false }
     // the safe-vent hold: steady and bolder ships about to vent park just outside the target's reach (§4.5)
     var ventHold = false
-    if ((a.aggressive || a.personality == "steady") && time < a.safeVentUntil && a.flux() > 0.1f &&
-        !a.badTarget && covers) {
+    // (StrafeTargetManeuverV2.java:976-1023, RC7: reckless / aggressive / steady or moving in to harass, allowed by
+    // pickManeuver, SAFE_VENT, no bad target, not avoiding the border, covered; the target's missiles and any hostile
+    // missile arrive after the vent + 1 s)
+    if ((a.aggressive || a.personality == "steady" || time < a.harassMoveInUntil) && a.ventStandoff &&
+        time < a.safeVentUntil && a.flux() > 0.1f && !a.badTarget && covers && time >= a.borderUntil &&
+        ventStandoffSafe(a, t, d)) {
         ventHold = true
         backOff = false; fluxDisadv = false
     }
@@ -849,7 +876,14 @@ private fun VanillaSim.strafeMove(a: Agent, t: Agent, time: Float, d: Float, hol
     // facing: the lead point, offset toward the broadside, capped (§4.8)
     val lead = leadBearing(a, t)
     val cap = if (d > holdBase) max(30f, 80f - 30f * (d - holdBase) / max(1f, a.ship.collisionRadius)) else 80f
-    val desiredFacing = lead + a.ship.bestFacingOffset.coerceIn(-cap, cap)
+    // a front shield shifts toward the biggest other threat (StrafeTargetManeuverV2.java:647-660); a crowded ship
+    // whose broadside side matches faces away from its escape heading (:744-776)
+    val base = lead + a.coverShift
+    var desiredFacing = base + a.broadside.coerceIn(-cap, cap)
+    if (a.crowded && !a.escapeCentre.isNaN()) {
+        val s = shortestRotation(a.escapeCentre + 180f, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))
+        if ((a.broadside < -5f && s > 0f) || (a.broadside > 5f && s < 0f)) desiredFacing = a.escapeCentre + 180f
+    }
     val bearing = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
     val rate = bearingRate(a, t)
     // one command per sim, cleared each use (nothing keeps it past applyAndTurn; perf: one allocation per strafe step)
@@ -865,7 +899,12 @@ private fun VanillaSim.strafeMove(a: Agent, t: Agent, time: Float, d: Float, hol
             approaching = true
             if (off > 60f) { if (turnLeft) cmd.left = true else cmd.right = true; strafedToTurn = true }
         } else if (d >= hold - 100f && !a.badTarget && covers && !fluxDisadv && !a.inDanger) {
-            if (d > hold + 20f) {
+            if (d > hold + 20f && time < a.borderUntil) {
+                // AVOIDING_BORDER: toward the map centre (StrafeTargetManeuverV2.java:1218-1224)
+                moveInDirection(a, angleOf(-a.body.x, -a.body.y), cmd)
+                applyAndTurn(a, cmd, desiredFacing, dt, time, rate)
+                return
+            } else if (d > hold + 20f) {
                 approaching = true
                 val hr = Math.toRadians(lead.toDouble())
                 if (cos(hr).toFloat() * a.body.vx + sin(hr).toFloat() * a.body.vy < 1.05f * a.baseLim.maxSpeed) {
@@ -891,7 +930,7 @@ private fun VanillaSim.strafeMove(a: Agent, t: Agent, time: Float, d: Float, hol
         moveInDirection(a, escapeHeading(a, t, fleeWant(a, t, lead), backOff, time), cmd)
     } else {
         val side = if (a.allySide != 0) -a.allySide else if (a.sideCentroid != 0) -a.sideCentroid else a.orbitSide
-        moveInDirection(a, lead + 180f + side * 15f, cmd)
+        moveInDirection(a, lead + 180f + side * (if (time < a.borderUntil) 45f else 15f), cmd)
     }
     applyAndTurn(a, cmd, desiredFacing, dt, time, rate)
 }
@@ -958,21 +997,85 @@ internal fun VanillaSim.widestGap(a: Agent, padded: Boolean): Pair<Float, Float>
     return normalizeAngle(bestFrom + best / 2f) to best.toFloat()
 }
 
-/** movement.md §4.3 shieldCovers: the biggest other threat lies within the shield's cover arc of the target. */
-internal fun VanillaSim.shieldCovers(a: Agent, t: Agent): Boolean {
+/**
+ * The shield's cover of the biggest other threat (StrafeTargetManeuverV2.java:557-661, RC7), on the slow update: of
+ * the enemies other than the target that threaten us ([enemyThreat]) and whose reach + radii + 500 is at least the
+ * target's distance (vanilla compares with the target's), the biggest threat whose biggest per-shot hit is at least
+ * 0.2 x our armor (any, at low hull); it is covered when within 0.6 x (shield arc - 20) of the lead bearing (no shield,
+ * full arc: always; reckless mode: always). A front shield turns toward it by min(off - cover / 2, cover / 2)
+ * ([Agent.coverShift]). Not modelled: the missile-avoidance heading's part (the flocking AI's dodge).
+ */
+internal fun VanillaSim.shieldCovers(a: Agent, t: Agent, time: Float): Boolean {
+    a.coverShift = 0f
     val def = a.def ?: return true
-    if (def.shield == ShieldKind.NONE || def.shieldArc >= 359f) return true
+    if (def.shield == ShieldKind.NONE || def.shieldArc >= 360f) return true
+    val cover = max(0f, 0.6f * (def.shieldArc - 20f))
     val lead = leadBearing(a, t)
-    val cover = 0.6f * (def.shieldArc - 20f)
-    var best: Agent? = null; var bestD = Float.MAX_VALUE
+    val dT = dist(a, t)
+    val lowHull = (a.stepper?.hull ?: Float.MAX_VALUE) < 150f * a.ord()
+    val armor = def.armor?.rating ?: 0f
+    var best = 0f; var bestB = 0f
     for (e in agents) {
-        if (e === t || e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.down()) continue
+        if (e === t || e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
+        if (e.threatRange() + a.ship.collisionRadius + e.ship.collisionRadius + 500f < dT) continue
         val d = dist(a, e)
-        if (d > e.threatRange() + e.ship.collisionRadius + a.ship.collisionRadius) continue
-        if (d < bestD) { bestD = d; best = e }
+        val th = enemyThreat(a, e, d, time)
+        if (th <= best) continue
+        if (!lowHull) {
+            var shot = 0f
+            for (w in e.shooter?.weapons ?: emptyList()) shot = max(shot, w.damage)
+            if (shot < 0.2f * armor) continue
+        }
+        best = th; bestB = angleOf(e.body.x - a.body.x, e.body.y - a.body.y)
     }
-    val b = best ?: return true
-    return abs(shortestRotation(lead, angleOf(b.body.x - a.body.x, b.body.y - a.body.y))) <= cover
+    if (best <= 0f) return true
+    val off = abs(shortestRotation(lead, bestB))
+    if (def.shield == ShieldKind.FRONT) a.coverShift = max(0f, min(off - cover / 2f, cover * 0.5f)) * Math.signum(shortestRotation(lead, bestB))
+    if (off > cover) {
+        if (a.reckless) { a.coverShift = 0f; return true }
+        return false
+    }
+    return true
+}
+
+/**
+ * The strafe's crowd check (StrafeTargetManeuverV2.java:418-452, RC7), on the slow update: enemies (size >= own - 2)
+ * in the front and back halves (around the lead bearing) within the hold + 250 x (size + 1), less allies within
+ * min(hold, 1000), over 1 net; or two such enemies; or overloaded / venting. Not in reckless mode unless down; not
+ * without a strafe side.
+ */
+internal fun VanillaSim.crowded(a: Agent, t: Agent): Boolean {
+    if (a.sideCentroid == 0) return false
+    val lead = leadBearing(a, t)
+    val hold = a.range + radii(a, t)
+    val far = hold + 250f * (a.ord() + 1)
+    val near = min(hold, 1000f)
+    var ef = 0; var eb = 0; var af = 0; var ab = 0
+    for (e in agents) {
+        if (e === a || !alive(e) || e.owner !in 0..1 || e.ord() < a.ord() - 2) continue
+        val d = dist(a, e)
+        val front = abs(shortestRotation(lead, angleOf(e.body.x - a.body.x, e.body.y - a.body.y))) <= 90f
+        if (e.owner != a.owner) { if (d <= far) { if (front) ef++ else eb++ } }
+        else if (d <= near) { if (front) af++ else ab++ }
+    }
+    val c = ef - af + eb - ab > 1 || ef + eb >= 2 || a.down()
+    return c && (!a.reckless || a.down())
+}
+
+/**
+ * The safe-vent stand-off's missile tests (StrafeTargetManeuverV2.java:992-997, RC7): the target's guided missiles
+ * (DO_NOT_AIM / GUIDED_POOR, with ammo) would arrive after the vent + 1 s, and no hostile missile arrives within it.
+ */
+internal fun VanillaSim.ventStandoffSafe(a: Agent, t: Agent, d: Float): Boolean {
+    val st = a.stepper ?: return true
+    val ventT = st.flux / max(1f, a.def?.ventRate ?: 1f)
+    var eta = Float.MAX_VALUE
+    val close = closing(t, a)
+    for (w in t.shooter?.weapons ?: emptyList()) {
+        if (w.missile == null || w.aimHint != 1 || w.ammo == 0) continue
+        eta = min(eta, max(0f, (d - t.ship.collisionRadius) / max(1f, w.speed + close)))
+    }
+    return eta > ventT + 1f && missileThreats(a, ventT + 1f) <= 0
 }
 
 /**
@@ -1086,6 +1189,7 @@ internal fun VanillaSim.moveInDirection(a: Agent, heading: Float, cmd: Cmd) {
 internal fun VanillaSim.applyAndTurn(a: Agent, cmd: Cmd, wantFacing: Float, dt: Float, time: Float, rate: Float = 0f) {
     val b = a.body
     var desiredFacing = wantFacing
+    if (time < a.avoidUntil) avoidSteer(a, cmd)
     a.disp?.let { ds ->
         var fx = 0f; var sx = 0f
         if (cmd.fwd) fx += 1f; if (cmd.back) fx -= 1f; if (cmd.left) sx += 1f; if (cmd.right) sx -= 1f
@@ -1301,6 +1405,7 @@ internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
     if (time < a.nextStall) return
     val h = ((a.index * 40503) xor ((time * 1000f).toInt() * 2654435)) and 0xFFFF
     a.nextStall = time + 0.25f + 0.5f * h / 65535f
+    battleLost(a, time)
     // (vanilla also wants the history full, ~20 s; the sim's prefill stands for the battle before the snapshot)
     if (a.target < 0) return
     if (a.backingHist.mean(5f) >= 0.01f) return
