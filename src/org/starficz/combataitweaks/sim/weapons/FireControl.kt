@@ -311,6 +311,13 @@ class Gunnery(
     /** Whether weapon [k] is in its firing cycle (charging, firing or cooling down: vanilla's isFiring, roughly). */
     fun cycling(k: Int): Boolean = states[k].phase != WeaponPhase.READY
 
+    /**
+     * Weapon [k] mid-burst as AutofireManagerV2's burst guard counts it (:107-108): a burst of more than one shot under
+     * way, or a burst beam firing.
+     */
+    fun inBurst(k: Int): Boolean = states[k].phase == WeaponPhase.FIRING &&
+        (weapons[k].mode == FireMode.BURST_BEAM || (weapons[k].mode != FireMode.BEAM && weapons[k].burstSize > 1))
+
     /** Weapon [k]'s cooldown left (its ship's seconds; 0 when not cooling down). */
     fun cooldownLeft(k: Int): Float = states[k].let { if (it.phase == WeaponPhase.COOLDOWN) it.timeLeft else 0f }
 

@@ -79,13 +79,32 @@ class Volley(
      * with a flux-using weapon (AutofireManagerV2.java:88, :231, RC7) and leaves the rest as they were.
      */
     var noFlux = false
+    /**
+     * Vanilla's DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS on the ship this step (the vanilla sim sets it from the vent
+     * module's B back-off, new.java:446-448, RC7): a flux-using group that doesn't fit the budget goes off at once
+     * (AutofireManagerV2.java:149-152). (AttackAIModule.java:195-198 also sets it, but its latch starts true and is never
+     * cleared, so that site is dead code.)
+     */
+    var nonEssential = false
+    /** The ship's own max speed + 20 is over its target's, or the target is a fighter (V2:203; true: unknown). */
+    var slowerTarget = true
+    /** Flux per second its phase cloak or system drinks this step (V2:57-63: out of the net dissipation). */
+    var fluxDrain = 0f
+    /** Phased this step (V2:69: hard-flux mode counts it as a shield). */
+    var phased = false
+    /** A hostile missile threatens the ship (V2 :89 `var3`, the collision module's missile danger): PD groups stay on. */
+    var missileNear = false
     private val merged = BooleanArray(weapons.size)
+    private val inBurst = BooleanArray(weapons.size)
 
     fun step(i: Int, gate: FluxGate) {
         if (i % RETARGET_STEPS == 0 || aimPending) { retarget(i); aimPending = false }
         if (discipline != null && i % FireDiscipline.EVERY_STEPS == 0) {
             val t = if (shipTarget >= 0) targets[shipTarget].target.hullClass else null
-            discipline.toggle(weapons, gate, t, enabled!!, noFlux)
+            for (k in weapons.indices) inBurst[k] = gunnery.inBurst(k)
+            discipline.drain = fluxDrain; discipline.phased = phased; discipline.missileNear = missileNear
+            discipline.nonEssential = nonEssential; discipline.slower = slowerTarget
+            discipline.toggle(weapons, gate, t, enabled!!, noFlux, inBurst)
         }
         val h = hold
         val f = force
@@ -163,6 +182,23 @@ class Volley(
 }
 
 /**
+ * The vanilla sim's per-step inputs to [a]'s autofire discipline (AutofireManagerV2, RC7): its target's speed against
+ * its own (+0.25 threshold), the flux its phase cloak and mobility system drink (net dissipation), phased (hard-flux
+ * mode) and DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS. The missile threat is set with the PD hold.
+ */
+internal fun VanillaSim.autofireState(g: VanillaSim.Gun, a: VanillaSim.Agent, time: Float) {
+    val v = g.volley
+    val t = if (a.target >= 0) agents[a.target] else null
+    v.slowerTarget = t == null || a.lim.maxSpeed + 20f > t.lim.maxSpeed
+    val st = a.stepper
+    val run = a.mob
+    v.phased = a.phased
+    v.fluxDrain = (if (a.phased && st != null) st.phaseUpkeep else 0f) +
+        (if (run != null && run.on) run.info.fluxPerSecond else 0f)
+    v.nonEssential = time < a.nonEssentialUntil
+}
+
+/**
  * Vanilla's autofire flux discipline for ships its AI fires (translation of obfuscated code:
  * `combat.ai.attack.AutofireManagerV2`, every 0.4–0.7 s per weapon group; the sim treats each weapon as a group
  * and re-decides every 0.5 s):
@@ -235,8 +271,16 @@ class FireDiscipline(
         return o
     }
 
-    fun toggle(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray, noFlux: Boolean = false) {
-        if (vanilla) { toggleVanilla(weapons, gate, target, enabled, noFlux); return }
+    /** The ship's state for the vanilla rule this decision (set by [Volley]; see its fields of the same meaning). */
+    var drain = 0f
+    var phased = false
+    var missileNear = false
+    var nonEssential = false
+    var slower = true
+
+    fun toggle(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray, noFlux: Boolean = false,
+               inBurst: BooleanArray? = null) {
+        if (vanilla) { toggleVanilla(weapons, gate, target, enabled, noFlux, inBurst); return }
         val level = gate.level()
         var budget = max(0f, dissipation - upkeep) * NEUTRAL_SHARE
         val order = orderFor(weapons)
@@ -265,8 +309,22 @@ class FireDiscipline(
         }
     }
 
+    /**
+     * AutofireManagerV2.o00000 (AutofireManagerV2.java:44-237, RC7) per group in group order:
+     * - DO_NOT_USE_FLUX: a group that uses flux goes off, nothing else (:88, :231);
+     * - a group with a PD weapon stays on while flux < 0.95 or a missile threatens (`must`, :89), and so does a group
+     *   with half its weight (S1 M2 L4) mid-burst or firing a burst beam (:90-122); both spend their flux/s;
+     * - fits = no flux used, or its flux/s < (net - spent) x share; hard-flux mode: or one volley < 0.33 x free flux
+     *   below 0.9 (:131-147); not fitting under DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS: off at once (:149-152);
+     * - fitting (not an inverted conserve group): on, spent (:157-162); else under 10 s of free flux (x1.5 with PD): off;
+     *   on with a falling slope: stays on (inverted groups too, :178); else the threshold, inverted for conserve groups
+     *   that use no flux (:181-227). The threshold's +0.25 needs a slower target or a fighter (:203).
+     * Net dissipation = dissipation - shield upkeep (shield up) - the phase cloak's and the system's flux/s (:53-63).
+     * Before v3.5 4c the sim kept flux-free groups on only below 0.95 (vanilla: always), had no `must` or burst guard,
+     * always gave the +0.25 and never took cloak/system flux out of the budget.
+     */
     private fun toggleVanilla(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray,
-                              noFlux: Boolean) {
+                              noFlux: Boolean, inBurst: BooleanArray?) {
         val level = gate.level()
         history[samples % SLOPE_SAMPLES] = level
         samples++
@@ -274,12 +332,13 @@ class FireDiscipline(
         orderFor(weapons)
         val costs = costs
         val shieldOn = gate.shieldUp()
-        val net = dissipation - if (shieldOn) upkeep else 0f
-        val hardMode = level < 0.9f && net > 0f && ((shieldOn && level <= gate.hardLevel() + 0.01f) || shieldless)
+        val net = dissipation - (if (shieldOn) upkeep else 0f) - drain
+        val hardMode = level < 0.9f && net > 0f && (((shieldOn || phased) && level <= gate.hardLevel() + 0.01f) || shieldless)
         val share = if (hardMode) 2f else max(0.1f, 0.5f - slope)
         var threshold = BASE_THRESHOLD + bonus
         if (target != null && target.ordinal >= ownClass.ordinal) {
-            threshold += SIZE_STEP * max(0, ownClass.ordinal - target.ordinal + 1) + SLOWER_TARGET
+            threshold += SIZE_STEP * max(0, ownClass.ordinal - target.ordinal + 1)
+            if (slower || target == HullClass.FIGHTER) threshold += SLOWER_TARGET
         }
         threshold = max(0f, threshold - 5f * slope)
         val firstToggle = !toggled
@@ -289,33 +348,56 @@ class FireDiscipline(
         // per weapon group in group-index order (AutofireManagerV2): the group's summed flux/s and per-shot cost, one
         // decision for all its weapons (the sim used to decide per weapon: n49 seed 6, an Executor's two 400 flux/s
         // HE beams each passed the 10 s free-flux test that the 800 flux/s group fails)
-        for (members in groupsFor(weapons)) {
-            var cost = 0f; var shot = 0f; var conserve = false
-            for (k in members) { cost += costs[k]; shot += weapons[k].fluxCost; if (weapons[k].conservative) conserve = true }
-            fun set(on: Boolean) { for (k in members) enabled[k] = on }
+        val groups = groupsFor(weapons)
+        for (gi in groups.indices) {
+            val members = groups[gi]
+            val cost = groupCost[gi]
+            var shot = 0f; var conserve = false; var usesFlux = false; var hasPd = false
+            var burstW = 0f; var totalW = 0f
+            for (k in members) {
+                val w = weapons[k]
+                shot += w.fluxCost
+                if (w.conservative) conserve = true
+                if (costs[k] > 0f || w.fluxCost > 0f) usesFlux = true
+                if (w.pd) hasPd = true
+                val wt = when (w.size) { 2 -> 2f; 3 -> 4f; else -> 1f }
+                totalW += wt
+                if (inBurst != null && inBurst[k]) burstW += wt
+            }
             val on = enabled[members[0]]
             // DO_NOT_USE_FLUX: a group with a flux-using weapon off, the others untouched
-            if (noFlux) { if (members.any { weapons[it].fluxCost > 0f }) set(false); continue }
-            if (cost <= 0f && conserve) {
-                if (level > threshold) set(true)
-                else if (level < max(0.05f, threshold - 0.1f) || firstToggle) set(false)
-                continue
-            }
-            if (cost <= 0f) { set(level < 0.95f); continue }
-            var fits = cost < (net - spent) * share
+            if (noFlux) { if (usesFlux) set(members, enabled, false); continue }
+            var must = hasPd && (missileNear || level < 0.95f)
+            if (on && burstW / max(1f, totalW) >= 0.5f) must = true
+            if (must) { set(members, enabled, true); spent += cost; continue }
+            val inverted = conserve && !usesFlux
+            var fits = !usesFlux || cost < (net - spent) * share
             if (hardMode && !fits) fits = level < 0.9f && shot < 0.33f * free
-            if (fits) { set(true); spent += cost; continue }
-            if (free / cost < MIN_SECONDS) { set(false); continue }
+            if (!fits && nonEssential) { if (on && usesFlux) set(members, enabled, false); continue }
+            if (fits && !inverted) { set(members, enabled, true); spent += cost; continue }
+            val secs = if (cost > 0f) free / cost * (if (hasPd) 1.5f else 1f) else 30f
+            if (secs < MIN_SECONDS) { set(members, enabled, false); continue }
             if (on && slope < 0f) { spent += cost; continue }
-            if (level > threshold) set(false)
-            else if (level < max(0.05f, threshold - 0.1f)) { set(true); spent += cost }
+            if (level > threshold) set(members, enabled, inverted)
+            else if (level < max(0.05f, threshold - 0.1f)) {
+                set(members, enabled, !inverted)
+                if (!inverted) spent += cost
+            } else if (inverted && firstToggle) set(members, enabled, false)
         }
     }
 
+    private fun set(members: IntArray, enabled: BooleanArray, on: Boolean) { for (k in members) enabled[k] = on }
+
     private var groupsOf: List<SimWeapon>? = null
     private var groups: List<IntArray> = emptyList()
+    /** Each group's flux/s as vanilla's group record has it (AttackAIModule.java:1814-1819, below). */
+    private var groupCost = FloatArray(0)
 
-    /** The weapons by group, in group order; weapons with no group (older snapshots) each on their own, in order. */
+    /**
+     * The weapons by group, in group order; weapons with no group (older snapshots) each on their own, in order. A
+     * group's flux/s sums its weapons' derived flux/s; a PD weapon's is the mean of its in-burst and sustained flux/s
+     * (AttackAIModule.java:1814-1816, RC7).
+     */
     private fun groupsFor(weapons: List<SimWeapon>): List<IntArray> {
         if (groupsOf === weapons) return groups
         val byGroup = java.util.TreeMap<Int, MutableList<Int>>()
@@ -325,6 +407,11 @@ class FireDiscipline(
             if (g >= 0) byGroup.getOrPut(g) { ArrayList() } += k else single += intArrayOf(k)
         }
         groups = byGroup.values.map { it.toIntArray() } + single
+        groupCost = FloatArray(groups.size) { gi ->
+            var c = 0f
+            for (k in groups[gi]) { val w = weapons[k]; c += if (w.pd) 0.5f * (perSecond(w) + burstPerSecond(w)) else perSecond(w) }
+            c
+        }
         groupsOf = weapons
         return groups
     }
@@ -343,6 +430,13 @@ class FireDiscipline(
             FireMode.BEAM -> w.fluxCost
             FireMode.BURST_BEAM -> w.fluxCost / max(0.1f, w.chargeUp + w.burstDuration + w.cooldown)
             else -> w.fluxCost / max(0.1f, w.chargeUp + w.burstDelay * (w.burstSize - 1) + w.cooldown)
+        }
+
+        /** Flux per second while a burst lasts (the spec's derived flux/s; the sustained one without bursts). */
+        fun burstPerSecond(w: SimWeapon): Float = when {
+            w.mode == FireMode.BURST_BEAM -> w.fluxCost / max(0.1f, w.burstDuration)
+            w.mode != FireMode.BEAM && w.burstSize > 1 -> w.fluxCost / max(0.1f, w.burstDelay * (w.burstSize - 1))
+            else -> perSecond(w)
         }
     }
 }

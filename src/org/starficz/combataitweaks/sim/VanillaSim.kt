@@ -223,6 +223,11 @@ class VanillaSim(
         var doNotVentUntil = -1f
         var backOffFlagUntil = if (info?.flags?.contains("BACK_OFF") == true) 0.5f else -1f
         /**
+         * DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS until (sim time): the vent module's B back-off sets it with BACK_OFF
+         * (new.java:446-448, RC7; the flag's default 0.5 s); autofire reads it ([Volley.nonEssential]).
+         */
+        var nonEssentialUntil = if (info?.flags?.contains("DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS") == true) 0.5f else -1f
+        /**
          * The engine's "corner cheese" stand-off (CombatEngine.checkCornerCheese, oO0O.java:303-322): its target sits in
          * a map corner, so it gets BACK_OFF + BACK_OFF_MIN_RANGE 3,700 every second; kept all horizon against that
          * target (the sim dropped BACK_OFF after 0.5 s and closed: n49 seed 1, 153 of 296 snapshots).
@@ -716,6 +721,7 @@ class VanillaSim(
                         val hold = g.hold
                         for (k in g.pd) hold[k] = near <= g.shooter.weapons[k].range + 50f
                         g.volley.hold = hold
+                        g.volley.missileNear = near <= g.pdReach
                     }
                 }
                 // the attack module (one plan: a missile volley or switched-off guns), forced on for the plan it
@@ -734,6 +740,7 @@ class VanillaSim(
                 }
                 // vanilla's DO_NOT_USE_FLUX reaches autofire too (vanilla ships; CAT ships fly their own AI)
                 if (a != null && !a.cat) g.volley.noFlux = doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)
+                if (a != null) autofireState(g, a, time)
                 g.volley.step(i, g.gate)
                 SimDebug.ship?.let { pre -> if (a != null && a.id.startsWith(pre) && i % 10 == 0) debugGuns(g, a, time) }
                 val threat = g.shooter.systemThreat
