@@ -1971,3 +1971,36 @@ way more." And shared target choice.
 - Unit tests: SafeRetargetTests (the pick, danger, reach; the verdict; no rule move to SAFE; a whole search: a ship
   retreating from a gunship advances on a quiet shielded enemy instead, published advancing, and stays so on the next
   snapshot).
+
+### Overkill diversion (the user, 2026-11-20; `Tuning.overkillDivert` 1, 0 = before)
+- Why (the user): ships chased or piled onto an enemy their allies were already killing; divert the furthest allies
+  with that target that aren't in range yet and have allies in front of them, keep the ones flanking or cutting it off.
+- Doomed target (`Search.divertPicks`): in this snapshot's last search sim with every ship on its chosen branch
+  (`lastPlanSim`: the plan's branches and rules at the search's retreat tries; read before verification's sims run, so
+  they all still run at once), an enemy ship two or more CAT ships fly at (their t = 0 pick) that dies within the
+  horizon (`Judge.deathTime`).
+- Candidates (`divertCandidates`, pure): its assignees not yet in weapon reach of it (edge distance over
+  `weaponReach`) with an ally ahead: a CAT ship assigned to it or already in reach of it, nearer the target, within
+  `divertCone` (30 deg) of the line from the target to the candidate. The cone's apex is at the target, not the
+  candidate: from the candidate any ally hugging the target falls inside a 30 deg cone whatever side it engages from,
+  so a ship closing from the north would count an ally fighting on the east side as "ahead" and be diverted; seen from
+  the target, "ahead" means on the candidate's own side. No separate flank-bearing test: a ship with no ally ahead on
+  its side keeps its target. Furthest first; per cluster the furthest free one (not venting or overloaded, not
+  diverted already) is tested.
+- Test: one more sim of the published plan (with the verification's), the candidates flying `TargetRule.SAFE` and
+  skipping their doomed enemy (`CatPolicy.avoid`: every rule's pick and the closest fallback skip it; retreat times as
+  published). Kept (`keepDivert`) when the doomed enemy still dies in the test sim, no more than `divertSlip` (0.5 s)
+  later than in the plan's own sim (when it dies there; "SLIPPED" otherwise), and then by the safe test's rule
+  (`safeVerdict`: no trouble for the ship or new trouble for its allies, cluster net value within the tie band or
+  better, the flux trade inside the band). One change a cluster: a branch switch, then a safe retarget, then a
+  diversion, then a rule move.
+- Kept: the ship flies SAFE with the enemy in `Search.avoid` (carried into every later sim of the plan, so the frame
+  AI's `Orders.target` is the new pick); the diversion is dropped once that enemy no longer dies in the plan's sim, or
+  leaves the field.
+- Replayed (v3plan12, base3 seeds 2 / 6, everything else on; diversion only in brackets): doomed enemy-snapshots 51 / 97,
+  candidates 71 / 49, tested 25 / 31, kept 5 / 3 (9 / 5), the enemy's death slipped 3 / 13 (6 / 16), tied with no better
+  trade 7 / 7, trouble 2 / 1, skipped (cluster changed otherwise) 8 / 6. The kept ones' doomed enemy dies 0.03 / 0.27 s
+  sooner (0.18 / 0.43). Plan dealt per CAT ship-snapshot 982 -> 976 / 1029 -> 1030 (off: 1030 -> 1032 / 1037 -> 1039).
+  0.2 more sims a snapshot.
+- Unit tests: OverkillDivertTests (in range, flankers, the cone and its knob, an in-range ally that flies elsewhere,
+  furthest first; the sim skipping the doomed enemy under closest and safe).

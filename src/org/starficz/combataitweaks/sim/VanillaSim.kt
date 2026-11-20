@@ -1296,6 +1296,10 @@ class VanillaSim(
         val retreatAtOf = FloatArray(agents.size) { policy.retreatAt(agents[it].id) }
         val ventAtOf = FloatArray(agents.size) { policy.ventAt(agents[it].id) }
 
+        /** Each CAT agent's diverted-off enemy ([CatPolicy.avoid]) as an agent index (-1: none). */
+        private val avoidIdx = IntArray(agents.size) { k ->
+            if (!agents[k].cat) -1 else policy.avoid(agents[k].id)?.let { e -> agents.indexOfFirst { it.id == e } } ?: -1
+        }
         /** Each agent's target rule (non-CAT ships: closest, unused). */
         private val rules = Array(agents.size) { k -> if (agents[k].cat) policy.rule(agents[k].id) else TargetRule.CLOSEST }
         /** The rules' view of the ships, only when some steered ship flies a rule other than closest. */
@@ -1330,11 +1334,12 @@ class VanillaSim(
         private fun pickTarget(a: Agent, i: Int): Int {
             val sc = scene
             val rule = rules[a.index]
-            if (sc == null || rule == TargetRule.CLOSEST) return closestEnemy(a)
+            val skip = avoidIdx[a.index]
+            if (sc == null || rule == TargetRule.CLOSEST) return closestEnemy(a, skip)
             // the previous snapshot's target at t = 0, so the live ship keeps it unless another is clearly better
             val cur = if (i == 0) policy.previous(a.id)?.let { id -> agents.indexOfFirst { it.id == id } } ?: -1 else target[a.index]
-            val t = sc.pick(rule, a.index, cur)
-            return if (t >= 0) t else closestEnemy(a)
+            val t = sc.pick(rule, a.index, cur, skip)
+            return if (t >= 0) t else closestEnemy(a, skip)
         }
 
         fun beginStep(i: Int, time: Float) {
@@ -1425,11 +1430,12 @@ class VanillaSim(
             if (face.isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, face, DT)
         }
 
-        private fun closestEnemy(a: Agent): Int {
+        /** [a]'s closest live enemy, not [skip] (an agent index; -1: none skipped). */
+        private fun closestEnemy(a: Agent, skip: Int = -1): Int {
             var best = -1
             var bestD = Float.MAX_VALUE
             for (e in agents) {
-                if (e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
+                if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.index == skip) continue
                 val d = dist(a, e) - e.ship.collisionRadius
                 if (d < bestD) { bestD = d; best = e.index }
             }

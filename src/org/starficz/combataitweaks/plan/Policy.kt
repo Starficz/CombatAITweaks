@@ -44,6 +44,11 @@ class CatPolicy(
      * published-plan sims) use that lead; the search's own tries use 0 (each sim tests the exact retreat time it records).
      */
     private val retreatLead: Float = 0f,
+    /**
+     * Ships diverted off an enemy that dies anyway (the overkill diversion, [Search.verify]): ship -> the enemy id its
+     * target pick skips under every rule, closest included. Absent: none.
+     */
+    private val avoid: Map<String, String> = emptyMap(),
 ) {
     fun retreatAt(id: String): Float = (retreatAt[id] ?: NEVER).let { if (it >= NEVER) it else it - retreatLead }
     fun ventAt(id: String): Float = ventAt[id] ?: NEVER
@@ -51,4 +56,5 @@ class CatPolicy(
     fun rule(id: String): TargetRule = rule[id] ?: TargetRule.CLOSEST
     fun previous(id: String): String? = previous[id]
     fun incoming(id: String): CatShield.Forecast? = incoming[id]
+    fun avoid(id: String): String? = avoid[id]
 }

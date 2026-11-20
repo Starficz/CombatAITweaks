@@ -277,6 +277,24 @@ object Tuning {
      * 2026-11-20: advancing the whole horizon, the event margin's trouble at 2-4 s rejected nearly every test).
      */
     val safeAdvance by knob("safeAdvance", 3f, 1f, 20f, Group.TARGET)
+    /**
+     * A/B switch: 1 (default, 2026-11-20) runs the overkill diversion test ([org.starficz.combataitweaks.plan.Search.verify]):
+     * an enemy two or more CAT ships fly at that dies within the horizon in the plan's sim is doomed; of its assignees
+     * not yet in weapon reach with an ally ahead on their approach ([divertCone]), the furthest, one per cluster a
+     * snapshot, flies [org.starficz.combataitweaks.plan.TargetRule.SAFE] skipping that enemy in one more sim of the
+     * published plan; kept by the safe test's rule (no new trouble, net value within the tie band, the flux trade
+     * inside it) when the enemy still dies, no more than [divertSlip] later. The user, 2026-11-20: ships chased or piled
+     * onto an enemy their allies were already killing. 0: no such test (before).
+     */
+    val overkillDivert by knob("overkillDivert", 1f, 0f, 1f, Group.TARGET)
+    /**
+     * The overkill diversion's "ally ahead" cone (degrees, half-angle) around the line from the doomed target to a
+     * candidate (apex at the target): an ally nearer the target inside it means the candidate trails the pack; none, it
+     * flanks and stays.
+     */
+    val divertCone by knob("divertCone", 30f, 5f, 90f, Group.TARGET)
+    /** The overkill diversion: the doomed enemy's death may come at most this many seconds later in the test sim. */
+    val divertSlip by knob("divertSlip", 0.5f, 0f, 5f, Group.TARGET)
 
     // ---------------------------------------------------------------- Steering (sim and frame AI)
 

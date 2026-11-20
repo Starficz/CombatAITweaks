@@ -31,6 +31,41 @@ enum class TargetRule(val code: String) {
 }
 
 
+/** One CAT ship as the overkill diversion's candidate test sees it ([divertCandidates]). */
+class DivertShip(val id: String, val x: Float, val y: Float, val reach: Float,
+                 /** It flies at the target (the plan's t = 0 pick). */
+                 val assigned: Boolean)
+
+/**
+ * The overkill diversion's candidates (the user, 2026-11-20; docs/v3-design.md §14 "Overkill diversion") on a target at
+ * ([tx], [ty]) of radius [tRadius] that dies anyway: the [ships] assigned to it and not yet in weapon reach of it (edge
+ * distance over their reach) with an ally ahead on their approach, one that is assigned to it or already in reach of
+ * it, nearer the target and within [Tuning.divertCone] degrees of the line from the target to the ship (the cone's
+ * apex at the target, so it is the ship's own side of the target). Furthest first. A ship with no ally ahead is
+ * flanking or cutting the target off, and keeps it.
+ */
+fun divertCandidates(tx: Float, ty: Float, tRadius: Float, ships: List<DivertShip>): List<String> {
+    fun dist(s: DivertShip) = hypot(tx - s.x, ty - s.y)
+    fun inRange(s: DivertShip) = dist(s) - tRadius <= s.reach
+    val cosCone = kotlin.math.cos(Math.toRadians(Tuning.divertCone.toDouble())).toFloat()
+    val out = ArrayList<Pair<String, Float>>()
+    for (s in ships) {
+        if (!s.assigned || inRange(s)) continue
+        val ds = dist(s)
+        if (ds < 1f) continue
+        // the cone's apex at the target: an ally near the target is "ahead" only on this ship's side of it, so a ship
+        // closing from another side (a flanker) isn't diverted by an ally hugging the target elsewhere
+        val ux = (s.x - tx) / ds; val uy = (s.y - ty) / ds
+        val ahead = ships.any { a ->
+            if (a === s || !(a.assigned || inRange(a))) return@any false
+            val da = dist(a)
+            da < ds && (da < 1f || ((a.x - tx) * ux + (a.y - ty) * uy) / da >= cosCone)
+        }
+        if (ahead) out += s.id to ds
+    }
+    return out.sortedByDescending { it.second }.map { it.first }
+}
+
 /**
  * The ships as the target rules see them at one retarget step, filled by the sim ([org.starficz.combataitweaks.sim.VanillaSim]'s
  * CatSteering) and read by [pick]. Arrays by the sim's agent index; reused across steps.
@@ -128,16 +163,16 @@ class TargetScene(val n: Int) {
     }
 
     /**
-     * [s]'s pick under [rule] among the enemies in its reach ([current]: its target so far, -1 none, favoured a little);
+     * [s]'s pick under [rule] among the enemies in its reach, never [skip] (the overkill diversion's doomed target) ([current]: its target so far, -1 none, favoured a little);
      * -1 when [rule] is [TargetRule.CLOSEST] or no enemy is in reach (the caller then takes the closest). Ties: the nearer.
      */
-    fun pick(rule: TargetRule, s: Int, current: Int): Int {
+    fun pick(rule: TargetRule, s: Int, current: Int, skip: Int = -1): Int {
         if (rule == TargetRule.CLOSEST) return -1
         var best = -1
         var bestScore = 0f
         var bestGap = 0f
         for (e in 0 until n) {
-            if (!hostile(s, e) || !(if (rule == TargetRule.SAFE) safeReach(s, e) else inReach(s, e))) continue
+            if (e == skip || !hostile(s, e) || !(if (rule == TargetRule.SAFE) safeReach(s, e) else inReach(s, e))) continue
             val g = gap(s, e)
             // a higher-is-better score for every rule
             val score = when (rule) {
