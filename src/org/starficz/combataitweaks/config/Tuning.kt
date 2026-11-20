@@ -282,6 +282,12 @@ object Tuning {
      * current position (before 2026-11-20). Stays on after the A/B round of 2026-11-20.
      */
     val steerLead by knob("steerLead", 1f, 0f, 1f, Group.STEER)
+    /**
+     * A/B switch: 1 (default since 2026-11-20) refines the steering's best sampled velocity between the 16 headings and
+     * the three speeds ([org.starficz.combataitweaks.plan.Steer.best]: parabolas through the neighbouring scores, kept
+     * only if the refined velocity scores at least as well); 0: the best sample as is (22.5 deg steps, before).
+     */
+    val steerInterp by knob("steerInterp", 1f, 0f, 1f, Group.STEER)
     /** The advance's lead looks at most this many seconds ahead ([steerLead]). */
     val steerLeadCap by knob("steerLeadCap", 2f, 0f, 10f, Group.STEER)
     /** The advance's lead: the closing speed counts at least this (su/s), so a target running as fast stays capped. */

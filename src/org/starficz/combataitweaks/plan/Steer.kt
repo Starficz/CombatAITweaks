@@ -58,6 +58,8 @@ class SteerView(capacity: Int) {
      * ~8 % of the planner's CPU in Steer.score).
      */
     internal val pReach = FloatArray(capacity)
+    /** [Steer.best]'s candidate scores (standing still, then each heading at full, then at half speed). */
+    internal val pScores = FloatArray(1 + 2 * Steer.HEADINGS)
     internal val pD2 = FloatArray(capacity)
     internal val pAlly = BooleanArray(capacity)
     /** Within reach of the look-ahead cull for every candidate; a non-ally no candidate can collide with (skipped). */
@@ -248,12 +250,17 @@ object Steer {
 
     /**
      * The best candidate toward goal (gx, gy) into [out]: its vx, vy, score, and standing still's score. Candidates:
-     * standing still, then each heading at full and half speed.
+     * standing still, then each heading at full and half speed. [Tuning.steerInterp] 1 (2026-11-20) refines a moving
+     * best between the samples: a parabola through its heading's and its two neighbours' scores (same speed) gives a
+     * heading offset within half a step; one through standing still, half and full speed along its heading a speed
+     * within a quarter of the top speed of its own; the refined velocity is scored once and kept if it scores at least
+     * as well (the score isn't smooth everywhere: collision cones, lines of fire, the edge pit). 0: the best sample.
      */
     private fun best(v: SteerView, self: Int, gx: Float, gy: Float, field: Boolean, maxSpeed: Float, out: FloatArray) {
         var bestScore = -Float.MAX_VALUE
-        var stillScore = 0f
+        var bc = 0
         var bvx = 0f; var bvy = 0f
+        val sc = v.pScores
         prepare(v, self, maxSpeed)
         for (c in 0..HEADINGS * 2) {
             val cvx: Float; val cvy: Float
@@ -263,10 +270,31 @@ object Steer {
                 cvx = COS[h] * sp; cvy = SIN[h] * sp
             }
             val s = scorePrepared(v, self, cvx, cvy, gx, gy, field)
-            if (c == 0) stillScore = s
-            if (s > bestScore) { bestScore = s; bvx = cvx; bvy = cvy }
+            sc[c] = s
+            if (s > bestScore) { bestScore = s; bc = c; bvx = cvx; bvy = cvy }
         }
-        out[0] = bvx; out[1] = bvy; out[2] = bestScore; out[3] = stillScore
+        if (Tuning.steerInterp != 0f && bc > 0) {
+            val h = (bc - 1) % HEADINGS
+            val tier = if (bc <= HEADINGS) 0 else HEADINGS     // offset of its speed's block
+            val sm = sc[1 + tier + (h + HEADINGS - 1) % HEADINGS]; val sp = sc[1 + tier + (h + 1) % HEADINGS]
+            val s0 = sc[bc]
+            // the heading: the vertex of the parabola through (-1, sm), (0, s0), (1, sp), within half a step
+            val hd = sm - 2f * s0 + sp
+            val dh = if (hd < 0f && hd.isFinite()) (0.5f * (sm - sp) / hd).coerceIn(-0.5f, 0.5f) else 0f
+            // the speed (share of the top speed): the parabola through (0, still), (0.5, half), (1, full) on its heading
+            val a = sc[0]; val hs = sc[1 + HEADINGS + h]; val fs = sc[1 + h]
+            val curv = 2f * a - 4f * hs + 2f * fs
+            val lin = 4f * hs - 3f * a - fs
+            val x0 = if (tier == 0) 1f else 0.5f
+            val x = if (curv < 0f && curv.isFinite() && lin.isFinite()) (-lin / (2f * curv)).coerceIn(x0 - 0.25f, min(1f, x0 + 0.25f)) else x0
+            if (dh != 0f || x != x0) {
+                val ang = 2.0 * Math.PI * (h + dh) / HEADINGS
+                val ivx = cos(ang).toFloat() * maxSpeed * x; val ivy = sin(ang).toFloat() * maxSpeed * x
+                val s = scorePrepared(v, self, ivx, ivy, gx, gy, field)
+                if (s >= bestScore) { bestScore = s; bvx = ivx; bvy = ivy }
+            }
+        }
+        out[0] = bvx; out[1] = bvy; out[2] = bestScore; out[3] = sc[0]
     }
 
     /**

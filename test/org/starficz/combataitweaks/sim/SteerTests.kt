@@ -11,6 +11,7 @@ import org.starficz.combataitweaks.sim.motion.*
 
 internal fun steerTests() {
     steerLeadTests()
+    steerInterpTests()
     val out = FloatArray(3)
 
     // a retreating ally's path: a ship holding at its goal right in it steps aside (no collision within the look-ahead)
@@ -290,6 +291,56 @@ private fun steerLeadTests() {
         check(abs(old[1]) < 1f && old[0] > 100f, "steer lead off: straight at the target's current position, as before") {
             "v=(${old[0]}, ${old[1]})" }
         check(near2(old[2], led[2]), "steer lead: the facing stays on the target either way")
+    } finally {
+        T.reset()
+    }
+}
+
+/** The steering's interpolation between its sampled headings and speeds (Steer.best, Tuning.steerInterp). */
+private fun steerInterpTests() {
+    val T = org.starficz.combataitweaks.config.Tuning
+    val out = FloatArray(3)
+    // a target 5,000 off at 10 deg (between the 0 and 22.5 deg samples), far beyond its 700 ring: no strafing
+    fun far(obstacle: Boolean): Pair<SteerView, Int> {
+        val v = SteerView(8)
+        val me = v.add(0f, 0f, 0f, 0f, 50f, 0)
+        val a = Math.toRadians(10.0)
+        val t = v.add((5000 * kotlin.math.cos(a)).toFloat(), (5000 * kotlin.math.sin(a)).toFloat(), 0f, 0f, 50f, 1)
+        if (obstacle) v.add(200f, 30f, 0f, 0f, 80f, SteerView.OBSTACLE)
+        v.target[me] = t
+        return v to t
+    }
+    fun heading() = Math.toDegrees(kotlin.math.atan2(out[1].toDouble(), out[0].toDouble())).toFloat()
+    try {
+        val (v, t) = far(false)
+        Steer.velocity(v, 0, SteerMode.ADVANCE, t, 700f, 150f, out)
+        val h = heading()
+        check(h > 3f && h < 19.5f && abs(h - 10f) < 3f, "steer interp: a goal between two headings gets an in-between heading") { "$h" }
+        near(sqrt(out[0] * out[0] + out[1] * out[1]), 150f, 1f, "steer interp: still at full speed toward a far goal")
+        T.set("steerInterp", 0f)
+        Steer.velocity(v, 0, SteerMode.ADVANCE, t, 700f, 150f, out)
+        near(heading(), 0f, 1e-3f, "steer interp off: the nearest sampled heading, as before")
+        // off: exactly the best of the 33 samples (standing still, 16 headings x full / half speed), first on a tie
+        for (obstacle in listOf(false, true)) {
+            val (w, tt) = far(obstacle)
+            Steer.velocity(w, 0, SteerMode.ADVANCE, tt, 700f, 150f, out)
+            val gx = w.x[tt] - 700f * kotlin.math.cos(Math.toRadians(10.0)).toFloat()
+            val gy = w.y[tt] - 700f * kotlin.math.sin(Math.toRadians(10.0)).toFloat()
+            var bs = -Float.MAX_VALUE; var bx = 0f; var by = 0f
+            for (c in 0..Steer.HEADINGS * 2) {
+                var cx = 0f; var cy = 0f
+                if (c > 0) {
+                    val hh = (c - 1) % Steer.HEADINGS
+                    val sp = if (c <= Steer.HEADINGS) 150f else 75f
+                    cx = kotlin.math.cos(2.0 * Math.PI * hh / Steer.HEADINGS).toFloat() * sp
+                    cy = kotlin.math.sin(2.0 * Math.PI * hh / Steer.HEADINGS).toFloat() * sp
+                }
+                val sc = Steer.score(w, 0, cx, cy, gx, gy)
+                if (sc > bs) { bs = sc; bx = cx; by = cy }
+            }
+            check(out[0] == bx && out[1] == by, "steer interp off: the old pick exactly (obstacle $obstacle)") {
+                "got (${out[0]}, ${out[1]}), best sample ($bx, $by)" }
+        }
     } finally {
         T.reset()
     }

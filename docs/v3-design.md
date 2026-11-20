@@ -1882,3 +1882,17 @@ way more." And shared target choice.
   of pursuit (a :1583 pick isn't cancelled again). One frame of vanilla's flag leaks to the system AI then.
 - The sim already assumed CAT owns the flag (`catPursuing`) and, with the facing change above, that vanilla's pursuit
   is picked only while CAT pursues.
+
+### Steering interpolation (2026-11-20; `Tuning.steerInterp` 1, 0 = before)
+- `Steer.best` scored 33 samples (standing still, 16 headings x full / half speed) and flew the best as is: headings
+  in 22.5 deg steps. Now the scores are kept (`SteerView.pScores`, no allocation) and a moving best is refined: the
+  vertex of the parabola through its heading's and its two neighbours' scores (same speed) gives a heading offset
+  within half a step; the parabola through standing still, half and full speed along its heading gives a speed within
+  a quarter of the top speed of its own sample. The refined velocity is scored once (`scorePrepared`) and kept only if
+  it scores at least as well as the best sample (the score has kinks: collision cones, lines of fire, the edge pit).
+  Standing still as the best isn't refined. FrameAI.move and the sim's CatSteering both call `Steer.velocity`, so both
+  change.
+- Cost: one more candidate score (34 instead of 33) and a cos / sin per call; measured ~800-860 ns per
+  `Steer.velocity` call either way (12 ships, an obstacle; within the noise, under +5 %).
+- Unit tests (SteerTests): a far goal at 10 deg is flown at 9.97 deg (0 deg off); with `steerInterp` 0 the velocity is
+  the best of the 33 samples exactly (with and without an obstacle).
