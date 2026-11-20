@@ -404,20 +404,9 @@ class VanillaSim(
             w.missile != null && (w.strike || w.ammo in 0..20 ||
                 w.aimHint == 1 || (w.aimHint == 2 && w.mode == FireMode.GUIDED_MISSILE && w.ammo > 20)) } }.toIntArray()
         val force = BooleanArray(shooter.weapons.size)
-        /**
-         * The attack module's plan ([attackModule]): its weapons, until when, its target's agent index, whether it is a
-         * gun group, and its missile type; the next selection; per missile type, locked out until.
-         */
-        var plan: List<Int> = emptyList()
-        var planUntil = -1f
+        /** The attack module's plan target's agent index (-1: none yet), and its state ([attackModule], [AttackState]). */
         var planAgent = -1
-        var planGun = false
-        var planType: MissileInfo? = null
-        /** A kill volley's shots (vanilla's maxShots; MAX_VALUE: none) and its launchers' ammo when it began. */
-        var planMaxShots = Float.MAX_VALUE
-        var planAmmo0 = 0
-        var nextEval = 0f
-        val lockout = java.util.IdentityHashMap<MissileInfo, Float>()
+        val atk = AttackState(shooter.weapons)
         var sysUses = shooter.systemThreat?.uses ?: 0
         /** The drone strike's drones (fractional: the next one rebuilding), at most, its AI's next evaluation. */
         val dsMax = shooter.systemThreat?.takeIf { it.isDroneStrike() }?.let { if (it.maxDrones > 0) it.maxDrones else 2 } ?: 0
@@ -943,9 +932,7 @@ class VanillaSim(
         /** The zero-flux boost's turn rate (deg/s) and the time at zero flux before it comes on. */
         const val BOOST_TURN = 10f
         const val BOOST_DELAY = 1f
-        /** The attack module's FIRE timeout (missile-fire.md §2: 3 s + the aim time, left out), and one trigger step. */
         const val CORNER_STANDOFF = 3700f
-        const val PLAN_TIMEOUT = 3f
         /** A fighter's hull when the snapshot doesn't have it (talon 200, gladius 500, broadsword 750). */
         const val FIGHTER_HP = 400f
         /**
@@ -957,7 +944,6 @@ class VanillaSim(
         /** Seconds from a death to the carrier's first refill, and between refills. */
         const val FIGHTER_REFILL_FIRST = 3f
         const val FIGHTER_REFILL = 6.5f
-        const val ONE_SHOT = 0.1f
     }
 
     // --------------------------------------------------------------------------------------- movement helpers
@@ -968,8 +954,6 @@ class VanillaSim(
     internal val mobView = MobilityView()
 
     internal val shadowOut = FloatArray(3)
-    /** [missileVolley]'s result: the shots, the plan's duration and its maxShots. */
-    internal val volleyOut = FloatArray(3)
 
     /** Vanilla's missile-threat count for a ship within a time ([MissileSim.threatCount]); set by [run]. */
     internal var missileThreats: (Agent, Float) -> Int = { _, _ -> 0 }
