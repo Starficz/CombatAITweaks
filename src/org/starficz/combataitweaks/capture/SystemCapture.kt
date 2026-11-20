@@ -115,8 +115,12 @@ internal fun MutableStat.valueWithout(id: String): Float {
  */
 internal fun ShipAPI.baseTimeMult(): Float {
     val stat = mutableStats.timeMult
-    val cloak = phaseCloak?.specAPI?.id?.let { SystemProfiles.effectId(it) }
-    return (if (cloak == null) stat.modifiedValue else stat.valueWithout(cloak)).coerceAtLeast(0.01f)
+    val cloak = phaseCloak?.specAPI?.id?.let { SystemProfiles.effectId(it) } ?: return stat.modifiedValue.coerceAtLeast(0.01f)
+    // PhaseCloakStats.apply keys its time mult "<id> effect_<ship id>" (PhaseCloakStats.java:336, :462), not the
+    // system's plain "<id> effect": every key starting with it (2026-11-20: the plain key stripped nothing, so a phased
+    // snapshot's base time mult kept the cloak's x3 and the sim ran the uncloaked ship at up to x3, grendels firing 2x)
+    val ids = (stat.multMods.keys + stat.flatMods.keys + stat.percentMods.keys).filter { it.startsWith(cloak) }
+    return (if (ids.isEmpty()) stat.modifiedValue else stat.valueWithout(ids)).coerceAtLeast(0.01f)
 }
 
 /** The stat's value with every modifier under any of [ids] left out (MutableStat.recompute's formula). */

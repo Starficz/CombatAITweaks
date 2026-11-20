@@ -372,6 +372,7 @@ object SnapshotCodec {
         w.key("friendlyFire"); w.bool(x.friendlyFire)
         w.key("lessVsShields"); w.bool(x.lessVsShields)
         w.key("slotId"); w.str(x.slotId)
+        w.key("weaponId"); w.str(x.weaponId)
         w.key("antiFighter"); w.bool(x.antiFighter)
         w.key("dangerous"); w.bool(x.dangerous)
         w.key("bomb"); w.bool(x.bomb)
@@ -444,6 +445,7 @@ object SnapshotCodec {
         lessVsShields = if (o.has("lessVsShields")) o.b("lessVsShields") else
             o.s("mode") == "BURST_BEAM" && o.s("kind") == "FRAGMENTATION" && o.f("ammoPerSecond") > 0f,
         slotId = if (o.has("slotId")) o.s("slotId") else "",
+        weaponId = if (o.has("weaponId")) o.s("weaponId") else "",
         antiFighter = if (o.has("antiFighter")) o.b("antiFighter") else false,
         dangerous = if (o.has("dangerous")) o.b("dangerous") else false,
         bomb = if (o.has("bomb")) o.b("bomb") else false,

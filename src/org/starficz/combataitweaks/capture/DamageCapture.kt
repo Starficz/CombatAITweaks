@@ -478,6 +478,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         op = opCost(w),
         aimHint = if (w.hasAIHint(WeaponAPI.AIHints.DO_NOT_AIM) || w.hasAIHint(WeaponAPI.AIHints.GUIDED_POOR)) 1 else 0,
         group = getWeaponGroupFor(w)?.let { g -> weaponGroupsCopy.indexOf(g) } ?: -1,
+        weaponId = spec.weaponId ?: "",
         friendlyFire = CollisionRules.holdsForAllies(collisionClass),
         lessVsShields = w.hasAIHint(WeaponAPI.AIHints.USE_LESS_VS_SHIELDS),
         slotId = w.slot.id ?: "",

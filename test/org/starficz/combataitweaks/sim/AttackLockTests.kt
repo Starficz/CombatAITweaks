@@ -6,12 +6,12 @@ package org.starficz.combataitweaks.sim
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.AttackState
 
-private fun grouped(group: Int) = SimWeapon(
-    mountX = 0f, mountY = 0f, slotAngle = 0f, arc = 30f, turnRate = 90f, angle = 0f, range = 800f, mode = FireMode.PROJECTILE,
+private fun grouped(group: Int, weaponId: String = "", range: Float = 800f) = SimWeapon(
+    mountX = 0f, mountY = 0f, slotAngle = 0f, arc = 30f, turnRate = 90f, angle = 0f, range = range, mode = FireMode.PROJECTILE,
     damage = 100f, emp = 0f, kind = DamageKind.ENERGY, softFlux = false, chargeUp = 0f, burstSize = 1, burstDelay = 0.1f,
     burstDuration = 0f, cooldown = 1f, fluxCost = 0f, phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0,
     disabledFor = 0f, ammo = -1, maxAmmo = 0, ammoPerSecond = 0f, reloadSize = 0f, speed = 1000f, spread = 0f,
-    conservative = false, noAim = false, missile = null, sustainedDps = 100f, group = group,
+    conservative = false, noAim = false, missile = null, sustainedDps = 100f, group = group, weaponId = weaponId,
 )
 
 internal fun attackLockTests() {
@@ -25,4 +25,9 @@ internal fun attackLockTests() {
     val short = AttackState(ws, floatArrayOf(0f, 2f))
     near(short.lock[0], 2f, 1e-6f, "attack locks: groups past the captured list's end start free, the rest as captured")
     check(short.lock[1] < 0f, "attack locks: a group index outside the captured list starts free") { short.lock.joinToString() }
+    // one weapon type (the attack module's group test): by spec id; older snapshots by structure, range within 5 %
+    check(AttackState.sameWeapon(grouped(0, "dragon"), grouped(0, "dragon", 900f)), "same weapon: one spec id is one type")
+    check(!AttackState.sameWeapon(grouped(0, "dragon"), grouped(0, "hydra")), "same weapon: different ids differ")
+    check(AttackState.sameWeapon(grouped(0, range = 800f), grouped(0, range = 820f)), "same weapon: no ids, ranges within 5 % match")
+    check(!AttackState.sameWeapon(grouped(0, range = 800f), grouped(0, range = 900f)), "same weapon: no ids, ranges 12 % apart don't")
 }

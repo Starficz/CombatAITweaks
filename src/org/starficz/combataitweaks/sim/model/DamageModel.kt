@@ -344,6 +344,11 @@ class SimWeapon(
     /** Its slot's id ("": older snapshots): ties it to its component health in [SimDefense.compSlot]. */
     val slotId: String = "",
     /**
+     * The weapon's spec id ("": older snapshots): the attack module's "one weapon type" group test compares these
+     * (AttackAIModule.java:861, var17), which sizes a limited-ammo missile group's volley.
+     */
+    val weaponId: String = "",
+    /**
      * Vanilla's ANTI_FTR, DANGEROUS and BOMB hints and the spec's fires_one_burst tag: the threat evaluator's weights and
      * filters (_c57.java:628-807), the incoming-ordnance scan's (C.java:785, :931-934).
      */

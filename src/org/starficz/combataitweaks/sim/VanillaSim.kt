@@ -368,10 +368,16 @@ class VanillaSim(
          * and defence's time mult, and the sim used to keep it all horizon, uncloaked or not (n48 seed 1: a Grendel
          * captured phased dissipated at x3 after uncloaking, left back-off and fired 13k it never fired really).
          */
+        // snapshots up to 2026-11-20 (the capture's cloak key bug) recorded a phased ship's base with the cloak still in
+        // it: base > 1 while phased. The ship's own time mult is 1 then, and phased / base is the cloak's max mult
+        val polluted = info?.phase?.let { ph -> ph.phasedNow && ph.baseTimeMult > 1.05f && ph.phasedTimeMult > 0f } == true
         val baseTm: Float = info?.phase?.let { ph ->
-            if (ph.baseTimeMult > 0f) ph.baseTimeMult else if (ph.phasedNow && ship.timeMult > 1.05f) ship.timeMult / 3f else ship.timeMult
+            if (polluted) 1f
+            else if (ph.baseTimeMult > 0f) ph.baseTimeMult else if (ph.phasedNow && ship.timeMult > 1.05f) ship.timeMult / 3f else ship.timeMult
         } ?: ship.timeMult
-        val phasedTm: Float = info?.phase?.let { ph -> if (ph.phasedTimeMult > 0f) ph.phasedTimeMult else baseTm * 3f } ?: ship.timeMult
+        val phasedTm: Float = info?.phase?.let { ph ->
+            if (polluted) ph.phasedTimeMult / ph.baseTimeMult else if (ph.phasedTimeMult > 0f) ph.phasedTimeMult else baseTm * 3f
+        } ?: ship.timeMult
         fun tm(): Float = (if (info?.phase == null) ship.timeMult else if (phased) phasedTm else baseTm) * sysTm
         /** Its temporal shell (TemporalShellStats); null: none. [sysTm]: the shell's factor on its time mult now. */
         val temporal = ship.system?.takeIf { isTemporalShell(it) }?.let { TemporalShell(it, phase) }

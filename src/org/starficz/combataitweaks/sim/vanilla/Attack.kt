@@ -173,6 +173,19 @@ internal class AttackState(weapons: List<SimWeapon>, locks: FloatArray = FloatAr
         const val G_FLUX = 16
         const val G_ALT = 32
 
+        /**
+         * One weapon type, as vanilla's group pass tests it (AttackAIModule.java:861: the same weapon id). Older snapshots
+         * (no id): mode, damage kind and damage, missile or not, ammo and range within 5 %. Before 2026-11-20 the
+         * missiles were compared by reference: every decoded weapon has its own MissileInfo, so no missile group was
+         * ever "one type" and its volley was never sized (a Pegasus's two Dragon pods: 3.45 launches per 10 s vs 0.72
+         * real, fired again after each fast missile racks reset).
+         */
+        fun sameWeapon(a: SimWeapon, b: SimWeapon): Boolean {
+            if (a.weaponId.isNotEmpty() && b.weaponId.isNotEmpty()) return a.weaponId == b.weaponId
+            return a.mode == b.mode && a.kind == b.kind && a.damage == b.damage && (a.missile == null) == (b.missile == null) &&
+                a.maxAmmo == b.maxAmmo && kotlin.math.abs(a.range - b.range) <= 0.05f * kotlin.math.max(a.range, b.range)
+        }
+
         /** The group pass's static flags (AAM.java:814-893). */
         fun groupFlags(ws: List<SimWeapon>, ks: IntArray): Int {
             var f = G_NO_AIM or G_SAME
@@ -187,8 +200,7 @@ internal class AttackState(weapons: List<SimWeapon>, locks: FloatArray = FloatAr
                 if (w.friendlyFire) f = f or G_FF
                 val p = first
                 if (p == null) first = w
-                else if (p.missile !== w.missile || p.damage != w.damage || p.range != w.range || p.mode != w.mode ||
-                    p.kind != w.kind) f = f and G_SAME.inv()
+                else if (!sameWeapon(p, w)) f = f and G_SAME.inv()
             }
             return f
         }
