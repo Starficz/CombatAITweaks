@@ -289,12 +289,13 @@ object Tuning {
      */
     val steerInterp by knob("steerInterp", 1f, 0f, 1f, Group.STEER)
     /**
-     * A/B switch: 1 (default since 2026-11-20) hands vanilla's ship AI CAT's target each frame
+     * A/B switch: 0 (default) leaves vanilla's ship AI its own target; 1 hands it CAT's target each frame
      * (BasicShipAI.setTargetOverride, taken at its next target pick), so the facing, weapons and systems vanilla still
      * runs work on the ship the plan advances on, as the sim's CAT ships do. 0: vanilla picks its own (before; it
-     * differed from CAT's in 16 % of records, and those ships faced ~50 deg off CAT's target).
+     * differed from CAT's in 16 % of records, and those ships faced ~50 deg off CAT's target). Off after the A/B round
+     * of 2026-11-20 (6-seed traced runs, FP killed / lost: on 561/500 3W 2L 1D; off 730/281 5W 1L).
      */
-    val catTargetOverride by knob("catTargetOverride", 1f, 0f, 1f, Group.STEER)
+    val catTargetOverride by knob("catTargetOverride", 0f, 0f, 1f, Group.STEER)
     /** The advance's lead looks at most this many seconds ahead ([steerLead]). */
     val steerLeadCap by knob("steerLeadCap", 2f, 0f, 10f, Group.STEER)
     /** The advance's lead: the closing speed counts at least this (su/s), so a target running as fast stays capped. */
@@ -316,12 +317,13 @@ object Tuning {
     val retreatBuffer by knob("retreatBuffer", 1f, 0f, 5f, Group.RETREAT, exposed = true)
     /**
      * A ship the last plan had retreating keeps retreating (published "now") unless the new plan's retreat time is at
-     * least this many seconds away; 0: off (before 2026-11-20). Without it the retreat flipped back and forth (0.22
+     * least this many seconds away; 0: off (the default). Without it the retreat flipped back and forth (0.22
      * flips per ship-second, a retreat's median 1 s: the next snapshot saw it safer and sent it back), while the sims
      * fly one plan and assume a retreat holds. The flip-backs' new retreat times: median 2.2 s, a quarter past 3.7 s,
-     * 24 % never (base2 traces).
+     * 24 % never (base2 traces). 3 s cut the flips only to 0.16-0.28 and cost damage: off after the A/B round of
+     * 2026-11-20 (FP killed / lost: 3 s 561/500 3W 2L 1D; off 653/364 4W 1L 1D).
      */
-    val retreatResume by knob("retreatResume", 3f, 0f, 10f, Group.RETREAT)
+    val retreatResume by knob("retreatResume", 0f, 0f, 10f, Group.RETREAT)
     /**
      * The retreat field stops falling back once every enemy ship is this many seconds (at its top speed) out of reach;
      * 0: off.

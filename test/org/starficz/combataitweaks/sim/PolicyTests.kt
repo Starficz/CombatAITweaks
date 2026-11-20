@@ -16,6 +16,8 @@ internal fun policyTests() {
 }
 
 internal fun retreatResumeTests() {
+    // the rule with the margin switched on (off by default since the 2026-11-20 A/B round)
+    org.starficz.combataitweaks.config.Tuning.set("retreatResume", 3f)
     val resume = org.starficz.combataitweaks.config.Tuning.retreatResume
     check(org.starficz.combataitweaks.plan.retreatingBy(1.5f, 1f), "retreat resume: published 1.5 s, 1 s later: retreating (buffer 1)")
     check(!org.starficz.combataitweaks.plan.retreatingBy(3f, 1f), "retreat resume: published 3 s, 1 s later: still advancing")
@@ -24,4 +26,5 @@ internal fun retreatResumeTests() {
     near(org.starficz.combataitweaks.plan.resumeHeld(resume + 0.5f, true), resume + 0.5f, 1e-6f, "retreat resume: past the margin it advances again")
     check(org.starficz.combataitweaks.plan.resumeHeld(NEVER, true) >= NEVER, "retreat resume: never (safe all horizon) advances again")
     near(org.starficz.combataitweaks.plan.resumeHeld(1.5f, false), 1.5f, 1e-6f, "retreat resume: an advancing ship keeps the plan's time")
+    org.starficz.combataitweaks.config.Tuning.reset()
 }
