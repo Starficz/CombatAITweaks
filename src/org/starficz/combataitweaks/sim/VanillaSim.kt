@@ -185,7 +185,8 @@ class VanillaSim(
         /** DO_NOT_BACK_OFF: captured (all horizon), or set for 5 s by its burn drive's long dash (A.java:570). */
         val doNotBackOffFlag = info?.flags?.contains("DO_NOT_BACK_OFF") == true
         var doNotBackOffUntil = -1f
-        fun doNotBackOff(time: Float) = doNotBackOffFlag || time < doNotBackOffUntil
+        /** (with the side's strengths captured, [battleLost] re-evaluates the flag: the captured one holds 1 s) */
+        fun doNotBackOff(time: Float) = (doNotBackOffFlag && (time < 1f || (info?.strength ?: -1f) < 0f)) || time < doNotBackOffUntil
         val phase = (hash(id) % 1000) / 1000f
         /** Its quantum disruptor (AcausalDisruptorStats, ai/system/While.java); null: none. */
         val disruptor = ship.system?.takeIf { isDisruptor(it) }?.let { Disruptor(it) }
@@ -264,8 +265,66 @@ class VanillaSim(
         var nextBehave = 0f
         /** Its maneuver is the pursuit (the PURSUING flag): set by the maneuver pick. */
         var pursuing = info?.flags?.contains("PURSUING") == true
-        /** The maneuver is vanilla's pursuit (_c71), not the strafe: set by [pickManeuver]'s far branch. */
+        /** The maneuver is vanilla's pursuit (maneuvers/super.java, RC7), not the strafe: set by [pickManeuver]. */
         var inPursuit = false
+        /**
+         * The pursuit's state ([pursue]): its speed cap (fraction of top speed; 1 none), its slow update's next time,
+         * its hold distance hold0, its strafe bias toward the enemy centroid's far side (0 none) and its retreat flag.
+         */
+        var pursueFrac = 1f
+        var pursueNext = 0f
+        var pursueHold0 = 0f
+        var pursueSide = 0
+        var pursueRetreat = false
+        /** The threat evaluator's threat level (_c57.java, RC7; [threatLevel]) and its next evaluation (every 0.25-0.5 s). */
+        var threat = 0f
+        var threatNext = 0f
+        /** The vent module's high-flux limit T: U(4, 10) s, re-rolled while flux is at or under 0.7 (new.java:28, 50-54, RC7). */
+        var highTLimit = 4f + 6f * phase
+        /** HARASS_MOVE_IN (BasicShipAI.java:1095-1102, RC7): a harassing ship moves in to its guns' range until then. */
+        var harassMoveInUntil = -1f
+        /** The strafe's orbit-side flip latch and its 25 % roll (StrafeTargetManeuverV2.java:430-447, RC7), the approach timer. */
+        var orbitFlipped = false
+        var strafeRoll = false
+        var approachT = 0f
+        /**
+         * The maneuver beside the strafe and the pursuit ([pickManeuver]): 0 none, [MV_ESCORT] (the escortee [escortee],
+         * its slot offset, next slot pick), [MV_MOVE] (to [moveX], [moveY]), [MV_RETREAT] (retreat ordered / captured,
+         * [travel]: its travel drive is on).
+         */
+        var mv = 0
+        /** Its assignment's target ship and ordered escortee as agent indices (-2: not resolved yet, -1: none). */
+        var orderTarget = -2
+        var orderEscort = -2
+        var escortee = -1
+        var slotX = 0f
+        var slotY = 0f
+        var slotNext = 0f
+        var moveX = 0f
+        var moveY = 0f
+        var retreatOrder = info?.retreating == true
+        var travel = false
+        /** AVOIDING_BORDER until; collision avoidance active until, its heading (NaN none), its next check. */
+        var borderUntil = if (info?.flags?.contains("AVOIDING_BORDER") == true) 1f else -1f
+        var avoidUntil = -1f
+        var avoidHeading = Float.NaN
+        var avoidNext = 0f
+        /** The live broadside offset (maneuvers/V.java, re-scored every 0.5-1 s) and its preferred side's roll until. */
+        var broadside = ship.bestFacingOffset
+        var broadsideNext = 0f
+        /** The strafe's crowd flag (StrafeTargetManeuverV2.java:418-452): crowded, back away through the escape gap. */
+        var crowded = false
+        /** A front shield's facing shift toward the biggest other threat (StrafeTargetManeuverV2.java:647-660). */
+        var coverShift = 0f
+        /** The strafe may take the safe-vent stand-off (pickManeuver's last strafe argument: not when harassing). */
+        var ventStandoff = true
+        /** The orbit update's next time (every 0.2-0.4 s), and the side out of an ally's line of fire (+1: it crosses on the left). */
+        var orbitNext = 0f
+        var allySide = 0
+        /** Damage it landed (raw, all deliveries), and the behaviour module's dealt series (N.java:93, RC7). */
+        var dealtAllSum = 0f
+        var dealtAtSample = 0f
+        val dealtHist = StatHistory(20)
         /** Seconds of each use of its system in this run (the replay's system tally). */
         val sysStarts = ArrayList<Float>()
         // the phase cloak (phaseAi): phased, cooldown left, the can't-afford latch, last toggle, last attack uncloak
@@ -612,6 +671,7 @@ class VanillaSim(
                         a.rawByDel.getOrPut(h.sourceId) { FloatArray(3) }[when (h.delivery) { Delivery.MISSILE -> 1; Delivery.BEAM -> 2; else -> 0 }] += h.damage
                         a.shieldInNow += st.shieldFluxOf(h)
                         a.rawAllSum += h.damage
+                        agentById[h.sourceId]?.let { it.dealtAllSum += h.damage }
                         dealtAllBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += h.damage
                         if (h.delivery != Delivery.BEAM) {
                             a.rawSum += h.damage
