@@ -365,24 +365,43 @@ class VanillaSim(
         return h
     }
 
-    /** A fighter: it flies with its wing around its carrier's target (World's wing rule) and fires at it. */
-    internal inner class Fighter(val ship: SimShip) {
+    /**
+     * A fighter (sim/vanilla/Fighters.kt): it flies with its [wing] (attack runs at the wing's target, escorting its
+     * carrier, home to rearm) and fires at its target. [id]: its own; a slot its bay rebuilds that the snapshot had
+     * no fighter for ([phantom]) takes a wingmate's [ship] as its template and its own id.
+     */
+    internal inner class Fighter(val ship: SimShip, val id: String = ship.id) {
+        val phantom = id != ship.id
         val body = Body(ship)
         val lim = EngineLimits(ship)
         val tl = Timeline(steps)
-        val carrier = agents.firstOrNull { it.id == ship.carrierId }
         var target = -1
         /**
          * Its hit points as a target: the captured hull (older snapshots: a
-         * typical fighter's, 400, at its hull level); killed, it stops flying and firing until its carrier refills it.
+         * typical fighter's, 400, at its hull level); killed, it stops flying and firing until its bay rebuilds it.
          */
         val maxHp = if (ship.hitpoints > 0f) ship.hitpoints / ship.hullLevel.coerceIn(0.05f, 1f) else FIGHTER_HP
         var hp = if (ship.hitpoints > 0f) ship.hitpoints else FIGHTER_HP * ship.hullLevel.coerceIn(0.05f, 1f)
+        /** Not in space: killed, landed (or landing) or waiting in its bay. */
         var dead = false
-        val sink = FireControl(fighterDefense(ship, maxHp), ship.owner, tl)
+        val sink = FireControl(fighterDefense(ship, maxHp, id), ship.owner, tl)
         val queue = PriorityQueue(compareBy<Hit> { it.time })
         var consumed = 0
         var launchedConsumed = 0
+        /** Its wing; its place among the wing's flying members (0: the leader). */
+        var wing: Wing? = null
+        var slot = 0
+        /** Flying home to rearm (M.orderReturn); landing until [landAt] (-1: not landing). */
+        var returning = false
+        var landAt = -1f
+        /** The attack run's pass (POST_ATTACK_RUN) lasts until; no fire until (FighterAI.doNotFireDelay). */
+        var postRunUntil = -1f
+        var noFireUntil = -1f
+        /** Silent this step (dead, landing, or before [noFireUntil]); set by [flyFighters]. */
+        var holdFire = false
+        val seed = hash(id).toInt()
+        var draws = 0
+        var gun: Gun? = null
     }
 
     /** One shooter's guns: its volley, the hostile sinks it fires at, its flux gate and its damage system's uses. */
@@ -441,9 +460,9 @@ class VanillaSim(
         if (SimDebug.ship != null) SimDebug.out("  sim: CAT vents now " +
             snap.cat.filter { catPolicy.ventAt(it) <= 0f }.joinToString(",") { it.take(8) } + "; retreat " +
             snap.cat.joinToString(" ") { "${it.take(4)}@${catPolicy.retreatAt(it).let { r -> if (r >= NEVER) "-" else "%.1f".format(r) }}" })
-        val fighters = snap.ships.filter { it.isFighter }.map { Fighter(it) }.toTypedArray()
+        val fighters = buildFighters()
         val agentById = agents.associateBy { it.id }
-        val fighterById = fighters.associateBy { it.ship.id }
+        val fighterById = fighters.associateBy { it.id }
 
         // fire: a sink per ship with defences, each shooter's volley over the hostile ones
         val sinkOf = LinkedHashMap<String, FireControl>()
@@ -476,8 +495,9 @@ class VanillaSim(
             when { n == 0 -> 1f; n == 1 -> 0.88f; n <= 3 -> 0.6f; else -> 0.4f }
         }
         val guns = ArrayList<Gun>()
-        fun gun(id: String, owner: Int, tl: Timeline, def: SimDefense?, gate: FluxGate?) {
-            val sh = inputs.shooterById[id] ?: return
+        // key: whose captured weapons (a fighter slot rebuilt by its bay: a wingmate's)
+        fun gun(id: String, owner: Int, tl: Timeline, def: SimDefense?, gate: FluxGate?, key: String = id) {
+            val sh = inputs.shooterById[key] ?: return
             if (sh.weapons.isEmpty() && sh.systemThreat == null) return
             val targets = hostileTo(owner)
             if (targets.isEmpty()) return
@@ -491,7 +511,7 @@ class VanillaSim(
                 gate ?: own!!, own)
         }
         for (a in agents) gun(a.id, a.owner, a.tl, a.def, a.stepper?.gate)
-        for (f in fighters) gun(f.ship.id, f.ship.owner, f.tl, null, null)
+        for (f in fighters) gun(f.id, f.ship.owner, f.tl, null, null, f.ship.id)
         gunOf = guns.associateBy { it.id }
         fighterList = fighters
 
@@ -512,7 +532,7 @@ class VanillaSim(
                     if (w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM) PdWeapon.BEAM_SPEED else w.speed,
                     w.spread, w.sustainedDps, 2f)
             }
-            if (ws.isNotEmpty()) pdOfSide.getOrPut(f.ship.owner) { ArrayList() } += PdFire(PointDefense(ws, f.ship.collisionRadius), f.tl, null, silent = { f.dead })
+            if (ws.isNotEmpty()) pdOfSide.getOrPut(f.ship.owner) { ArrayList() } += PdFire(PointDefense(ws, f.ship.collisionRadius), f.tl, null, silent = { f.holdFire })
         }
         for (a in agents) if (a.def != null) missiles[a.id] = MissileSim(a.def, a.owner, a.tl, pd = inputs.pointDefense[a.id],
             fleetPd = pdOfSide[a.owner] ?: emptyList())
@@ -616,8 +636,6 @@ class VanillaSim(
                 f
             }
         }
-        // per carrier: when it next refills a dead fighter ([fighterDamage])
-        val refillAt = HashMap<String, Float>()
         // the step loop's phases as local functions (perf, 2026-11-19): written inline, run() was 11.3k bytes of
         // bytecode, over HotSpot's 8,000-byte HugeMethodLimit, so the JIT never compiled it and the whole step loop
         // ran in the interpreter (57 % of the planner's CPU was "self time" in run()). Pure code motion: same order.
@@ -650,8 +668,7 @@ class VanillaSim(
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
                 }
             }
-            if (fighters.isNotEmpty()) fillFighterFoes()
-            for (f in fighters) if (!f.dead) flyFighter(f) else Motion.step(f.body, f.lim, 0f, 0f, true, DT)
+            if (fighters.isNotEmpty()) flyFighters(fighters, time)
             for (a in agents) {
                 a.targets[i] = if (a.cat) catTargets[a.index]?.get(i) else a.target.takeIf { it >= 0 }?.let { agents[it].id }
                 a.tl.x[i] = a.body.x; a.tl.y[i] = a.body.y; a.tl.facing[i] = a.body.facing
@@ -676,7 +693,7 @@ class VanillaSim(
                 val g = guns[gk]
                 val a = gunAgent[gk]
                 val gf = gunFighter[gk]
-                if (gf != null && gf.dead) continue
+                if (gf != null && gf.holdFire) continue
                 // the ship's target as an index into the gun's targets (by agent index: no id lookup per step)
                 g.volley.shipTarget = when {
                     a == null -> gf?.target?.takeIf { it >= 0 }?.let { gunIndex[gk][it] } ?: -1
@@ -845,7 +862,7 @@ class VanillaSim(
                 for (k in mf until ms.hits.size) q += ms.hits[k]
                 missileConsumed[sk] = ms.hits.size
             }
-            if (fighters.isNotEmpty()) fighterDamage(fighters, i, time, stepEnd, refillAt)
+            if (fighters.isNotEmpty()) fighterDamage(fighters, time, stepEnd)
         }
         /** Shield aims, the phase, shield, disruptor and damper AIs, CAT shield rules, burn-drive shields. */
         fun defenceStep(i: Int, time: Float) {
@@ -921,23 +938,19 @@ class VanillaSim(
         for (a in agents) for ((src, acc) in a.rawByAcc) a.rawBy[src] = acc[0]
         for (a in agents) out[a.id] = Result(a.owner, a.tl, a.stepper?.finish(), a.def?.maxFlux ?: 1f, a.vents, a.raw,
             firedBy[a.id], landedBy[a.id], a.rawBy, a.targets, a.def, a.rawAll, dealtAllBy[a.id], a.sysStarts, a.rawByDel)
-        for (f in fighters) out[f.ship.id] = Result(f.ship.owner, f.tl, null, 1f, emptyList())
+        for (f in fighters) if (!f.phantom) out[f.id] = Result(f.ship.owner, f.tl, null, 1f, emptyList())
         return out
     }
 
     /**
-     * The live ships of each side (0, 1) in agent order, filled before the fighters fly each step: what flyFighter's
-     * nearest-enemy scan keeps (owner the other side, alive), so it walks only those (perf: 38 fighters x every ship x
-     * every step, n66 seed 1). Nothing changes hull while the fighters fly.
+     * The live ships of each side (0, 1) in agent order, filled before the fighters fly each step: what the fighter
+     * and carrier scans walk ([flyFighters]). Nothing changes hull while the fighters fly.
      */
     internal val fighterFoes = Array(2) { IntArray(agents.size) }
     internal val fighterFoeN = IntArray(2)
-    /** Per (carrier, foe side): its foes in the wing's range this step ([flyFighter]), valid while stamp and range match. */
-    internal val wingFoes = arrayOfNulls<IntArray>(agents.size * 2)
-    internal val wingN = IntArray(agents.size * 2)
-    internal val wingStamp = IntArray(agents.size * 2) { -1 }
-    internal val wingRange = FloatArray(agents.size * 2)
-    internal var fighterStamp = 0
+    /** Each carrier's fighter module by agent index (null: no wings), and every wing; set by [buildFighters]. */
+    internal var carriers: Array<CarrierFighters?> = emptyArray()
+    internal var wingList: Array<Wing> = emptyArray()
 
     internal companion object {
         /** The zero-flux boost's turn rate (deg/s) and the time at zero flux before it comes on. */
