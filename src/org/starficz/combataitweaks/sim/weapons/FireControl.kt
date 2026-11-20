@@ -401,6 +401,15 @@ class Gunnery(
     private var systemOn = false
     /** The weapons the system strengthens, the ship's radius (its farthest mount, a proxy), the last centre distance. */
     private val boosted = weapons.indices.filter { weapons[it].boost?.strengthens == true }.toIntArray()
+    /**
+     * The weapons the weapon-boost AI weighs (R.java:85-110): the spec's weapon types (a spec without a list: none,
+     * any range: [boostAnyType]); older snapshots: the ones the system strengthens.
+     */
+    private val boostTypes = shooter.system?.weaponTypes ?: -1
+    private val boostAnyType = boostTypes >= 0 && (boostTypes and WeaponTypes.ANY) != 0
+    private val boostAi = if (boostTypes < 0) boosted
+        else if (boostAnyType) IntArray(0)
+        else weapons.indices.filter { WeaponTypes.has(boostTypes, weapons[it].weaponClass, false) }.toIntArray()
     private val mountRadius = weapons.maxOfOrNull { sqrt(it.mountX * it.mountX + it.mountY * it.mountY) } ?: 0f
     private var lastSystemDist = Float.NaN
 
@@ -414,10 +423,10 @@ class Gunnery(
      * mount). Before v3.5 4b the sim used it whenever a weapon it strengthens could fire (n65-n67 audit row 3).
      */
     /**
-     * The lidar array (LidarArrayStats, system/X.java, RC7; ship_systems.csv: charge-up 3.25, active 5, down 1): by its
-     * id, or in older snapshots by its x3 fire rate and range boost.
+     * The lidar array (LidarArrayStats, system/X.java, RC7; ship_systems.csv: charge-up 3.25, active 5, down 1): by its AI
+     * type (LIDAR_ARRAY: a mod's lidar too); older snapshots without it by id, or by its x3 fire rate and range boost.
      */
-    private val lidar = shooter.system?.let { s -> s.id == "lidararray" ||
+    private val lidar = shooter.system?.let { s -> if (s.aiType.isNotEmpty()) s.aiType == "LIDAR_ARRAY" else s.id == "lidararray" ||
         (s.id.isEmpty() && weapons.any { w -> w.boost?.let { it.rof > 2.9f && it.range > 1.3f } == true }) } == true
     /** Lidar: the weapons that may fire while it is on: hardpoint, non-beam, ballistic or energy (LidarArrayStats.apply). */
     private val lidarOk = BooleanArray(weapons.size) { k -> weapons[k].let { w -> w.hardpoint &&
@@ -467,7 +476,7 @@ class Gunnery(
         val closing = !lastSystemDist.isNaN() && (lastSystemDist - d) / (SYSTEM_EVAL_STEPS * DT) > 5f
         lastSystemDist = d
         var maxR = 0f; var total = 0f; var firing = 0f
-        for (k in boosted) {
+        for (k in boostAi) {
             val w = weapons[k]
             maxR = max(maxR, w.range)
             var wt = when (w.size) { 2 -> 2f; 3 -> 7f; else -> 1f }
@@ -475,6 +484,11 @@ class Gunnery(
             if (w.mode == FireMode.BEAM) wt *= 0.5f
             total += wt
             if (cycling(k) && (w.cooldown < 1f || cooldownLeft(k) <= 0f)) firing += wt
+        }
+        // R.java:85-118: no weapon of its types, no use; no range among them (a spec without a list), 100,000
+        if (boostTypes >= 0) {
+            if (boostAi.isEmpty() && !boostAnyType) return false
+            if (maxR <= 0f) maxR = 100000f
         }
         val edge = d - 0.75f * (mountRadius + sink.target.hitRadius)
         val last = c.lastCharge(i * DT)
@@ -635,21 +649,26 @@ class Gunnery(
      * A FAST_RELOAD system's use (systems/E.java:18-31, RC7): every [cls] weapon cooling down for longer than [to]
      * (not mid-burst) has [to] left. Returns how many.
      */
-    fun reloadTo(cls: WeaponClass, to: Float): Int {
+    fun reloadTo(types: Int, to: Float): Int {
         var n = 0
         for (k in states.indices) {
             val st = states[k]
-            if (weapons[k].weaponClass == cls && st.phase == WeaponPhase.COOLDOWN && st.timeLeft > to) { st.timeLeft = to; n++ }
+            if (WeaponTypes.has(types, weapons[k].weaponClass, false) && st.phase == WeaponPhase.COOLDOWN && st.timeLeft > to) { st.timeLeft = to; n++ }
         }
         return n
     }
 
-    /** An AMMO_RELOAD system's use (systems/null.java:27-45, RC7): every [cls] ammo weapon below its max refilled. */
-    fun refill(cls: WeaponClass): Int {
+    /**
+     * An AMMO_RELOAD system's use (systems/null.java:27-45, RC7): every ammo weapon of [types] ([WeaponTypes] bits)
+     * below its max refilled; [baseOnly] (reloadBaseAmmoAmountOnly): by its base ammo (the weapon spec's), up to its max.
+     */
+    fun refill(types: Int, baseOnly: Boolean): Int {
         var n = 0
         for (k in states.indices) {
             val w = weapons[k]; val st = states[k]
-            if (w.weaponClass == cls && st.ammo >= 0 && w.maxAmmo > 0 && st.ammo < w.maxAmmo) { st.ammo = w.maxAmmo; n++ }
+            if (!WeaponTypes.has(types, w.weaponClass, false) || st.ammo < 0 || w.maxAmmo <= 0 || st.ammo >= w.maxAmmo) continue
+            st.ammo = if (baseOnly && w.baseAmmo > 0) min(w.maxAmmo, st.ammo + w.baseAmmo) else w.maxAmmo
+            n++
         }
         return n
     }

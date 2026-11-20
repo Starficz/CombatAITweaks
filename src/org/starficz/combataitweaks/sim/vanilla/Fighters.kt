@@ -941,7 +941,7 @@ internal fun effectLevel(s: SupportSystem, time: Float, tm: Float): Float {
 
 /**
  * Each step before the fighters fly: a targeting feed's damage on every fighter of its carrier (TargetingFeedStats:
- * ballistic, energy and missile damage x (1 + 0.5 x effect level)); a recall device's fighters land when it reaches
+ * ballistic, energy and missile damage x (1 + 0.5 x effect level), the captured feed's own full effect first); a recall device's fighters land when it reaches
  * full effect (their bay banks a fast relaunch, B.land, and its interval under way turns fast).
  */
 internal fun VanillaSim.carrierTick(fighters: Array<Fighter>, time: Float) {
@@ -951,7 +951,9 @@ internal fun VanillaSim.carrierTick(fighters: Array<Fighter>, time: Float) {
         val s = c.support
         if (s != null && s.kind == SupportKind.TARGETING_FEED) {
             val g = f.gun ?: gunOf[f.id]?.also { f.gun = it }
-            g?.volley?.damageMult = 1f + 0.5f * effectLevel(s, time, max(0.01f, c.tm()))
+            // the feed's fighter damage at full effect (TargetingFeedStats.DAMAGE_INCREASE_PERCENT, or learned)
+            val full = if (s.info.targetMult > 0f) s.info.targetMult else 1.5f
+            g?.volley?.damageMult = 1f + (full - 1f) * effectLevel(s, time, max(0.01f, c.tm()))
         }
         if (f.recallAt >= 0f && time >= f.recallAt) {
             f.recallAt = -1f

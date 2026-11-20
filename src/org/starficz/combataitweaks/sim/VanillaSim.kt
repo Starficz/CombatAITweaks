@@ -373,7 +373,7 @@ class VanillaSim(
         val temporal = ship.system?.takeIf { isTemporalShell(it) }?.let { TemporalShell(it, phase) }
         var sysTm = 1f
         /** The phased top-speed cut in the captured top speed (a snapshot taken phased), else 1. */
-        val capturedPhaseSpeedMult = if (info?.phase?.phasedNow == true) phaseSpeedMult(ship.hardFluxLevel) else 1f
+        val capturedPhaseSpeedMult = if (info?.phase?.phasedNow == true) phaseSpeedMult(info.phase, ship.hardFluxLevel) else 1f
         /** Vanilla's attack uncloak waits rand(2-8) s since the last one (shields.md §4; unknown before: from the snapshot). */
         var attackUncloakGap = 2f + 6f * ((hash(ship.id + "uncloak") % 1000) / 1000f)
         var phaseLatch = false
@@ -947,7 +947,10 @@ class VanillaSim(
                         if (ti >= 0 && g.targets[ti].systemHit(g.shooter, g.tl, i)) {
                             g.dsDrones -= 1f
                             if (threat.fluxPerUse > 0f) a.stepper?.addFlux(threat.fluxPerUse)
-                            g.sysNext = time + DT + 0.25f
+                            // the next use after the system's own cycle (in + active + out + cooldown; drone_strike
+                            // 0 + 0.05 + 0.2 + 0); older snapshots: drone_strike's 0.25 s
+                            g.sysNext = time + DT + if (threat.inTime >= 0f) (threat.inTime + threat.activeDur +
+                                threat.outTime + max(0f, threat.cooldownDur)) / max(0.01f, a.tm()) else 0.25f
                             a.sysStarts += time
                         }
                     }

@@ -42,19 +42,33 @@ fun supportKind(info: SystemInfo): SupportKind? = when (info.aiType) {
 }
 
 /**
- * Vanilla's flare launchers by system id (flarelauncher*.system -> wpn/flarelauncher*.wpn -> proj/flare_*.proj): flares
- * per use (burst size), each one's decoy chance (behaviorSpec effectChance; effectRange 300), the AI's reach (the
- * weapon's range) and the flares' life (flight time + 1 s flameout).
+ * A flare launcher's flares (its .system's weapon -> .wpn -> flare .proj): flares per use (burst size), each one's
+ * decoy chance (behaviorSpec effectChance) within [effectRange] (effectRange 300), the AI's reach (the weapon's range)
+ * and the flares' life (flight time + flameout).
  */
-class FlareSpec(val flares: Int, val chance: Float, val range: Float, val life: Float) {
+class FlareSpec(val flares: Int, val chance: Float, val range: Float, val life: Float, val effectRange: Float = EFFECT_RANGE) {
     companion object {
+        /**
+         * The system's own flares (captured from its weapon's spec); older snapshots: vanilla's launchers by id, and
+         * flarelauncher's 10 / 0.1 / 400 / 4 for any other.
+         */
+        fun of(info: SystemInfo): FlareSpec {
+            val old = of(info.id)
+            if (info.wpnCount <= 0) return old
+            return FlareSpec(info.wpnCount, if (info.wpnChance >= 0f) info.wpnChance else old.chance,
+                if (info.wpnRange > 0f) info.wpnRange else old.range,
+                if (info.wpnFlight >= 0f) info.wpnFlight + maxOf(0f, info.wpnFlameout) else old.life,
+                if (info.wpnEffectRange >= 0f) info.wpnEffectRange else EFFECT_RANGE)
+        }
+
+        /** Vanilla's flare launchers by system id (flarelauncher*.system -> wpn/flarelauncher*.wpn -> proj/flare_*.proj). */
         fun of(id: String): FlareSpec = when (id) {
             "flarelauncher_active" -> FlareSpec(3, 0.3f, 500f, 8f)
             "flarelauncher_fighter" -> FlareSpec(3, 0.2f, 200f, 6f)
             "flarelauncher_single" -> FlareSpec(1, 0.2f, 200f, 6f)
             else -> FlareSpec(10, 0.1f, 400f, 4f)
         }
-        /** FlareAI's effectRange. */
+        /** FlareAI's effectRange (the flare .proj's behaviorSpec; vanilla's 300 for older snapshots). */
         const val EFFECT_RANGE = 300f
     }
 }
@@ -85,6 +99,34 @@ class SupportSystem(val info: SystemInfo, val kind: SupportKind, phase: Float) {
     var count = 0
     var stamp = 0
     var timer = 0f
+
+    /** Flare launchers: their flares ([FlareSpec.of]). */
+    val flare: FlareSpec? = if (kind == SupportKind.FLARE || kind == SupportKind.FLARE_JAMMER) FlareSpec.of(info) else null
+    /**
+     * Canister flak (its weapon's spec, canister_flak.wpn / canister_flak_proj for older snapshots): the weapon's range,
+     * half the canisters' flight time (the AI's arrival window), canisters per use (burst size), each bomblet's damage,
+     * the proximity fuse's range.
+     */
+    val flakRange = if (info.wpnRange > 0f) info.wpnRange else 200f
+    val flakHalfFlight = if (info.wpnFlight > 0f) 0.5f * info.wpnFlight else 1f
+    val flakCount = if (info.wpnCount > 0) info.wpnCount else 5
+    val flakDamage = if (info.wpnDamage > 0f) info.wpnDamage else 200f
+    val flakFuse = if (info.wpnEffectRange >= 0f) info.wpnEffectRange else 40f
+    /** The reload systems' weapon types ([WeaponTypes] bits; older snapshots: missiles) and min fraction to reload. */
+    val reloadTypes = if (info.weaponTypes >= 0) info.weaponTypes else 1 shl WeaponClass.MISSILE.ordinal
+    fun minReload(fallback: Float) = if (info.minReload >= 0f) info.minReload else fallback
+    /**
+     * The mine strike's mine (MineStrikeStats: minelayer2 / minelayer_mine_heavy.proj; older snapshots: 2,000 HE,
+     * proximity 175, hp 500, radius 15, live 5 s, its fuse 3 s): the captured one as learned from a live mine, the fuse
+     * from the AI info provider, the life from LIVE_TIME.
+     */
+    val mineFuse = if (info.mineFuse >= 0f) info.mineFuse else 3f
+    val mineDamage = if (info.mineDamage > 0f) info.mineDamage else 2000f
+    val mineHp = if (info.mineHp > 0f) info.mineHp else 500f
+    val mineRadius = if (info.mineRadius > 0f) info.mineRadius else 15f
+    val mineInfo: MissileInfo? = if (kind != SupportKind.MINE_STRIKE) null else MissileInfo(0f, 0f, 0f, 0f, 0f,
+        maxOf(0f, (if (info.mineLive > 0f) info.mineLive else 5f) - mineFuse), 0f, 0f, 0f, false, false, isMine = true,
+        mineRange = if (info.mineReach > 0f) info.mineReach else 175f, hitpoints = mineHp, radius = mineRadius)
 
     fun active(time: Float) = time < activeUntil
     fun ready(time: Float) = !active(time) && time >= readyAt && (maxCharges == 0 || charges >= 1f)
