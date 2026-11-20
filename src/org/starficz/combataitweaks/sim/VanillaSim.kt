@@ -223,8 +223,11 @@ class VanillaSim(
         var escapeFor = false
         var highT = 0f
         var nextVentCheck = 0.5f * phase
-        /** DO_NOT_VENT set by its displacer AI's highThreat (sim time it lasts until). */
-        var doNotVentUntil = -1f
+        /**
+         * DO_NOT_VENT set by its displacer AI's highThreat (sim time it lasts until); a captured flag lasts its default
+         * 0.5 s (ShipwideAIFlags.FLAG_DURATION) unless something sets it again (the phase AI while cloaked).
+         */
+        var doNotVentUntil = if (info?.flags?.contains("DO_NOT_VENT") == true) 0.5f else -1f
         var backOffFlagUntil = if (info?.flags?.contains("BACK_OFF") == true) 0.5f else -1f
         /**
          * The engine's "corner cheese" stand-off (CombatEngine.checkCornerCheese, oO0O.java:303-322): its target sits in
@@ -309,10 +312,13 @@ class VanillaSim(
         val shieldIn = FloatArray(SHIELD_RATE_STEPS)
         var shieldInNow = 0f
         var lastThreat = -99f
+        /** The vent / shield / phase modules' state (threat evaluator, scans, timers; sim/vanilla/ThreatEval.kt). */
+        var vs: VsState? = null
         /** SAFE_VENT from the vent module, until; shield coverage of the biggest other threat. */
         var safeVentUntil = -1f
         var covers = true
         var lastHull = def?.hull ?: 0f
+        var lastRawAll = 0f
         val vents = ArrayList<Float>()
         var wasVenting = def?.isVenting == true
 
@@ -856,7 +862,7 @@ class VanillaSim(
         /** Shield aims, the phase, shield, disruptor and damper AIs, CAT shield rules, burn-drive shields. */
         fun defenceStep(i: Int, time: Float) {
             // omni shields: vanilla's aim (both sides: CAT ships keep vanilla's shield facing)
-            for (a in agents) if (a.def?.shield == ShieldKind.OMNI && alive(a)) a.omni[i] = omniAim(a)
+            for (a in agents) if (a.def?.shield == ShieldKind.OMNI && alive(a)) a.omni[i] = omniAim(a, time, i)
             // phase cloaks (both sides: vanilla's phase AI runs CAT's too)
             for (a in agents) if (a.info?.phase != null && a.stepper != null) phaseAi(a, time, queues[a.id])
             // vanilla ships' shield AI (shields.md), on this step's threats
@@ -891,7 +897,8 @@ class VanillaSim(
             for (a in agents) {
                 val st = a.stepper ?: continue
                 st.step(i, landing[a.index]!!)
-                if (st.hull < a.lastHull) { a.lastDamage = stepEnd; a.lastHull = st.hull }
+                // vanilla's sinceLastDamageTaken resets on any damage, shield hits included (Ship.java:4525, RC7)
+                if (st.hull < a.lastHull || a.rawAllSum > a.lastRawAll) { a.lastDamage = stepEnd; a.lastHull = st.hull; a.lastRawAll = a.rawAllSum }
                 a.shieldIn[i % SHIELD_RATE_STEPS] = a.shieldInNow; a.shieldInNow = 0f
                 if (audit != null) {
                     audit.flux.getOrPut(a.id) { FloatArray(steps) }[i] = a.flux()
@@ -985,6 +992,26 @@ class VanillaSim(
     internal var missileHeavy: (Agent, Float) -> Int = { _, _ -> 0 }
     /** Vanilla's heavy-missile count for a ship as a volley's target: only the missiles flying at that ship. */
     internal var missileHeavyAt: (Agent, Float) -> Int = { _, _ -> 0 }
+
+    // Hooks for the vent / shield / phase modules (sim/vanilla/ThreatEval.kt, VentShields.kt) into other modules'
+    // state; null: those modules' own approximation (the behaviour before the hook was connected).
+    /** Weapon k's live barrel angle (world degrees); null: its target's bearing when engaging the ship, else its slot. */
+    internal var weaponAngleHook: ((Gun, Int) -> Float)? = null
+    /** Seconds left in weapon k's burst (getBurstFireTimeRemaining); null: its whole burst while firing. */
+    internal var burstLeftHook: ((Gun, Int) -> Float)? = null
+    /**
+     * Guided missiles in flight toward a ship due within the time: (damage, DamageKind ordinal, eta, from x, from y)
+     * per missile into the buffer, returns the count; null: none (the hit queue holds landed and unguided ones).
+     */
+    internal var missilesInboundHook: ((Agent, Float, FloatArray) -> Int)? = null
+    /** A shield's active arc now (arc x unfold); null: the full arc when up, 0 when down. */
+    internal var activeArcHook: ((Agent) -> Float)? = null
+    /** Mean armor over (facing, arc) (vanilla's armor evaluator); null: the rating less the worst cell's loss. */
+    internal var armorArcHook: ((Agent, Float, Float) -> Float)? = null
+    /** The maneuver's PHASE_ATTACK_RUN flag; null: never set. */
+    internal var phaseAttackRunHook: ((Agent) -> Boolean)? = null
+    /** The shield is idle (off and out of its OUT state); null: 0.35 s since the shield AI's own drop. */
+    internal var shieldIdleHook: ((Agent) -> Boolean)? = null
 
     /** Each shooter's gun (its weapons and their live state), by ship id; set by [run]. */
     internal var gunOf: Map<String, Gun> = emptyMap()

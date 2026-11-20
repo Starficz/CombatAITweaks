@@ -353,6 +353,16 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
                 org.starficz.combataitweaks.sim.model.PhaseInfo(c.fluxPerSecond, c.fluxPerUse, c.cooldown, c.cooldownRemaining, ship.isPhased,
                     baseTimeMult = baseTm, phasedTimeMult = baseTm * maxMult)
             },
+            // the system's threat hints (the threat evaluator's system threat), the phase AI's brawler tag, civilian
+            sysThreatAmount = ship.system?.specAPI?.let { it.threatAmount } ?: 0f,
+            sysThreatRange = ship.system?.specAPI?.let { it.getThreatRange(ship.mutableStats) } ?: 0f,
+            sysThreatArc = ship.system?.specAPI?.let { it.threatArc } ?: 360f,
+            sysThreatAngle = ship.system?.specAPI?.let { it.threatAngle } ?: 0f,
+            phaseBrawler = ship.variant?.hullMods?.any { id ->
+                runCatching { com.fs.starfarer.api.Global.getSettings().getHullModSpec(id)?.hasTag("phase_brawler") }.getOrNull() == true
+            } == true,
+            nonCombat = ship.isNonCombat(false),
+            nonCombatOrders = ship.isNonCombat(true),
         )
     }
     return out

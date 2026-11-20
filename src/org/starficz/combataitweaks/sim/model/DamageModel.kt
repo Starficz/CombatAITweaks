@@ -316,6 +316,14 @@ class SimWeapon(
     val lessVsShields: Boolean = false,
     /** Its slot's id ("": older snapshots): ties it to its component health in [SimDefense.compSlot]. */
     val slotId: String = "",
+    /**
+     * Vanilla's ANTI_FTR, DANGEROUS and BOMB hints and the spec's fires_one_burst tag: the threat evaluator's weights and
+     * filters (_c57.java:628-807), the incoming-ordnance scan's (C.java:785, :931-934).
+     */
+    val antiFighter: Boolean = false,
+    val dangerous: Boolean = false,
+    val bomb: Boolean = false,
+    val firesOneBurst: Boolean = false,
 )
 
 /** A ship or fighter that can shoot, with its flux budget (plan §5.6). */
@@ -640,6 +648,8 @@ class SimDefense(
     val weaponTakenMult: Float = 1f,
     val engineTakenMult: Float = 1f,
     val repairUnderFire: Boolean = false,
+    /** The ship's shieldTurnRateMult (an omni shield turns at 100 x this / radius rad/s, G.java:107-110). */
+    val shieldTurnRateMult: Float = 1f,
 ) {
     /** What the whole ship is worth in the cost unit (hull x 3 + armor): the base of its damage share (§13.3). */
     val worth: Float get() = maxHull * 3f + (armor?.rating ?: 0f)

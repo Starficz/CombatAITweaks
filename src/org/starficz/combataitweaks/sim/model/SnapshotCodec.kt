@@ -300,6 +300,10 @@ object SnapshotCodec {
         w.key("friendlyFire"); w.bool(x.friendlyFire)
         w.key("lessVsShields"); w.bool(x.lessVsShields)
         w.key("slotId"); w.str(x.slotId)
+        w.key("antiFighter"); w.bool(x.antiFighter)
+        w.key("dangerous"); w.bool(x.dangerous)
+        w.key("bomb"); w.bool(x.bomb)
+        w.key("firesOneBurst"); w.bool(x.firesOneBurst)
         w.endObj()
     }
 
@@ -351,6 +355,10 @@ object SnapshotCodec {
         lessVsShields = if (o.has("lessVsShields")) o.b("lessVsShields") else
             o.s("mode") == "BURST_BEAM" && o.s("kind") == "FRAGMENTATION" && o.f("ammoPerSecond") > 0f,
         slotId = if (o.has("slotId")) o.s("slotId") else "",
+        antiFighter = if (o.has("antiFighter")) o.b("antiFighter") else false,
+        dangerous = if (o.has("dangerous")) o.b("dangerous") else false,
+        bomb = if (o.has("bomb")) o.b("bomb") else false,
+        firesOneBurst = if (o.has("firesOneBurst")) o.b("firesOneBurst") else false,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -721,6 +729,8 @@ object SnapshotCodec {
         w.key("fluxPerSecond"); w.num(x.fluxPerSecond)
         w.key("hardFlux"); w.bool(x.hardFlux)
         w.key("effectFrom"); w.num(x.effectFrom)
+        w.key("noDissipation"); w.bool(x.noDissipation)
+        w.key("noHardDissipation"); w.bool(x.noHardDissipation)
         w.endObj()
     }
 
@@ -737,6 +747,8 @@ object SnapshotCodec {
         fluxPerSecond = if (o.has("fluxPerSecond")) o.f("fluxPerSecond") else 0f,
         hardFlux = if (o.has("hardFlux")) o.b("hardFlux") else false,
         effectFrom = if (o.has("effectFrom")) o.f("effectFrom") else 0f,
+        noDissipation = if (o.has("noDissipation")) o.b("noDissipation") else false,
+        noHardDissipation = if (o.has("noHardDissipation")) o.b("noHardDissipation") else false,
     )
 
     fun encShipFit(w: JsonW, x: ShipFit) {
@@ -825,6 +837,7 @@ object SnapshotCodec {
         w.key("weaponTakenMult"); w.num(x.weaponTakenMult)
         w.key("engineTakenMult"); w.num(x.engineTakenMult)
         w.key("repairUnderFire"); w.bool(x.repairUnderFire)
+        w.key("shieldTurnRateMult"); w.num(x.shieldTurnRateMult)
         w.endObj()
     }
 
@@ -891,6 +904,7 @@ object SnapshotCodec {
         weaponTakenMult = if (o.has("weaponTakenMult")) o.f("weaponTakenMult") else 1f,
         engineTakenMult = if (o.has("engineTakenMult")) o.f("engineTakenMult") else 1f,
         repairUnderFire = if (o.has("repairUnderFire")) o.b("repairUnderFire") else false,
+        shieldTurnRateMult = if (o.has("shieldTurnRateMult")) o.f("shieldTurnRateMult") else 1f,
     )
 
     fun encDamageRules(w: JsonW, x: DamageRules) {
@@ -959,6 +973,13 @@ object SnapshotCodec {
         w.key("automated"); w.bool(x.automated)
         w.key("flags"); run { w.beginArr(); for (e in x.flags) { w.str(e) }; w.endArr() }
         w.key("phase"); x.phase.let { n -> if (n == null) w.nul() else { encPhaseInfo(w, n) } }
+        w.key("sysThreatAmount"); w.num(x.sysThreatAmount)
+        w.key("sysThreatRange"); w.num(x.sysThreatRange)
+        w.key("sysThreatArc"); w.num(x.sysThreatArc)
+        w.key("sysThreatAngle"); w.num(x.sysThreatAngle)
+        w.key("phaseBrawler"); w.bool(x.phaseBrawler)
+        w.key("nonCombat"); w.bool(x.nonCombat)
+        w.key("nonCombatOrders"); w.bool(x.nonCombatOrders)
         w.endObj()
     }
 
@@ -971,6 +992,13 @@ object SnapshotCodec {
         automated = o.b("automated"),
         flags = o.arr("flags").map { it as String },
         phase = if (o.has("phase")) (if (o.isNull("phase")) null else decPhaseInfo(o.obj("phase"))) else null,
+        sysThreatAmount = if (o.has("sysThreatAmount")) o.f("sysThreatAmount") else -1f,
+        sysThreatRange = if (o.has("sysThreatRange")) o.f("sysThreatRange") else 0f,
+        sysThreatArc = if (o.has("sysThreatArc")) o.f("sysThreatArc") else 360f,
+        sysThreatAngle = if (o.has("sysThreatAngle")) o.f("sysThreatAngle") else 0f,
+        phaseBrawler = if (o.has("phaseBrawler")) o.b("phaseBrawler") else false,
+        nonCombat = if (o.has("nonCombat")) o.b("nonCombat") else false,
+        nonCombatOrders = if (o.has("nonCombatOrders")) o.b("nonCombatOrders") else false,
     )
 
     fun encWeaponInfo(w: JsonW, x: WeaponInfo) {

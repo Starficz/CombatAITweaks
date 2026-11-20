@@ -26,6 +26,19 @@ class VanillaInfo(
     val flags: List<String>,
     /** Its phase cloak, or null (shields.md §4: vanilla's phase AI runs it for both sides). */
     val phase: PhaseInfo? = null,
+    /**
+     * Its system's AI threat hints (threatAmount, threatRange for its stats, threatArc, threatAngle): the threat
+     * evaluator's system threat (_c57.java:584-598); amount -1: unknown (older snapshots).
+     */
+    val sysThreatAmount: Float = -1f,
+    val sysThreatRange: Float = 0f,
+    val sysThreatArc: Float = 360f,
+    val sysThreatAngle: Float = 0f,
+    /** A hullmod tagged phase_brawler (the phase AI's brawler rules, null.java:56-64). */
+    val phaseBrawler: Boolean = false,
+    /** Ship.isNonCombat(false) and isNonCombat(true) (with its personality and orders, Ship.java:6047-6110). */
+    val nonCombat: Boolean = false,
+    val nonCombatOrders: Boolean = false,
 )
 
 /** A ship's phase cloak as captured: what it costs, its cooldown, and whether the ship is phased now. */
