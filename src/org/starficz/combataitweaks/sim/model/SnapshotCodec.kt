@@ -874,6 +874,8 @@ object SnapshotCodec {
         w.key("bays"); run { w.beginArr(); for (e in x.bays) { encBayInfo(w, e) }; w.endArr() }
         w.key("pullBackFighters"); x.pullBackFighters.let { n -> if (n == null) w.nul() else { w.bool(n) } }
         w.key("carrierTarget"); x.carrierTarget.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("assignment"); x.assignment.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("assignmentTarget"); x.assignmentTarget.let { n -> if (n == null) w.nul() else { w.str(n) } }
         w.endObj()
     }
 
@@ -889,6 +891,8 @@ object SnapshotCodec {
         bays = if (o.has("bays")) o.objs("bays").map { decBayInfo(it) } else emptyList(),
         pullBackFighters = if (o.has("pullBackFighters")) (if (o.isNull("pullBackFighters")) null else o.b("pullBackFighters")) else null,
         carrierTarget = if (o.has("carrierTarget")) (if (o.isNull("carrierTarget")) null else o.s("carrierTarget")) else null,
+        assignment = if (o.has("assignment")) (if (o.isNull("assignment")) null else o.s("assignment")) else null,
+        assignmentTarget = if (o.has("assignmentTarget")) (if (o.isNull("assignmentTarget")) null else o.s("assignmentTarget")) else null,
     )
 
     fun encWeaponInfo(w: JsonW, x: WeaponInfo) {
@@ -962,6 +966,9 @@ object SnapshotCodec {
         w.key("attackRunRange"); w.num(x.attackRunRange)
         w.key("returning"); w.floats(x.returning)
         w.key("wingId"); w.str(x.wingId)
+        w.key("formation"); w.str(x.formation)
+        w.key("attackPositionOffset"); w.num(x.attackPositionOffset)
+        w.key("tags"); run { w.beginArr(); for (e in x.tags) { w.str(e) }; w.endArr() }
         w.endObj()
     }
 
@@ -977,6 +984,9 @@ object SnapshotCodec {
         attackRunRange = o.f("attackRunRange"),
         returning = if (o.has("returning")) o.floats("returning") else FloatArray(0),
         wingId = if (o.has("wingId")) o.s("wingId") else "",
+        formation = o.s("formation"),
+        attackPositionOffset = if (o.has("attackPositionOffset")) o.f("attackPositionOffset") else 0f,
+        tags = if (o.has("tags")) o.arr("tags").map { it as String } else emptyList(),
     )
 
 }

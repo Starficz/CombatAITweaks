@@ -32,6 +32,9 @@ class VanillaInfo(
     val pullBackFighters: Boolean? = null,
     /** Its carrier module's fighter target (AIFlags.CARRIER_FIGHTER_TARGET); null: none, or older snapshots. */
     val carrierTarget: String? = null,
+    /** Its fleet assignment (CombatAssignmentType name) and that assignment's ship, if any; null: none or unknown. */
+    val assignment: String? = null,
+    val assignmentTarget: String? = null,
 )
 
 /**
@@ -60,6 +63,11 @@ class BayInfo(
     val returning: FloatArray = FloatArray(0),
     /** The wing's spec id (a template for a bay with no member flying: another carrier's wing of the same kind). */
     val wingId: String = "",
+    /** Its formation (FormationType name: V, CLAW, BOX, DIAMOND) and attack position offset (FighterWingSpecAPI). */
+    val formation: String = "V",
+    val attackPositionOffset: Float = 0f,
+    /** The wing spec's tags the fighter AI reads (attack_at_an_angle, keep_at_range, leader_no_swarm, ...). */
+    val tags: List<String> = emptyList(),
 )
 
 /** A ship's phase cloak as captured: what it costs, its cooldown, and whether the ship is phased now. */

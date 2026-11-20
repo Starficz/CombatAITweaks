@@ -357,10 +357,16 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             pullBackFighters = if (ship.launchBaysCopy.isEmpty()) null else ship.isPullBackFighters,
             carrierTarget = ai?.aiFlags?.takeIf { it.hasFlag(AIFlags.CARRIER_FIGHTER_TARGET) }
                 ?.let { (it.getCustom(AIFlags.CARRIER_FIGHTER_TARGET) as? ShipAPI)?.id },
+            assignment = tasks?.getAssignmentFor(ship)?.type?.name,
+            assignmentTarget = (tasks?.getAssignmentFor(ship)?.target as? com.fs.starfarer.api.combat.DeployedFleetMemberAPI)?.ship?.id,
         )
     }
     return out
 }
+
+/** Wing spec tags the fighter AI reads (FighterAI, AttackRunManeuver, maneuvers/M, EscortTargetManeuverV3; RC7). */
+private val FIGHTER_AI_TAGS = setOf("attack_at_an_angle", "keep_at_range", "leader_no_swarm", "wingmen_no_swarm",
+    "rapid_reform", "match_leader_facing", "target_escort_target", "independent_of_carrier", "stay_in_front_of_ship")
 
 /**
  * A carrier's bays with a wing, for the vanilla sim's bay and carrier models ([BayInfo]): the wing's role, size,
@@ -388,6 +394,8 @@ private fun ShipAPI.captureBays(): List<BayInfo> {
             refit = w.spec.refitTime * refitMult, rate = bay.currRate, nextIn = bay.timeUntilNextReplacement,
             fast = bay.fastReplacements, range = w.range, attackRunRange = w.spec.attackRunRange,
             returning = returning.toFloatArray(), wingId = w.wingId ?: "",
+            formation = w.spec.formation?.name ?: "V", attackPositionOffset = w.spec.attackPositionOffset,
+            tags = w.spec.tags.filter { it in FIGHTER_AI_TAGS },
         )
     }
     return out
