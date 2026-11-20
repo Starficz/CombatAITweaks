@@ -10,6 +10,7 @@ import org.starficz.combataitweaks.sim.motion.*
 // Unit tests for v3's steering (docs/v3-design.md §6).
 
 internal fun steerTests() {
+    steerLeadTests()
     val out = FloatArray(3)
 
     // a retreating ally's path: a ship holding at its goal right in it steps aside (no collision within the look-ahead)
@@ -261,3 +262,38 @@ internal fun steerTests() {
     near(Steer.segmentDist2(5f, 3f, 0f, 0f, 10f, 0f), 9f, 1e-3f, "steer: segment distance, middle")
     near(Steer.segmentDist2(-4f, 3f, 0f, 0f, 10f, 0f), 25f, 1e-3f, "steer: segment distance, past an end")
 }
+
+/** The advance's lead (Steer.leadTime, Tuning.steerLead): the ring centred where a crossing target will be. */
+private fun steerLeadTests() {
+    val T = org.starficz.combataitweaks.config.Tuning
+    // a target 1,400 off crossing at 300 su/s; ring 600, top speed 200: (1400 - 600) / 200 = 4 s, capped at 2 s, so
+    // the ring's centre is 600 ahead of it (the 16 sampled headings: the goal's bearing goes from 0 to ~23 deg)
+    fun advance(): FloatArray {
+        val v = SteerView(8)
+        val me = v.add(0f, 0f, 0f, 0f, 50f, 0)
+        val t = v.add(1400f, 0f, 0f, 300f, 50f, 1)
+        v.target[me] = t
+        val out = FloatArray(3)
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 600f, 200f, out)
+        return out
+    }
+    try {
+        near(Steer.leadTime(3000f, 600f, 200f, 0f), T.steerLeadCap, 1e-5f, "steer lead: capped at steerLeadCap")
+        near(Steer.leadTime(800f, 600f, 200f, 0f), 1f, 1e-5f, "steer lead: the gap over the closing speed")
+        near(Steer.leadTime(800f, 600f, 200f, -100f), 2f, 1e-5f, "steer lead: a fleeing target closes slower")
+        near(Steer.leadTime(500f, 600f, 200f, 0f), 0f, 0f, "steer lead: none on or inside the ring")
+        val led = advance()
+        check(led[1] > 20f, "steer lead: a crossing target gets a goal ahead of it (velocity leads it)") { "v=(${led[0]}, ${led[1]})" }
+        T.set("steerLead", 0f)
+        near(Steer.leadTime(3000f, 600f, 200f, 0f), 0f, 0f, "steer lead off: no lead")
+        val old = advance()
+        check(abs(old[1]) < 1f && old[0] > 100f, "steer lead off: straight at the target's current position, as before") {
+            "v=(${old[0]}, ${old[1]})" }
+        check(near2(old[2], led[2]), "steer lead: the facing stays on the target either way")
+    } finally {
+        T.reset()
+    }
+}
+
+private fun near2(a: Float, b: Float) = abs(a - b) < 1e-3f || (a.isNaN() && b.isNaN())
+

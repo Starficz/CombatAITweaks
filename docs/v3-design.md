@@ -1830,4 +1830,11 @@ way more." And shared target choice.
   from the enemy took it deeper into the corner (in game too). Now the pit deepens inside by `Tuning.edgeSlope` (0.25)
   per `edgeMargin` (0 = the flat floor). Vanilla's own border avoidance (BasicShipAI AVOIDING_BORDER) moves only
   vanilla ships; CAT's thrust is the frame AI's.
+- **Advance lead** (`Steer.leadTime`, `Tuning.steerLead` 1 / 0 = before, `steerLeadCap` 2 s, `steerLeadMinClosing`
+  50 su/s): advancing, the ring's centre is the target's position + its velocity x t, t = (distance - range) /
+  max(own top speed + the target's speed toward the ship, the floor), at most the cap (vanilla's pursuit leads alike:
+  maneuvers/super.java, `VanillaSim.leadBearing`). Only off the strafe band: near the ring the strafe goal's own
+  look-ahead applies, as before. Facing unchanged (vanilla's). FrameAI.move and the sim's CatSteering.move both call
+  `Steer.velocity`, so both change together. With 16 sampled headings the lead changes the flown heading only once the
+  goal's bearing moves by about half a sector (11 deg).
 

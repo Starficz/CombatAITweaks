@@ -126,7 +126,8 @@ enum class SteerMode { ADVANCE, RETREAT }
  *   the way are closer to the enemy and have movement to spare). It replaced a symmetric crowding cost (n55) that
  *   froze the ships at the back of a moving pack: standing still let the ships ahead pull away;
  * - otherwise closer to the goal point is better.
- * The goal: advancing, the point on the [range] ring around the target nearest to the ship; near the ring
+ * The goal: advancing, the point on the [range] ring around the target (where it will be when the ship arrives,
+ * [leadTime]) nearest to the ship; near the ring
  * that point runs ahead along the ring ([strafeGoal]), so the ship strafes around its target at
  * range instead of stopping on it (the user, 2026-11-19: ships stood still for 0.2-1.5 s mid-combat, 40 % of them on
  * their hold range, n61; vanilla strafes there, and a still ship is the easiest to hit). Retreating with the
@@ -188,6 +189,15 @@ object Steer {
             val d = sqrt(dx * dx + dy * dy)
             if (d > 1f) { dx /= d; dy /= d } else { dx = 1f; dy = 0f }
             gx = tx + dx * range; gy = ty + dy * range
+            // the lead: the ring around where the target will be when the ship arrives ([leadTime]; 0: as before)
+            val lead = leadTime(d, range, maxSpeed, v.vx[target] * dx + v.vy[target] * dy)
+            if (lead > 0f) {
+                val cx = tx + v.vx[target] * lead; val cy = ty + v.vy[target] * lead
+                var lx = sx - cx; var ly = sy - cy
+                val ld = sqrt(lx * lx + ly * ly)
+                if (ld > 1f) { lx /= ld; ly /= ld } else { lx = dx; ly = dy }
+                gx = cx + lx * range; gy = cy + ly * range
+            }
             faceX = tx; faceY = ty
             val w = strafeWeight(d, range)
             if (w > 0f) {
@@ -257,6 +267,20 @@ object Steer {
             if (s > bestScore) { bestScore = s; bvx = cvx; bvy = cvy }
         }
         out[0] = bvx; out[1] = bvy; out[2] = bestScore; out[3] = stillScore
+    }
+
+    /**
+     * Seconds ahead an advancing ship centres its ring on its target ([Tuning.steerLead]; 0: off, or already on or
+     * inside the ring): the time to close the [d] - [range] gap at the closing speed, its own top speed [maxSpeed] plus
+     * the target's speed toward it ([approach], negative when it runs), at least [Tuning.steerLeadMinClosing], at most
+     * [Tuning.steerLeadCap]. Vanilla's pursuit leads the same way (maneuvers/super.java, VanillaSim.leadBearing: beyond
+     * 3,000 an intercept at its own speed, lead time (dp - close x dp / spd) / spd with spd = closing + speed).
+     * While strafing near the ring ([strafeWeight] > 0) the strafe goal's own look-ahead applies instead.
+     */
+    fun leadTime(d: Float, range: Float, maxSpeed: Float, approach: Float): Float {
+        if (Tuning.steerLead == 0f || d <= range) return 0f
+        val closing = max(maxSpeed + approach, Tuning.steerLeadMinClosing)
+        return min((d - range) / closing, Tuning.steerLeadCap)
     }
 
     /** How much a ship [d] (centres) from its target strafes around its [range] ring: 1 within [Tuning.strafeFull], 0 past [Tuning.strafeBand]. */

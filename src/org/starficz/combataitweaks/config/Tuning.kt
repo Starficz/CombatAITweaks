@@ -271,6 +271,17 @@ object Tuning {
     val strafeBand by knob("strafeBand", 600f, 0f, 3000f, Group.STEER)
     /** ... to full within this of it (su). */
     val strafeFull by knob("strafeFull", 150f, 0f, 1000f, Group.STEER)
+    /**
+     * A/B switch: 1 (default) centres an advancing ship's ring on where its target will be when the ship gets there
+     * ([org.starficz.combataitweaks.plan.Steer.leadTime]: (distance - range) / closing speed, at most [steerLeadCap]),
+     * so it intercepts crossing or fleeing targets instead of chasing a pursuit curve; 0: the ring on the target's
+     * current position (before 2026-11-20).
+     */
+    val steerLead by knob("steerLead", 1f, 0f, 1f, Group.STEER)
+    /** The advance's lead looks at most this many seconds ahead ([steerLead]). */
+    val steerLeadCap by knob("steerLeadCap", 2f, 0f, 10f, Group.STEER)
+    /** The advance's lead: the closing speed counts at least this (su/s), so a target running as fast stays capped. */
+    val steerLeadMinClosing by knob("steerLeadMinClosing", 50f, 1f, 500f, Group.STEER)
     /** Relative sideways speed (su/s) above which the ship keeps strafing the way it already goes. */
     val strafeKeep by knob("strafeKeep", 20f, 0f, 200f, Group.STEER)
     /** Allies within this of the target count when picking a strafe side (the side away from them). */
