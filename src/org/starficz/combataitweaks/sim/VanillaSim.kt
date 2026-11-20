@@ -271,6 +271,8 @@ class VanillaSim(
         /** The threat evaluator's threat level (_c57.java, RC7; [threatLevel]) and its next evaluation (every 0.25-0.5 s). */
         var threat = 0f
         var threatNext = 0f
+        /** The vent module's high-flux limit T: U(4, 10) s, re-rolled while flux is at or under 0.7 (new.java:28, 50-54, RC7). */
+        var highTLimit = 4f + 6f * phase
         /** HARASS_MOVE_IN (BasicShipAI.java:1095-1102, RC7): a harassing ship moves in to its guns' range until then. */
         var harassMoveInUntil = -1f
         /** The strafe's orbit-side flip latch and its 25 % roll (StrafeTargetManeuverV2.java:430-447, RC7), the approach timer. */

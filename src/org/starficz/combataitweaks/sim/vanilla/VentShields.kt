@@ -85,8 +85,9 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
         else -> false
     }
     if (vent) { st.vent(); return }
-    // B: sat above 0.7 flux too long with hard flux over 0.5 -> BACK_OFF
-    if (a.highT > 7f && !lowHull && a.hard() > 0.5f) a.backOffFlagUntil = time + 0.75f
+    // B: sat above 0.7 flux over T (U(4, 10) s) with hard flux over 0.5, not under heavy threat -> BACK_OFF
+    // (new.java:446-449, RC7)
+    if (a.highT > a.highTLimit && !lowHull && a.hard() > 0.5f && a.threat <= THREAT_HEAVY) a.backOffFlagUntil = time + 0.75f
 }
 
 /**

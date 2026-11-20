@@ -41,7 +41,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
     stalledBackOff(a, time)
     updateThreat(a, time)
     // the vent module (decisions.md §5.1): high-flux timer every step, the checks every 0.5-1 s
-    if (a.flux() > 0.7f) a.highT += dt else a.highT = 0f
+    if (a.flux() > 0.7f) a.highT += dt else { a.highT = 0f; a.highTLimit = 4f + 6f * roll(a, time, 9) }
     if (time >= a.nextVentCheck) {
         a.nextVentCheck = time + 0.75f
         ventModule(a, time)
@@ -158,10 +158,21 @@ internal fun VanillaSim.pickTarget(a: Agent) {
  * The range R pickManeuver passes the strafe (BasicShipAI.java:1050-1150, RC7; decisions.md §3.4). [harass] is
  * vanilla's var126 on entry, [moveIn] its HARASS_MOVE_IN (a harasser moves in to its longest gun's range).
  */
-internal fun VanillaSim.maneuverRange(a: Agent, t: Agent, harass: Boolean, moveIn: Boolean): Float {
+internal fun VanillaSim.maneuverRange(a: Agent, t: Agent, harass: Boolean, moveIn: Boolean, time: Float): Float {
     val r = a.ranges!!
     val tThreat = t.threatRange()
-    var range = r.base
+    // the live attacking group's range (its shortest weapon), else the primary group's (BasicShipAI.java:1053-1057)
+    val g = gunOf[a.id]
+    val group = if (g != null && g.plan.isNotEmpty() && time < g.planUntil) g.plan.minOf { g.shooter.weapons[it].range } else -1f
+    // a missile boat (no guns, missiles outranging its shortest weapon, defensive) keeps its missile range, under
+    // its forward system threat's reach (:1060-1084)
+    val defensive = (a.defensive || harass) && !a.aggressive
+    val missileBoat = !r.hasGuns && r.missile > r.minWeapon && defensive
+    var range = if (missileBoat) (if (group > 0f) group else r.missile) else if (group > 0f) min(group, r.gun) else r.base
+    a.info?.let { inf ->
+        if (missileBoat && inf.sysThreat > 0f && (inf.sysThreatArc >= 360f || abs(shortestRotation(inf.sysThreatAngle, 0f)) <= inf.sysThreatArc / 2f))
+            range = min(range, 0.75f * (inf.sysThreatRange - 0.75f * a.ship.collisionRadius))
+    }
     if (!a.down() && r.hasGuns && (t.disabled(5f, 5f) || (a.flux() <= 0.7f && (a.fluxAvailable() >= t.fluxAvailable() || t.flux() > 0.8f))))
         range = r.minWeapon
     range = min(range, tThreat + 200f)
@@ -170,6 +181,13 @@ internal fun VanillaSim.maneuverRange(a: Agent, t: Agent, harass: Boolean, moveI
             else tThreat + if (r.maxGun <= tThreat) 200f else (0.7f * (r.maxGun - tThreat)).coerceIn(50f, 200f)
     }
     if (a.aggressive) range = max(100f, min(max(0.7f * r.shortestForward, r.shortestForward - 200f), range))
+    // a carrier without guns: 0.8 x the shorter of its missiles and strike wings' range (0.9 x wing range, >= 1500)
+    // when that outranges its guns, at least 1500 when defensive; else 2000 (:1130-1146)
+    if ((a.info?.carrier == true || a.ship.wingRange > 0f) && !r.hasGuns) {
+        val wing = if (a.ship.wingRange > 0f) max(1500f, 0.9f * a.ship.wingRange) else 1500f
+        val f = min(r.missile, wing)
+        range = if (f > r.gun) (if (defensive) max(1500f, 0.8f * f) else 0.8f * f) else 2000f
+    }
     if (!a.aggressive && !(harass && !moveIn)) range -= 100f
     return range
 }
@@ -198,7 +216,7 @@ internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
     if (harass0 && time >= a.harassMoveInUntil && behind && friendsBeyond(a, t, d) > 0) a.harassMoveInUntil = time + 3f + a.ord()
     val moveIn = harass0 && time < a.harassMoveInUntil
     val harass = harass0 && !moveIn
-    val range = maneuverRange(a, t, harass0, moveIn)
+    val range = maneuverRange(a, t, harass0, moveIn, time)
     val tgtDown = t.disabled(5f, 5f)
     val bearing = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
     val sideReach = 2f * a.ship.collisionRadius + 500f +
@@ -379,7 +397,7 @@ internal fun VanillaSim.pursue(a: Agent, time: Float) {
     mobility(a, time, d > a.pursueHold0 + 500f)
     val cmd = strafeCmd
     cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
-    val muchBigger = t.ord() - a.ord() >= 2 && !a.reckless && enemyThreat(a, t, d) > 0f
+    val muchBigger = t.ord() - a.ord() >= 2 && !a.reckless && enemyThreat(a, t, d, time) > 0f
     if (a.pursueRetreat || a.down()) cmd.back = true
     else if (a.pursueFrac != 1f && a.body.speed / max(1f, a.baseLim.maxSpeed) > a.pursueFrac) cmd.decel = true
     else {
@@ -532,50 +550,69 @@ internal fun VanillaSim.bearingRate(a: Agent, t: Agent): Float =
     shortestRotation(angleOf(t.body.x - a.body.x, t.body.y - a.body.y),
         angleOf(t.body.x + t.body.vx - a.body.x - a.body.vx, t.body.y + t.body.vy - a.body.y - a.body.vy))
 
-// ---------------------------------------------------------------------------------------------- threat evaluator
+/// ---------------------------------------------------------------------------------------------- threat evaluator
 
 /**
  * The threat evaluator's level (_c57.java:86-470, RC7), every 0.25-0.5 s: the sum of every enemy's threat to [a]
  * ([enemyThreat]) over (2 - local enemy share) x a size factor (frigate 0.5, destroyer 0.75, cruiser 1.25, capital
- * 2). The local share is the threatening enemies' weight over all weights within 1500 (vanilla: member strengths, the
- * enemy's x its aimed share). Not modelled: system threats, the beam-vs-dissipation discount, weapons not firing.
+ * 2). The local share (_c57.java:351-411) is over every ship within 1500: 0.25 x the deployed member strength (member
+ * strength x (0.5 + 0.5 hull level); the size weight without a captured strength), an enemy's x its aimed share of the
+ * weapons it has in reach (1 when it aims at us in this model, else 0); ours and its own count fully.
  */
 internal fun VanillaSim.updateThreat(a: Agent, time: Float) {
     if (time < a.threatNext) return
     a.threatNext = time + 0.25f + 0.25f * a.phase
     var sum = 0f
-    var own = 0.25f * a.weight(); var foe = 0f
+    var own = 0.25f * deployedStrength(a); var foe = 0f
     for (e in agents) {
         if (e === a || !alive(e) || e.owner !in 0..1) continue
         val d = dist(a, e)
-        if (e.owner == a.owner) { if (d <= 1500f) own += 0.25f * e.weight(); continue }
+        if (e.owner == a.owner) { if (d <= 1500f) own += 0.25f * deployedStrength(e); continue }
         if (d > 10000f) continue
-        val th = enemyThreat(a, e, d)
+        val th = enemyThreat(a, e, d, time)
         sum += th
-        if (d <= 1500f && th > 0f) foe += 0.25f * e.weight()
+        if (d <= 1500f && th > 0f && targetOf(e) == a.index) foe += 0.25f * deployedStrength(e)
     }
     val share = foe / (foe + own)
     val size = when (a.ship.hullClass) { HullClass.CAPITAL -> 2f; HullClass.CRUISER -> 1.25f; HullClass.DESTROYER -> 0.75f; else -> 0.5f }
     a.threat = sum / ((2f - share) * size)
 }
 
+/** A ship's deployed member strength (CombatFleetManager.java:2005-2012, RC7): member strength x (0.5 + 0.5 hull level). */
+internal fun VanillaSim.deployedStrength(e: Agent): Float {
+    val s = e.info?.strength ?: -1f
+    return if (s >= 0f) s * (0.5f + 0.5f * hullLevelOf(e)) else e.weight()
+}
+
 /**
  * One enemy's threat to [a] (_c57.java:497-830, RC7): 4 x (size - 1) when it is nearly dead and [a] is inside its
- * blast; nothing more while it is overloaded or venting over 7 s; else, when it is aiming at [a] (its target), its
- * weapons in reach ((range incl. fade) x 1.05, + radii; a front shield adds 2 x its closing speed / range), weighted
- * S1 M2 L4, STRIKE + 4 x (our size - 1), other missiles x 0.25; a frigate doesn't count missiles or STRIKE weapons.
+ * blast; nothing more while it is overloaded or venting over 7 s; its ship system's threat when ready within 3 s and
+ * [a] is in its range (+ 400 vs a front shield) and arc; then, when it aims at [a] (its target), its weapons in reach
+ * ((range incl. fade) x 1.05, + radii; a front shield adds 2 x its closing speed / range), weighted S1 M2 L4, STRIKE +
+ * 4 x (our size - 1), other missiles x 0.25; a frigate doesn't count missiles or STRIKE weapons. Its beams' weight
+ * x 0.8 comes off when our shield (up, under 0.5 flux) dissipates more than they deal (:808-818).
+ * Not modelled: a weapon pointed at us but not firing (x 0.25) or firing elsewhere (the per-weapon aim and fire state
+ * is private to the autofire module: Volley.current), so every weapon of a ship aiming at us counts as firing.
  */
-internal fun VanillaSim.enemyThreat(a: Agent, e: Agent, d: Float): Float {
+internal fun VanillaSim.enemyThreat(a: Agent, e: Agent, d: Float, time: Float): Float {
     var th = 0f
     val st = e.stepper
     if (st != null && st.hull <= 300f + 250f * (e.ord() - 1) && d < a.ship.collisionRadius + e.ship.explosionRadius + 100f)
         th = 4f * (e.ord() - 1)
-    if (e.disabled(7f, 7f) || targetOf(e) != a.index) return th
+    if (e.disabled(7f, 7f)) return th
+    val front = a.def?.shield == ShieldKind.FRONT
+    e.info?.let { inf ->
+        if (inf.sysThreat > 0f && e.sysReadyAt - time < 3f &&
+            d < inf.sysThreatRange + a.ship.collisionRadius + e.ship.collisionRadius + (if (front) 400f else 0f) &&
+            (inf.sysThreatArc >= 360f || abs(shortestRotation(e.body.facing + inf.sysThreatAngle,
+                angleOf(a.body.x - e.body.x, a.body.y - e.body.y))) <= inf.sysThreatArc / 2f)) th += inf.sysThreat
+    }
+    if (targetOf(e) != a.index) return th
     val ws = e.shooter?.weapons ?: return th
     val radii = a.ship.collisionRadius + e.ship.collisionRadius
-    val front = a.def?.shield == ShieldKind.FRONT
     val close = if (front) max(0f, closing(e, a)) else 0f
     val frigate = a.ship.hullClass == HullClass.FRIGATE
+    var beamW = 0f; var beamDmg = 0f
     for (w in ws) {
         if (w.ammo == 0 && w.ammoPerSecond <= 0f) continue
         if (frigate && (w.missile != null || (w.strike && !w.vsFrigates))) continue
@@ -586,10 +623,17 @@ internal fun VanillaSim.enemyThreat(a: Agent, e: Agent, d: Float): Float {
         if (w.strike) wt += 4f * (a.ord() - 1)
         else if (w.missile != null) wt *= 0.25f
         th += wt
+        if (beam) {
+            beamW += wt
+            beamDmg += w.damage * when (w.kind) { DamageKind.KINETIC -> 2f; DamageKind.HIGH_EXPLOSIVE -> 0.5f
+                DamageKind.FRAGMENTATION -> 0.25f; else -> 1f }
+        }
     }
+    val def = a.def
+    if (beamW > 0f && def != null && def.shield != ShieldKind.NONE && !a.down() && a.flux() < 0.5f &&
+        (def.dissipation - def.upkeep) * def.fluxPerDamage > beamDmg) th -= 0.8f * beamW
     return th
 }
-
 /**
  * The strafe's slow update (StrafeTargetManeuverV2.java:376-466, RC7), every 0.5-1 s and at construction: enemies
  * behind (150 deg), the strafe side (the sign of the turn from the target's bearing to the enemy centroid's; with no
@@ -830,7 +874,7 @@ private fun VanillaSim.strafeMove(a: Agent, t: Agent, time: Float, d: Float, hol
                 }
             }
         } else if (!a.doNotBackOff(time) && (d < hold - 100f || a.badTarget || !covers || fluxDisadv ||
-                (a.inDanger && enemyThreat(a, t, d) > 0f))) {
+                (a.inDanger && enemyThreat(a, t, d, time) > 0f))) {
             if (abs(shortestRotation(bearing, a.body.facing)) >= 30f || a.enemiesBehind) {
                 val away = if (a.enemiesBehind) escapeHeading(a, t, fleeWant(a, t, lead), backOff, time) else bearing + 180f
                 moveInDirection(a, away, cmd)
@@ -840,7 +884,7 @@ private fun VanillaSim.strafeMove(a: Agent, t: Agent, time: Float, d: Float, hol
             cmd.back = true
         }
         if (abs(shortestRotation(desiredFacing, a.body.facing)) <= 45f && !strafedToTurn) {
-            val side = strafeSide(a, t, helplessT, approaching, d, dt)
+            val side = strafeSide(a, t, helplessT, approaching, d, dt, time)
             if (side >= 0) cmd.right = true else cmd.left = true
         }
     } else if (a.enemiesBehind || a.badTarget || !covers) {
@@ -977,7 +1021,7 @@ internal fun VanillaSim.aheadOfFriends(a: Agent, t: Agent): Boolean {
  * threat, or for a second after approaching while it opens; the other way otherwise. Behind it or vs a much bigger
  * ship: toward its rear.
  */
-internal fun VanillaSim.strafeSide(a: Agent, t: Agent, helplessT: Boolean, approaching: Boolean, d: Float, dt: Float): Int {
+internal fun VanillaSim.strafeSide(a: Agent, t: Agent, helplessT: Boolean, approaching: Boolean, d: Float, dt: Float, time: Float): Int {
     if (a.allySide != 0) return a.allySide
     if (a.sideCentroid != 0) return a.sideCentroid
     val fromNose = abs(shortestRotation(angleOf(a.body.x - t.body.x, a.body.y - t.body.y), t.body.facing))
@@ -999,7 +1043,7 @@ internal fun VanillaSim.strafeSide(a: Agent, t: Agent, helplessT: Boolean, appro
     val relSpeed = length(a.body.vx - t.body.vx, a.body.vy - t.body.vy)
     val tClosing = closing(t, a)
     if (tClosing >= 0.67f * relSpeed || relSpeed <= 20f) off = false
-    val tThreat = enemyThreat(a, t, d)
+    val tThreat = enemyThreat(a, t, d, time)
     if (a.strafeRoll && (tThreat <= 0f || d > t.threatRange() + radii(a, t) + 100f)) off = true
     val heavy = a.threat > THREAT_HEAVY
     if (a.aggressive && !heavy && (sizeDiff <= 0 || behindT || helplessT)) off = true
