@@ -763,3 +763,42 @@ destination validity (map border, ships, missiles), the shield forced off.
 - Flare AI interval, flare launcher weapon data, flak canister targeting, drone strike target scoring, TARGETING_FEED/DYNAMIC_STABILIZER/TEMPORAL_SHELL
   AIs, phase teleporter, acausal disruptor, interdictor, entropy amplifier, mote attractor, mine strike, drone launchers: not decoded.
 - No in-game test was run; everything is a reading of the decompiled code (the game was running elsewhere).
+
+---
+
+## 15. RC7 additions (v3.5, the systems module's port)
+
+Read in the RC7 decompile (`decomp-rc7/src/com/fs/starfarer/combat/ai/system/*`, RC7 class names), ported into
+`sim/vanilla/SystemsAI.kt` and `sim/systems/`:
+- **aiType -> class (RC7)**, from the `createSystemAI` switch (`loading/specs/M.java:934-1023`) and content: FLARE `E`,
+  BURN_DRIVE `ifsuper`, BURN_DRIVE_TOGGLE `A`, MANEUVERING_JETS `W`, FAST_RELOAD `F`, FORTRESS_SHIELD `intsuper`,
+  DAMPER_FIELD `P`, PHASE_DISPLACER `oOoo` (`_c71`), DRONE_LAUNCHER_PD / _STANDARD `int(.., true / false)`, WEAPON_BOOST
+  `R`, LIDAR_ARRAY `X`, TEMPORAL_SHELL `G` (damper-style rules + an attack rule), ACAUSAL_DISRUPTOR `_c67`,
+  MOTE_ATTRACTOR `floatsuper`, ENTROPY_AMPLIFIER `O0OO`, MINE_STRIKE `nullsuper`, DRONE_STRIKE `_c70`, EMP `for`,
+  RESERVE_DEPLOYMENT `ooOo` (`_c73`), RECALL_DEVICE `if`, CUSTOM the spec's script. Teleporters: `O` and `B` both drive
+  a teleporter-type system (`systems.I`); `B` (newer code, flank-behind-the-target attack) is taken as
+  PHASE_TELEPORTER_2 (the only vanilla user: `phaseteleporter`) [I].
+- **System restrictions** (noFiring / noShield / noVent / noTurning / noStrafing / noAccel) hold while the effect level
+  is 1 or the system is charging up, and in OUT only with `blockActionsWhileChargingDown` (`systems/return.java:409-411`;
+  no vanilla system sets it): the damper's and the EMP emitter's restrictions end at OUT, the burn drive's too.
+- **Stats scripts in OUT** unmodify only the top speed (and the jets' turn rate): accel / decel / turn accel keep their
+  last values to the end of OUT (jets, plasma jets, burn drive, microburn). Microburn's residual plasma
+  (`MicroBurnStats.PBBoostPostSystemUse`) is set once at full strength and its 3 s is reset every OUT frame: full from
+  OUT start to 3 s after OUT ends, no fade.
+- **Burn drive early stop** (`A.java:636-760`): counts from IN start (the active branch runs while `isActive()`); the
+  45-deg target-bearing rule is the no-turn drive's, the closing rule (< 0.2 x speed at 90 % top speed) the turning
+  drive's (`combat_burn`); no target: 10 s; its own path test (2 x speed, enemies to L/2, missiles 210 deg, FF 1.5 s,
+  surround at r + 300 ahead, the target about to explode: `A.java:898-920`).
+- **EMP arcs** (`systems/D.java`): one per flicker-timer wrap while ACTIVE (~20 per use), each re-picking among
+  `getPotentialTargets(true)` (weights: squared distance for the first pick, then distance from the last arc's point).
+- **Quantum disruptor** (`_c67.java:112-131`): wanted when the target is phased now or has a `systems.I` system, or is
+  shielded and its shield (on or off: active arc 0) covers the user within min(arc + 20, active arc + 40); the ally
+  cone (120 deg, 2,000, fighters too) only for shielded targets; or IN_CRITICAL_DPS_DANGER with the target the primary
+  threat.
+- **Fortress shield** (`intsuper.java:62-118`) as §2. **Entropy amplifier** (`O0OO.java:50-127`): the target within
+  the reach - 0.75 radii, flux + cost <= 0.75 (unless the cost alone is >= 0.75), wanted in gun range or with an ally
+  within 1,500 + its radius of the target; x1.3 damage taken on it (EntropyAmplifierStats).
+- Still not modelled: highThreat (the threat evaluator, retired in v3.5) and its DO_NOT_VENT, flares, canister flak,
+  fast missile racks, mine strike's own model (the generic threat-hint hit stands in), interdictor (engine flameout:
+  no engine damage in the sim), targeting feed, dynamic stabilizer, mote attractor, drone launchers, reserve
+  deployment, recall device, forge vats.
