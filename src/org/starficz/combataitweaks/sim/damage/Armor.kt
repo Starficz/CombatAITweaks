@@ -23,6 +23,10 @@ class ArmorGrid(val info: ArmorInfo, private val rules: DamageRules, scratch: Sc
     /** A copy of the captured cells (from [scratch] when given: valid for that run only). */
     val cells: FloatArray = scratch?.floats(info.cells.size)?.also { info.cells.copyInto(it) } ?: info.cells.copyOf()
 
+    /** Changes so far: [hit] (the only writer of [cells]) adds one each call. */
+    var version = 0
+        private set
+
     /** Damage taken by the last [hit], in armor-grid points (before the hull overflow). */
     var lastArmorDamage = 0f
         private set
@@ -54,6 +58,8 @@ class ArmorGrid(val info: ArmorInfo, private val rules: DamageRules, scratch: Sc
         /** The shooter's hit-strength bonus (elite Impact Mitigation; B.java:302-307, RC7), null: none. */
         strengthBonus: Bonus? = null,
     ): Float {
+        // every hit counts as a change of the cells (readers keep sums made at a version)
+        version++
         lastArmorDamage = 0f
         if (damage <= 0f) return 0f
         var m = rules.armorMult[kind.ordinal] * armorTaken

@@ -965,12 +965,18 @@ internal fun VanillaSim.missileBlockers(sinks: Map<String, FireControl>, deliver
     return MissileBlockers { m, x0, y0, x1, y1, time, i ->
         val dx = x1 - x0; val dy = y1 - y0
         val len2 = dx * dx + dy * dy
+        // (perf) a ship or fighter farther than the step's length + its radius + 1 from its start can't come within
+        // that radius of it: skipped before the exact test (which rejects it too), and before the id comparisons
+        val len = sqrt(len2)
         var hitK = -1; var best = 2f
         for (a in agents) {
-            // MISSILE_FF also hits its own side (A.java:74-79: MISSILE_FF vs SHIP any owner), never its launcher
-            if ((a.owner == m.owner && (!m.friendlyFire || a.id == m.sourceId)) || a.owner !in 0..1 || a.id == m.targetId || a.phased || !alive(a)) continue
+            if (a.owner !in 0..1) continue
             val s = sinkAt[a.index] ?: continue
             val ax = a.body.x - x0; val ay = a.body.y - y0
+            val pre = len + s.target.hitRadius + 11f
+            if (ax * ax + ay * ay > pre * pre) continue
+            // MISSILE_FF also hits its own side (A.java:74-79: MISSILE_FF vs SHIP any owner), never its launcher
+            if ((a.owner == m.owner && (!m.friendlyFire || a.id == m.sourceId)) || a.id == m.targetId || a.phased || !alive(a)) continue
             val t = if (len2 <= 1e-6f) 0f else ((ax * dx + ay * dy) / len2).coerceIn(0f, 1f)
             val qx = ax - dx * t; val qy = ay - dy * t
             val q2 = qx * qx + qy * qy
@@ -986,6 +992,8 @@ internal fun VanillaSim.missileBlockers(sinks: Map<String, FireControl>, deliver
             val fi = fs[q]
             if (fi.dead || fi.ship.owner == m.owner || fi.ship.owner !in 0..1) continue
             val ax = fi.body.x - x0; val ay = fi.body.y - y0
+            val pre = len + fi.ship.collisionRadius + 1f
+            if (ax * ax + ay * ay > pre * pre) continue
             val t = if (len2 <= 1e-6f) 0f else ((ax * dx + ay * dy) / len2).coerceIn(0f, 1f)
             if (t >= best) continue
             val qx = ax - dx * t; val qy = ay - dy * t

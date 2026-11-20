@@ -868,8 +868,9 @@ private fun VanillaSim.avgArmorFraction(a: Agent, time: Float): Float {
     val st = a.stepper ?: return 0f
     val n = ai.width * ai.height
     if (n <= 0 || ai.rating <= 0f) return 0f
-    var sum = 0f
-    for (c in ai.cells) sum += c
+    // the captured cells' total (they are never written: the stepper's grid is a copy), summed once per ship
+    if (!a.capturedArmorSet) { var s = 0f; for (c in ai.cells) s += c; a.capturedArmorSum = s; a.capturedArmorSet = true }
+    val sum = a.capturedArmorSum
     val i = (time / DT).toInt() - 1
     val lost = if (i >= 0 && i < st.out.armorHpLost.size) st.out.armorHpLost[i] else 0f
     return ((sum - lost) / (n * ai.rating / 15f)).coerceIn(0f, 1f)

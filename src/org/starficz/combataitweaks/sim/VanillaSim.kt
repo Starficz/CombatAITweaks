@@ -330,6 +330,16 @@ class VanillaSim(
         var avoidNext = 0f
         /** The live broadside offset (maneuvers/V.java, re-scored every 0.5-1 s) and its preferred side's roll until. */
         var broadside = ship.bestFacingOffset
+        /** [armorArc]'s sector sums of its live grid, and the grid and version they were made at (perf). */
+        internal val armorSum = FloatArray(18)
+        internal val armorSumN = IntArray(18)
+        internal var armorSumGrid: org.starficz.combataitweaks.sim.damage.ArmorGrid? = null
+        internal var armorSumVer = -1
+        /** The captured armor cells' total (avgArmorFraction; fixed per run), once summed. */
+        internal var capturedArmorSum = 0f
+        internal var capturedArmorSet = false
+        /** [broadsideOffset]'s sweep, scored once (it reads only fixed per-run data). */
+        internal var broadsideScan: FloatArray? = null
         var broadsideNext = 0f
         /** The strafe's crowd flag (StrafeTargetManeuverV2.java:418-452): crowded, back away through the escape gap. */
         var crowded = false
@@ -407,14 +417,17 @@ class VanillaSim(
         fun down() = overloadLeft() > 0f || venting()
         fun disabled(ovl: Float, vent: Float) = overloadLeft() > ovl || (venting() && ventLeft() > vent)
         fun threatRange() = info?.threatRange ?: max(300f, ship.weaponReach)
-        fun ord() = when (ship.hullClass) {
+        // the hull size's order and weight, fixed per ship (read in many per-pair scans: kept, not re-switched)
+        private val ordV = when (ship.hullClass) {
             HullClass.FIGHTER -> 1; HullClass.FRIGATE -> 2; HullClass.DESTROYER -> 3; HullClass.CRUISER -> 4
             HullClass.CAPITAL -> 5; HullClass.OTHER -> 2
         }
-        fun weight() = when (ship.hullClass) {
+        private val weightV = when (ship.hullClass) {
             HullClass.FIGHTER, HullClass.FRIGATE, HullClass.OTHER -> 1f; HullClass.DESTROYER -> 2f
             HullClass.CRUISER -> 4f; HullClass.CAPITAL -> 8f
         }
+        fun ord() = ordV
+        fun weight() = weightV
     }
 
     /**
@@ -517,6 +530,9 @@ class VanillaSim(
         var dis: BooleanArray? = null
         /** Per weapon its threat hit strength ([shotStrength]: fixed per run), made on first use. */
         var shotStr: FloatArray? = null
+        /** [index] by agent index and by [fighterList] index of the fighter's ship id (-1: none), made on first use. */
+        var indexByAgent: IntArray? = null
+        var indexByFighterShip: IntArray? = null
         /** Its PD weapons' indices, and which are held this step. */
         val pd = shooter.weapons.indices.filter { shooter.weapons[it].pd }.toIntArray()
         /** The least of its PD weapons' hold reaches (range + 50): a live missile within it holds every one. */

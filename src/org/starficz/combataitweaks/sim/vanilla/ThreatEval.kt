@@ -140,13 +140,16 @@ internal fun VanillaSim.threatEval(a: Agent, time: Float) {
     if (time < vs.nextThreat) return
     vs.nextThreat = time + 0.25f + 0.25f * roll01(a, time, 1)
     var total = 0f; var any = false; var allPassive = true; var primary = -1; var best = 0f
+    // (perf) no dead ship anywhere: [hulkBlocks] can only find the captured hulks
+    var hulks = false
+    for (e in agents) if (!alive(e) && !e.ship.isFighter) { hulks = true; break }
     for (e in agents) {
         val k = e.index
         vs.listed[k] = false; vs.w[k] = 0f
         if (e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
         val d = dist(a, e)
         if (d > 10000f) continue
-        threatEntry(a, e, d, vs, time)
+        threatEntry(a, e, d, vs, time, hulks)
         if (vs.w[k] > 0f) {
             vs.listed[k] = true; any = true; total += vs.w[k]
             if (!vs.passive[k]) allPassive = false
@@ -201,7 +204,7 @@ private fun VanillaSim.threatNorm(a: Agent, vs: VsState): Float {
  * x 0.25 when not firing; a non-missile, an ammo-heavy missile within 2,000 or one arriving within 1 s makes the entry
  * active. Beams a free shield could dissipate weigh 80 % less.
  */
-private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, time: Float) {
+private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, time: Float, hulks: Boolean) {
     val k = e.index
     var w = 0f; var ret = 0f; var hitS = 0f; var reach = 0f; var mEta = 1000f; var passive = true
     val aR = a.ship.collisionRadius; val eR = e.ship.collisionRadius
@@ -220,7 +223,8 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         return
     }
     // a hulk on the line between them leaves only the blast danger (_c57.java:580: the hulk check, OO0O.super(..., true))
-    if (hulkBlocks(e, a.index, e.body.x, e.body.y, a.body.x, a.body.y, a.body.x, a.body.y, a.ship.collisionRadius)) {
+    if (if (hulks) hulkBlocks(e, a.index, e.body.x, e.body.y, a.body.x, a.body.y, a.body.x, a.body.y, a.ship.collisionRadius)
+        else capturedHulkBlocks(e.body.x, e.body.y, a.body.x, a.body.y, a.body.x, a.body.y, a.ship.collisionRadius)) {
         vs.w[k] = w; vs.inReach[k] = w; vs.hit[k] = 0f; vs.reach[k] = 300f; vs.mEta[k] = 1000f; vs.passive[k] = passive
         return
     }
@@ -239,11 +243,14 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         val beam = wp.mode == FireMode.BEAM || wp.mode == FireMode.BURST_BEAM
         val missile = wp.missile != null
         val poor = missile && (wp.noAim || wp.aimHint == 1)
+        if (!poor && !wp.bomb) reach = max(reach, wp.range)
+        var kk = if (beam) 1f else 1.05f
+        if (front && !beam && closing > 0f) kk += 2f * closing / max(1f, wp.range)
+        // (perf) out of reach first: the rest is only read past this test
+        if (d > wp.range * kk + radii) continue
         var sw = sizeWeight(wp.size)
         val strikeLike = wp.strike || wp.dangerous
         if (strikeLike) sw += 4f * (a.ord() - 1)
-        var kk = if (beam) 1f else 1.05f
-        if (front && !beam && closing > 0f) kk += 2f * closing / max(1f, wp.range)
         var slack = if (front) 30f else 10f
         if (e.phased) slack += 20f
         val speed = if (missile) wp.missile!!.maxSpeed else wp.speed
@@ -253,8 +260,6 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
             slack += abs(e.ship.maxTurnRate) * f
         }
         if (missile && !strikeLike) sw *= 0.25f
-        if (!poor && !wp.bomb) reach = max(reach, wp.range)
-        if (d > wp.range * kk + radii) continue
         ret += sw
         val ammo = g.volley.ammoLeft(q)
         if (ammo == 0 && wp.ammoPerSecond <= 0f) continue
@@ -528,7 +533,7 @@ internal fun burstLeft(g: VanillaSim.Gun, k: Int): Float = g.volley.burstLeft(k)
 internal fun VanillaSim.armorToward(a: Agent, facing: Float, arc: Float): Float {
     val info = a.def?.armor ?: return 0f
     val cells = a.stepper?.armorCells ?: return info.rating
-    return armorArc(info, cells, facing - a.body.facing, arc)
+    return armorArc(info, cells, facing - a.body.facing, arc, a)
 }
 
 /**

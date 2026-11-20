@@ -432,9 +432,11 @@ private fun VanillaSim.atkSelect(g: Gun, a: Agent, time: Float, i: Int, others: 
     var any = false
     for (gi in st.groups.indices) if (atkCandidate(g, gi, time, others, guns)) { any = true; break }
     var found = false
+    val byAgent = g.indexByAgent ?: IntArray(agents.size) { g.index[agents[it].id] ?: -1 }.also { g.indexByAgent = it }
     if (any) for (t in agents) {
         if (t.owner == a.owner || t.owner !in 0..1 || !alive(t) || t.hidden) continue
-        val ti = g.index[t.id] ?: continue
+        val ti = byAgent[t.index]
+        if (ti < 0) continue
         if (t.stepper == null || t.def == null) continue
         val d = dist(a, t)
         if (d - a.ship.collisionRadius - t.ship.collisionRadius > reach) continue
@@ -444,7 +446,9 @@ private fun VanillaSim.atkSelect(g: Gun, a: Agent, time: Float, i: Int, others: 
     if (any && !found) for (fi in fighterList.indices) {
         val f = fighterList[fi]
         if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1 || f.hidden) continue
-        val ti = g.index[f.ship.id] ?: continue
+        val byF = g.indexByFighterShip ?: IntArray(fighterList.size) { g.index[fighterList[it].ship.id] ?: -1 }.also { g.indexByFighterShip = it }
+        val ti = byF[fi]
+        if (ti < 0) continue
         val d = length(f.body.x - a.body.x, f.body.y - a.body.y)
         if (d - a.ship.collisionRadius - f.ship.collisionRadius > reach) continue
         atkTargetFighter(g, a, fi, d, i)
@@ -520,7 +524,7 @@ private fun VanillaSim.atkTargetShip(g: Gun, a: Agent, t: Agent, d: Float, i: In
     val bearing = angleOf(tg.x - a.body.x, tg.y - a.body.y)
     val armor = tdef.armor; val cells = st.armorCells
     tg.armorFace = if (armor == null || cells == null) tg.rating else
-        (armorArc(armor, cells, 0f, 90f) + armorArc(armor, cells, bearing + 180f - tg.facingDeg, 90f)) / 2f
+        (armorArc(armor, cells, 0f, 90f, t) + armorArc(armor, cells, bearing + 180f - tg.facingDeg, 90f, t)) / 2f
     tg.heavy = missileHeavyAt(t, 3500f)
     val on = tg.shielded && st.shieldUp
     val face = if (tg.omni && !t.omniNow.isNaN()) t.omniNow else t.body.facing + tdef.shieldOffset
@@ -572,7 +576,7 @@ private fun VanillaSim.atkTargetCommon(g: Gun, a: Agent, tCruise: Float, i: Int)
     val rating = aDef?.armor?.rating ?: 0f
     val armor = aDef?.armor; val cells = aSt?.armorCells
     val armorLow = rating > 0f && armor != null && cells != null &&
-        armorArc(armor, cells, tg.bearing - a.body.facing, 90f) <= rating * 0.6f
+        armorArc(armor, cells, tg.bearing - a.body.facing, 90f, a) <= rating * 0.6f
     val defended = (aDef?.shield ?: ShieldKind.NONE) != ShieldKind.NONE || a.ship.isPhaseShip
     var panic = missilePanic(hull, maxHull, defended, a.ship.isPhaseShip, armorLow) && !tg.isFighter
     val sys = a.ship.system
@@ -597,19 +601,18 @@ private fun VanillaSim.atkTargetCommon(g: Gun, a: Agent, tCruise: Float, i: Int)
  * 15) x the rating (no cells: the rating); the mean of the sectors over [arc] from ship-local [local] - arc / 2.
  * Vanilla refreshes its sectors every 0.2-0.4 s; this reads them live.
  */
-internal fun VanillaSim.armorArc(info: ArmorInfo, cells: FloatArray, local: Float, arc: Float): Float {
-    val sec = armorSectors.getOrPut(info) {
-        IntArray(info.width * info.height) { c ->
-            val ci = c / info.height; val cj = c % info.height
-            val x = info.originX + (ci + 0.5f) * info.axisIX + (cj + 0.5f) * info.axisJX
-            val y = info.originY + (ci + 0.5f) * info.axisIY + (cj + 0.5f) * info.axisJY
-            min(17, (normalizeAngle(angleOf(x, y)) / 20f).toInt())
+internal fun VanillaSim.armorArc(info: ArmorInfo, cells: FloatArray, local: Float, arc: Float, owner: Agent? = null): Float {
+    val sec = armorSectorsOf(info)
+    val sum: FloatArray; val n: IntArray
+    // (perf) the owner's live grid: its sector sums are kept until a hit changes the grid (its version)
+    val grid = owner?.stepper?.armorGrid
+    if (owner != null && grid != null && grid.cells === cells && grid.info === info) {
+        sum = owner.armorSum; n = owner.armorSumN
+        if (owner.armorSumGrid !== grid || owner.armorSumVer != grid.version) {
+            armorSums(info, cells, sec, sum, n)
+            owner.armorSumGrid = grid; owner.armorSumVer = grid.version
         }
-    }
-    val sum = armorSectorSum; val n = armorSectorN
-    java.util.Arrays.fill(sum, 0f); java.util.Arrays.fill(n, 0)
-    val full = max(1e-3f, info.rating / 15f)
-    for (c in sec.indices) { sum[sec[c]] += cells[c] / full; n[sec[c]]++ }
+    } else { sum = armorSectorSum; n = armorSectorN; armorSums(info, cells, sec, sum, n) }
     val steps = (arc / 20f).toInt()
     var total = 0f
     for (s in 0..steps) {
@@ -617,6 +620,23 @@ internal fun VanillaSim.armorArc(info: ArmorInfo, cells: FloatArray, local: Floa
         total += if (n[b] <= 0) info.rating else sum[b] / n[b] * info.rating
     }
     return total / (steps + 1f)
+}
+
+/** Each cell's 20 deg sector of the hull (made once per grid layout). */
+private fun VanillaSim.armorSectorsOf(info: ArmorInfo): IntArray = armorSectors.getOrPut(info) {
+    IntArray(info.width * info.height) { c ->
+        val ci = c / info.height; val cj = c % info.height
+        val x = info.originX + (ci + 0.5f) * info.axisIX + (cj + 0.5f) * info.axisJX
+        val y = info.originY + (ci + 0.5f) * info.axisIY + (cj + 0.5f) * info.axisJY
+        min(17, (normalizeAngle(angleOf(x, y)) / 20f).toInt())
+    }
+}
+
+/** [armorArc]'s per-sector sums of [cells] (as fractions of a full cell) and counts into [sum] and [n]. */
+private fun armorSums(info: ArmorInfo, cells: FloatArray, sec: IntArray, sum: FloatArray, n: IntArray) {
+    java.util.Arrays.fill(sum, 0f); java.util.Arrays.fill(n, 0)
+    val full = max(1e-3f, info.rating / 15f)
+    for (c in sec.indices) { sum[sec[c]] += cells[c] / full; n[sec[c]]++ }
 }
 
 /**

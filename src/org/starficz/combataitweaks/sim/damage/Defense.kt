@@ -144,6 +144,8 @@ class DefenseResolver(
         val armorLostMax get() = state.armorLostMax
         /** The live armor grid's cells (layout of [SimDefense.armor]); null without armor. Read-only for callers. */
         val armorCells: FloatArray? get() = state.grid?.cells
+        /** The live armor grid itself (its [ArmorGrid.version] counts its changes); null without armor. */
+        val armorGrid: ArmorGrid? get() = state.grid
         /** The flux [hit] would put on the shield if the shield took it. */
         fun shieldFluxOf(hit: Hit): Float = state.shieldFluxOf(hit)
         /** Seconds the vent still needs (flux / vent rate) while venting, else 0. */

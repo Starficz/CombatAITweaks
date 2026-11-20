@@ -28,13 +28,19 @@ internal const val RAD_TO_DEG = (180.0 / PI).toFloat()
 
 /** Angle in [0, 360). */
 fun normalizeAngle(degrees: Float): Float {
+    // (perf) the float remainder is a runtime call; within one turn of [0, 360) it is exact without it: x % 360 is x
+    // for |x| < 360 and x - 360 for 360 <= x < 720 (Sterbenz), so these paths give the same bits
+    if (degrees >= 0f) { if (degrees < 360f) return degrees; if (degrees < 720f) return degrees - 360f }
+    else if (degrees > -360f) return degrees + 360f
     val a = degrees % 360f
     return if (a < 0f) a + 360f else a
 }
 
 /** Signed rotation from [from] to [to] in (-180, 180]; positive is counter-clockwise. */
 fun shortestRotation(from: Float, to: Float): Float {
-    var d = (to - from) % 360f
+    var d = to - from
+    // (perf) x % 360 is x itself for |x| < 360: the remainder only beyond that (NaN takes it too)
+    if (!(d < 360f && d > -360f)) d %= 360f
     if (d > 180f) d -= 360f
     if (d <= -180f) d += 360f
     return d

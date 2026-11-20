@@ -595,6 +595,21 @@ internal fun VanillaSim.avoidSteer(a: Agent, cmd: Cmd) {
 internal fun VanillaSim.broadsideOffset(a: Agent, time: Float): Float {
     val ws = a.shooter?.weapons ?: return a.ship.bestFacingOffset
     val r0 = (a.ranges?.gun ?: return a.ship.bestFacingOffset) - 100f
+    // the sweep reads only the captured weapons, ranges and shield (fixed per run): scored once per ship
+    val sc = a.broadsideScan ?: broadsideSweep(a, ws, r0).also { a.broadsideScan = it }
+    val nose = sc[0]; val bestL = sc[1]; val dirL = sc[2]; val bestR = sc[3]; val dirR = sc[4]
+    val v = when {
+        nose >= bestL - 0.5f && nose >= bestR - 0.5f -> 0f
+        bestL <= 0f && bestR <= 0f -> 0f
+        bestL > bestR -> dirL
+        bestR > bestL -> dirR - 360f
+        else -> if (roll(a, (time / 45f).toInt() * 45f, 11) < 0.5f) dirL else dirR - 360f
+    }
+    return -v
+}
+
+/** [broadsideOffset]'s sweep: nose score, best left score and direction, best right score and direction. */
+private fun broadsideSweep(a: Agent, ws: List<SimWeapon>, r0: Float): FloatArray {
     val reach = max(0.8f * r0, r0 - 0.75f * a.ship.collisionRadius)
     val def = a.def
     val front = def?.shield == ShieldKind.FRONT
@@ -618,14 +633,7 @@ internal fun VanillaSim.broadsideOffset(a: Agent, time: Float): Float {
         }
         rel += 10f
     }
-    val v = when {
-        nose >= bestL - 0.5f && nose >= bestR - 0.5f -> 0f
-        bestL <= 0f && bestR <= 0f -> 0f
-        bestL > bestR -> dirL
-        bestR > bestL -> dirR - 360f
-        else -> if (roll(a, (time / 45f).toInt() * 45f, 11) < 0.5f) dirL else dirR - 360f
-    }
-    return -v
+    return floatArrayOf(nose, bestL, dirL, bestR, dirR)
 }
 
 private fun broadsideScore(a: Agent, ws: List<SimWeapon>, px: Float, py: Float): Float {
