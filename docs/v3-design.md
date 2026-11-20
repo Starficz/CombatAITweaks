@@ -1859,3 +1859,26 @@ way more." And shared target choice.
   709 -> 699, flux 0.122 -> 0.122 (hold). The enemy side's forecast moved the wrong way: enemy deaths sim 411 -> 440
   (real 300), plan dealt sim 744 -> 787 (real 650), fired sim/real 1.180 -> 1.201: CAT ships (broadside ones most)
   bring more guns to bear in the sim now, which shows the existing dealt over-forecast more.
+
+### CAT owns the PURSUING flag in game (2026-11-20)
+- Before, `FrameAI.move` set PURSUING by `Steer.pursuing` after vanilla each frame, but vanilla's pursuit maneuver
+  (maneuvers/super.java:213, its only setter) set it again each frame before the system AI read it. Now
+  (`FrameAI.pursuitFlags`): CAT pursuing sets PURSUING and clears DO_NOT_PURSUE; not pursuing clears PURSUING and sets
+  DO_NOT_PURSUE (refreshed each frame, the flags' default 0.5 s). DO_NOT_PURSUE's only reader is BasicShipAI's maneuver
+  choice (var70, BasicShipAI.java:1321, RC7).
+- The two pursuit picks that don't test var70 directly: :1561 is reached only when `!var176 || var70` is false, so it
+  is gated after all (var176: a ship at least the target's size, the target opening, as fast - 50 or faster, beyond range, the nearest
+  within the distance + 200, on a 75 % roll).
+  :1583 is the pick for a target overloaded or venting with over 5 s left (var28), when the ship isn't backing off
+  (var155) and is nose-on (maneuvers.V); it can happen for a CAT ship on any long overload or vent of vanilla's target.
+  It doesn't matter: the three PURSUING readers (system/B.java:338, O.java:171, _c71.java:213, RC7) all accept that
+  same condition (target overloaded or venting over 5 s) in place of PURSUING, so the flag changes no hop there. No
+  flag vanilla checks on that path would do (BACK_OFF also changes the strafe), and no hook runs between the maneuver
+  and the system AI, so it is left alone.
+- A pursuit maneuver picked while CAT pursued lasts 1-3 s and keeps setting the flag after CAT's pursuit ends (for
+  instance CAT turning to retreat far from its target). The frame AI clears the flag after vanilla each frame, so a flag
+  found set after vanilla while CAT isn't pursuing is vanilla's maneuver: the first such frame after CAT's pursuit
+  ended cancels vanilla's maneuver (`ShipAIPlugin.cancelCurrentManeuver`, a re-pick under DO_NOT_PURSUE), once per end
+  of pursuit (a :1583 pick isn't cancelled again). One frame of vanilla's flag leaks to the system AI then.
+- The sim already assumed CAT owns the flag (`catPursuing`) and, with the facing change above, that vanilla's pursuit
+  is picked only while CAT pursues.

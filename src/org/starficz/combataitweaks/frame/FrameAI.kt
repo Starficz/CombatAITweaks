@@ -5,6 +5,7 @@ import com.fs.starfarer.api.combat.DamageType
 import com.fs.starfarer.api.combat.ShipAPI
 import com.fs.starfarer.api.combat.WeaponAPI
 import com.fs.starfarer.api.combat.ShipCommand
+import com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags
 import com.fs.starfarer.api.combat.ShipAIConfig
 import com.fs.starfarer.combat.ai.BasicShipAI
 import com.fs.starfarer.combat.entities.Ship
@@ -256,16 +257,43 @@ class FrameAI(val ship: ShipAPI) {
         // the steering's inputs and output, for the trace: target, its hold range and distance, the desired velocity
         val tgt = view.ships[t]
         val dist = kotlin.math.hypot(tgt.location.x - ship.location.x, tgt.location.y - ship.location.y)
-        // CAT's pursuit as the PURSUING flag vanilla's system AI reads (displacer and teleporter chase hops), the
-        // sim's too (VanillaSim.catPursuing); vanilla's own pursuit maneuver still sets it before its system AI runs
-        ship.aiFlags?.let { flags ->
-            if (Steer.pursuing(!retreat, dist, view.view.reach[self], tgt.collisionRadius))
-                flags.setFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.PURSUING)
-            else flags.unsetFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.PURSUING)
-        }
+        pursuitFlags(Steer.pursuing(!retreat, dist, view.view.reach[self], tgt.collisionRadius))
         traceMove = (if (retreat) "R" else "A") + " " + (if (retreatIn >= NEVER) "inf" else "%.1f".format(retreatIn)) +
             " " + "@%s r%.0f d%.0f v%.0f,%.0f".format(tgt.id.take(8), range, dist, out[0], out[1]) +
             " " + (orders.search[ship.id] ?: "")
+    }
+
+    /** CAT pursued last frame ([pursuitFlags]). */
+    private var pursuedLast = false
+    /** CAT's pursuit ended and vanilla's pursuit maneuver may still be running: cancel it once if it shows. */
+    private var cancelArmed = false
+
+    /**
+     * CAT owns the PURSUING flag (2026-11-20), the sim's assumption (VanillaSim.catPursuing). The flag's readers are
+     * vanilla's chase-hop system AIs (system/B, O, _c71 in RC7); its only vanilla setter is the pursuit maneuver
+     * (maneuvers/super.java:213), each frame before the system AI runs. CAT pursuing: PURSUING set, DO_NOT_PURSUE
+     * cleared. Not: PURSUING cleared and DO_NOT_PURSUE set (refreshed each frame, the flags' default 0.5 s), which
+     * BasicShipAI's maneuver choice checks (var70, :1321) on every pursuit pick but one: the pick for a target overloaded
+     * or venting over 5 s (:1583), where the hop AIs take the target as pursued whatever the flag says. A pursuit
+     * maneuver picked while CAT still pursued lasts 1-3 s; one that shows (the flag set again, by vanilla, after it was
+     * cleared here) after CAT's pursuit ended is cancelled once (re-picked under DO_NOT_PURSUE).
+     */
+    private fun pursuitFlags(pursuing: Boolean) {
+        val flags = ship.aiFlags ?: return
+        if (pursuing) {
+            flags.setFlag(AIFlags.PURSUING)
+            flags.unsetFlag(AIFlags.DO_NOT_PURSUE)
+            cancelArmed = false
+        } else {
+            if (pursuedLast) cancelArmed = true
+            flags.setFlag(AIFlags.DO_NOT_PURSUE)
+            if (!pursuedLast && cancelArmed && flags.hasFlag(AIFlags.PURSUING)) {
+                cancelArmed = false
+                ship.shipAI?.cancelCurrentManeuver()
+            }
+            flags.unsetFlag(AIFlags.PURSUING)
+        }
+        pursuedLast = pursuing
     }
 
     /** Its steering mode this frame (others' steering keeps out of a retreating ship's path). */
