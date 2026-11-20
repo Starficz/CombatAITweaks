@@ -53,8 +53,8 @@ internal fun VanillaSim.orderEscortee(a: Agent): Int {
  * 6.2): a retreat order runs the retreat maneuver; the map border (outside the escort's 100) strafes the last target at
  * 1200 or heads for the centre with AVOIDING_BORDER; an ordered escort escorts within 2000, else moves to it; an
  * intercept beyond 2700 moves to its target. True when it set the maneuver. Before the border: the nearest AVOID task
- * target within 3500 sends it away ([avoidMove]). Not modelled: the order response's location orders (capture /
- * defend / rally, oooO.taskResponse), camp locations.
+ * target within 3500 sends it away ([avoidMove]); last, the order response's location orders ([taskMove]). Not
+ * modelled: camp locations, MOVEMENT_DEST(_WHILE_SIDETRACKED).
  */
 internal fun VanillaSim.pickOrders(a: Agent, time: Float): Boolean {
     a.mv = 0
@@ -73,7 +73,82 @@ internal fun VanillaSim.pickOrders(a: Agent, time: Float): Boolean {
         setMoveTo(a, agents[it].body.x, agents[it].body.y, 2f)
         return true
     }
-    return false
+    return taskMove(a, time)
+}
+
+/** Location orders the order response moves a ship to (admiral.md 6.2; CombatAssignmentType names). */
+private val MOVE_ORDERS = setOf("CAPTURE", "CONTROL", "ASSAULT", "DEFEND", "RALLY_TASK_FORCE", "RALLY_CARRIER",
+    "RALLY_CIVILIAN", "RALLY_STRIKE_FORCE", "RALLY_FIGHTERS", "HARASS", "ENGAGE", "RECON")
+
+/**
+ * The order response's task orders with a location (oooO.taskResponse, admiral.md 6.2, RC7): DEFEND / CONTROL /
+ * HARASS / ENGAGE with the nearest enemy to the target farther than this ship + 300, within 2000 of it and an enemy
+ * within 3000: engaged (free fight). CAPTURE / ASSAULT go straight when it is the friendly nearest the objective, not
+ * under high threat and the nearest enemy to it is farther than it + 500. Else, threatened (high threat, an active
+ * threat, or some threat with an enemy within 1500 in the arc toward the target): with no blocker (an enemy its size
+ * class or bigger in the 90 deg + arc toward the target within d + 1000) and 1500 or more to go it moves there (3 s),
+ * else engaged; not threatened within 2000 with an enemy within 3000: engaged. A DEFEND on a ship within 2000 holds a
+ * stand point 1000 + radii from it on the side away from the other defenders. Else a move to the target (1 s).
+ * Inferred where the spec is ([I] there): the active-threat test and the arc's centre (the bearing to the target).
+ */
+private fun VanillaSim.taskMove(a: Agent, time: Float): Boolean {
+    val inf = a.info ?: return false
+    val kind = inf.assignment
+    if (kind !in MOVE_ORDERS || inf.assignmentX.isNaN()) return false
+    val tx = inf.assignmentX; val ty = inf.assignmentY
+    val d = length(tx - a.body.x, ty - a.body.y)
+    var nearT = Float.MAX_VALUE; var nearA = Float.MAX_VALUE
+    for (e in agents) {
+        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
+        nearT = min(nearT, length(e.body.x - tx, e.body.y - ty))
+        nearA = min(nearA, dist(a, e))
+    }
+    if ((kind == "DEFEND" || kind == "CONTROL" || kind == "HARASS" || kind == "ENGAGE") && nearT > d + 300f && d < 2000f && nearA < 3000f) return false
+    val lvl = threatLevel(a)
+    var direct = false
+    if (kind == "CAPTURE" || kind == "ASSAULT") {
+        var closest = true
+        for (o in agents) if (o !== a && o.owner == a.owner && alive(o) && length(o.body.x - tx, o.body.y - ty) < d) { closest = false; break }
+        direct = closest && lvl <= 0.5f && nearT > d + 500f
+    }
+    if (!direct) {
+        val vs = vsOf(a)
+        val brg = angleOf(tx - a.body.x, ty - a.body.y)
+        var inArc = false
+        if (lvl > 0.1f) {
+            val half = (210f - min(0.5f * a.lim.maxSpeed, 100f)) / 2f
+            for (e in agents) if (e.owner != a.owner && e.owner in 0..1 && alive(e) && dist(a, e) < 1500f &&
+                abs(shortestRotation(brg, angleOf(e.body.x - a.body.x, e.body.y - a.body.y))) <= half) { inArc = true; break }
+        }
+        val threatened = lvl > 0.5f || (vs.total > 0f && !vs.allPassiveA) || inArc
+        if (threatened) {
+            var blockers = 0
+            if ((kind == "DEFEND" || kind == "ASSAULT" || kind == "CAPTURE" || kind == "CONTROL") && d <= 4000f) {
+                val half = (90f + max(0f, 3000f - d) * 0.01f) / 2f
+                val minOrd = if (a.ship.hullClass == HullClass.FRIGATE) a.ord() else max(a.ord(), 3)
+                for (e in agents) if (e.owner != a.owner && e.owner in 0..1 && alive(e) && e.ord() >= minOrd && dist(a, e) < d + 1000f &&
+                    abs(shortestRotation(brg, angleOf(e.body.x - a.body.x, e.body.y - a.body.y))) <= half) blockers++
+            }
+            if (d >= 1500f && blockers == 0) { setMoveTo(a, tx, ty, 3f); return true }
+            return false
+        } else if (d < 2000f && nearA < 3000f) return false
+    }
+    var px = tx; var py = ty
+    val ship = inf.assignmentTargetId?.let { id -> agents.firstOrNull { it.id == id && it.owner == a.owner } }
+    if (kind == "DEFEND" && ship != null && d < 2000f) {
+        // the stand point: away from the other defenders' (size-weighted) centroid
+        var cx = 0f; var cy = 0f; var w = 0f
+        for (o in agents) if (o !== a && o.owner == a.owner && alive(o) && o.info?.assignment == "DEFEND" && o.info.assignmentTargetId == ship.id) {
+            cx += o.body.x * o.weight(); cy += o.body.y * o.weight(); w += o.weight()
+        }
+        if (w > 0f) {
+            val ang = Math.toRadians(angleOf(a.body.x - cx / w, a.body.y - cy / w).toDouble())
+            val r = 1000f + a.ship.collisionRadius + ship.ship.collisionRadius
+            px = ship.body.x + cos(ang).toFloat() * r; py = ship.body.y + sin(ang).toFloat() * r
+        }
+    }
+    setMoveTo(a, px, py, 1f)
+    return true
 }
 
 /** Its side's AVOID task targets by agent index (the snapshot's [Snapshot.avoid0] / avoid1), resolved on first use. */
