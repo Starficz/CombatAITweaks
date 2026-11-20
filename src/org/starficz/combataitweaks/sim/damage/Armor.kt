@@ -51,6 +51,8 @@ class ArmorGrid(val info: ArmorInfo, private val rules: DamageRules, scratch: Sc
     fun hit(
         i: Int, j: Int, damage: Float, hitStrength: Float, kind: DamageKind, beam: Boolean,
         armorTaken: Float = info.armorDamageTakenMult, hullTaken: Float = info.hullDamageTakenMult,
+        /** The shooter's hit-strength bonus (elite Impact Mitigation; B.java:302-307, RC7), null: none. */
+        strengthBonus: Bonus? = null,
     ): Float {
         lastArmorDamage = 0f
         if (damage <= 0f) return 0f
@@ -60,6 +62,7 @@ class ArmorGrid(val info: ArmorInfo, private val rules: DamageRules, scratch: Sc
         var strength = hitStrength * m
         if (beam) strength *= rules.dpsToHitStrengthMult
         if (strength <= 0f) return 0f
+        if (strengthBonus != null) strength = strengthBonus.apply(strength)
         strength = max(strength, 1f)
 
         var armor = info.effectiveArmorBonus.apply(armorAround(i, j))

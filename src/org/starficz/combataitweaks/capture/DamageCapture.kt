@@ -12,6 +12,13 @@ import com.fs.starfarer.api.combat.ShipSystemAPI
 import com.fs.starfarer.api.combat.StatBonus
 import com.fs.starfarer.api.combat.WeaponAPI
 import com.fs.starfarer.api.impl.campaign.ids.Stats
+import com.fs.starfarer.api.impl.campaign.skills.CombatEndurance
+import com.fs.starfarer.api.impl.campaign.skills.DamageControl
+import com.fs.starfarer.api.impl.campaign.skills.EnergyWeaponMastery
+import com.fs.starfarer.api.impl.campaign.skills.PolarizedArmor
+import com.fs.starfarer.api.impl.campaign.skills.RangedSpecialization
+import com.fs.starfarer.api.impl.hullmods.HighScatterAmp
+import com.fs.starfarer.api.impl.hullmods.PDIntegration
 import com.fs.starfarer.api.impl.combat.dem.DEMScript
 import com.fs.starfarer.api.loading.BeamWeaponSpecAPI
 import com.fs.starfarer.api.loading.MissileSpecAPI
@@ -193,12 +200,34 @@ private fun ShipAPI.toShooter(): SimShooter? {
         stats.damageToFighters.value(), stats.damageToFrigates.value(), stats.damageToDestroyers.value(),
         stats.damageToCruisers.value(), stats.damageToCapital.value(), 1f,
     )
+    val strength = stats.hitStrengthBonus
+    val ewm = runCatching { hasListenerOfClass(EnergyWeaponMastery.EWMDamageDealtMod::class.java) }.getOrDefault(false)
     return SimShooter(
         shipId = id, owner = owner, flux = fluxTracker.currFlux, hardFlux = fluxTracker.hardFlux,
         maxFlux = fluxTracker.maxFlux, dissipation = stats.fluxDissipation.modifiedValue, timeMult = tm,
         silenceTime = silence, damageVsSize = vsSize, weapons = weapons, systemThreat = systemThreat, system = system,
+        toShieldsMult = stats.damageToTargetShieldsMult.value(), toHullMult = stats.damageToTargetHullMult.value(),
+        toWeaponsMult = stats.damageToTargetWeaponsMult.value(), toEnginesMult = stats.damageToTargetEnginesMult.value(),
+        hitStrengthBonus = if (strength.percentMod == 0f && strength.flatBonus == 0f && strength.mult == 1f) null else strength.toBonus(),
+        energyBonus = if (ewm) stats.energyWeaponFluxBasedBonusDamageMagnitude.value().coerceAtLeast(0f) else 0f,
+        energyBonusMinLevel = stats.energyWeaponFluxBasedBonusDamageMinLevel.value(),
+        rangedSpec = runCatching { hasListenerOfClass(RangedSpecialization.RangedSpecDamageDealtMod::class.java) }.getOrDefault(false),
     )
 }
+
+/**
+ * Damage-dealt listeners that act the same on every shot of a weapon, folded into its captured damage: PD Integration
+ * (+25 % for PD-hinted weapons, PDIntegration.PDIDamageDealtMod, RC7). High Scatter Amplifier's forced hard flux on
+ * beams is [beamsHardFlux].
+ */
+private fun ShipAPI.pdBonus(w: WeaponAPI): Float =
+    if (w.hasAIHint(WeaponAPI.AIHints.PD) &&
+        runCatching { hasListenerOfClass(PDIntegration.PDIDamageDealtMod::class.java) }.getOrDefault(false))
+        1f + PDIntegration.DAMAGE_BONUS_PERCENT / 100f else 1f
+
+/** High Scatter Amplifier (HighScatterAmpDamageDealtMod, RC7): its beams deal hard flux on shields. */
+private fun ShipAPI.beamsHardFlux(): Boolean =
+    runCatching { hasListenerOfClass(HighScatterAmp.HighScatterAmpDamageDealtMod::class.java) }.getOrDefault(false)
 
 /** The ship system as a damage threat, when its AI hints give it threat damage (see [SystemThreat]). */
 private fun ShipAPI.captureSystemThreat(): SystemThreat? {
@@ -281,7 +310,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
     val spec = w.spec
     val dmg = w.damage ?: return null
     val tm = mutableStats.timeMult.modifiedValue.coerceAtLeast(0.01f)
-    val factor = damageFactor(w) / sys.damage.now
+    val factor = damageFactor(w) * pdBonus(w) / sys.damage.now
     val baseDamage = dmg.baseDamage
     if (baseDamage <= 0f && dmg.fluxComponent <= 0f) return null
 
@@ -390,7 +419,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         angle = org.starficz.combataitweaks.sim.shortestRotation(facing, w.currAngle),
         range = w.range / sys.range.now, mode = mode, damage = damage, emp = dmg.fluxComponent,
         kind = w.damageType.toKind(),
-        softFlux = if (w.isBeam) !dmg.isForceHardFlux else dmg.isSoftFlux,
+        softFlux = if (w.isBeam) !dmg.isForceHardFlux && !beamsHardFlux() else dmg.isSoftFlux,
         chargeUp = chargeUp, burstSize = burst, burstDelay = burstDelay, burstDuration = burstDuration,
         cooldown = cooldown, fluxCost = w.fluxCostToFire / sys.flux.now,
         phase = phase, phaseTimeLeft = timeLeft, shotsLeftInBurst = shotsLeft,
@@ -398,7 +427,9 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         ammo = if (w.usesAmmo()) w.ammo else -1, maxAmmo = w.maxAmmo, ammoPerSecond = w.ammoPerSecond,
         reloadSize = w.ammoTracker?.reloadSize ?: 0f,
         speed = speed, spread = spread,
-        conservative = w.usesAmmo() && w.ammoPerSecond < 0.2f && !w.hasAIHint(WeaponAPI.AIHints.DO_NOT_CONSERVE),
+        // vanilla's conserve test: limited ammo that doesn't regenerate, not DO_NOT_CONSERVE (AttackAIModule.java:1792,
+        // RC7; the capture used to count slow regeneration under 0.2/s too: audit autofire row 25)
+        conservative = w.usesAmmo() && w.ammoPerSecond <= 0f && !w.hasAIHint(WeaponAPI.AIHints.DO_NOT_CONSERVE),
         noAim = guided, missile = missile, sustainedDps = sustained,
         strike = w.hasAIHint(WeaponAPI.AIHints.STRIKE), vsFrigates = w.hasAIHint(WeaponAPI.AIHints.USE_VS_FRIGATES),
         weaponClass = sys.weaponClass, boost = sys.boost(),
@@ -410,6 +441,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         group = getWeaponGroupFor(w)?.let { g -> weaponGroupsCopy.indexOf(g) } ?: -1,
         friendlyFire = WeaponCollision.canHitFriends(w.id) ?: true,
         lessVsShields = w.hasAIHint(WeaponAPI.AIHints.USE_LESS_VS_SHIELDS),
+        slotId = w.slot.id ?: "",
     )
 }
 
@@ -608,7 +640,7 @@ private fun ShipAPI.capturePointDefense(): PointDefense? {
         if (w.usesAmmo() && w.ammo <= 0) continue
         val derived = w.derivedStats ?: continue
         val dps = derived.sustainedDps.takeIf { it > 0f } ?: derived.dps
-        val dpsVsMissiles = dps * damageFactor(w) * vsMissiles
+        val dpsVsMissiles = dps * damageFactor(w) * pdBonus(w) * vsMissiles
         if (dpsVsMissiles <= 0f) continue
         val (mx, my) = toLocal(w.location)
         var spread = w.spec.maxSpread * stats.maxRecoilMult.modifiedValue
@@ -674,6 +706,12 @@ private fun ShipAPI.toDefense(withModules: Boolean): SimDefense {
     val modules = if (withModules) childModulesCopy.filter { it.isAlive && !it.isHulk }.map { it.toDefense(false) }
                   else emptyList()
     val dissipation = stats.fluxDissipation.modifiedValue
+    // skills and hullmods acting through listeners (top-level ships: modules have no officer)
+    val emp = if (withModules) captureEmpTaken() else EmpTaken(stats.empDamageTakenMult.value(), 0f, -1f)
+    val dc = if (withModules) captureDamageControl() else null
+    val regen = if (withModules) captureRegen(Global.getCombatEngine()) else null
+    val repairMax = stats.maxHullRepairFraction.value().coerceIn(0f, 1f)
+    val comps = if (withModules) captureComponents(armor) else null
     return SimDefense(
         shipId = id,
         hullClass = when (hullSize) {
@@ -736,7 +774,144 @@ private fun ShipAPI.toDefense(withModules: Boolean): SimDefense {
         system = activeSystem?.let { captureDefenseSystem(it) },
         value = (fleetMember?.fleetPointCost ?: hullSpec?.fleetPoints ?: 1).toFloat().coerceAtLeast(1f),
         recentDamage = DamageHistory.recent(this),
+        fit = if (withModules) captureFit() else null,
+        empTakenMult = emp.taken, empFluxCut = emp.cut, empFixedLevel = emp.fixed,
+        dcThreshold = dc?.first ?: -1f, dcMult = dc?.second ?: 1f, dcCooldown = DamageControl.SECONDS_PER_PROC,
+        dcSince = dc?.third ?: 3f,
+        regenRate = regen?.first ?: 0f, regenLeft = regen?.second ?: 0f, regenMaxLevel = CombatEndurance.MAX_REGEN_LEVEL,
+        repairRate = if (repairMax > 0f) stats.hullRepairRatePercentPerSecond.value() * 0.01f * maxHitpoints else 0f,
+        repairMaxLevel = repairMax,
+        compI = comps?.i ?: IntArray(0), compJ = comps?.j ?: IntArray(0), compHp = comps?.hp ?: FloatArray(0),
+        compMaxHp = comps?.max ?: FloatArray(0), compRate = comps?.rate ?: FloatArray(0),
+        compState = comps?.state ?: IntArray(0), compSlot = comps?.slot ?: emptyList(),
+        compContribution = comps?.contribution ?: FloatArray(0),
+        weaponTakenMult = stats.weaponDamageTakenMult.value(), engineTakenMult = stats.engineDamageTakenMult.value(),
+        repairUnderFire = stats.dynamic.getValue(Stats.CAN_REPAIR_MODULES_UNDER_FIRE, 0f) > 0f,
     )
+}
+
+/** The hull, officer and hullmods ([ShipFit]). */
+private fun ShipAPI.captureFit(): ShipFit {
+    val captain = captain?.takeIf { !it.isDefault }
+    val skills = ArrayList<String>()
+    val elite = ArrayList<String>()
+    captain?.stats?.skillsCopy?.forEach { s ->
+        if (s.level <= 0f) return@forEach
+        val sid = s.skill?.id ?: return@forEach
+        skills += sid
+        if (s.level >= 2f) elite += sid
+    }
+    val v = variant
+    return ShipFit(
+        hullId = hullSpec?.hullId ?: "",
+        officerLevel = captain?.stats?.level ?: 0,
+        personality = captain?.personalityAPI?.id ?: "",
+        skills = skills, eliteSkills = elite,
+        hullmods = v?.hullMods?.toList() ?: emptyList(),
+        sMods = v?.sMods?.toList() ?: emptyList(),
+    )
+}
+
+private class EmpTaken(val taken: Float, val cut: Float, val fixed: Float)
+
+/** EMP taken without Polarized Armor's live part, and that part (PolarizedArmorEffectMod.advance, RC7). */
+private fun ShipAPI.captureEmpTaken(): EmpTaken {
+    val stat = mutableStats.empDamageTakenMult
+    val pa = runCatching { getListeners(PolarizedArmor.PolarizedArmorEffectMod::class.java).firstOrNull() }.getOrNull()
+        ?: return EmpTaken(stat.value(), 0f, -1f)
+    val modId = runCatching { pa.get(name = "id") as? String }.getOrNull()
+    val shieldless = shield == null && hullSpec?.isPhase != true &&
+        (phaseCloak == null || hullSpec?.hints?.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.PHASE) != true)
+    return EmpTaken(
+        if (modId != null) stat.valueWithout(modId) else stat.value(),
+        PolarizedArmor.EMP_BONUS_PERCENT / 100f,
+        if (shieldless) PolarizedArmor.NON_SHIELD_FLUX_LEVEL * 0.01f else -1f,
+    )
+}
+
+/** Elite Damage Control's listener: (threshold, mult, seconds since its last proc), or null without it. */
+private fun ShipAPI.captureDamageControl(): Triple<Float, Float, Float>? {
+    val dc = runCatching { getListeners(DamageControl.DamageControlDamageTakenMod::class.java).firstOrNull() }.getOrNull()
+        ?: return null
+    val since = runCatching { dc.get(name = "sinceProc") as? Float }.getOrNull() ?: (DamageControl.SECONDS_PER_PROC + 1f)
+    return Triple(DamageControl.ELITE_DAMAGE_THRESHOLD, 1f - DamageControl.ELITE_DAMAGE_REDUCTION_PERCENT / 100f, since)
+}
+
+/**
+ * Elite Combat Endurance's listener: (hull per second, hull still to regen this battle), or null without it. Its
+ * limit and what it already repaired as CombatEnduranceRegen.init reads them (the engine's custom data, per ship and
+ * per captain) when it hasn't run yet.
+ */
+private fun ShipAPI.captureRegen(engine: CombatEngineAPI?): Pair<Float, Float>? {
+    val ce = runCatching { getListeners(CombatEndurance.CombatEnduranceRegen::class.java).firstOrNull() }.getOrNull()
+        ?: return null
+    val inited = runCatching { ce.get(name = "inited") as? Boolean }.getOrNull() == true
+    var limit = max(CombatEndurance.TOTAL_REGEN_MAX_POINTS, CombatEndurance.TOTAL_REGEN_MAX_HULL_FRACTION * maxHitpoints)
+    var repaired = 0f
+    if (inited) {
+        runCatching { ce.get(name = "limit") as? Float }.getOrNull()?.let { limit = it }
+        repaired = runCatching { ce.get(name = "repaired") as? Float }.getOrNull() ?: 0f
+    } else if (engine != null) {
+        val data = engine.customData
+        (data["CombatEnduranceRegen_ " + id + "_repaired"] as? Float)?.let { repaired = max(repaired, it) }
+        captain?.id?.let { cid -> (data["CombatEnduranceRegen_ " + cid + "_repaired"] as? Float)?.let { repaired = max(repaired, it) } }
+    }
+    return Pair(maxHitpoints * CombatEndurance.REGEN_RATE, max(0f, limit - repaired))
+}
+
+/** Seconds an engine takes to repair from disabled (the health tracker's; not readable from the API: unconfirmed). */
+private const val ENGINE_REPAIR_SECONDS = 15f
+
+private class Components(
+    val i: IntArray, val j: IntArray, val hp: FloatArray, val max: FloatArray, val rate: FloatArray, val state: IntArray,
+    val slot: List<String>, val contribution: FloatArray,
+)
+
+/**
+ * Weapons and engines as damageable components (B.buildComponentMap B.java:84-130, health tracker ship/A.java, RC7):
+ * each one's armor cell, unclamped like vanilla's getCellFor (B.java:196-202). A weapon's full repair takes 10 / 15 /
+ * 20 s by size (+5 s on a hardpoint), engines [ENGINE_REPAIR_SECONDS], both x the combat repair time stats; a weapon
+ * disabled now repairs at the rate its disabled duration shows.
+ */
+private fun ShipAPI.captureComponents(armor: ArmorInfo?): Components? {
+    if (armor == null || variant?.hasTag("fx_drone") == true) return null
+    val stats = mutableStats
+    val wMult = stats.combatWeaponRepairTimeMult.value().coerceAtLeast(0.01f)
+    val eMult = stats.combatEngineRepairTimeMult.value().coerceAtLeast(0.01f)
+    val iList = ArrayList<Int>(); val jList = ArrayList<Int>()
+    val hp = ArrayList<Float>(); val max = ArrayList<Float>(); val rate = ArrayList<Float>(); val state = ArrayList<Int>()
+    val slot = ArrayList<String>(); val contribution = ArrayList<Float>()
+    fun cell(world: Vector2f): Boolean {
+        val (lx, ly) = toLocal(world)
+        val px = lx - armor.originX; val py = ly - armor.originY
+        val det = armor.axisIX * armor.axisJY - armor.axisIY * armor.axisJX
+        if (det == 0f) return false
+        iList += kotlin.math.floor((px * armor.axisJY - py * armor.axisJX) / det).toInt()
+        jList += kotlin.math.floor((armor.axisIX * py - armor.axisIY * px) / det).toInt()
+        return true
+    }
+    for (w in allWeapons) {
+        if (w.slot.isDecorative || w.isDecorative || w.type == WeaponAPI.WeaponType.LAUNCH_BAY) continue
+        val m = w.maxHealth
+        if (m <= 0f || !cell(w.location)) continue
+        val repair = when (w.size) { WeaponAPI.WeaponSize.SMALL -> 10f; WeaponAPI.WeaponSize.MEDIUM -> 15f; else -> 20f } +
+            (if (w.slot.isHardpoint) 5f else 0f)
+        val dur = if (w.isDisabled) w.disabledDuration else 0f
+        val raw = if (dur > 0f && dur < 1e6f && w.currHealth < m) (m - w.currHealth) / dur else m / repair
+        hp += w.currHealth; max += m; rate += raw / wMult
+        state += when { w.isPermanentlyDisabled -> 2; w.isDisabled -> 1; else -> 0 }
+        slot += w.slot.id ?: ""; contribution += -1f
+    }
+    for (e in engineController?.shipEngines ?: emptyList()) {
+        val m = e.maxHitpoints
+        if (m <= 0f || !cell(e.location)) continue
+        hp += e.hitpoints; max += m; rate += m / ENGINE_REPAIR_SECONDS / eMult
+        state += when { e.isPermanentlyDisabled -> 2; e.isDisabled -> 1; else -> 0 }
+        slot += ""; contribution += if (e.isSystemActivated) 0f else e.contribution
+    }
+    if (hp.isEmpty()) return null
+    return Components(iList.toIntArray(), jList.toIntArray(), hp.toFloatArray(), max.toFloatArray(), rate.toFloatArray(),
+        state.toIntArray(), slot, contribution.toFloatArray())
 }
 
 private fun ShipAPI.geometry(): Geometry? {

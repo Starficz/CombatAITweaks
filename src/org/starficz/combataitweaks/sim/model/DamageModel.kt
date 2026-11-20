@@ -314,6 +314,8 @@ class SimWeapon(
      * (P.java:131-160, :559-575).
      */
     val lessVsShields: Boolean = false,
+    /** Its slot's id ("": older snapshots): ties it to its component health in [SimDefense.compSlot]. */
+    val slotId: String = "",
 )
 
 /** A ship or fighter that can shoot, with its flux budget (plan §5.6). */
@@ -334,6 +336,24 @@ class SimShooter(
     val systemThreat: SystemThreat? = null,
     /** Its ship system's timing, when the system boosts some of its weapons ([SimWeapon.boost]). */
     val system: ShooterSystem? = null,
+    /**
+     * Its stats that act on its hits at the target (all 1 / none in older snapshots): damage to shields (elite Field
+     * Modulation), to hull (elite Damage Control), to weapons and engines (Target Analysis), and its hit-strength
+     * bonus against armor (elite Impact Mitigation). Ship.java:4552-4557, 4613-4617, 4666-4672 and B.java:302-307, RC7.
+     */
+    val toShieldsMult: Float = 1f,
+    val toHullMult: Float = 1f,
+    val toWeaponsMult: Float = 1f,
+    val toEnginesMult: Float = 1f,
+    val hitStrengthBonus: Bonus? = null,
+    /**
+     * Energy Weapon Mastery's listener (EWMDamageDealtMod): energy weapons deal up to [energyBonus] more at full flux
+     * (from [energyBonusMinLevel]), the full bonus within 600 of where the shot started, none past 1,000; 0: none.
+     */
+    val energyBonus: Float = 0f,
+    val energyBonusMinLevel: Float = 0f,
+    /** Ranged Specialization's listener: projectiles and beams (not missiles) +0..30 % from 800 to 1,600 flown. */
+    val rangedSpec: Boolean = false,
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f
@@ -475,10 +495,17 @@ class DefenseSystem(
      * some systems ramp up over it); an enemy's counts from the start.
      */
     val effectFrom: Float = 0f,
+    /**
+     * The spec forbids flux dissipation, or hard-flux dissipation, while it is on (systems/return.java:481-487 ->
+     * FluxTracker setCanDissipate(HardFlux)ThisFrame, ship/D.java:197-204, 300-325, RC7; no vanilla system sets them).
+     */
+    val noDissipation: Boolean = false,
+    val noHardDissipation: Boolean = false,
 ) {
     /** This system, ending after [left] engine seconds (turned off now: [left] is its charge-down). */
     fun endingIn(left: Float) = DefenseSystem(left, chargeDown, shieldDamageTakenMult, armorDamageTakenMult,
-        hullDamageTakenMult, upkeep, noShield, noVent, noFiring, fluxPerSecond, hardFlux, effectFrom)
+        hullDamageTakenMult, upkeep, noShield, noVent, noFiring, fluxPerSecond, hardFlux, effectFrom,
+        noDissipation, noHardDissipation)
 }
 
 /**
@@ -487,6 +514,23 @@ class DefenseSystem(
  * toggle that is on turns off now; [system] then is its charge-down, or null).
  */
 class SystemPlan(val system: DefenseSystem?)
+
+/**
+ * Who flies a ship and how it is fitted, as captured (the record; the effects the sim models sit in [SimDefense] and
+ * [SimShooter], read from the ship's stats and listeners, so a mod's skill changes them too).
+ */
+class ShipFit(
+    val hullId: String,
+    /** Its officer's level and personality (0 / "": no officer). */
+    val officerLevel: Int = 0,
+    val personality: String = "",
+    /** Skills the officer has, and those of them at elite level. */
+    val skills: List<String> = emptyList(),
+    val eliteSkills: List<String> = emptyList(),
+    /** Hullmods on the variant (built-in included), and the s-modded ones. */
+    val hullmods: List<String> = emptyList(),
+    val sMods: List<String> = emptyList(),
+)
 
 /** Everything about the protected ship (or one of its modules) that decides what a hit does to it. */
 class SimDefense(
@@ -549,6 +593,53 @@ class SimDefense(
      * one cell per ray took ~31 % more hull than the same real hits at their real points (n54b, agents/vanillahull54).
      */
     val laneCells: IntArray = IntArray(0),
+    /** Its hull, officer and hullmods (null: older snapshots, modules). */
+    val fit: ShipFit? = null,
+    /**
+     * EMP damage taken: [empTakenMult] is the stat without Polarized Armor's live part; the skill's listener
+     * (PolarizedArmorEffectMod.advance, RC7) multiplies it by 1 - [empFluxCut] x the hard flux level, or x
+     * [empFixedLevel] (0.5) for a ship without shield or phase cloak; -1: live hard flux.
+     */
+    val empTakenMult: Float = 1f,
+    val empFluxCut: Float = 0f,
+    val empFixedLevel: Float = -1f,
+    /**
+     * Elite Damage Control (DamageControlDamageTakenMod, RC7): the first hull/armor hit after [dcCooldown] s since the
+     * last proc has its hull damage above [dcThreshold] multiplied by [dcMult] (Ship.java:4624-4630); [dcSince]: seconds
+     * since the last proc at the snapshot. dcThreshold < 0: no skill.
+     */
+    val dcThreshold: Float = -1f,
+    val dcMult: Float = 1f,
+    val dcCooldown: Float = 2f,
+    val dcSince: Float = 3f,
+    /**
+     * Elite Combat Endurance (CombatEnduranceRegen.advance, RC7): hull +[regenRate] per second (ship time) while under
+     * [regenMaxLevel] of the max, up to [regenLeft] more in this battle. [repairRate] / [repairMaxLevel]: the hull
+     * repair stats' regen (Ship.java:2559-2576), 0: none.
+     */
+    val regenRate: Float = 0f,
+    val regenLeft: Float = 0f,
+    val regenMaxLevel: Float = 1f,
+    val repairRate: Float = 0f,
+    val repairMaxLevel: Float = 0f,
+    /**
+     * Its weapons and engines as damageable components (Ship.java:4649-4684, B.buildComponentMap B.java:84-130, the
+     * health tracker ship/A.java, RC7): each one's armor cell (unclamped: may sit off the grid), hit points now and at
+     * most, repair per second of ship time, state (0 working, 1 disabled and repairing, 2 permanently disabled), weapon
+     * slot id ("" for an engine) and engine thrust contribution (-1 for a weapon). Empty: older snapshots, modules.
+     */
+    val compI: IntArray = IntArray(0),
+    val compJ: IntArray = IntArray(0),
+    val compHp: FloatArray = FloatArray(0),
+    val compMaxHp: FloatArray = FloatArray(0),
+    val compRate: FloatArray = FloatArray(0),
+    val compState: IntArray = IntArray(0),
+    val compSlot: List<String> = emptyList(),
+    val compContribution: FloatArray = FloatArray(0),
+    /** Weapon and engine damage-taken stats (Impact Mitigation), and Damage Control's repair under fire. */
+    val weaponTakenMult: Float = 1f,
+    val engineTakenMult: Float = 1f,
+    val repairUnderFire: Boolean = false,
 ) {
     /** What the whole ship is worth in the cost unit (hull x 3 + armor): the base of its damage share (§13.3). */
     val worth: Float get() = maxHull * 3f + (armor?.rating ?: 0f)

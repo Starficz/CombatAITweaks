@@ -104,6 +104,8 @@ class VanillaSim(
 
     internal val steps = snap.params.steps
     internal val inputs = snap.fullInputs()
+    /** Shooters whose stats or listeners act on their hits at the target ([SourceMods]); null: none. */
+    internal val sourceMods = SourceMods.map(inputs.shooters)
 
     internal inner class Agent(val ship: SimShip, val index: Int) {
         val id = ship.id
@@ -163,11 +165,13 @@ class VanillaSim(
         val modules = snap.ships.filter { it.isModule && it.parentId == id }.toTypedArray()
         val moduleTls = modules.associate { it.id to Timeline(steps) }
         val stepper = def?.let {
-            DefenseResolver(it, inputs.rules, tl, omni, moduleTls, spreadHits = true)
+            DefenseResolver(it, inputs.rules, tl, omni, moduleTls, spreadHits = true, sources = sourceMods)
                 .Stepper(ShieldPlan.NORMAL, id in snap.cat,
                     if (id in snap.cat) catPolicy.ventAt(id) else NEVER,
                     // the game vents a CAT ship only from Tuning.noFlux (the vent test's gate)
                     Tuning.noFlux)
+                // its weapons' health (damage disables them: componentHolds); its live flux for its own hits' mods
+                .also { st -> shooter?.let { sh -> st.bindWeapons(sh.weapons); sourceMods?.get(id)?.gate = st.gate } }
         }
         // its mobility system (the pursuer's rules, plan section 5.4): on until, ready at
         var sysActiveUntil = ship.system?.activeLeft ?: 0f
@@ -624,6 +628,7 @@ class VanillaSim(
         /** Mobility ticks, decisions and movement, fighters, and this step's paths. */
         fun moveStep(i: Int, time: Float) {
             for (a in agents) { boostTick(a); a.mob?.let { tickMobility(a, it) } ?: run { a.lim = a.baseLim } }
+            for (a in agents) engineDamage(a)
             for (a in agents) a.disp?.let { ds ->
                 ds.regen(DT * a.tm())
                 if (ds.jumpAt >= 0f && time >= ds.jumpAt) { a.body.x = ds.destX; a.body.y = ds.destY; ds.jumpAt = -1f }
@@ -734,6 +739,7 @@ class VanillaSim(
                 }
                 // vanilla's DO_NOT_USE_FLUX reaches autofire too (vanilla ships; CAT ships fly their own AI)
                 if (a != null && !a.cat) g.volley.noFlux = doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)
+                a?.stepper?.let { st -> if (st.weaponsHit) componentHolds(g, st) }
                 g.volley.step(i, g.gate)
                 SimDebug.ship?.let { pre -> if (a != null && a.id.startsWith(pre) && i % 10 == 0) debugGuns(g, a, time) }
                 val threat = g.shooter.systemThreat
@@ -1180,6 +1186,28 @@ class VanillaSim(
 
     /** The run's v3 steering, while [run] runs (null otherwise). */
     internal var steering: CatSteering? = null
+
+    /**
+     * Weapons disabled by damage (the defence's component health, Ship.java:4649-4684) start no new shots: held, and
+     * not forced by the attack module; a repaired one is let go unless the PD, manual-missile or regen holds own it.
+     */
+    internal fun componentHolds(g: Gun, st: DefenseResolver.Stepper) {
+        val n = g.shooter.weapons.size
+        for (k in 0 until n) {
+            if (st.weaponDisabled(k)) { g.hold[k] = true; g.force[k] = false }
+            else if (k !in g.pd && k !in g.manual && k !in g.regen) g.hold[k] = false
+        }
+        g.volley.hold = g.hold
+    }
+
+    /** Engine damage cuts speed, acceleration and turning (1 - disabled share; 0 flamed out: H.java:373-440, RC7). */
+    internal fun engineDamage(a: Agent) {
+        val m = a.stepper?.engineMult ?: return
+        if (m >= 1f) return
+        val l = a.lim
+        a.lim = EngineLimits(l.maxSpeed * m, l.acceleration * m, l.deceleration * m, l.strafeFactor,
+            l.turnAcceleration * m, l.maxTurnRate * m)
+    }
 
     internal fun alive(e: Agent) = e.stepper?.let { it.hull > 0f } ?: true
     internal fun dist(a: Agent, b: Agent) = length(b.body.x - a.body.x, b.body.y - a.body.y)

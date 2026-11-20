@@ -136,6 +136,8 @@ internal fun ShipAPI.captureDefenseSystem(sys: ShipSystemAPI): DefenseSystem {
         fluxPerSecond = sys.fluxPerSecond.coerceAtLeast(0f),
         hardFlux = spec?.generatesHardFlux() == true,
         effectFrom = if (sys.state == ShipSystemAPI.SystemState.IN) sys.chargeUpDur * (1f - sys.effectLevel) / tm else 0f,
+        noDissipation = spec?.isDissipationAllowed == false,
+        noHardDissipation = spec?.isHardDissipationAllowed == false,
     )
 }
 

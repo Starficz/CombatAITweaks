@@ -220,6 +220,14 @@ object SnapshotCodec {
         w.key("weapons"); run { w.beginArr(); for (e in x.weapons) { encSimWeapon(w, e) }; w.endArr() }
         w.key("systemThreat"); x.systemThreat.let { n -> if (n == null) w.nul() else { encSystemThreat(w, n) } }
         w.key("system"); x.system.let { n -> if (n == null) w.nul() else { encShooterSystem(w, n) } }
+        w.key("toShieldsMult"); w.num(x.toShieldsMult)
+        w.key("toHullMult"); w.num(x.toHullMult)
+        w.key("toWeaponsMult"); w.num(x.toWeaponsMult)
+        w.key("toEnginesMult"); w.num(x.toEnginesMult)
+        w.key("hitStrengthBonus"); x.hitStrengthBonus.let { n -> if (n == null) w.nul() else { encBonus(w, n) } }
+        w.key("energyBonus"); w.num(x.energyBonus)
+        w.key("energyBonusMinLevel"); w.num(x.energyBonusMinLevel)
+        w.key("rangedSpec"); w.bool(x.rangedSpec)
         w.endObj()
     }
 
@@ -236,6 +244,14 @@ object SnapshotCodec {
         weapons = o.objs("weapons").map { decSimWeapon(it) },
         systemThreat = if (o.has("systemThreat")) (if (o.isNull("systemThreat")) null else decSystemThreat(o.obj("systemThreat"))) else null,
         system = if (o.has("system")) (if (o.isNull("system")) null else decShooterSystem(o.obj("system"))) else null,
+        toShieldsMult = if (o.has("toShieldsMult")) o.f("toShieldsMult") else 1f,
+        toHullMult = if (o.has("toHullMult")) o.f("toHullMult") else 1f,
+        toWeaponsMult = if (o.has("toWeaponsMult")) o.f("toWeaponsMult") else 1f,
+        toEnginesMult = if (o.has("toEnginesMult")) o.f("toEnginesMult") else 1f,
+        hitStrengthBonus = if (o.has("hitStrengthBonus")) (if (o.isNull("hitStrengthBonus")) null else decBonus(o.obj("hitStrengthBonus"))) else null,
+        energyBonus = if (o.has("energyBonus")) o.f("energyBonus") else 0f,
+        energyBonusMinLevel = if (o.has("energyBonusMinLevel")) o.f("energyBonusMinLevel") else 0f,
+        rangedSpec = if (o.has("rangedSpec")) o.b("rangedSpec") else false,
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {
@@ -283,6 +299,7 @@ object SnapshotCodec {
         w.key("group"); w.int(x.group)
         w.key("friendlyFire"); w.bool(x.friendlyFire)
         w.key("lessVsShields"); w.bool(x.lessVsShields)
+        w.key("slotId"); w.str(x.slotId)
         w.endObj()
     }
 
@@ -333,6 +350,7 @@ object SnapshotCodec {
         // burst beam with regenerating ammo)
         lessVsShields = if (o.has("lessVsShields")) o.b("lessVsShields") else
             o.s("mode") == "BURST_BEAM" && o.s("kind") == "FRAGMENTATION" && o.f("ammoPerSecond") > 0f,
+        slotId = if (o.has("slotId")) o.s("slotId") else "",
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -721,6 +739,28 @@ object SnapshotCodec {
         effectFrom = if (o.has("effectFrom")) o.f("effectFrom") else 0f,
     )
 
+    fun encShipFit(w: JsonW, x: ShipFit) {
+        w.beginObj()
+        w.key("hullId"); w.str(x.hullId)
+        w.key("officerLevel"); w.int(x.officerLevel)
+        w.key("personality"); w.str(x.personality)
+        w.key("skills"); run { w.beginArr(); for (e in x.skills) { w.str(e) }; w.endArr() }
+        w.key("eliteSkills"); run { w.beginArr(); for (e in x.eliteSkills) { w.str(e) }; w.endArr() }
+        w.key("hullmods"); run { w.beginArr(); for (e in x.hullmods) { w.str(e) }; w.endArr() }
+        w.key("sMods"); run { w.beginArr(); for (e in x.sMods) { w.str(e) }; w.endArr() }
+        w.endObj()
+    }
+
+    fun decShipFit(o: JObj): ShipFit = ShipFit(
+        hullId = o.s("hullId"),
+        officerLevel = if (o.has("officerLevel")) o.i("officerLevel") else 0,
+        personality = if (o.has("personality")) o.s("personality") else "",
+        skills = if (o.has("skills")) o.arr("skills").map { it as String } else emptyList(),
+        eliteSkills = if (o.has("eliteSkills")) o.arr("eliteSkills").map { it as String } else emptyList(),
+        hullmods = if (o.has("hullmods")) o.arr("hullmods").map { it as String } else emptyList(),
+        sMods = if (o.has("sMods")) o.arr("sMods").map { it as String } else emptyList(),
+    )
+
     fun encSimDefense(w: JsonW, x: SimDefense) {
         w.beginObj()
         w.key("shipId"); w.str(x.shipId)
@@ -761,6 +801,30 @@ object SnapshotCodec {
         w.key("value"); w.num(x.value)
         w.key("recentDamage"); w.num(x.recentDamage)
         w.key("laneCells"); w.ints(x.laneCells)
+        w.key("fit"); x.fit.let { n -> if (n == null) w.nul() else { encShipFit(w, n) } }
+        w.key("empTakenMult"); w.num(x.empTakenMult)
+        w.key("empFluxCut"); w.num(x.empFluxCut)
+        w.key("empFixedLevel"); w.num(x.empFixedLevel)
+        w.key("dcThreshold"); w.num(x.dcThreshold)
+        w.key("dcMult"); w.num(x.dcMult)
+        w.key("dcCooldown"); w.num(x.dcCooldown)
+        w.key("dcSince"); w.num(x.dcSince)
+        w.key("regenRate"); w.num(x.regenRate)
+        w.key("regenLeft"); w.num(x.regenLeft)
+        w.key("regenMaxLevel"); w.num(x.regenMaxLevel)
+        w.key("repairRate"); w.num(x.repairRate)
+        w.key("repairMaxLevel"); w.num(x.repairMaxLevel)
+        w.key("compI"); w.ints(x.compI)
+        w.key("compJ"); w.ints(x.compJ)
+        w.key("compHp"); w.floats(x.compHp)
+        w.key("compMaxHp"); w.floats(x.compMaxHp)
+        w.key("compRate"); w.floats(x.compRate)
+        w.key("compState"); w.ints(x.compState)
+        w.key("compSlot"); run { w.beginArr(); for (e in x.compSlot) { w.str(e) }; w.endArr() }
+        w.key("compContribution"); w.floats(x.compContribution)
+        w.key("weaponTakenMult"); w.num(x.weaponTakenMult)
+        w.key("engineTakenMult"); w.num(x.engineTakenMult)
+        w.key("repairUnderFire"); w.bool(x.repairUnderFire)
         w.endObj()
     }
 
@@ -803,6 +867,30 @@ object SnapshotCodec {
         value = if (o.has("value")) o.f("value") else 1f,
         recentDamage = if (o.has("recentDamage")) o.f("recentDamage") else -1f,
         laneCells = if (o.has("laneCells")) o.ints("laneCells") else IntArray(0),
+        fit = if (o.has("fit")) (if (o.isNull("fit")) null else decShipFit(o.obj("fit"))) else null,
+        empTakenMult = if (o.has("empTakenMult")) o.f("empTakenMult") else 1f,
+        empFluxCut = if (o.has("empFluxCut")) o.f("empFluxCut") else 0f,
+        empFixedLevel = if (o.has("empFixedLevel")) o.f("empFixedLevel") else -1f,
+        dcThreshold = if (o.has("dcThreshold")) o.f("dcThreshold") else -1f,
+        dcMult = if (o.has("dcMult")) o.f("dcMult") else 1f,
+        dcCooldown = if (o.has("dcCooldown")) o.f("dcCooldown") else 2f,
+        dcSince = if (o.has("dcSince")) o.f("dcSince") else 3f,
+        regenRate = if (o.has("regenRate")) o.f("regenRate") else 0f,
+        regenLeft = if (o.has("regenLeft")) o.f("regenLeft") else 0f,
+        regenMaxLevel = if (o.has("regenMaxLevel")) o.f("regenMaxLevel") else 1f,
+        repairRate = if (o.has("repairRate")) o.f("repairRate") else 0f,
+        repairMaxLevel = if (o.has("repairMaxLevel")) o.f("repairMaxLevel") else 0f,
+        compI = if (o.has("compI")) o.ints("compI") else IntArray(0),
+        compJ = if (o.has("compJ")) o.ints("compJ") else IntArray(0),
+        compHp = if (o.has("compHp")) o.floats("compHp") else FloatArray(0),
+        compMaxHp = if (o.has("compMaxHp")) o.floats("compMaxHp") else FloatArray(0),
+        compRate = if (o.has("compRate")) o.floats("compRate") else FloatArray(0),
+        compState = if (o.has("compState")) o.ints("compState") else IntArray(0),
+        compSlot = if (o.has("compSlot")) o.arr("compSlot").map { it as String } else emptyList(),
+        compContribution = if (o.has("compContribution")) o.floats("compContribution") else FloatArray(0),
+        weaponTakenMult = if (o.has("weaponTakenMult")) o.f("weaponTakenMult") else 1f,
+        engineTakenMult = if (o.has("engineTakenMult")) o.f("engineTakenMult") else 1f,
+        repairUnderFire = if (o.has("repairUnderFire")) o.b("repairUnderFire") else false,
     )
 
     fun encDamageRules(w: JsonW, x: DamageRules) {
