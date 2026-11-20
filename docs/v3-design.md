@@ -1922,3 +1922,52 @@ way more." And shared target choice.
 - Statistics (`Search.tieBestShips`, `tieSwitch`, `tieRule`; the replay's `flux tie-break` line): how often the
   tie-break moved a favoured branch, and decided a switch or rule verdict against net value alone.
 - Unit tests: FluxTradeTests (the sim's credit, shield up and down; the trade; the band; the tie rule).
+
+### Safe retarget (the user, 2026-11-20; `Tuning.safeRetarget` 1, 0 = before)
+- Why: about 6 % of CAT ship-time was a ship sitting still beyond its range, ~55-60 % of it while the plan had it
+  retreating (advancing on its target too deadly), its guns idle. No target rule weighed danger, and a rule move
+  tested for a retreating ship still retreated in the test sim, so "advance on a safer enemy" was never evaluated.
+- The rule `TargetRule.SAFE` ("s"; `TargetScene.safety`): among the enemies the ship gets within weapon reach in
+  `safeReachTime` (5 s) of closing at its top speed (`safeReach`), the least `killTime x (1 + safeDanger x danger /
+  own dps)`; `danger` sums the dps of the OTHER live enemies that could reach the ship standing at its engagement range
+  from that target (on the line from the target to the ship, the target's radius + the ship's reach from its centre;
+  full when they reach it there, fading to 0 at `safeReachTime` s of their closing). Not one of `ruleMoves`: only the
+  safe test gives it (a ship on it can move off by the usual rule moves).
+- The test (`Search.verify`: `safePicks`, `keepSafe`, `safeVerdict`): per cluster one CAT ship the published plan has
+  retreating now (published retreat time, after `resumeHeld`, within `retreatBuffer`: what the frame AI acts on), not
+  venting, overloaded, on the vent branch or marked unsaveable (the one tested longest ago, then one out of every
+  enemy's gun reach, then the lowest flux) flies SAFE and advances, its retreat time `safeAdvance` (3 s, as published:
+  the sim's ship turns back `retreatBuffer` before it, as the frame AI would; >= the horizon: no retreat at all), in
+  one more sim of the published plan, run with the verification's sims (one sim on top of them a snapshot). Why not
+  the whole horizon (the user's first spec): replayed on base3 seed 2, 70 of 73 judged tests failed on the ship's own
+  trouble, 51 of them within 0-4 s and mostly the event margin with the ship's flux near 0 (an enemy salvo within
+  reach), none kept; the bracket would have had those ships retreat a few seconds later anyway. 3 s is the least
+  advance the retreat hold (`retreatResume`) would let a retreating ship resume on. Kept when the ship has no
+  trouble there, no ally of its cluster gets trouble the plan's own sim doesn't show, and the cluster's net value is not
+  worse than the plan's by more than the tie band (`tieBand`); better by more than the band, kept; inside it the flux
+  trade decides (`tieTradeMin`; with `fluxTieBreak` off, any net gain), so idling at a trade of ~0 loses to pressing a
+  shield. One change a cluster: a branch switch first, then the safe retarget, then a rule move.
+- Kept: the ship's rule becomes SAFE, its t = 0 target the test's (`Orders.target`), its retreat brackets restart with
+  the test as their first evidence (safe = the test's retreat time: the next snapshot searches retreat times against
+  the new target), its
+  last sim of its branch is the test's (the shield forecast, vent gaps). The retreat hold (`retreatResume`,
+  `resumeHeld`: a retreating ship stays "now" unless its new time is >= 3 s) would publish "now" again for a ship that
+  was retreating, so the ship leaves `retreating`, and the next snapshot doesn't read its captured `catRetreating`
+  (`released`: a capture taken before the frame AI saw the new orders would still show the retreat). The published
+  retreat time is then the test's (beyond the buffer), so the frame AI advances on the published target (`FrameAI.move`: `retreatAt` beyond the
+  buffer, not unsaveable). If the next snapshot's search finds advancing on it deadly after all, the retreat comes back
+  on fresh evidence.
+- Trace: `v3s` kind "safe" (`vc` on the candidate: kept), not published (as the rule tests); `tg s`. Statistics:
+  `Search.safeStats` (candidates, out of reach, tested, verdicts by `SafeVerdict`); the replay's `safe retarget` line.
+- Replayed (v3plan12, 1 worker, base3 seeds 2 / 6; both switches off -> on): safe tests 83 / 124 (of 229 / 149
+  retreating candidates, 202 / 100 out of every enemy's gun reach), kept 11 / 45 (9 / 41 of them out of reach; 10 / 37
+  inside the tie band on the flux trade); rejected on the ship's or a new ally trouble 41 / 30, worse 2 / 6, tied with no
+  better trade 13 / 17. With the tie-break off (safe only) kept 2 / 14: inside the band net value alone rarely moves.
+  Advancing the whole horizon (`safeAdvance` 20): kept 0 / 3. Plan dealt per CAT ship-snapshot 1030 -> 982 / 1037 ->
+  1029 (safe only 1031 / 1040), CAT plan-sim hull lost 10.6 -> 10.7 / 8.3 -> 8.1 (safe only 10.6 / 7.7), armor 9.0 ->
+  9.7 / 7.1 -> 7.7. CPU per snapshot 241 -> 251 / 293 -> 300 ms (+2-4 %; the replay's search is fresh each snapshot).
+  The flux tie-break alone confirms about twice the vents and bleeds (seed 2 vent 15 -> 32, bleeds 5 -> 15; seed 6 vent
+  27 -> 45, bleeds 19 -> 36): shedding flux counts as trade, so a vent tied with hold wins.
+- Unit tests: SafeRetargetTests (the pick, danger, reach; the verdict; no rule move to SAFE; a whole search: a ship
+  retreating from a gunship advances on a quiet shielded enemy instead, published advancing, and stays so on the next
+  snapshot).

@@ -85,6 +85,37 @@ fun fluxTie(base: Double, cand: Double, baseTrade: Double, candTrade: Double, sc
     return candTrade > baseTrade + Tuning.tieTradeMin
 }
 
+/** The safe retarget test's verdict on one ship ([safeVerdict]); [kept]: the ship flies the safe rule, advancing. */
+enum class SafeVerdict(val kept: Boolean) {
+    /** The ship, or an ally of its cluster the plan's own sim has out of trouble, gets into trouble. */
+    TROUBLE(false),
+    /** The cluster's net value is worse than the plan's by more than the tie band. */
+    WORSE(false),
+    /** Within the tie band, the flux trade (or, with [Tuning.fluxTieBreak] off, net value) didn't improve. */
+    TIED_LOST(false),
+    /** Better than the plan's net value by more than the tie band. */
+    KEPT(true),
+    /** Within the tie band, kept on the flux trade (or, the switch off, any net gain). */
+    KEPT_TIED(true),
+}
+
+/**
+ * The safe retarget test's verdict (docs/v3-design.md §14 "Safe retarget"): the moved ship has no trouble advancing
+ * ([shipOk]) and no ally of its cluster gets trouble the plan's own sim doesn't have ([alliesOk]); its cluster's net
+ * value with the move, [cand], is not worse than the plan's, [base], by more than [tieBand] of the plan's numbers
+ * [scale]; better by more than the band, kept; within it the flux trade decides ([candTrade] over [baseTrade] by
+ * [Tuning.tieTradeMin]; with [Tuning.fluxTieBreak] off, any net gain), so a ship idling at a trade of ~0 loses to one
+ * pressuring a shield.
+ */
+fun safeVerdict(shipOk: Boolean, alliesOk: Boolean, base: Double, cand: Double, baseTrade: Double, candTrade: Double,
+                scale: Float): SafeVerdict {
+    if (!shipOk || !alliesOk) return SafeVerdict.TROUBLE
+    val band = tieBand(scale)
+    if (cand < base - band) return SafeVerdict.WORSE
+    if (cand > base + band) return SafeVerdict.KEPT
+    val win = if (Tuning.fluxTieBreak != 0f) candTrade > baseTrade + Tuning.tieTradeMin else cand > base
+    return if (win) SafeVerdict.KEPT_TIED else SafeVerdict.TIED_LOST
+}
 /**
  * Each CAT ship's plan search over successive snapshots (docs/v3-design.md §14 "Three branches"). The decision is
  * retreat time x branch; the plan is redone every snapshot, so only what the ship does now is a branch (hold, bleed
@@ -229,7 +260,25 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         private set
     /** This verification's ally clusters' members ([verify]: the cluster sums read them). */
     private var vMembers: Map<Int, List<String>> = emptyMap()
-
+    /**
+     * Ships whose safe retarget was kept on the last snapshot ([keepSafe]): the next [run] doesn't take them as
+     * retreating from the captured flag (a capture before the frame AI read the new orders would still show the
+     * retreat, and [resumeHeld] would hold it).
+     */
+    private val released = HashSet<String>()
+    /** The safe test's rotation ([safePicks]): per ship the [safeClock] reading when it was last tested (carried across snapshots). */
+    private val lastSafe = HashMap<String, Long>()
+    private var safeClock = 0L
+    /** This verification's safe test candidates out of every enemy's gun reach ([safePicks]; statistics). */
+    private val safeIdle = HashSet<String>()
+    /**
+     * The safe retarget test's statistics over this search's life (the replay sums them): "cands" ship-snapshots the
+     * plan had retreating (free to fight), "candsIdle" of them out of every enemy ship's gun reach, "tested" /
+     * "testedIdle" those simmed (one per cluster), "skipped" tested in a cluster whose branch switched, then one count
+     * per [SafeVerdict], and "keptIdle" the kept ones that were out of reach.
+     */
+    val safeStats = java.util.TreeMap<String, Int>()
+    private fun bump(k: String) { safeStats.merge(k, 1, Int::plus) }
     /**
      * The search on [snap]: brackets moved to it (warm start), then rounds until every ship's branches settle or
      * [maxSims] have run; [onSim] sees each sim in order. Returns the number of sims run.
@@ -240,7 +289,9 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         // ships retreating now: as captured from the frame AI, else (older snapshots) the frame AI's rule on the last
         // published times (the replay's search is fresh each snapshot: none)
         retreating.clear()
-        for (id in snap.cat) if (snap.vanilla[id]?.catRetreating == true) retreating += id
+        for (id in snap.cat) if (snap.vanilla[id]?.catRetreating == true && id !in released) retreating += id
+        released.clear()
+        lastSafe.keys.retainAll(snap.cat)
         for ((id, p) in lastPublished) if (retreatingBy(p, dt)) retreating += id
         val inputs = snap.fullInputs()
         options.clear()
@@ -582,11 +633,12 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
      * its flown target rule (with [ruleSwitch]).
      */
     private fun publishedPlan(snap: Snapshot, byId: Map<String, SimShip>, switch: Map<String, Branch> = emptyMap(),
-                              ruleSwitch: Map<String, TargetRule> = emptyMap()): Plan {
+                              ruleSwitch: Map<String, TargetRule> = emptyMap(), advance: Set<String> = emptySet()): Plan {
         val branch = HashMap<String, Branch>()
         for (id in snap.cat) branch[id] = switch[id] ?: chosenOf(id)
         return planOf(snap, byId, branch, if (ruleSwitch.isEmpty()) rules else rules + ruleSwitch) { id, b ->
-            resumeHeld(id, (all[b]!![id] ?: brackets[id])?.published() ?: NEVER)
+            // [advance]: the safe retarget test's ships, at its retreat time (not held: [keepSafe] releases them)
+            if (id in advance) safeTry() else resumeHeld(id, (all[b]!![id] ?: brackets[id])?.published() ?: NEVER)
         }.also { it.lead = Tuning.retreatBuffer }   // the frame AI retreats this much before the published time
     }
 
@@ -609,9 +661,10 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         vMembers = members
         val packs = packSwitches(cands, cluster)
         val moves = ruleMovesFor(members, packs.size)
+        val safe = if (Tuning.safeRetarget != 0f) safePicks(snap, byId, members) else emptyMap()
         // the final unsaveable check needs the plan's own sim; with nothing else to test it runs alone
         val marked = snap.cat.filter { id -> flown(id)?.let { it.unsaveable || it.carried } == true }
-        if (cands.isEmpty() && moves.isEmpty() && marked.isEmpty()) return 0
+        if (cands.isEmpty() && moves.isEmpty() && marked.isEmpty() && safe.isEmpty()) return 0
         val base = publishedPlan(snap, byId)
         val tests = packs.map { p -> publishedPlan(snap, byId, p.values.associateWith { best[it]!! }) }
         val ruleTests = moves.map { m ->
@@ -619,24 +672,32 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             for (mv in m.values) sw.putAll(mv)
             publishedPlan(snap, byId, ruleSwitch = sw)
         }
-        val results = runAll((listOf(base) + tests + ruleTests).map { pl -> { VanillaSim(snap, params, catPolicy = pl.policy()).run() } })
+        // the safe retarget test: one candidate per cluster on the safe rule, advancing
+        val safeTest = if (safe.isEmpty()) null
+            else publishedPlan(snap, byId, ruleSwitch = safe.values.associateWith { TargetRule.SAFE }, advance = safe.values.toSet())
+        val results = runAll((listOf(base) + tests + ruleTests + listOfNotNull(safeTest))
+            .map { pl -> { VanillaSim(snap, params, catPolicy = pl.policy()).run() } })
         val flown = snap.cat.associateWith { chosenOf(it) }
-        // each sim's troubles, read only by the flux tie-break's trouble-free test
+        // each sim's troubles, read only by the flux tie-break's trouble-free test and the safe test
         val need = Tuning.fluxTieBreak != 0f
-        val j0 = judged(results[0], flown, need)
+        val j0 = judged(results[0], flown, need || safeTest != null)
         val packJ = packs.mapIndexed { k, p -> judged(results[k + 1], flown + p.values.associateWith { best[it]!! }, need) }
         val ruleJ = moves.indices.map { k -> judged(results[1 + packs.size + k], flown, need) }
+        val jS = safeTest?.let { judged(results[1 + packs.size + moves.size], flown, true) }
         recordVerify(base, j0, flown, emptySet(), false)
         for ((k, p) in packs.withIndex())
             recordVerify(tests[k], packJ[k], flown + p.values.associateWith { best[it]!! }, p.values.toSet(), true)
         for ((k, m) in moves.withIndex())
             recordVerify(ruleTests[k], ruleJ[k], flown, m.values.flatMapTo(HashSet()) { it.keys }, false)
+        if (safeTest != null) recordVerify(safeTest, jS!!, flown, safe.values.toSet(), false)
         finalCheck(marked, base, j0.r)
         // the branch switches each pack's sim confirms
         val oks = packs.mapIndexed { k, p -> switchesKept(p, j0, packJ[k]) }
         val switchedClusters = oks.flatten().mapNotNullTo(HashSet()) { cluster[it] }
         for (id in snap.cat) if (id !in target0) j0.r[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
-        val ruleOk = keepRuleMoves(moves, ruleJ, j0, switchedClusters)
+        // one change a cluster: a branch switch first, then a safe retarget, then a rule move
+        val safeOk = if (jS == null) emptySet() else keepSafe(snap, safe, jS, j0, switchedClusters)
+        val ruleOk = keepRuleMoves(moves, ruleJ, j0, switchedClusters + safeOk.mapNotNull { cluster[it] })
         val before = HashMap(chosen)
         onSim(Step(firstSim, base.tries, base.vents, j0.r, kind = "base", chosen = before,
             branch = snap.cat.associateWith { chosenOf(it) }, rule = base.rules, rules = HashMap(rules)))
@@ -654,8 +715,93 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
                 cands = m.values.flatMapTo(HashSet()) { it.keys }, ok = ruleOk[k], chosen = HashMap(chosen),
                 branch = snap.cat.associateWith { chosenOf(it) }, rule = pl.rules, rules = HashMap(rules)))
         }
-        return 1 + packs.size + moves.size
+        if (safeTest != null) onSim(Step(firstSim + 1 + packs.size + moves.size, safeTest.tries, safeTest.vents, jS!!.r,
+            kind = "safe", cands = safe.values.toSet(), ok = safeOk, chosen = HashMap(chosen),
+            branch = snap.cat.associateWith { chosenOf(it) }, rule = safeTest.rules, rules = HashMap(rules)))
+        return 1 + packs.size + moves.size + if (safeTest != null) 1 else 0
     }
+
+    /**
+     * The safe retarget test's candidates (docs/v3-design.md §14 "Safe retarget"; [Tuning.safeRetarget]): per cluster
+     * of [members], of the CAT ships the published plan has retreating now (published retreat time within
+     * [Tuning.retreatBuffer], as the frame AI reads it) and free to fight (not venting or overloaded, not on the vent
+     * branch, not marked unsaveable), the one tested longest ago ([lastSafe]), then one out of every enemy's gun reach (parked, guns idle),
+     * then the lowest flux level, then the first. Cluster -> ship.
+     */
+    private fun safePicks(snap: Snapshot, byId: Map<String, SimShip>, members: Map<Int, List<String>>): Map<Int, String> {
+        val defs = snap.fullInputs().defenses
+        val out = HashMap<Int, String>()
+        safeIdle.clear()
+        for ((c, ids) in members) {
+            var pick: String? = null
+            var pk: DoubleArray? = null
+            for (id in ids) {
+                val d = defs[id] ?: continue
+                if (d.isVenting || d.overloadLeft > 0f || chosenOf(id) == Branch.VENT) continue
+                if (resumeHeld(id, flown(id)?.published() ?: NEVER) >= Tuning.retreatBuffer) continue
+                // marked unsaveable: retreating now already ends in trouble, so the test (no trouble) can't pass
+                if (flown(id)?.let { it.unsaveable || it.carried } == true) continue
+                val idle = outOfReach(snap, byId, id)
+                bump("cands"); if (idle) { bump("candsIdle"); safeIdle += id }
+                val k = doubleArrayOf((lastSafe[id] ?: -1L).toDouble(), if (idle) 0.0 else 1.0,
+                    (d.flux / maxOf(1f, d.maxFlux)).toDouble())
+                val was = pk
+                if (was == null || k.indices.firstOrNull { k[it] != was[it] }?.let { k[it] < was[it] } == true) { pick = id; pk = k }
+            }
+            val id = pick ?: continue
+            out[c] = id
+            lastSafe[id] = ++safeClock
+            bump("tested"); if (id in safeIdle) bump("testedIdle")
+        }
+        return out
+    }
+
+    /** The safe retarget test's retreat try: [Tuning.safeAdvance], [NEVER] at or past the horizon. */
+    private fun safeTry(): Float = if (Tuning.safeAdvance >= Tuning.horizon) NEVER else Tuning.safeAdvance
+
+    /** No enemy ship (not fighters) within [id]'s gun reach of its centre at the snapshot (edge distance, as the sim's fire). */
+    private fun outOfReach(snap: Snapshot, byId: Map<String, SimShip>, id: String): Boolean {
+        val a = byId[id] ?: return false
+        return snap.ships.none { e ->
+            !e.isFighter && e.owner != a.owner && e.owner in 0..1 &&
+                hypot(a.x - e.x, a.y - e.y) - e.collisionRadius <= a.gunReach
+        }
+    }
+
+    /**
+     * The safe retarget test's verdicts ([safeVerdict]) on its sim [jS] against the plan's own [j0], per cluster not in
+     * [excluded] (a branch switch kept there). A kept ship ([safe]: cluster -> ship) flies [TargetRule.SAFE] from now:
+     * its t = 0 target is the test's, its retreat brackets restart with the test as their first evidence (its retreat
+     * time [safeTry] out of trouble: the next snapshot searches retreat times against the new target), its last sim
+     * of its branch is the test's, and it isn't held retreating ([retreating], [released]: [resumeHeld] would publish
+     * "now" for a ship that was retreating, so the frame AI would never advance it). Returns the kept ships.
+     */
+    private fun keepSafe(snap: Snapshot, safe: Map<Int, String>, jS: Judged, j0: Judged, excluded: Set<Int>): Set<String> {
+        val ok = HashSet<String>()
+        for ((c, id) in safe) {
+            if (c in excluded) { bump("skipped"); continue }
+            val shipOk = (jS.tr[id] ?: -1f) < 0f
+            val alliesOk = vMembers[c]!!.none { m -> m != id && (jS.tr[m] ?: -1f) >= 0f && (j0.tr[m] ?: -1f) < 0f }
+            val v = safeVerdict(shipOk, alliesOk, clusterNet(j0.r, c), clusterNet(jS.r, c), clusterTrade(j0.r, c),
+                clusterTrade(jS.r, c), clusterScale(j0.r, c))
+            bump(v.name)
+            // when the moved ship's trouble came (whole seconds), or an ally's
+            val tr = jS.tr[id] ?: -1f
+            if (tr >= 0f) bump("shipTrouble@" + tr.toInt()) else if (!alliesOk) bump("allyTrouble")
+            if (!v.kept) continue
+            ok += id
+            if (id in safeIdle) bump("keptIdle")
+            rules[id] = TargetRule.SAFE
+            jS.r[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
+            for (b in Branch.entries) all[b]!!.computeIfPresent(id) { _, _ -> Bracket(Tuning.evidence) }
+            flown(id)?.update(safeTry(), -1f)
+            val b = chosenOf(id)
+            lastBy[b]!![id] = jS.r; lastByTime[b]!![id] = snap.time
+            retreating -= id; released += id
+        }
+        return ok
+    }
+
 
     /** One verification sim judged: its results and, when [verify] needs them, each CAT ship's trouble time (-1: none). */
     private class Judged(val r: Map<String, VanillaSim.Result>, val tr: Map<String, Float>)
@@ -833,7 +979,8 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         val out = ArrayList<Map<String, TargetRule>>()
         fun all(rule: TargetRule) = ids.filter { ruleOf(it) != rule }.takeIf { it.size >= 2 }?.associateWith { rule }
         all(TargetRule.FOCUS)?.let { out += it }
-        for (id in ids) for (rule in TargetRule.entries) if (rule != ruleOf(id)) out += mapOf(id to rule)
+        // not to the safe rule: only the safe retarget test gives it, with the ship advancing ([keepSafe])
+        for (id in ids) for (rule in TargetRule.entries) if (rule != ruleOf(id) && rule != TargetRule.SAFE) out += mapOf(id to rule)
         all(TargetRule.CLOSEST)?.let { out += it }
         return out
     }

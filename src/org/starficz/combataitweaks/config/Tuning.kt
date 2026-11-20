@@ -249,6 +249,34 @@ object Tuning {
     val vulnStick by knob("vulnStick", 0.5f, 0f, 3f, Group.TARGET)
     /** The time rules (quick kill, focus): the current target's time is scaled by this (stickiness). */
     val timeStick by knob("timeStick", 0.8f, 0.1f, 1f, Group.TARGET)
+    /**
+     * A/B switch: 1 (default, 2026-11-20) runs the safe retarget test ([org.starficz.combataitweaks.plan.Search.verify]):
+     * a CAT ship the plan has retreating now (published retreat time within [retreatBuffer]; not venting or
+     * overloaded), one per cluster a snapshot, flies [org.starficz.combataitweaks.plan.TargetRule.SAFE] and advances (its
+     * retreat time [safeAdvance]) in one more sim of the published plan; kept when it and its cluster's allies get no new trouble and the cluster's net
+     * value is not worse by more than the tie band ([tieBand]; within it the flux trade decides, [fluxTieBreak]): the
+     * ship then flies the safe rule, advancing, with fresh retreat brackets. The user, 2026-11-20: ~6 % of CAT ship-time
+     * was a ship parked beyond its range, mostly retreating from a target too deadly to advance on, its guns idle; no
+     * rule weighed danger and a rule move tested for a retreating ship still retreated. 0: no such test (before).
+     */
+    val safeRetarget by knob("safeRetarget", 1f, 0f, 1f, Group.TARGET)
+    /**
+     * The safe rule's reach (seconds): targets the ship gets within its weapon reach in this many seconds' closing; the
+     * other enemies count as danger from as far as they close in this long ([org.starficz.combataitweaks.plan.TargetScene.danger]).
+     */
+    val safeReachTime by knob("safeReachTime", 5f, 0.5f, 20f, Group.TARGET)
+    /**
+     * The safe rule's weight of danger: a target's kill time is scaled by 1 + this x the other enemies' dps reaching
+     * the ship there over its own dps ([org.starficz.combataitweaks.plan.TargetScene.safety]).
+     */
+    val safeDanger by knob("safeDanger", 1f, 0f, 10f, Group.TARGET)
+    /**
+     * The safe retarget test's retreat time (seconds from the snapshot, as published; the sim's ship turns back
+     * [retreatBuffer] before it, as the frame AI does): the advance it must survive. At or past [horizon]: no retreat
+     * at all. 3 = [retreatResume]: the least advance the retreat hold would let a retreating ship resume on (replayed
+     * 2026-11-20: advancing the whole horizon, the event margin's trouble at 2-4 s rejected nearly every test).
+     */
+    val safeAdvance by knob("safeAdvance", 3f, 1f, 20f, Group.TARGET)
 
     // ---------------------------------------------------------------- Steering (sim and frame AI)
 
