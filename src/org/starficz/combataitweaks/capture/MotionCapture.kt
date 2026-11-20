@@ -411,11 +411,8 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             automated = config?.backingOffWhileNotVentingAllowed == false,
             flags = ai?.aiFlags?.let { f -> flagNames.filter { f.hasFlag(it) }.map { it.name } } ?: emptyList(),
             phase = ship.phaseCloak?.let { c ->
-                // the cloak's own time-mult modifier (PhaseCloakStats.apply: timeMult.modifyMult(id, ...)), divided out
-                val tm = ship.mutableStats.timeMult
-                var cloakMult = 1f
-                for ((key, mod) in tm.multMods) if (key.contains(c.id, ignoreCase = true) || key.contains("phase", ignoreCase = true)) cloakMult *= mod.value
-                val baseTm = tm.modifiedValue / cloakMult.coerceAtLeast(0.01f)
+                // the cloak's own time-mult modifier (PhaseCloakStats.apply: timeMult.modifyMult(id, ...)) left out
+                val baseTm = ship.baseTimeMult()
                 // a cloak with its own stats script: its time mult as learned at full effect; PhaseCloakStats' otherwise
                 val pcs = com.fs.starfarer.api.impl.combat.PhaseCloakStats::class.java
                 val learnedTm = if (c.specAPI?.statsScriptClassName != pcs.name) SystemEffects.full(ship, c, "").timeMult else -1f

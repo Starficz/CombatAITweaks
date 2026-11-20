@@ -105,6 +105,20 @@ internal fun MutableStat.valueWithout(id: String): Float {
     return (view.base + view.base * percent / 100f + flat) * mult
 }
 
+/**
+ * The ship's time mult without its phase cloak's own dilation (PhaseCloakStats.apply: timeMult.modifyMult under the
+ * cloak's stat mod id, "<cloak id> effect", systems/F.java:191-193; x3 at full phase). The capture's one rule for
+ * turning ship seconds (system, overload, vent, weapon-disabled and lockout timers) into engine seconds: the sim runs
+ * the cloak itself and leaves it out of the ship's own time mult ([org.starficz.combataitweaks.sim.model.PhaseInfo.baseTimeMult]),
+ * so a snapshot taken phased used to shorten each of those timers to a third for the whole forecast. The ship's own
+ * temporal shell stays in (the sim's TemporalShell starts from the captured state).
+ */
+internal fun ShipAPI.baseTimeMult(): Float {
+    val stat = mutableStats.timeMult
+    val cloak = phaseCloak?.specAPI?.id?.let { SystemProfiles.effectId(it) }
+    return (if (cloak == null) stat.modifiedValue else stat.valueWithout(cloak)).coerceAtLeast(0.01f)
+}
+
 /** The stat's value with every modifier under any of [ids] left out (MutableStat.recompute's formula). */
 internal fun MutableStat.valueWithout(ids: Collection<String>): Float {
     if (ids.none { it in flatMods || it in percentMods || it in multMods }) return modifiedValue
@@ -128,7 +142,7 @@ internal fun ShipAPI.activeDefenseSystem(): ShipSystemAPI? =
  * ([valueWithout] its effect id); no profile is needed, since it reads what the system does now.
  */
 internal fun ShipAPI.captureDefenseSystem(sys: ShipSystemAPI): DefenseSystem {
-    val tm = mutableStats.timeMult.modifiedValue.coerceAtLeast(0.01f)
+    val tm = baseTimeMult()
     val spec = sys.specAPI
     val stats = mutableStats
     val onLeft = sys.getOnTimeRemaining()
@@ -168,7 +182,7 @@ internal fun ShipAPI.upkeepWithout(effectId: String): Float {
  */
 internal fun ShipAPI.captureShooterSystem(): ShooterSystem? {
     val sys = system ?: return null
-    val tm = mutableStats.timeMult.modifiedValue.coerceAtLeast(0.01f)
+    val tm = baseTimeMult()
     val toggle = sys.specAPI?.isToggle == true
     val onLeft = if (sys.effectOn()) sys.getOnTimeRemaining() else 0f
     // systems without ammo report a huge max ammo; anything plausible is a real charge count

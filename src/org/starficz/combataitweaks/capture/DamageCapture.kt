@@ -189,9 +189,11 @@ private fun ShipAPI.toShooter(): SimShooter? {
     val systemThreat = captureSystemThreat()
     if (weapons.isEmpty() && systemThreat == null) return null
     val tm = mutableStats.timeMult.modifiedValue.coerceAtLeast(0.01f)
+    // timers in engine seconds: by the time mult without the phase cloak's (baseTimeMult)
+    val engineTm = baseTimeMult()
     val silence = when {
-        fluxTracker.isOverloaded -> fluxTracker.overloadTimeRemaining / tm
-        fluxTracker.isVenting -> fluxTracker.timeToVent / tm
+        fluxTracker.isOverloaded -> fluxTracker.overloadTimeRemaining / engineTm
+        fluxTracker.isVenting -> fluxTracker.timeToVent / engineTm
         else -> 0f
     }
     val stats = mutableStats
@@ -215,7 +217,7 @@ private fun ShipAPI.toShooter(): SimShooter? {
         missileSpeed = stats.missileMaxSpeedBonus.toBonus(),
         aimAccuracy = 2f - stats.autofireAimAccuracy.modifiedValue.coerceIn(0f, 1f),
         pdBestLeading = stats.dynamic.getValue(Stats.PD_BEST_TARGET_LEADING, 0f) >= 1f,
-        attackLocks = AttackLocks.of(this, tm),
+        attackLocks = AttackLocks.of(this, engineTm),
     )
 }
 
@@ -262,7 +264,7 @@ private fun ShipAPI.captureSystemThreat(): SystemThreat? {
         ShipSystemAPI.SystemState.COOLDOWN -> sys.cooldownRemaining
         else -> sys.getOnTimeRemaining() + sys.cooldown
     }
-    val tm = mutableStats.timeMult.modifiedValue.coerceAtLeast(0.01f)
+    val tm = baseTimeMult()
     // a drone strike (AI type DRONE_STRIKE: DroneStrikeStats and mods' scripts like it): each use turns one drone of
     // the launch bays' wing into the missile; its AI info provider gives the drones, their limit, the range and speed
     val aiType = SystemAiType.of(spec)
@@ -338,7 +340,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
     if (w.usesAmmo() && w.ammo <= 0 && w.ammoPerSecond <= 0f) return null
     val spec = w.spec
     val dmg = w.damage ?: return null
-    val tm = mutableStats.timeMult.modifiedValue.coerceAtLeast(0.01f)
+    val tm = baseTimeMult()
     val factor = damageFactor(w) * pdBonus(w) / sys.damage.now
     val baseDamage = dmg.baseDamage
     if (baseDamage <= 0f && dmg.fluxComponent <= 0f) return null
