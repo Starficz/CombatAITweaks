@@ -140,6 +140,8 @@ class DefenseResolver(
         val shieldUp get() = state.shieldUpNow()
         /** Largest regional armor drop so far, in armor-rating units ([DefenseOutcome.armorLost]). */
         val armorLostMax get() = state.armorLostMax
+        /** The live armor grid's cells (layout of [SimDefense.armor]); null without armor. Read-only for callers. */
+        val armorCells: FloatArray? get() = state.grid?.cells
         /** The flux [hit] would put on the shield if the shield took it. */
         fun shieldFluxOf(hit: Hit): Float = state.shieldFluxOf(hit)
         /** Seconds the vent still needs (flux / vent rate) while venting, else 0. */
