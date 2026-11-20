@@ -871,6 +871,27 @@ object SnapshotCodec {
         w.key("automated"); w.bool(x.automated)
         w.key("flags"); run { w.beginArr(); for (e in x.flags) { w.str(e) }; w.endArr() }
         w.key("phase"); x.phase.let { n -> if (n == null) w.nul() else { encPhaseInfo(w, n) } }
+        w.key("retreating"); w.bool(x.retreating)
+        w.key("assignment"); w.str(x.assignment)
+        w.key("assignmentTargetId"); x.assignmentTargetId.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("escortId"); x.escortId.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("hullAtDeploy"); w.num(x.hullAtDeploy)
+        w.key("crSpent"); w.bool(x.crSpent)
+        w.key("deployedFor"); w.num(x.deployedFor)
+        w.key("strength"); w.num(x.strength)
+        w.key("fullAssault"); w.bool(x.fullAssault)
+        w.key("enemyEscaping"); w.bool(x.enemyEscaping)
+        w.key("forceEngage"); w.bool(x.forceEngage)
+        w.key("canRetreat"); w.bool(x.canRetreat)
+        w.key("ownReserve"); w.num(x.ownReserve)
+        w.key("enemyReserve"); w.num(x.enemyReserve)
+        w.key("visibleToEnemy"); w.bool(x.visibleToEnemy)
+        w.key("sysThreat"); w.num(x.sysThreat)
+        w.key("sysThreatRange"); w.num(x.sysThreatRange)
+        w.key("sysThreatAngle"); w.num(x.sysThreatAngle)
+        w.key("sysThreatArc"); w.num(x.sysThreatArc)
+        w.key("carrier"); w.bool(x.carrier)
+        w.key("noAutoEscort"); w.bool(x.noAutoEscort)
         w.endObj()
     }
 
@@ -883,6 +904,27 @@ object SnapshotCodec {
         automated = o.b("automated"),
         flags = o.arr("flags").map { it as String },
         phase = if (o.has("phase")) (if (o.isNull("phase")) null else decPhaseInfo(o.obj("phase"))) else null,
+        retreating = if (o.has("retreating")) o.b("retreating") else false,
+        assignment = if (o.has("assignment")) o.s("assignment") else "",
+        assignmentTargetId = if (o.has("assignmentTargetId")) (if (o.isNull("assignmentTargetId")) null else o.s("assignmentTargetId")) else null,
+        escortId = if (o.has("escortId")) (if (o.isNull("escortId")) null else o.s("escortId")) else null,
+        hullAtDeploy = if (o.has("hullAtDeploy")) o.f("hullAtDeploy") else 1f,
+        crSpent = if (o.has("crSpent")) o.b("crSpent") else false,
+        deployedFor = if (o.has("deployedFor")) o.f("deployedFor") else 0f,
+        strength = if (o.has("strength")) o.f("strength") else -1f,
+        fullAssault = if (o.has("fullAssault")) o.b("fullAssault") else false,
+        enemyEscaping = if (o.has("enemyEscaping")) o.b("enemyEscaping") else false,
+        forceEngage = if (o.has("forceEngage")) o.b("forceEngage") else false,
+        canRetreat = if (o.has("canRetreat")) o.b("canRetreat") else true,
+        ownReserve = if (o.has("ownReserve")) o.f("ownReserve") else 0f,
+        enemyReserve = if (o.has("enemyReserve")) o.f("enemyReserve") else 0f,
+        visibleToEnemy = if (o.has("visibleToEnemy")) o.b("visibleToEnemy") else true,
+        sysThreat = if (o.has("sysThreat")) o.f("sysThreat") else 0f,
+        sysThreatRange = if (o.has("sysThreatRange")) o.f("sysThreatRange") else 0f,
+        sysThreatAngle = if (o.has("sysThreatAngle")) o.f("sysThreatAngle") else 0f,
+        sysThreatArc = if (o.has("sysThreatArc")) o.f("sysThreatArc") else 360f,
+        carrier = if (o.has("carrier")) o.b("carrier") else false,
+        noAutoEscort = if (o.has("noAutoEscort")) o.b("noAutoEscort") else false,
     )
 
     fun encWeaponInfo(w: JsonW, x: WeaponInfo) {

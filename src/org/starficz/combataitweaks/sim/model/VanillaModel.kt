@@ -26,6 +26,41 @@ class VanillaInfo(
     val flags: List<String>,
     /** Its phase cloak, or null (shields.md §4: vanilla's phase AI runs it for both sides). */
     val phase: PhaseInfo? = null,
+    /** Retreating at the capture (ShipAPI.isRetreating: a retreat order, RetreatManeuver). */
+    val retreating: Boolean = false,
+    /** Its assignment (CombatAssignmentType name, "" none) and that assignment's target ship (null: none / a location). */
+    val assignment: String = "",
+    val assignmentTargetId: String? = null,
+    /** The ship it escorts at the capture (ESCORT_OTHER_SHIP's ship), null none. */
+    val escortId: String? = null,
+    /** Hull level at deployment; the admiral's CR retreat test at the capture (BaseBattleStrategy.java:948-953, RC7). */
+    val hullAtDeploy: Float = 1f,
+    val crSpent: Boolean = false,
+    /** Seconds deployed (ShipAPI.getTimeDeployedForCRReduction). */
+    val deployedFor: Float = 0f,
+    /** Its fleet member's strength (FleetMemberAPI.getMemberStrength; -1 unknown): the threat evaluator, the admiral. */
+    val strength: Float = -1f,
+    /**
+     * Its side: full assault; the enemy fleet's goal is ESCAPE (or in full retreat); "force ships to engage when the
+     * battle is clearly lost" (not a simulation); retreat orders possible (command points left or the comm channel
+     * open, AI retreat allowed); both sides' reserve strengths.
+     */
+    val fullAssault: Boolean = false,
+    val enemyEscaping: Boolean = false,
+    val forceEngage: Boolean = false,
+    val canRetreat: Boolean = true,
+    val ownReserve: Float = 0f,
+    val enemyReserve: Float = 0f,
+    /** Seen by the enemy side's fog of war at the capture. */
+    val visibleToEnemy: Boolean = true,
+    /** Its ship system's threat for others' threat evaluators (ShipSystemSpecAPI: amount, range, angle, arc; 0: none). */
+    val sysThreat: Float = 0f,
+    val sysThreatRange: Float = 0f,
+    val sysThreatAngle: Float = 0f,
+    val sysThreatArc: Float = 360f,
+    /** A carrier for the AI (isCarrier, no NO_AUTO_ESCORT, bays >= 0.66 x its fighter bays); NO_AUTO_ESCORT itself. */
+    val carrier: Boolean = false,
+    val noAutoEscort: Boolean = false,
 )
 
 /** A ship's phase cloak as captured: what it costs, its cooldown, and whether the ship is phased now. */
@@ -58,6 +93,11 @@ class VanillaRanges(info: VanillaInfo, collisionRadius: Float) {
     val shortestForward: Float
     /** Has a usable non-missile, non-PD weapon. */
     val hasGuns: Boolean
+    /** Shortest usable missile range ([gun] without missiles): the attack module's missileRange (decisions.md §3.4). */
+    val missile: Float = info.weapons.filter { it.usable && !it.pdOnly && it.kind == WeaponKind.MISSILE }
+        .minOfOrNull { it.range } ?: Engagement.gunRange(info.weapons, collisionRadius)
+    /** Longest range of anything (getMaxFiringRange). */
+    val maxRange: Float = info.weapons.filter { it.usable }.maxOfOrNull { it.range } ?: 0f
 
     init {
         var minW = Float.MAX_VALUE; var maxG = 0f; var fwd = Float.MAX_VALUE; var guns = false

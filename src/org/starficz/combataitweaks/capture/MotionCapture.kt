@@ -353,6 +353,36 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
                 org.starficz.combataitweaks.sim.model.PhaseInfo(c.fluxPerSecond, c.fluxPerUse, c.cooldown, c.cooldownRemaining, ship.isPhased,
                     baseTimeMult = baseTm, phasedTimeMult = baseTm * maxMult)
             },
+            retreating = ship.isRetreating,
+            assignment = order?.name ?: "",
+            assignmentTargetId = (tasks?.getAssignmentFor(ship)?.target as? com.fs.starfarer.api.combat.DeployedFleetMemberAPI)?.ship?.id,
+            escortId = (ai?.aiFlags?.takeIf { it.hasFlag(AIFlags.ESCORT_OTHER_SHIP) }?.getCustom(AIFlags.ESCORT_OTHER_SHIP) as? ShipAPI)?.id,
+            hullAtDeploy = ship.hullLevelAtDeployment,
+            crSpent = run {
+                // the admiral's CR retreat (BaseBattleStrategy.java:948-953, RC7): past peak time, losing CR, under half
+                // its deployment CR and under the critical malfunction threshold
+                val peak = ship.mutableStats.peakCRDuration.computeEffective(ship.hullSpec.noCRLossTime)
+                val loss = ship.mutableStats.crLossPerSecondPercent.computeEffective(ship.hullSpec.getCRLossPerSecond(ship.mutableStats))
+                peak < ship.timeDeployedForCRReduction && loss > 0f && ship.currentCR < 0.5f * ship.crAtDeployment &&
+                    ship.currentCR < Global.getSettings().crPlugin.getCriticalMalfunctionThreshold(ship.mutableStats)
+            },
+            deployedFor = ship.timeDeployedForCRReduction,
+            strength = getFleetManager(ship.owner)?.getDeployedFleetMember(ship)?.member?.memberStrength ?: -1f,
+            fullAssault = tasks?.isFullAssault == true,
+            enemyEscaping = getFleetManager(1 - ship.owner)?.let { f -> f.goal == com.fs.starfarer.api.fleet.FleetGoal.ESCAPE ||
+                f.getTaskManager(false)?.isInFullRetreat == true } == true,
+            forceEngage = !isSimulation && getFleetManager(ship.owner)?.isCanForceShipsToEngageWhenBattleClearlyLost == true,
+            // (the comm channel, open 10 s after any CP spend, isn't in the API: command points only)
+            canRetreat = (tasks?.commandPointsLeft ?: 0) > 0 || tasks?.isInFullRetreat == true,
+            ownReserve = getFleetManager(ship.owner)?.reservesCopy?.sumOf { it.memberStrength.toDouble() }?.toFloat() ?: 0f,
+            enemyReserve = getFleetManager(1 - ship.owner)?.reservesCopy?.sumOf { it.memberStrength.toDouble() }?.toFloat() ?: 0f,
+            visibleToEnemy = getFogOfWar(1 - ship.owner)?.isVisible(ship) != false,
+            sysThreat = ship.system?.specAPI?.threatAmount ?: 0f,
+            sysThreatRange = ship.system?.specAPI?.getThreatRange(ship.mutableStats) ?: 0f,
+            sysThreatAngle = ship.system?.specAPI?.threatAngle ?: 0f,
+            sysThreatArc = ship.system?.specAPI?.threatArc ?: 360f,
+            carrier = ship.variant?.isCarrier == true && ship.launchBaysCopy.size >= 0.66f * ship.numFighterBays,
+            noAutoEscort = ship.hullSpec.hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.NO_AUTO_ESCORT),
         )
     }
     return out
