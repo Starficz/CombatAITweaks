@@ -166,6 +166,8 @@ class MissileInfo(
     /** Hitpoints (the missile's hull spec) and collision radius, for point defense; 0 hitpoints = unknown. */
     val hitpoints: Float = 0f,
     val radius: Float = 15f,
+    /** The spec's missile type (MISSILE, ROCKET, HEATSEEKER, MIRV...): which vanilla missile AI flies it; blank unknown. */
+    val aiType: String = "",
 )
 
 /** A MIRV's split rules (vanilla MirvAI) and what it splits into. Random ranges are replaced by their midpoints. */
@@ -178,6 +180,8 @@ class MirvInfo(
     val spreadSpeed: Float,
     val evenSpread: Boolean,
     val sub: SubmunitionInfo,
+    /** Projectile submunitions' max range (MirvAI projectileRange, default 300); 0 unknown (older snapshots). */
+    val projectileRange: Float = 0f,
 )
 
 class SubmunitionInfo(

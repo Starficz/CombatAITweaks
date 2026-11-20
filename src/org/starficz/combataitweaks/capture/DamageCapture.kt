@@ -446,6 +446,7 @@ private fun buildMissileInfo(spec: MissileSpecAPI, live: MissileAPI?): MissileIn
         dem = behavior?.let { parseDem(it) },
         hitpoints = live?.maxHitpoints ?: spec.hullSpec?.hitpoints ?: 0f,
         radius = live?.collisionRadius ?: spec.hullSpec?.collisionRadius?.takeIf { it > 0f } ?: 15f,
+        aiType = spec.typeString ?: "",
     )
 }
 
@@ -484,6 +485,7 @@ private fun parseMirv(b: JSONObject): MirvInfo? {
         spreadSpeed = spreadSpeed,
         evenSpread = b.optBoolean("evenSpread", false),
         sub = sub,
+        projectileRange = b.optDouble("projectileRange", 300.0).toFloat(),
     )
 }
 
@@ -553,6 +555,7 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
                 info.maxSpeed, info.acceleration, info.maxTurnRate, info.turnAcceleration, info.launchSpeed,
                 info.maxFlightTime, info.flameoutTime, info.fadeTime, info.armingTime, info.noCollisionWhileFading,
                 info.reduceDamageWhileFading, info.isMine, info.mineRange, info.mirv, rolled, info.hitpoints, info.radius,
+                info.aiType,
             )
         }
     }

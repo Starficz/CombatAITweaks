@@ -545,6 +545,8 @@ class VanillaSim(
         val launchedConsumed = IntArray(sinkIds.size)
         val missileConsumed = IntArray(sinkIds.size)
         val queueOf = Array(agents.size) { queues[agents[it].id] }
+        // missiles run into other hostile ships on the way (engine collisions; v3.5 4c): those ships take the hit
+        missileBlockers(sinkOf) { k, h -> queueOf[k]?.add(h) }.let { blk -> for (ms in missiles.values) ms.blockers = blk }
         // each gun's ship; the missile sims in the map's order with their target's owner (the PD hold)
         val gunAgent = Array(guns.size) { agentById[guns[it].id] }
         val gunFighter = Array(guns.size) { fighterById[guns[it].id] }
@@ -856,6 +858,7 @@ class VanillaSim(
                 val lf = launchedConsumed[sk]
                 for (k in lf until sink.launched.size) ms.launch(sink.launched[k])
                 launchedConsumed[sk] = sink.launched.size
+                ms.targetPhased = tgt.phased
                 ms.advanceTo(i)
                 val mf = missileConsumed[sk]
                 for (k in mf until ms.hits.size) q += ms.hits[k]

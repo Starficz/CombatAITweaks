@@ -408,6 +408,7 @@ object SnapshotCodec {
         w.key("dem"); x.dem.let { n -> if (n == null) w.nul() else { encDemInfo(w, n) } }
         w.key("hitpoints"); w.num(x.hitpoints)
         w.key("radius"); w.num(x.radius)
+        w.key("aiType"); w.str(x.aiType)
         w.endObj()
     }
 
@@ -429,6 +430,7 @@ object SnapshotCodec {
         dem = if (o.has("dem")) (if (o.isNull("dem")) null else decDemInfo(o.obj("dem"))) else null,
         hitpoints = if (o.has("hitpoints")) o.f("hitpoints") else 0f,
         radius = if (o.has("radius")) o.f("radius") else 15f,
+        aiType = if (o.has("aiType")) o.s("aiType") else "",
     )
 
     fun encMirvInfo(w: JsonW, x: MirvInfo) {
@@ -441,6 +443,7 @@ object SnapshotCodec {
         w.key("spreadSpeed"); w.num(x.spreadSpeed)
         w.key("evenSpread"); w.bool(x.evenSpread)
         w.key("sub"); encSubmunitionInfo(w, x.sub)
+        w.key("projectileRange"); w.num(x.projectileRange)
         w.endObj()
     }
 
@@ -453,6 +456,7 @@ object SnapshotCodec {
         spreadSpeed = o.f("spreadSpeed"),
         evenSpread = o.b("evenSpread"),
         sub = decSubmunitionInfo(o.obj("sub")),
+        projectileRange = if (o.has("projectileRange")) o.f("projectileRange") else 0f,
     )
 
     fun encSubmunitionInfo(w: JsonW, x: SubmunitionInfo) {

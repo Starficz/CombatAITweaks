@@ -10,6 +10,15 @@ import kotlin.math.sqrt
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.model.*
 
+/** Ships a missile can run into on its way to its target ([MissileSim.blockers]). */
+fun interface MissileBlockers {
+    /**
+     * Whether missile [m]'s step i from (x0, y0) to (x1, y1) at [time] runs into a ship other than its target (one
+     * hostile to it): that ship takes the hit (the implementation queues it) and true is returned.
+     */
+    fun absorb(m: InFlightMissile, x0: Float, y0: Float, x1: Float, y1: Float, time: Float, i: Int): Boolean
+}
+
 /**
  * Missiles and projectiles heading for the protected ship (plan §6.1 missiles, §6.2).
  *
@@ -91,6 +100,11 @@ class MissileSim(
             java.lang.Float.floatToIntBits(m.flightTime) xor 0x5DEECE66
         var offset = 0f
         var nextRoll = -1f
+        /** MissileAI: past acquireAndPrepare (facing within 10 deg of the target once). HeatseekerAI: its final approach. */
+        var seeking = m.flightTime > 0.2f
+        var finalApproach = false
+        /** HeatseekerAI's orbit radius offset (0-100), rolled at its first step. */
+        var radiusOffset = Float.NaN
         fun roll(): Float { rng = rng * 1103515245 + 12345; return ((rng ushr 8) and 0xFFFF) / 65535f }
     }
 
@@ -152,7 +166,8 @@ class MissileSim(
         val powered = f.flight <= info.maxFlightTime
 
         val mirv = info.mirv
-        if (mirv != null && powered && f.flight >= mirv.minTimeToSplit &&
+        // MirvAI checks the split while fizzling too (MirvAI.java:156-159, RC7; the sim used to need powered flight)
+        if (mirv != null && f.flight >= mirv.minTimeToSplit &&
             dist < mirv.splitRange + target.collisionRadius && facingWithinSplit(f, mirv, dx, dy, dist)) {
             split(f, mirv, i, tx, ty, queue, subShots)
             return true
@@ -166,7 +181,7 @@ class MissileSim(
                     dist - target.hitRadius < info.dem.triggerDistance) {
                     f.dem = DemState.TURN_TO_TARGET
                     false
-                } else guided(f, powered, tx, ty, tvx, tvy, dist, time)
+                } else guided(f, powered, tx, ty, tvx, tvy, dist, time, i)
             }
         }
         if (done) return true
@@ -357,7 +372,9 @@ class MissileSim(
                     x = f.x, y = f.y, vx = f.vx + ux * speed, vy = f.vy + uy * speed,
                     owner = f.m.owner, damage = sub.damage, hitStrength = sub.damage, emp = sub.emp,
                     kind = sub.kind, delivery = Delivery.PROJECTILE, softFlux = false,
-                    timeLeft = SUBMUNITION_LIFE, delay = (i + 1) * DT,
+                    // MirvAI sets the projectile's max range to projectileRange (MirvAI.java:85, :111, :258)
+                    timeLeft = if (mirv.projectileRange > 0f) mirv.projectileRange / max(1f, speed) else SUBMUNITION_LIFE,
+                    delay = (i + 1) * DT,
                 )
                 audit?.missileSubShot(f.m, subShots[subShots.size - 1])
             }
@@ -373,35 +390,35 @@ class MissileSim(
         return false
     }
 
+    /** The target is phased this step (the vanilla sim sets it): missiles fly straight on (MissileAI.java:206-207). */
+    var targetPhased = false
+
+    /**
+     * Ships other than the target a missile can run into on its way (the vanilla sim; null: none): true when the step
+     * from (x0, y0) to (x1, y1) hits one, which then takes the missile's hit.
+     */
+    var blockers: MissileBlockers? = null
+
     private fun guided(
-        f: Flight, powered: Boolean, tx: Float, ty: Float, tvx: Float, tvy: Float, dist: Float, time: Float,
+        f: Flight, powered: Boolean, tx: Float, ty: Float, tvx: Float, tvy: Float, dist: Float, time: Float, i: Int,
     ): Boolean {
         val m = f.m
         val info = m.info
+        val x0 = f.x; val y0 = f.y
         if (!powered) {
             f.x += f.vx * DT; f.y += f.vy * DT
         } else {
-            if (m.targetId != null) {
-                vanillaLead(f, info, tx, ty, tvx, tvy, dist)
-                val bearing = angleOf(leadX - f.x, leadY - f.y)
-                turnToward(f, bearing + courseOffset(f, info, bearing, tx, ty, tvx, tvy, dist), info.maxTurnRate,
-                    info.turnAcceleration)
-            } else {
+            val brake = if (m.targetId == null || targetPhased || info.aiType == "ROCKET") {
+                // RocketAI (and any missile without a target, or at a phased one): no steering, full thrust
                 dampTurn(f, info.turnAcceleration)
-            }
-            val a = f.facing * DEG_TO_RAD
-            val fx = cos(a); val fy = sin(a)
-            val speed = sqrt(f.vx * f.vx + f.vy * f.vy)
-            // flying more than 90 degrees off its facing: the dot product says it without an atan2 per step
-            val backwards = speed > 1f && fx * f.vx + fy * f.vy < 0f
-            if (backwards) {
-                val brake = min(speed, info.acceleration * DT)
-                f.vx -= f.vx / speed * brake; f.vy -= f.vy / speed * brake
-            } else {
-                f.vx += fx * info.acceleration * DT; f.vy += fy * info.acceleration * DT
-            }
-            capSpeed(f, info.maxSpeed)
-            f.x += f.vx * DT; f.y += f.vy * DT
+                false
+            } else if (info.aiType == "HEATSEEKER") { heatseek(f, tx, ty, dist, i); false }
+            else steer(f, info, tx, ty, tvx, tvy, dist)
+            if (brake == null) { f.x += f.vx * DT; f.y += f.vy * DT } else thrust(f, info, brake)
+        }
+        val bl = blockers
+        if (bl != null && f.flight >= info.armingTime && bl.absorb(m, x0, y0, f.x, f.y, time, i)) {
+            audit?.missileEnd(m, FireAudit.Fate.BLOCKED); return true
         }
 
         if (dist > target.hitRadius + MISSILE_RADIUS) return false
@@ -568,6 +585,73 @@ class MissileSim(
         leadY = ty + ry * t
     }
 
+    /**
+     * MissileAI's steering (MissileAI.java:203-306, 312-378, RC7). Until it first faces within 10 deg of its target it
+     * only turns (acquireAndPrepare: no thrust); then it turns to the lead point + the course offset and always
+     * accelerates, decelerating as well (both commands, the engine applies both: entities/ship/H.java:670-687) while its
+     * velocity is > 90 deg off its facing beyond v^2/2a + 300 of the target (v: max speed + the target's approach
+     * speed), > 20 deg inside it. Returns whether it brakes, or null when it doesn't thrust at all. Before v3.5 4c: brake
+     * only when > 90 deg off and no acquire phase.
+     */
+    private fun steer(f: Flight, info: MissileInfo, tx: Float, ty: Float, tvx: Float, tvy: Float, dist: Float): Boolean? {
+        if (!f.seeking) {
+            val toTarget = angleOf(tx - f.x, ty - f.y)
+            val off = abs(shortestRotation(f.facing, toTarget))
+            if (off > 5f) turnToward(f, toTarget, info.maxTurnRate, info.turnAcceleration) else dampTurn(f, info.turnAcceleration)
+            if (off < 10f) f.seeking = true
+            return null
+        }
+        vanillaLead(f, info, tx, ty, tvx, tvy, dist)
+        val bearing = angleOf(leadX - f.x, leadY - f.y)
+        turnToward(f, bearing + courseOffset(f, info, bearing, tx, ty, tvx, tvy, dist), info.maxTurnRate, info.turnAcceleration)
+        val speed = sqrt(f.vx * f.vx + f.vy * f.vy)
+        if (speed < 1f) return false
+        val a = f.facing * DEG_TO_RAD
+        val cosOff = (cos(a) * f.vx + sin(a) * f.vy) / speed
+        val ux = if (dist > 1e-3f) (f.x - tx) / dist else 0f
+        val uy = if (dist > 1e-3f) (f.y - ty) / dist else 0f
+        val v = info.maxSpeed + max(0f, tvx * ux + tvy * uy)
+        val near = v * v / max(10f, info.acceleration) / 2f + 300f
+        return if (dist > near) cosOff < 0f else cosOff < COS_20
+    }
+
+    /**
+     * HeatseekerAI (missile/HeatseekerAI.java:56-100, RC7; Salamander): unless already behind its target (within 45 deg of
+     * its rear), a fighter or on final approach, it circles out to the target's collision radius + 225 + rand(0-100),
+     * heading min((215 - angle off the target's nose) / 2, 90) + min(0.25 x |radius gap|, 90) toward the outside or
+     * inside, + a +-15-30 deg offset re-rolled every 1-3 s, off the bearing to the target on the side it is turning;
+     * behind it, it turns straight in for good. Always full thrust. Before v3.5 4c: flown as MissileAI.
+     */
+    private fun heatseek(f: Flight, tx: Float, ty: Float, dist: Float, i: Int) {
+        val info = f.m.info
+        if (f.radiusOffset.isNaN()) f.radiusOffset = 100f * f.roll()
+        if (f.flight >= f.nextRoll) {
+            f.nextRoll = f.flight + 1f + 2f * f.roll()
+            f.offset = (15f + 15f * f.roll()) * (if (f.roll() < 0.5f) -1f else 1f)
+        }
+        val bearing = angleOf(tx - f.x, ty - f.y)
+        val behind = abs(shortestRotation(timeline.facing[i], angleOf(f.x - tx, f.y - ty)))
+        var off = 0f
+        if (behind <= 135f && !f.finalApproach && target.hullClass != HullClass.FIGHTER) {
+            val gap = target.collisionRadius + 225f + f.radiusOffset - dist
+            off = min((215f - behind) / 2f, 90f) + min(abs(gap) * 0.25f, 90f) * sign(gap) + f.offset
+        } else f.finalApproach = true
+        val side = sign(shortestRotation(f.facing, bearing))
+        turnToward(f, bearing - side * off, info.maxTurnRate, info.turnAcceleration)
+    }
+
+    /** Thrust along the facing (and the brake along the velocity first when [brake]), capped, then the move. */
+    private fun thrust(f: Flight, info: MissileInfo, brake: Boolean) {
+        if (brake) {
+            val speed = sqrt(f.vx * f.vx + f.vy * f.vy)
+            if (speed > 0f) { val b = min(speed, info.acceleration * DT); f.vx -= f.vx / speed * b; f.vy -= f.vy / speed * b }
+        }
+        val a = f.facing * DEG_TO_RAD
+        f.vx += cos(a) * info.acceleration * DT; f.vy += sin(a) * info.acceleration * DT
+        capSpeed(f, info.maxSpeed)
+        f.x += f.vx * DT; f.y += f.vy * DT
+    }
+
     private fun turnToward(f: Flight, desired: Float, maxRate: Float, accel: Float) {
         val acc = max(accel, 1f)
         val need = shortestRotation(f.facing, desired)
@@ -644,9 +728,42 @@ class MissileSim(
     }
 
     companion object {
+        private val COS_20 = cos(20f * DEG_TO_RAD)
         /** Added to the target's hit radius for missile contact. */
         const val MISSILE_RADIUS = 15f
         /** How long a ballistic MIRV submunition flies when its range isn't known. */
         const val SUBMUNITION_LIFE = 3f
+    }
+}
+
+/**
+ * The vanilla sim's [MissileBlockers]: a missile's step against every live, unphased ship hostile to it other than its
+ * target (vanilla's engine collides a missile with the first ship in its path); within the ship's autofire effective
+ * radius ([FireControl.effRadius]: its shield if up and facing, else its hull) the nearest along the step takes the hit,
+ * handed to [deliver] with its agent index. Fighters, allies (MISSILE_FF) and flares are not modelled.
+ */
+internal fun VanillaSim.missileBlockers(sinks: Map<String, FireControl>, deliver: (Int, Hit) -> Unit): MissileBlockers {
+    val sinkAt = Array(agents.size) { sinks[agents[it].id] }
+    return MissileBlockers { m, x0, y0, x1, y1, time, i ->
+        val dx = x1 - x0; val dy = y1 - y0
+        val len2 = dx * dx + dy * dy
+        var hitK = -1; var best = 2f
+        for (a in agents) {
+            if (a.owner == m.owner || a.owner !in 0..1 || a.id == m.targetId || a.phased || !alive(a)) continue
+            val s = sinkAt[a.index] ?: continue
+            val ax = a.body.x - x0; val ay = a.body.y - y0
+            val t = if (len2 <= 1e-6f) 0f else ((ax * dx + ay * dy) / len2).coerceIn(0f, 1f)
+            val qx = ax - dx * t; val qy = ay - dy * t
+            val q2 = qx * qx + qy * qy
+            val rMax = s.target.hitRadius + 10f
+            if (q2 > rMax * rMax || t >= best) continue
+            val r = s.effRadius(x0, y0, i)
+            if (q2 <= r * r) { best = t; hitK = a.index }
+        }
+        if (hitK < 0) false else {
+            deliver(hitK, Hit(time - DT + best * DT, m.damage, m.damage, m.emp, m.kind, Delivery.MISSILE, m.softFlux,
+                m.conservative, x0, y0, m.sourceId))
+            true
+        }
     }
 }

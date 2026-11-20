@@ -310,7 +310,7 @@ class FireControl(
                 launchSpeed = m.launchSpeed, maxFlightTime = m.maxFlightTime, flameoutTime = m.flameoutTime,
                 fadeTime = m.fadeTime, armingTime = m.armingTime, noCollisionWhileFading = m.noCollisionWhileFading,
                 reduceDamageWhileFading = m.reduceDamageWhileFading, isMine = m.isMine, mineRange = m.mineRange,
-                mirv = m.mirv, dem = m.dem, hitpoints = m.hitpoints, radius = m.radius)
+                mirv = m.mirv, dem = m.dem, hitpoints = m.hitpoints, radius = m.radius, aiType = m.aiType)
         }
 
         /** Velocity at frame [i] from the timeline's positions. */
