@@ -12,7 +12,7 @@ OUT = os.path.join(ROOT, "model", "SnapshotCodec.kt")
 
 CLASSES = ["SimShip", "SystemInfo", "BackOffTraits", "SimParams", "DamageInputs", "SimShooter", "SimWeapon", "WeaponBoost",
            "ShooterSystem", "MissileInfo", "MirvInfo", "SubmunitionInfo", "DemInfo", "SystemThreat", "InFlightShot",
-           "InFlightMissile", "ArmorInfo", "Bonus", "DefenseSystem", "SimDefense", "DamageRules", "PointDefense", "PdWeapon",
+           "InFlightMissile", "ArmorInfo", "Bonus", "DefenseSystem", "ShipFit", "SimDefense", "DamageRules", "PointDefense", "PdWeapon",
            "VanillaInfo", "WeaponInfo", "PhaseInfo"]
 # Older snapshots that lack a field: a computed fallback (comment lines, Kotlin expression over `o`) instead of the
 # constructor's literal default.
