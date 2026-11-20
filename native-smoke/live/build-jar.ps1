@@ -12,7 +12,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Project = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$Mods = Split-Path -Parent $Project
+# CAT_MODS: the game's mods folder when the project isn't in it (a git worktree)
+$Mods = if ($env:CAT_MODS) { $env:CAT_MODS } else { Split-Path -Parent $Project }
 $Core = Join-Path (Split-Path -Parent $Mods) 'starsector-core'
 . (Join-Path $Project 'tools\toolchain.ps1')
 

@@ -18,7 +18,8 @@ if ((Test-Path -LiteralPath $OutDir) -and -not (Test-Path -LiteralPath (Join-Pat
     throw "OutDir $OutDir is not empty and not a replay build; refusing to wipe it"
 }
 $Project = Split-Path -Parent $PSScriptRoot
-$Mods = Split-Path -Parent $Project
+# CAT_MODS: the game's mods folder when the project isn't in it (a git worktree)
+$Mods = if ($env:CAT_MODS) { $env:CAT_MODS } else { Split-Path -Parent $Project }
 . (Join-Path $Project 'tools\toolchain.ps1')
 $JdkBin = Find-JdkBin
 $KotlinHome = Find-KotlinHome
