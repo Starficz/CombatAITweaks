@@ -257,6 +257,26 @@ class MissileSim(
         return if (best2 == Float.POSITIVE_INFINITY) Float.MAX_VALUE else sqrt(best2)
     }
 
+    /**
+     * An EMP emitter's arc on the nearest live missile within [reach] of (x, y) (systems.D.advanceImpl, RC7: it flames
+     * out a guided missile and disarms any, so it does no more damage): that missile's flight ends. False: none in reach.
+     */
+    fun zapNearest(x: Float, y: Float, reach: Float): Boolean {
+        var best = -1; var best2 = reach * reach
+        for (k in live.indices) {
+            val f = live[k]
+            if (!(f.flight >= 0f)) continue
+            val dx = f.x - x; val dy = f.y - y
+            val d2 = dx * dx + dy * dy
+            if (d2 <= best2) { best2 = d2; best = k }
+        }
+        if (best < 0) return false
+        intercepted++
+        audit?.missileEnd(live[best].m, FireAudit.Fate.PD)
+        live[best] = live[live.size - 1]; live.removeAt(live.size - 1)
+        return true
+    }
+
     /** Appends the positions of the missiles [nearestLive] measures to [out], as x, y pairs. */
     fun liveTo(out: FloatList) {
         for (k in live.indices) {

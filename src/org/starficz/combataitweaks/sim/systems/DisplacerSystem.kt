@@ -36,16 +36,24 @@ class Damper(val info: SystemInfo) {
     private val regen = if (info.regen > 0f) info.regen else 0.05f
     var charges = (if (info.charges in 0..99) info.charges.toFloat() else maxCharges.toFloat()) + info.regenProgress.coerceIn(0f, 0.999f)
     val duration = (info.inTime + info.activeDur + info.outTime).takeIf { it > 0f } ?: 3.5f
+    /** Its charge-down: the effect stays, its restrictions (no shield, vent, firing) lift (systems/return.java:409-411, RC7). */
+    val outTime = if (info.inTime + info.activeDur + info.outTime > 0f) info.outTime else 0.25f
     val omega = info.id.endsWith("_omega")
     var nextEval = 0f
     /** Engine-time end of the use running now (-1: none); the captured state counts as one. */
     var onUntil = if (info.state in 1..3) maxOf(0f, info.stateLeft) + (if (info.state == 1) info.activeDur + info.outTime else if (info.state == 2) info.outTime else 0f) else -1f
+    /** Sim time its restrictions lift (the charge-down starts; -1: none pending). */
+    var outAt = -1f
 
     fun regen(dt: Float) { if (charges < maxCharges) charges = minOf(maxCharges.toFloat(), charges + regen * dt) }
 }
 
 /** The system ids that hop like the displacer (PhaseDisplacerAI), for older snapshots without the AI type. */
 fun isDisplacer(id: String) = id == "displacer" || id == "displacer_degraded" || id == "displacer_threat"
+
+/** A system run by a vanilla phase teleporter AI (AI type PHASE_TELEPORTER_2: phaseteleporter, a mod's); by id for older snapshots. */
+fun isTeleporter(info: SystemInfo) = if (info.aiType.isNotEmpty()) info.aiType == "PHASE_TELEPORTER_2" || info.aiType == "PHASE_TELEPORTER"
+    else info.id == "phaseteleporter"
 
 /** A system run by vanilla's PhaseDisplacerAI (AI type PHASE_DISPLACER: a mod's too); by id for older snapshots. */
 fun isDisplacer(info: SystemInfo) = if (info.aiType.isNotEmpty()) info.aiType == "PHASE_DISPLACER" else isDisplacer(info.id)

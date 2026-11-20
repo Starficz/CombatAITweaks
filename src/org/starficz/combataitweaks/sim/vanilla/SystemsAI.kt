@@ -310,15 +310,23 @@ internal fun VanillaSim.droneStrikeAI(g: Gun, a: Agent, time: Float, i: Int, fig
  * USE on a big inbound hit (armor damage over half the armor rating or a quarter of the hull) arriving within 1 s
  * that the shield won't take (down, or the overload drop wants it down; not when low on hull with a shield), on
  * the shield's overload-avoidance drop, or on sustained pressure (armor damage queued against an unshielded hull
- * over armor + 10 % hull). Not modelled: the primary threat's armor arc, a dying target about to explode, the
- * omega's disabled-weapons rule.
+ * over armor + 10 % hull: the armor toward its target, the worst region's left), or a dying target about to explode
+ * on it. The restrictions (no shield, vent, firing) hold for IN + ACTIVE, the damage cut to the end of OUT. Not
+ * modelled: the omega's disabled-weapons rule (the sim disables no weapons), the EMP damage cut.
  */
 internal fun VanillaSim.damperAI(a: Agent, dm: Damper, time: Float, incoming: PriorityQueue<Hit>?) {
     val st = a.stepper ?: return
     val def = a.def ?: return
     dm.regen(DT * a.tm())
     if (dm.onUntil >= 0f) {
-        if (time < dm.onUntil) { if (!a.cat) st.shieldDown = true; return }
+        // the charge-down (OUT): the damage cut stays, the restrictions lift
+        if (dm.outAt >= 0f && time >= dm.outAt) {
+            dm.outAt = -1f
+            val m = if (a.ord() >= 4) 0.5f else 0.33f
+            st.useSystem(DefenseSystem(dm.outTime, 0f, def.shieldDamageTakenMult, (def.armor?.armorDamageTakenMult ?: 1f) * m,
+                (def.armor?.hullDamageTakenMult ?: 1f) * m, def.upkeep), dm.outTime)
+        }
+        if (time < dm.onUntil) { if (!a.cat && dm.outAt >= 0f) st.shieldDown = true; return }
         dm.onUntil = -1f
     }
     if (time < dm.nextEval || dm.charges < 1f || a.down()) return
@@ -349,19 +357,40 @@ internal fun VanillaSim.damperAI(a: Agent, dm: Damper, time: Float, incoming: Pr
     val shielded = def.shield != ShieldKind.NONE
     val covered = shielded && st.shieldUp
     val drop = shielded && evalDrop(a, time, incoming)
-    val budget = rating + 0.1f * st.hull
+    // the budget (P.java:139-143): the armor toward the primary threat (the sim: its target, the worst region's armor
+    // left) + 10 % of the hull, else the rating + 10 %
+    val ti = targetOf(a)
+    val t = if (ti >= 0 && alive(agents[ti])) agents[ti] else null
+    val budget = (if (t != null) max(0f, rating - st.armorLostMax) else rating) + 0.1f * st.hull
     var pressure = outside > budget
-    if (!covered && lowHull && outside > 0.25f * budget) pressure = true
-    val use = if (shielded) (bigShot && !lowHull && (drop || !covered)) || drop || pressure
+    // the target's coverage (P.java:85-110): within max(90, the active arc) of a raised shield; an omni shield down
+    // covers all, a front one down its 90 deg ahead
+    val tCov = t != null && shielded && (if (st.shieldUp) abs(shortestRotation(arcCentre, angleOf(t.body.x - a.body.x,
+        t.body.y - a.body.y))) <= max(90f, def.shieldArc) / 2f else def.shield == ShieldKind.OMNI ||
+        abs(shortestRotation(a.body.facing, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))) <= 45f)
+    var nearTgt = false
+    if (!shielded || !tCov) {
+        // a dying target (hull < 150 x size) about to explode on it: within my radius + its explosion radius
+        // (r + min(200, r), DamagingExplosionSpec.getShipExplosionRadius) + 50 (P.java:150-160)
+        if (t != null && t.ship.hullClass != HullClass.FIGHTER && (t.stepper?.hull ?: Float.MAX_VALUE) < 150f * t.ord() &&
+            dist(a, t) < a.ship.collisionRadius + t.ship.collisionRadius + min(200f, t.ship.collisionRadius) + 50f) {
+            pressure = true; nearTgt = true
+        }
+        if (lowHull && outside > 0.25f * budget) pressure = true
+    }
+    val use = if (shielded) (bigShot && !lowHull && (drop || !covered)) || (drop && !nearTgt) || pressure
         else bigShot || pressure
     if (!use) return
     dm.charges -= 1f
     val m = if (a.ord() >= 4) 0.5f else 0.33f
     val armorMult = (def.armor?.armorDamageTakenMult ?: 1f) * m
     val hullMult = (def.armor?.hullDamageTakenMult ?: 1f) * m
-    st.useSystem(DefenseSystem(dm.duration, 0f, def.shieldDamageTakenMult, armorMult, hullMult, def.upkeep,
-        noShield = true, noVent = true, noFiring = !dm.omega), dm.duration)
+    // full effect from IN to the end of OUT; no shield, vent or firing for IN + ACTIVE (then [Damper.outAt])
+    val restricted = max(0f, dm.duration - dm.outTime)
+    st.useSystem(DefenseSystem(restricted, 0f, def.shieldDamageTakenMult, armorMult, hullMult, def.upkeep,
+        noShield = true, noVent = true, noFiring = !dm.omega), restricted)
     dm.onUntil = time + dm.duration / max(0.01f, a.tm())
+    dm.outAt = time + restricted / max(0.01f, a.tm())
     a.sysStarts += time
     if (!a.cat) st.shieldDown = true
 }
@@ -465,10 +494,89 @@ internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>): Int {
 }
 
 /**
- * Vanilla's acausal disruptor AI (ai/system/While.java, every 0.0625-0.125 s) and its effect: on the ship's
- * target (not down, not a fighter), with flux + the use's cost <= 0.85, wanted when the target is phased (or a
- * phase ship), or its shield covers this ship (within min(arc + 20, active arc + 40)), or allies are within a
- * 120-deg cone toward it out to 2,000; used when it is within the reach + 0.56 x the radii. At full effect (after
+ * [a]'s EMP emitter (emp.system: IN 0.5, ACTIVE 4, OUT 0.5, cooldown 3, 20 % of the base capacity per use, no firing
+ * during IN and ACTIVE): vanilla's AI (RC7 ai/system/for.java:41-70; DO_NOT_VENT while active) at its 0.25-0.5 s
+ * interval on [empTrigger], the use failing when its flux can't be paid (systems/return.java raiseFlux), and the arcs
+ * ([empArc]) while ACTIVE (systems/D.java:43-50: one each time the flicker timer wraps, every 0.25 x (0.25 + 0.75 r)
+ * / 0.8 s, about 20 per use). The sim landed one hit per use.
+ */
+internal fun VanillaSim.empSystem(g: Gun, a: Agent, idx: IntArray, i: Int, time: Float, fighters: Array<Fighter>, threat: SystemThreat) {
+    if (time >= g.empArcFrom && time < g.empArcUntil && time >= g.empNextArc && alive(a)) {
+        g.empNextArc = time + 0.25f * (0.25f + 0.75f * ((hash(a.id + "arc" + i) % 1000) / 1000f)) / 0.8f / max(0.01f, a.tm())
+        empArc(g, a, idx, i, fighters, (hash(a.id + "pick" + i) % 1000) / 1000f)
+    }
+    if (a.down() || time + DT < g.sysNext || time < g.empNextEval) return
+    g.empNextEval = time + 0.25f + 0.25f * ((hash(a.id + i) % 1000) / 1000f)
+    if (empTrigger(a, fighters) == -2) return
+    val st = a.stepper
+    if (st != null && st.flux + threat.fluxPerUse > st.maxFlux) return
+    if (threat.fluxPerUse > 0f) st?.addFlux(threat.fluxPerUse)
+    val tm = max(0.01f, a.tm())
+    g.empArcFrom = time + 0.5f / tm; g.empArcUntil = time + 4.5f / tm; g.empNextArc = g.empArcFrom
+    // DO_NOT_VENT while active (IN + ACTIVE + OUT), the last 0.5 s flag outliving it by ~0.3 s
+    a.doNotVentUntil = max(a.doNotVentUntil, time + 5f / tm + 0.3f)
+    // no firing for IN + ACTIVE (4.5 s): the system's restrictions lift in OUT
+    val d = a.def
+    if (st != null && d != null && !st.systemOn) st.useSystem(DefenseSystem(4.5f, 0f, d.shieldDamageTakenMult,
+        d.armor?.armorDamageTakenMult ?: 1f, d.armor?.hullDamageTakenMult ?: 1f, d.upkeep, noFiring = true), 4.5f)
+    g.sysNext = time + DT + threat.cycle
+    a.sysStarts += time
+}
+
+/**
+ * One EMP arc (systems/D.java:43-80, getPotentialTargets(true) :187-277): a pick among the enemy ships' engines and
+ * weapons within reach of the emitter (a raised shield in the way takes it), enemy fighters and hostile missiles in
+ * reach; a ship's arc is 100 ENERGY + 500 EMP from the emitter ([FireControl.systemHit]), a missile's flames it out
+ * and disarms it ([MissileSim.zapNearest]). Simplified: the emitter at the ship's centre, reach 500 + half its radius;
+ * a ship's parts estimated (weapons + 2 engines per size step from a frigate's 2) and the share of its hull within
+ * reach; picks uniform per part (vanilla weights them by distance), deterministic from [u].
+ */
+private fun VanillaSim.empArc(g: Gun, a: Agent, idx: IntArray, i: Int, fighters: Array<Fighter>, u: Float) {
+    val b = a.body
+    val reach = 500f + 0.5f * a.ship.collisionRadius
+    val xy = missileXY(a.owner)
+    var nm = 0
+    var k = 0
+    while (k < xy.size) { if (length(xy[k] - b.x, xy[k + 1] - b.y) <= reach) nm++; k += 2 }
+    var total = nm.toFloat()
+    for (pass in 0..1) {
+        var acc = nm.toFloat()
+        val pick = u * total
+        if (pass == 1 && pick < nm) { missileZap(a.owner, b.x, b.y, reach); return }
+        for (e in agents) {
+            val w = empParts(a, e, reach)
+            if (w <= 0f) continue
+            acc += w
+            if (pass == 1 && pick < acc) { val ti = idx[e.index]; if (ti >= 0) g.targets[ti].systemHit(g.shooter, g.tl, i); return }
+        }
+        for (f in fighters) {
+            if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
+            if (length(f.body.x - b.x, f.body.y - b.y) > reach + f.ship.collisionRadius) continue
+            acc += 1f
+            if (pass == 1 && pick < acc) { g.index[f.ship.id]?.let { g.targets[it].systemHit(g.shooter, g.tl, i) }; return }
+        }
+        if (pass == 0) { total = acc; if (total <= 0f) return }
+    }
+}
+
+/** An enemy ship's engines and weapons within [reach] of [a]'s emitter, as EMP arc candidates (0: none; phased ships none). */
+private fun VanillaSim.empParts(a: Agent, e: Agent, reach: Float): Float {
+    if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.phased) return 0f
+    val r = max(1f, e.ship.collisionRadius)
+    val d = dist(a, e)
+    if (d > r + a.ship.collisionRadius + 500f) return 0f
+    val share = ((reach - (d - r)) / (2f * r)).coerceIn(0f, 1f)
+    val parts = (e.shooter?.weapons?.size ?: 0) + 2 * max(1, e.ord() - 1)
+    return parts * share
+}
+
+/**
+ * Vanilla's acausal disruptor AI (ai/system/While.java, RC7 _c67.java, every 0.0625-0.125 s) and its effect: on
+ * the ship's target (not down, not a fighter), with flux + the use's cost <= 0.85, wanted when the target is phased
+ * now or has a displacer-class system, or is shielded and its shield covers this ship (within min(arc + 20, active
+ * arc + 40)) or allies are within a 120-deg cone toward it out to 2,000; used when it is within the reach + 0.56 x
+ * the radii; DO_NOT_VENT while active. (The sim used to want any phase-cloak hull, and unshielded targets through
+ * the ally clause.) At full effect (after
  * the charge-up) the target, if still not down, overloads for 1 s (base). Not modelled before n52: a Harbinger
  * overloaded a Fury at 0.15 flux and a Medusa at 0.06 (n51 seed 8, ~20 % of CAT's hull lost there).
  */
@@ -491,24 +599,46 @@ internal fun VanillaSim.disruptorAI(a: Agent, dz: Disruptor, time: Float) {
     val d = dist(a, t)
     val reach = dz.range + 0.75f * 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
     if (d > reach) return
+    // wanted (RC7 _c67.java:112-131): the target phased now, or with a displacer-class system (systems.I), or its shield
+    // (on or off: an off shield's active arc is 0) covering this ship within min(arc + 20, active arc + 40); only for a
+    // shielded target, allies (fighters too) within 2,000 in a 120-deg cone toward it. Not modelled: the
+    // IN_CRITICAL_DPS_DANGER clause (the threat evaluator's primary threat) and DELAY_STRIKE_FIRE.
     val tdef = t.def
-    var want = t.phased || t.info?.phase != null
-    if (!want && tdef != null && tdef.shield != ShieldKind.NONE && t.stepper?.shieldUp == true) {
+    var want = t.phased || t.ship.system?.let { isDisplacer(it) || isTeleporter(it) } == true
+    if (!want && tdef != null && tdef.shield != ShieldKind.NONE) {
         val toMe = angleOf(a.body.x - t.body.x, a.body.y - t.body.y)
         val facing = if (tdef.shield == ShieldKind.OMNI && !t.omniNow.isNaN()) t.omniNow else t.body.facing + tdef.shieldOffset
-        want = abs(shortestRotation(facing, toMe)) <= tdef.shieldArc / 2f + 10f
-    }
-    if (!want) {
-        val toT = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
-        want = agents.any { f -> f !== a && f.owner == a.owner && alive(f) && f.ship.hullClass != HullClass.FIGHTER &&
-            dist(a, f) <= 2000f && abs(shortestRotation(toT, angleOf(f.body.x - a.body.x, f.body.y - a.body.y))) <= 60f }
+        val active = if (t.stepper?.shieldUp == true) tdef.shieldArc else 0f
+        want = abs(shortestRotation(facing, toMe)) <= min(tdef.shieldArc + 20f, active + 40f) / 2f
+        if (!want) want = alliesInCone(a, angleOf(t.body.x - a.body.x, t.body.y - a.body.y), 60f, 2000f)
     }
     if (!want) return
     if (dz.info.fluxPerUse > 0f) st.addFlux(dz.info.fluxPerUse)
+    // DO_NOT_VENT while active (IN + ACTIVE + OUT), the last 0.5 s flag outliving it by ~0.3 s
+    a.doNotVentUntil = max(a.doNotVentUntil, time + (dz.info.inTime + dz.info.activeDur + dz.info.outTime) / max(0.01f, a.tm()) + 0.3f)
     dz.target = ti
     dz.hitAt = time + dz.inTime / max(0.01f, a.tm())
     dz.readyAt = time + dz.cycle / max(0.01f, a.tm())
     a.sysStarts += time
+}
+
+/**
+ * Any ally of [a] (a ship, or a fighter of its side) within [range] of it and [half] degrees of bearing [dir]
+ * (OO0O.super(ship, loc, angle, arc, range, false, false), RC7 OO0O.java:3027-3049: allied weight > 0).
+ */
+internal fun VanillaSim.alliesInCone(a: Agent, dir: Float, half: Float, range: Float): Boolean {
+    val b = a.body
+    for (f in agents) {
+        if (f === a || f.owner != a.owner || !alive(f)) continue
+        val dx = f.body.x - b.x; val dy = f.body.y - b.y
+        if (dx * dx + dy * dy <= range * range && abs(shortestRotation(dir, angleOf(dx, dy))) <= half) return true
+    }
+    for (f in fighterList) {
+        if (f.dead || f.ship.owner != a.owner) continue
+        val dx = f.body.x - b.x; val dy = f.body.y - b.y
+        if (dx * dx + dy * dy <= range * range && abs(shortestRotation(dir, angleOf(dx, dy))) <= half) return true
+    }
+    return false
 }
 
 /** Weak armor (armor ahead under 75% of its rating: the worst region's loss here) and low hull (< 150 x size): each one size down. */

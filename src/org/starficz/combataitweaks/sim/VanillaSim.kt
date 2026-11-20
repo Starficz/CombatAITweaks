@@ -426,8 +426,11 @@ class VanillaSim(
         val dsMax = shooter.systemThreat?.takeIf { it.isDroneStrike() }?.let { if (it.maxDrones > 0) it.maxDrones else 2 } ?: 0
         var dsDrones = shooter.systemThreat?.takeIf { it.isDroneStrike() }?.let { if (it.drones >= 0) it.drones.toFloat() else dsMax.toFloat() } ?: 0f
         var dsNextEval = 0f
-        /** The EMP AI's next evaluation. */
+        /** The EMP AI's next evaluation; the emitter's ACTIVE window (its arcs) and its next arc. */
         var empNextEval = 0f
+        var empArcFrom = -1f
+        var empArcUntil = -1f
+        var empNextArc = 0f
         /** Per target: an ally blocks the line (friendly-fire hold), and the target's agent index (-1: none). */
         val blocked = BooleanArray(targets.size)
         var targetAgent: IntArray? = null
@@ -558,6 +561,14 @@ class VanillaSim(
         }
         var stepNow = 0
         missileXY = { own -> liveFor(own, stepNow) }
+        missileZap = { own, x, y, reach ->
+            var best = -1; var bestD = reach
+            for (mk in missileSims.indices) if (missileOwner[mk] == own) {
+                val d = missileSims[mk].nearestLive(x, y)
+                if (d <= bestD) { bestD = d; best = mk }
+            }
+            best >= 0 && missileSims[best].zapNearest(x, y, reach).also { if (it) liveAt = -1 }
+        }
         // vanilla's missile-threat count for a ship: every hostile live missile (those flying at its side's ships)
         missileThreats = { a, within ->
             var n = 0
@@ -754,24 +765,8 @@ class VanillaSim(
                         }
                     }
                 } else if (threat != null && a != null && threat.aiType == "EMP") {
-                    // vanilla's EMP AI (L.java): its trigger set, not "ready with the target in range"
-                    if (!g.gate.silenced() && time + DT >= g.sysNext && time >= g.empNextEval) {
-                        g.empNextEval = time + 0.25f + 0.25f * ((hash(a.id + i) % 1000) / 1000f)
-                        val tgt = empTrigger(a, fighters)
-                        if (tgt != -2) {
-                            val st = a.stepper
-                            if (threat.fluxPerUse > 0f) st?.addFlux(threat.fluxPerUse)
-                            // its arcs (spread over everything in reach in vanilla); the sim lands one on a ship trigger
-                            val ti = if (tgt >= 0) gunIndex[gk][tgt] else -1
-                            if (ti >= 0) g.targets[ti].systemHit(g.shooter, g.tl, i)
-                            // noFiring for IN + ACTIVE + OUT (0.5 + 4 + 0.5 s)
-                            val d = a.def
-                            if (st != null && d != null && !st.systemOn) st.useSystem(DefenseSystem(5f, 0.5f, d.shieldDamageTakenMult,
-                                d.armor?.armorDamageTakenMult ?: 1f, d.armor?.hullDamageTakenMult ?: 1f, d.upkeep, noFiring = true), 5f)
-                            g.sysNext = time + DT + threat.cycle
-                            a.sysStarts += time
-                        }
-                    }
+                    // vanilla's EMP AI (L.java) and its arcs (systems.D)
+                    empSystem(g, a, gunIndex[gk], i, time, fighters, threat)
                 } else if (threat != null && g.sysUses > 0 && time + DT >= g.sysNext &&
                     // systems with their own model (the quantum disruptor) don't also fire as a generic damage system
                     threat.aiType != "ACAUSAL_DISRUPTOR" &&
@@ -992,6 +987,8 @@ class VanillaSim(
 
     /** Hostile live missiles' positions (x, y pairs) flying at side [own]'s ships this step; set by [run]. */
     internal var missileXY: (Int) -> FloatList = { FloatList() }
+    /** An EMP arc on the nearest hostile live missile (flying at side own's ships) within reach of (x, y); set by [run]. */
+    internal var missileZap: (own: Int, x: Float, y: Float, reach: Float) -> Boolean = { _, _, _, _ -> false }
 
     // ------------------------------------------------------------------------------------------------ geometry
 
