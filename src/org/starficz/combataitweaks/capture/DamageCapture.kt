@@ -359,7 +359,15 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
     // the live refire delay is the weapon's current one: mid-burst it is the burst delay (n41: a Locust launcher caught
     // mid-burst read 0.1 s for its 5 s cooldown, and the ratio shrank its burst delay to nothing, so the sim fired 414
     // missiles per launcher in 10 s against ~37 real). Mid-burst: the spec's delay x the ratio last seen out of a burst.
-    val inBurst = runCatching { w.isInBurst }.getOrDefault(false)
+    // The live delay can read the burst delay outside isInBurst too (a burst's last shot, a weapon disabled mid-burst):
+    // the ratio became burstDelay / refire (base3 seed 6: an eagle's needler read 0.05 for its 4.55 s cooldown, 1/91,
+    // and kept it while out of range, never firing again; the sim fired it at 15,500 dps and its own flux margin passed
+    // the ship's cap, so the planner held it "unsaveable" for 3 minutes. base2: 1,482 such weapon-snapshots, seeds 1
+    // and 4 most). A delay at the burst delay's scale on a weapon whose cooldown is well above it is mid-burst.
+    val specBurstDelay = projSpec?.burstDelay ?: 0f
+    val burstScale = specBurstDelay > 0f && spec.burstSize > 1 && specRefire > specBurstDelay * 2f &&
+        w.refireDelay > 0f && w.refireDelay < (specBurstDelay + specRefire) / 2f
+    val inBurst = runCatching { w.isInBurst }.getOrDefault(false) || burstScale
     val refireRatio = if (inBurst) refireRatios[w] ?: 1f
         else (if (specRefire > 0f && w.refireDelay > 0f) w.refireDelay / specRefire else 1f).also { refireRatios[w] = it }
     val liveRefire = if (inBurst && specRefire > 0f) specRefire * refireRatio else w.refireDelay
