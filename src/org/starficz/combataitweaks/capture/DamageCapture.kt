@@ -427,7 +427,9 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         ammo = if (w.usesAmmo()) w.ammo else -1, maxAmmo = w.maxAmmo, ammoPerSecond = w.ammoPerSecond,
         reloadSize = w.ammoTracker?.reloadSize ?: 0f,
         speed = speed, spread = spread,
-        conservative = w.usesAmmo() && w.ammoPerSecond < 0.2f && !w.hasAIHint(WeaponAPI.AIHints.DO_NOT_CONSERVE),
+        // vanilla's conserve test: limited ammo that doesn't regenerate, not DO_NOT_CONSERVE (AttackAIModule.java:1792,
+        // RC7; the capture used to count slow regeneration under 0.2/s too: audit autofire row 25)
+        conservative = w.usesAmmo() && w.ammoPerSecond <= 0f && !w.hasAIHint(WeaponAPI.AIHints.DO_NOT_CONSERVE),
         noAim = guided, missile = missile, sustainedDps = sustained,
         strike = w.hasAIHint(WeaponAPI.AIHints.STRIKE), vsFrigates = w.hasAIHint(WeaponAPI.AIHints.USE_VS_FRIGATES),
         weaponClass = sys.weaponClass, boost = sys.boost(),
