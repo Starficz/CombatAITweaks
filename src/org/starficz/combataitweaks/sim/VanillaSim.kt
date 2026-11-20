@@ -305,10 +305,13 @@ class VanillaSim(
         val shieldIn = FloatArray(SHIELD_RATE_STEPS)
         var shieldInNow = 0f
         var lastThreat = -99f
+        /** The vent / shield / phase modules' state (threat evaluator, scans, timers; sim/vanilla/ThreatEval.kt). */
+        var vs: VsState? = null
         /** SAFE_VENT from the vent module, until; shield coverage of the biggest other threat. */
         var safeVentUntil = -1f
         var covers = true
         var lastHull = def?.hull ?: 0f
+        var lastRawAll = 0f
         val vents = ArrayList<Float>()
         var wasVenting = def?.isVenting == true
 
@@ -885,7 +888,8 @@ class VanillaSim(
             for (a in agents) {
                 val st = a.stepper ?: continue
                 st.step(i, landing[a.index]!!)
-                if (st.hull < a.lastHull) { a.lastDamage = stepEnd; a.lastHull = st.hull }
+                // vanilla's sinceLastDamageTaken resets on any damage, shield hits included (Ship.java:4525, RC7)
+                if (st.hull < a.lastHull || a.rawAllSum > a.lastRawAll) { a.lastDamage = stepEnd; a.lastHull = st.hull; a.lastRawAll = a.rawAllSum }
                 a.shieldIn[i % SHIELD_RATE_STEPS] = a.shieldInNow; a.shieldInNow = 0f
                 if (audit != null) {
                     audit.flux.getOrPut(a.id) { FloatArray(steps) }[i] = a.flux()
