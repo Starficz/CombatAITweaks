@@ -266,6 +266,19 @@ private fun skillsAndComponents() {
         if (i > 10 && outSt.shieldUp && backAt < 0f) backAt = (i + 1) * DT
     }
     check(backAt in 0.85f..0.95f, "shield OUT: back 0.35 s after the drop") { "$backAt" }
+    // the phase cloak's flux (vanilla's phasecloak: hardFlux, noHardDissipation): 200 to cloak, 50/s phased, 1 s
+    fun phased(hard: Boolean): DefenseResolver.Stepper {
+        val ps = DefenseResolver(defense(shield = ShieldKind.NONE), rules, still(100), FloatArray(100) { Float.NaN }, emptyMap())
+            .Stepper(ShieldPlan.NORMAL)
+        ps.phased = true; ps.phaseUpkeep = 50f; ps.phaseHardFlux = hard; ps.phaseNoHardDissipation = hard
+        ps.addFlux(200f, hard)
+        for (i in 0 until 20) ps.step(i, { null })
+        return ps
+    }
+    val hardPhase = phased(true)
+    near(hardPhase.hardFlux, 250f, 1f, "phase cloak: its flux is hard flux and doesn't dissipate while phased")
+    near(hardPhase.flux, 250f, 1f, "phase cloak: total flux = cost + upkeep, nothing dissipated")
+    near(phased(false).flux, 150f, 1f, "phase cloak: a soft-flux cloak dissipates as usual")
 }
 
 internal fun damage() {

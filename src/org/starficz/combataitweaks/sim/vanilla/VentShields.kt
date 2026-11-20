@@ -361,6 +361,8 @@ internal fun VanillaSim.phaseAi(a: Agent, time: Float, incoming: PriorityQueue<H
     }
     st.phased = a.phased
     st.phaseUpkeep = if (a.phased) ph.fluxPerSecond else 0f
+    st.phaseHardFlux = ph.hardFlux
+    st.phaseNoHardDissipation = ph.noHardDissipation
 }
 
 /** The cloak toggle (null.java:652-669): at most once per 0.5 s; cloaking needs the cooldown done and the flux. */
@@ -369,7 +371,7 @@ private fun VanillaSim.phaseToggle(a: Agent, vs: VsState, ph: PhaseInfo, st: Def
     if (!a.phased && (a.phaseCd > 0f || st.maxFlux - st.flux < ph.fluxPerUse)) return
     vs.sinceToggle = 0f
     a.phaseToggleAt = time
-    if (!a.phased) { a.phased = true; st.addFlux(ph.fluxPerUse); a.doNotVentUntil = max(a.doNotVentUntil, time + 0.5f) }
+    if (!a.phased) { a.phased = true; st.addFlux(ph.fluxPerUse, ph.hardFlux); a.doNotVentUntil = max(a.doNotVentUntil, time + 0.5f) }
     else { a.phased = false; a.phaseCd = ph.cooldown; a.uncloakedAt = time }
 }
 

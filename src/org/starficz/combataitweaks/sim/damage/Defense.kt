@@ -152,14 +152,26 @@ class DefenseResolver(
         var phaseUpkeep: Float
             get() = state.phaseUpkeep
             set(v) { state.phaseUpkeep = v }
+        /** The cloak's flux is hard flux; hard flux doesn't dissipate while phased ([PhaseInfo.hardFlux], ...). */
+        var phaseHardFlux: Boolean
+            get() = state.phaseHardFlux
+            set(v) { state.phaseHardFlux = v }
+        var phaseNoHardDissipation: Boolean
+            get() = state.phaseNoHardDissipation
+            set(v) { state.phaseNoHardDissipation = v }
 
         /** A multiplier on all damage it takes (shield, armor, hull) from an enemy's system: an entropy amplifier's x1.3. */
         var takenMult: Float
             get() = state.takenMult
             set(v) { state.takenMult = v }
 
-        /** Adds soft flux now (a phase cloak's cost per use), up to the max. */
-        fun addFlux(f: Float) { state.flux = min(defense.maxFlux, state.flux + f); if (f > 0f) state.noteRise() }
+        /** Adds flux now (a phase cloak's cost per use), up to the max; [hard]: as hard flux. */
+        fun addFlux(f: Float, hard: Boolean = false) {
+            val added = min(f, max(0f, defense.maxFlux - state.flux))
+            state.flux += added
+            if (hard) state.hardFlux = min(state.hardFlux + added, state.flux)
+            if (f > 0f) state.noteRise()
+        }
 
         /** The highest flux right after an increase in the last step, or -1 (the zero-flux boost's reset). */
         val risePeak: Float get() = state.risePeak
@@ -424,6 +436,8 @@ class DefenseResolver(
         /** Phased (the vanilla sim's phase AI): hits pass through, no fire, no shield, [phaseUpkeep] flux per second. */
         var phased = false
         var phaseUpkeep = 0f
+        var phaseHardFlux = false
+        var phaseNoHardDissipation = false
         /**
          * The highest flux reached right after an increase in the current step (-1: no increase). Vanilla's
          * FluxTracker.increaseFlux resets the zero-flux boost timer whenever flux rises above the ship's minimum level
@@ -739,7 +753,12 @@ class DefenseResolver(
                 if (cs.hardFlux) hardFlux = min(hardFlux + added, flux)
                 if (added > 0f) noteRise()
             }
-            if (phased) { flux = min(def.maxFlux, flux + phaseUpkeep * dt); if (phaseUpkeep > 0f) noteRise() }
+            if (phased) {
+                val added = min(phaseUpkeep * dt, max(0f, def.maxFlux - flux))
+                flux += added
+                if (phaseHardFlux) hardFlux = min(hardFlux + added, flux)
+                if (phaseUpkeep > 0f) noteRise()
+            }
             if (canShield() && time - dt < outUntil) {
                 // OUT: a shield toggled off blocks nothing and can't be raised again for 0.35 s (shields.md §1.1)
                 unfold = 0f
@@ -769,7 +788,7 @@ class DefenseResolver(
             // dissipation drains soft flux first; hard flux only with the shield down or by the dissipation stat
             val drained = max(0f, flux - def.dissipation * dt)
             if (drained < hardFlux) {
-                if (sysNow && cs!!.noHardDissipation) Unit
+                if ((sysNow && cs!!.noHardDissipation) || (phased && phaseNoHardDissipation)) Unit
                 else if (!shieldUpNow()) hardFlux = drained
                 else {
                     val fraction = def.hardFluxDissipationFraction.coerceIn(0f, 1f)

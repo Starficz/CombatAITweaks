@@ -1250,6 +1250,8 @@ object SnapshotCodec {
         w.key("phasedTimeMult"); w.num(x.phasedTimeMult)
         w.key("minSpeedMult"); w.num(x.minSpeedMult)
         w.key("minSpeedFlux"); w.num(x.minSpeedFlux)
+        w.key("hardFlux"); w.bool(x.hardFlux)
+        w.key("noHardDissipation"); w.bool(x.noHardDissipation)
         w.endObj()
     }
 
@@ -1263,6 +1265,8 @@ object SnapshotCodec {
         phasedTimeMult = if (o.has("phasedTimeMult")) o.f("phasedTimeMult") else -1f,
         minSpeedMult = if (o.has("minSpeedMult")) o.f("minSpeedMult") else -1f,
         minSpeedFlux = if (o.has("minSpeedFlux")) o.f("minSpeedFlux") else -1f,
+        hardFlux = if (o.has("hardFlux")) o.b("hardFlux") else true,
+        noHardDissipation = if (o.has("noHardDissipation")) o.b("noHardDissipation") else true,
     )
 
     fun encBayInfo(w: JsonW, x: BayInfo) {

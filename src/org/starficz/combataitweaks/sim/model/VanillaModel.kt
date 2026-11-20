@@ -134,6 +134,14 @@ class PhaseInfo(
      */
     val minSpeedMult: Float = -1f,
     val minSpeedFlux: Float = -1f,
+    /**
+     * The cloak's spec (ship_systems.csv): its flux (per use and per second) is hard flux, and hard flux doesn't
+     * dissipate while phased. Vanilla's phasecloak has both (older snapshots: both). The sim used to add it as soft
+     * flux and dissipate it, so phased ships held no hard flux, never got [minSpeedMult]'s cut and flew at 3x full
+     * speed (phase hulls 1.24-1.36x real speed).
+     */
+    val hardFlux: Boolean = true,
+    val noHardDissipation: Boolean = true,
 )
 
 /** The attack module's range set (decisions.md §3.4), from [VanillaInfo.weapons]. */

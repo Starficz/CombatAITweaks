@@ -420,7 +420,9 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
                     baseTimeMult = baseTm, phasedTimeMult = baseTm * maxMult,
                     minSpeedMult = if (fluxSpeed) com.fs.starfarer.api.impl.combat.PhaseCloakStats.MIN_SPEED_MULT else 1f,
                     minSpeedFlux = ship.mutableStats.dynamic.getMod(com.fs.starfarer.api.impl.campaign.ids.Stats.PHASE_CLOAK_FLUX_LEVEL_FOR_MIN_SPEED_MOD)
-                        .computeEffective(com.fs.starfarer.api.impl.combat.PhaseCloakStats.BASE_FLUX_LEVEL_FOR_MIN_SPEED))
+                        .computeEffective(com.fs.starfarer.api.impl.combat.PhaseCloakStats.BASE_FLUX_LEVEL_FOR_MIN_SPEED),
+                    hardFlux = c.specAPI?.generatesHardFlux() ?: true,
+                    noHardDissipation = c.specAPI?.isHardDissipationAllowed?.not() ?: true)
             },
             // the system's threat hints (the threat evaluator's system threat), the phase AI's brawler tag, civilian
             sysThreatAmount = ship.system?.specAPI?.let { it.threatAmount } ?: 0f,
