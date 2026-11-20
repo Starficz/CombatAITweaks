@@ -370,6 +370,8 @@ object SnapshotCodec {
         w.key("maxCharges"); w.int(x.maxCharges)
         w.key("regen"); w.num(x.regen)
         w.key("regenProgress"); w.num(x.regenProgress)
+        w.key("id"); w.str(x.id)
+        w.key("chargeUp"); w.num(x.chargeUp)
         w.endObj()
     }
 
@@ -383,6 +385,8 @@ object SnapshotCodec {
         maxCharges = if (o.has("maxCharges")) o.i("maxCharges") else Int.MAX_VALUE,
         regen = if (o.has("regen")) o.f("regen") else 0f,
         regenProgress = if (o.has("regenProgress")) o.f("regenProgress") else 0f,
+        id = if (o.has("id")) o.s("id") else "",
+        chargeUp = if (o.has("chargeUp")) o.f("chargeUp") else 0f,
     )
 
     fun encMissileInfo(w: JsonW, x: MissileInfo) {

@@ -132,13 +132,13 @@ class FireControl(
      * ellipse's radius toward it + 10. Autofire's range, arc and aim tests and the hit use it; the sim used the shield
      * radius for all (an unshielded frigate is ~0.5 of it).
      */
-    fun effRadius(fx: Float, fy: Float, i: Int): Float {
+    fun effRadius(fx: Float, fy: Float, i: Int, withShield: Boolean = true): Float {
         val tx = targetTimeline.x[i]; val ty = targetTimeline.y[i]
         val dx = fx - tx; val dy = fy - ty
         val d = sqrt(dx * dx + dy * dy)
         if (d < 1e-3f) return target.hitRadius + 10f
         val sv = shield
-        if (target.shield != ShieldKind.NONE) {
+        if (withShield && target.shield != ShieldKind.NONE) {
             val sf = if (sv != null) sv.facing(i) else if (target.shieldOn) targetTimeline.facing[i] + target.shieldOffset else Float.NaN
             if (!sf.isNaN()) {
                 val arc = if (sv != null) sv.arc() else target.shieldActiveArc
@@ -381,8 +381,52 @@ class Gunnery(
      * STRIKE, x0.5 beams) is firing. Distances centre to centre less 0.75 x both radii (the shooter's: its farthest
      * mount). Before v3.5 4b the sim used it whenever a weapon it strengthens could fire (n65-n67 audit row 3).
      */
+    /**
+     * The lidar array (LidarArrayStats, system/X.java, RC7; ship_systems.csv: charge-up 3.25, active 5, down 1): by its
+     * id, or in older snapshots by its x3 fire rate and range boost.
+     */
+    private val lidar = shooter.system?.let { s -> s.id == "lidararray" ||
+        (s.id.isEmpty() && weapons.any { w -> w.boost?.let { it.rof > 2.9f && it.range > 1.3f } == true }) } == true
+    /** Lidar: the weapons that may fire while it is on: hardpoint, non-beam, ballistic or energy (LidarArrayStats.apply). */
+    private val lidarOk = BooleanArray(weapons.size) { k -> weapons[k].let { w -> w.hardpoint &&
+        w.mode != FireMode.BEAM && w.mode != FireMode.BURST_BEAM &&
+        (w.weaponClass == WeaponClass.BALLISTIC || w.weaponClass == WeaponClass.ENERGY) } }
+    private val lidarIn = shooter.system?.chargeUp?.takeIf { it > 0f } ?: LIDAR_CHARGE_UP
+    /** The ship's own target (the lidar AI's), set by [Volley] each step; null: none. */
+    var shipSink: FireControl? = null
+    private var lidarLastDist = Float.NaN
+
+    /**
+     * The lidar array's AI (system/X.java:61-152, RC7), every 0.25-0.5 s: not silenced, a visible ship target, flux <=
+     * 0.9; over its hardpoint non-beam ballistic/energy weapons: use it when over half are aimed within 5 deg of the
+     * target and in their boosted range (distance less half its radius and the target's hull radius) while closing (> 5),
+     * or over half have it within 0.85 x that range.
+     */
+    private fun wantsLidar(i: Int, gate: FluxGate, sx: Float, sy: Float, sf: Float): Boolean {
+        if (gate.silenced() || gate.level() > 0.9f) return false
+        val t = shipSink ?: run { lidarLastDist = Float.NaN; return false }
+        val tx = t.targetTimeline.x[i]; val ty = t.targetTimeline.y[i]
+        val dx = tx - sx; val dy = ty - sy
+        val d = length(dx, dy)
+        val closing = !lidarLastDist.isNaN() && (lidarLastDist - d) / (SYSTEM_EVAL_STEPS * DT) > 5f
+        lidarLastDist = d
+        val edge = d - 0.5f * ownRadius - t.effRadius(sx, sy, i, withShield = false)
+        val bearing = shortestRotation(sf, angleOf(dx, dy))
+        var total = 0; var aimedIn = 0; var near = 0
+        for (k in weapons.indices) {
+            if (!lidarOk[k]) continue
+            total++
+            val w = weapons[k]
+            val r = w.range * (w.boost?.range ?: 1f)
+            if (abs(shortestRotation(states[k].angle, bearing)) <= 5f && edge < r) { aimedIn++; if (edge < 0.85f * r) near++ }
+        }
+        if (total == 0) return false
+        return (aimedIn * 2 > total && closing) || near * 2 > total
+    }
+
     private fun wantsSystem(i: Int, gate: FluxGate, sinkOf: (Int) -> FireControl?, sx: Float, sy: Float): Boolean {
         val c = clock ?: return false
+        if (lidar) return wantsLidar(i, gate, sx, sy, timeline.facing[i])
         if (boosted.isEmpty() || gate.silenced() || gate.level() > 0.9f) return false
         var sink: FireControl? = null
         for (k in boosted) { sink = sinkOf(k); if (sink != null) break }
@@ -543,6 +587,8 @@ class Gunnery(
         val sx = timeline.x[i]; val sy = timeline.y[i]; val sf = timeline.facing[i]
         var on = clock != null && clock.isOn(i * DT)
         if (!on && clock != null && i % SYSTEM_EVAL_STEPS == 0 && wantsSystem(i, gate, sinkOf, sx, sy) && clock.tryUse(i * DT)) on = true
+        val lidarNow = lidar && on
+        val lidarCharging = lidarNow && clock!!.sinceUse(i * DT) < lidarIn
         var trig = false
         var cosF = 1f; var sinF = 0f
         var lastSink: FireControl? = null
@@ -583,7 +629,10 @@ class Gunnery(
             st.onTarget = aimed && inRange && inArc
             trackTime(st, sink)
             var canEngage = inRange && inArc && !silenced && (enabled == null || enabled[k])
-            val b = if (on) w.boost else null
+            // lidar on: every non-missile weapon holds through the charge-up, then only the hardpoint non-beam
+            // ballistic/energy ones fire, and only they get the fire rate (LidarArrayStats.apply, setForceNoFireOneFrame)
+            if (lidarNow && w.weaponClass != WeaponClass.MISSILE && w.missile == null && (lidarCharging || !lidarOk[k])) canEngage = false
+            val b = if (on && (!lidar || lidarOk[k])) w.boost else null
             val rof = b?.rof ?: 1f
             val dmg = vsSize * (b?.damage ?: 1f)
             val fluxCost = w.fluxCost * (b?.flux ?: 1f)
@@ -728,5 +777,7 @@ class Gunnery(
         const val EPS = 1e-4f
         /** The weapon-boost system AI's evaluation interval in steps (vanilla 0.25-0.5 s; 7 x 0.05 s). */
         const val SYSTEM_EVAL_STEPS = 7
+        /** lidararray's charge-up (ship_systems.csv), when the snapshot has none. */
+        const val LIDAR_CHARGE_UP = 3.25f
     }
 }

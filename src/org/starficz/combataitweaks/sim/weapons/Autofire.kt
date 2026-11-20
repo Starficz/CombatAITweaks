@@ -102,6 +102,7 @@ class Volley(
 
     fun step(i: Int, gate: FluxGate) {
         retarget(i, aimPending); aimPending = false
+        gunnery.shipSink = if (shipTarget >= 0) targets[shipTarget] else null
         if (discipline != null && i % FireDiscipline.EVERY_STEPS == 0) {
             val t = if (shipTarget >= 0) targets[shipTarget].target.hullClass else null
             for (k in weapons.indices) inBurst[k] = gunnery.inBurst(k)
