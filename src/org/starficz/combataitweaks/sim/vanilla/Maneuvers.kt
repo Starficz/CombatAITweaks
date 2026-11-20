@@ -1245,16 +1245,25 @@ internal fun VanillaSim.targetOf(e: Agent): Int = if (!e.cat) e.target
     else steering?.takeIf { it.steers(e) }?.targetIndex(e) ?: -1
 
 /**
- * What vanilla's strafe would wish for a CAT ship (its shadow BasicShipAI, under CAT's engines): the core move rule
+ * What vanilla's maneuver would wish for a CAT ship (its shadow BasicShipAI, under CAT's engines): the core move rule
  * on vanilla's own hold range (the base engagement range + radii): close beyond hold + 20, open inside hold - 100,
- * else orbit, at full speed, facing the target. [vx, vy, facing] or null (no target).
+ * else orbit, at full speed. [vx, vy, facing] or null (no target).
+ *
+ * The facing is the one the frame AI leaves to vanilla (2026-11-20; it was the bearing + the captured best facing
+ * offset): vanilla's strafe faces the lead point plus the broadside offset ([broadsideOffset]), capped at 80 deg and,
+ * beyond the hold, down to 30 deg as the distance grows (strafeMove). Vanilla picks its pursuit only while CAT
+ * pursues ([catPursuing]: the frame AI sets DO_NOT_PURSUE otherwise); a nose-on ship (|broadside| within 5 deg for a
+ * frigate, 11 others; maneuvers.V, else vanilla's strafe stands in) then faces the pursuit's lead point, at the
+ * pursuit's projectile speed ([pursue]). Left out: the front shield's cover shift and the crowded ship's escape facing
+ * (both from vanilla's slow geometry, not run for CAT ships).
  */
-internal fun VanillaSim.shadowStrafe(a: Agent, target: Int): FloatArray? {
+internal fun VanillaSim.shadowStrafe(a: Agent, target: Int, time: Float): FloatArray? {
     if (target < 0) return null
     val t = agents[target]
     if (!alive(t)) return null
     val d = dist(a, t)
-    val hold = (a.ranges?.base ?: a.ship.weaponReach) + radii(a, t)
+    val radii = radii(a, t)
+    val hold = (a.ranges?.base ?: a.ship.weaponReach) + radii
     val bearing = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
     val dir = when {
         d > hold + 20f -> bearing
@@ -1264,7 +1273,20 @@ internal fun VanillaSim.shadowStrafe(a: Agent, target: Int): FloatArray? {
     val r = Math.toRadians(dir.toDouble())
     shadowOut[0] = cos(r).toFloat() * a.baseLim.maxSpeed
     shadowOut[1] = sin(r).toFloat() * a.baseLim.maxSpeed
-    shadowOut[2] = bearing + a.ship.bestFacingOffset.coerceIn(-80f, 80f)
+    val broadside = broadsideOffset(a, time)
+    val aligned = abs(broadside) <= if (a.ship.hullClass == HullClass.FRIGATE) 5f else 11f
+    shadowOut[2] = if (aligned && catPursuing(a, t, time)) {
+        val gun = a.ranges?.maxGun ?: a.ship.gunReach
+        val proj = when {
+            d <= gun + t.ship.collisionRadius || d < 1500f -> a.info?.projectileSpeed ?: 10000f
+            d > 3000f -> max(50f, a.baseLim.maxSpeed * (1f - 0.5f * min(1f, (d - 3000f) / 3000f)))
+            else -> Float.MAX_VALUE
+        }
+        leadBearing(a, t, proj)
+    } else {
+        val cap = if (d > hold) max(30f, 80f - 30f * (d - hold) / max(1f, a.ship.collisionRadius)) else 80f
+        leadBearing(a, t) + broadside.coerceIn(-cap, cap)
+    }
     return shadowOut
 }
 

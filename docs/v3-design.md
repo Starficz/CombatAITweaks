@@ -1845,3 +1845,17 @@ way more." And shared target choice.
 - Defaults now: `ventVetoes` 0 (the frame AI vents on every approval the planner gives), `switchMarginOnce` 1 with
   `switchMinGain` 75 and `switchGainShare` 0.08 (the margin is paid once, in the cluster's confirming sim). Unchanged:
   `marginEvents` 1 and `marginWindow` 1 s (off lost twice), `steerLead` 1.
+
+### CAT facing in the sim: vanilla's (2026-11-20)
+- In game the frame AI keeps vanilla's facing; in the sim CAT bodies turned to the steering's facing (at the target).
+  Now `CatSteering.move` turns them to the shadow maneuver's facing (`shadowStrafe`, else the steering's as before),
+  also during a forward mobility burn. The shadow's facing is vanilla's strafe's (strafeMove): the lead point plus the
+  broadside offset (`broadsideOffset`, maneuvers.V), capped at 80 deg and down to 30 deg beyond the hold; while CAT
+  pursues (`catPursuing`; otherwise the frame AI's DO_NOT_PURSUE keeps vanilla off its pursuit) a nose-on ship faces
+  the pursuit's lead point at the pursuit's projectile speed. Left out: the front shield's cover shift and the crowded
+  escape facing (vanilla's slow geometry isn't run for CAT ships). The shadow's heading (for the system AIs) is
+  unchanged.
+- Goldens (p5-bleed -> p5-facing, the 6 v3.5 baseline traces): +10 s CAT hull abs 59 -> 60, armor 43 -> 43, raw
+  709 -> 699, flux 0.122 -> 0.122 (hold). The enemy side's forecast moved the wrong way: enemy deaths sim 411 -> 440
+  (real 300), plan dealt sim 744 -> 787 (real 650), fired sim/real 1.180 -> 1.201: CAT ships (broadside ones most)
+  bring more guns to bear in the sim now, which shows the existing dealt over-forecast more.

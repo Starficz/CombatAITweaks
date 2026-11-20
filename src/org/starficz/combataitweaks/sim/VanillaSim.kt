@@ -1364,12 +1364,16 @@ class VanillaSim(
             // overloaded: no engines, it drifts
             if (a.overloadLeft() > 0f || !has[a.index]) { Motion.step(a.body, a.lim, 0f, 0f, false, DT); Motion.damp(a.body, a.lim, DT); return }
             val d = desired[a.index]
-            // its displacer: vanilla's system AI runs under V3ShipAI too, on CAT's wished velocity as the heading (CAT's
-            // retreat isn't the game's: isRetreating() stays false)
-            // (the heading vanilla's system AI reads is its own maneuver's: the strafe's shadow, as for the jets)
+            // vanilla's maneuver under CAT's engines: its wished heading and facing ([shadowStrafe]). The frame AI keeps
+            // vanilla's facing, so the body turns to the shadow's facing (2026-11-20; it turned to the steering's facing,
+            // at the target, before); without a target, to the steering's
+            val sh = shadowStrafe(a, target[a.index], time)
+            val shx = sh?.get(0) ?: d[0]; val shy = sh?.get(1) ?: d[1]
+            val face = sh?.get(2) ?: d[2]
+            // its displacer: vanilla's system AI runs under V3ShipAI too (CAT's retreat isn't the game's: isRetreating()
+            // stays false); the heading vanilla's system AI reads is its own maneuver's: the shadow's, as for the jets
             a.disp?.let { ds ->
-                val sh = shadowStrafe(a, target[a.index])
-                val hx = sh?.get(0) ?: d[0]; val hy = sh?.get(1) ?: d[1]
+                val hx = if (sh != null) shx else d[0]; val hy = if (sh != null) shy else d[1]
                 displacerAI(a, ds, time, if (hx * hx + hy * hy > 1f) angleOf(hx, hy) else Float.NaN, false, target[a.index])
             }
             val run = a.mob
@@ -1377,18 +1381,16 @@ class VanillaSim(
                 // vanilla's system AI runs under V3ShipAI: it reads the ship as CAT moves it, but its wished heading and
                 // facing are vanilla's own maneuver's (BasicShipAI sets them before CAT overrides the engines); the sim
                 // has CAT's steering there unless the strafe's shadow is on (n49: CAT jets 0.28 vs 0.76 real per 10 s)
-                val sh = shadowStrafe(a, target[a.index])
-                if (sh != null) mobilityAI(a, time, target[a.index], sh[2], sh[0], sh[1], !retreating, retreating)
-                else mobilityAI(a, time, target[a.index], d[2], d[0], d[1], !retreating, retreating)
+                mobilityAI(a, time, target[a.index], face, shx, shy, !retreating, retreating)
                 if (run.forward) {
                     val f = Math.toRadians(a.body.facing.toDouble())
                     Motion.steerToVelocity(a.body, a.lim, (cos(f) * a.lim.maxSpeed).toFloat(), (sin(f) * a.lim.maxSpeed).toFloat(), DT)
-                    if (run.noTurn || d[2].isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, d[2], DT)
+                    if (run.noTurn || face.isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, face, DT)
                     return
                 }
             }
             Motion.steerToVelocity(a.body, a.lim, d[0], d[1], DT)
-            if (d[2].isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, d[2], DT)
+            if (face.isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, face, DT)
         }
 
         private fun closestEnemy(a: Agent): Int {
