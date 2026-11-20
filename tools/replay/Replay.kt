@@ -1016,8 +1016,10 @@ fun main(args: Array<String>) {
                                 for (k in from..i) { ff += f.fired[k]; lf += f.landed?.get(k) ?: 0f }
                                 c.fireN++; c.firedF += ff; c.firedR += fr; c.landF += lf; c.landR += lr
                                 c.firedAbs += abs(ff - fr); c.landAbs += abs(lf - lr)
-                                // per shooter at +10 s: what it fired in the sim and really, and how often (REPLAY_FIREBY)
-                                if (kotlin.math.abs(h - 10f) < 0.01f) {
+                                // per shooter at +10 s: what it fired in the sim and really, and how often (REPLAY_FIREBY).
+                                // Once per ship-snapshot: a CAT ship's loop also visits the "all" cell, which used to count
+                                // its fire and system uses twice in these totals
+                                if (kotlin.math.abs(h - 10f) < 0.01f && c === cells[hi]) {
                                     // system uses in (0, 10]: the sim's vs the real off -> on switches
                                     val sysId = s.ships.firstOrNull { it.id == id }?.system?.id?.takeIf { it.isNotEmpty() }
                                         ?: threatIds.getOrPut(s) { s.fullInputs().shooters.associate { sh -> sh.shipId to (sh.systemThreat?.id ?: "") } }[id]
