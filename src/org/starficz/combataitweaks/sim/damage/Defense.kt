@@ -60,6 +60,12 @@ class DefenseOutcome(val steps: Int, detail: Boolean = true) {
     var potentialFluxEnd = 0f
     /** [shieldFlux] at the end of the horizon (always kept: the fleet plan's score reads it). */
     var shieldFluxEnd = 0f
+    /**
+     * The flux each shooter's hits put on this ship's shield over the run (source id -> one float, summed in place),
+     * hits the shield took only (not the hits on armor or hull, which the net value's dealt already credits): the
+     * flux trade's credit ([org.starficz.combataitweaks.plan.Judge.fluxTrade]).
+     */
+    val shieldBy = HashMap<String, FloatArray>()
     /** First overload: start time and duration (-1 = none). */
     var overloadStart = -1f
     var overloadDuration = 0f
@@ -311,6 +317,7 @@ class DefenseResolver(
             val src = sources?.get(hit.sourceId)
             val amount = if (src == null) shieldFlux else shieldFlux * src.toShields * src.dealt(hit, px, py, defense.hitRadius)
             state.takeOnShield(hit, amount, hit.time)
+            if (amount > 0f) out.shieldBy.getOrPut(hit.sourceId) { FloatArray(1) }[0] += amount
             return
         }
         val src = sources?.get(hit.sourceId)

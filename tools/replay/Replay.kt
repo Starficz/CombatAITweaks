@@ -123,6 +123,8 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
     // lost by +10 s against the real, |error|, flux level error at +5 s, overloads within 10 s sim / real; the overload
     // cost: plan-sim CAT ship-snapshots with an overload tail past the horizon, their tail seconds and cost
     private var uMarked = 0; private var uChecked = 0; private var uCleared = 0
+    /** The flux tie-break's decisions, summed over the fresh searches ([Search.tieBestShips] and the rest). */
+    private val tieAcc = IntArray(5)
     private val dropAcc = DoubleArray(8)
     private val ovlAcc = DoubleArray(3)
     /**
@@ -300,6 +302,8 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
         val nv = search.verify(s, n + 1)
         verifySims += nv; simsVerify += nv
         uChecked += search.finalChecked; uCleared += search.finalCleared
+        tieAcc[0] += search.tieBestShips; tieAcc[1] += search.tieSwitch; tieAcc[2] += search.tieSwitchKept
+        tieAcc[3] += search.tieRule; tieAcc[4] += search.tieRuleKept
         wallNs += System.nanoTime() - started
         val defs = s.fullInputs().defenses
         for (id in s.cat) {
@@ -415,6 +419,8 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
             listOf("ally radius", "fight 0 s", "fight 3 s", "fight 6 s", "this search's").indices.joinToString("; ") { k ->
                 listOf("ally radius", "fight 0 s", "fight 3 s", "fight 6 s", "this search's")[k] + " " + sizeHist[k].joinToString("/") +
                     " %.2f".format(clustersPerSnap[k] / sn) })
+        System.err.println(("flux tie-break $name: favoured branch moved on %d ship-snapshots; branch-switch verdicts decided %d " +
+            "(kept %d); rule-move verdicts decided %d (kept %d)").format(tieAcc[0], tieAcc[1], tieAcc[2], tieAcc[3], tieAcc[4]))
         System.err.println("final unsaveable check $name: ship-snapshots unsaveable after the search $uMarked, re-checked $uChecked, cleared $uCleared")
         val dn = maxOf(1.0, dropAcc[0])
         System.err.println("bleed branches $name: %.0f ship-snapshots flying b / B; armor + hull lost by +10 s sim %.0f real %.0f abs %.0f; flux abs err +5 s %.3f; overloads within 10 s sim %.0f real %.0f"

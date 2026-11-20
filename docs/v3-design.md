@@ -1896,3 +1896,29 @@ way more." And shared target choice.
   `Steer.velocity` call either way (12 ships, an obstacle; within the noise, under +5 %).
 - Unit tests (SteerTests): a far goal at 10 deg is flown at 9.97 deg (0 deg off); with `steerInterp` 0 the velocity is
   the best of the 33 samples exactly (with and without an obstacle).
+
+### Flux trade tie-break (the user, 2026-11-20; `Tuning.fluxTieBreak` 1, 0 = before)
+- Why: net value (armor + hull dealt less own cost) doesn't value shield pressure, and trouble only vetoes plans near
+  our own limits, so two options that both deal no armor or hull and are both safe were a coin flip, or the idle one
+  won because advancing costs a little armor.
+- Secondary metric, the flux trade (`Judge.fluxTrade`): the shield flux a ship forced onto enemy shields over the
+  horizon less its own flux gained (flux at the horizon's end less at the snapshot). The sim credits each hit a shield
+  took (`DefenseResolver.applyHit`, the amount after the shooter's damage-to-shields mods) to the hit's source
+  (`DefenseOutcome.shieldBy`, summed per shooter into `VanillaSim.Result.shieldFluxDealt`, hostile targets only).
+  Hits on armor or hull aren't credited: the net value's dealt already counts them (`st.shieldFluxOf(h)`, the landing
+  callback's number, is what the shield would take, whatever it did). Own flux shed (dissipation, a vent) counts for the
+  ship. A cluster's trade is its CAT ships' sum.
+- The rule (`fluxTie`): when both options are trouble-free and their net values are within `tieBand` (75, or
+  `tieBandShare` 0.05 of the incumbent's dealt + cost when larger), the better flux trade wins; a change needs a trade
+  better by `tieTradeMin` (50 flux) so the trade's own noise can't flip a tie back and forth. Otherwise net value
+  decides as before. Applied wherever the planner compares options:
+  - `decideBest` (`tieBest`): of the trouble-free branches tied with the net value's pick (each at its published retreat
+    time), the best trade. The branch records now keep a flux trade sum and a count of results in trouble (`record`:
+    fields 4, 5; the verification sims' records too).
+  - `verify`'s branch switches (`switchesKept`) and target-rule moves (`keepRuleMoves`): the cluster's summed net value
+    and trade in the switched sim against the plan's own; trouble-free: no CAT ship of the cluster in trouble in either
+    (trouble judged per sim only when the switch is on, `judged`). A tie can keep the plan too (a switch back to hold with
+    a tiny net gain and a worse trade stays). Rule moves kept on net value rank ahead of those kept on the trade.
+- Statistics (`Search.tieBestShips`, `tieSwitch`, `tieRule`; the replay's `flux tie-break` line): how often the
+  tie-break moved a favoured branch, and decided a switch or rule verdict against net value alone.
+- Unit tests: FluxTradeTests (the sim's credit, shield up and down; the trade; the band; the tie rule).

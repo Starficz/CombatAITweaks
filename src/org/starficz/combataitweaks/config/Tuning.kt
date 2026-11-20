@@ -112,6 +112,29 @@ object Tuning {
      */
     val switchMarginOnce by knob("switchMarginOnce", 1f, 0f, 1f, Group.PLAN)
     /**
+     * A/B switch: 1 (default, 2026-11-20) breaks near-ties in net value by the flux trade
+     * ([org.starficz.combataitweaks.plan.fluxTie], [org.starficz.combataitweaks.plan.Judge.fluxTrade]: shield flux forced
+     * onto enemy shields less own flux gained over the horizon) wherever the planner compares two options (a ship's
+     * best branch, verification's branch switches, target-rule moves, the safe retarget): when both are trouble-free
+     * and their net values are within [tieBand] / [tieBandShare] of each other, the better flux trade wins (by
+     * [tieTradeMin] for a change). The user: net value doesn't count shield pressure, so two safe options that both
+     * deal no armor or hull were a coin flip, or the idle one won because advancing costs a little armor. 0: net value
+     * alone (before).
+     */
+    val fluxTieBreak by knob("fluxTieBreak", 1f, 0f, 1f, Group.PLAN)
+    /**
+     * The flux tie-break's band ([fluxTieBreak]): two options' net values are tied within this (armor + hull points),
+     * or [tieBandShare] of the incumbent's dealt + own cost when larger. A first guess at the switch margin's floor.
+     */
+    val tieBand by knob("tieBand", 75f, 0f, 1000f, Group.PLAN)
+    /** The flux tie-break's band as a share of the incumbent's dealt + own cost (see [tieBand]). */
+    val tieBandShare by knob("tieBandShare", 0.05f, 0f, 1f, Group.PLAN)
+    /**
+     * Within the tie band a change must improve the flux trade by more than this (flux points over the horizon), so
+     * the sims' noise in the trade can't flip a tied choice back and forth.
+     */
+    val tieTradeMin by knob("tieTradeMin", 50f, 0f, 2000f, Group.PLAN)
+    /**
      * The vent-now branch is offered from this flux level (n59: vents under 10 % flux were 41 %, 0.1-0.9 s, no gain).
      */
     val ventBranchFlux by knob("ventBranchFlux", 0.1f, 0f, 0.5f, Group.PLAN)

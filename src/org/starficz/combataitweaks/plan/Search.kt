@@ -69,6 +69,22 @@ fun keepsHold(best: Float, hold: Float, holdScale: Float): Boolean =
 fun ruleAccepted(base: Double, cand: Double, scale: Float, toClosest: Boolean): Boolean =
     cand > base + if (toClosest) 0f else netMargin(scale)
 
+/** The flux tie-break's band ([fluxTie]) for an incumbent whose numbers (dealt + own cost) are [scale]. */
+fun tieBand(scale: Float): Float = maxOf(Tuning.tieBand, Tuning.tieBandShare * scale)
+
+/**
+ * The flux tie-break ([Tuning.fluxTieBreak], docs/v3-design.md §14 "Flux trade tie-break"): an incumbent worth [base]
+ * (net value) with flux trade [baseTrade] against a candidate worth [cand] with [candTrade], the incumbent's numbers
+ * [scale]. When both are trouble-free ([troubleFree]) and the net values are within [tieBand] of each other, the flux
+ * trade decides: true, the candidate wins (its trade is better by more than [Tuning.tieTradeMin]); false, the
+ * incumbent stays. Null: no tie (the switch is off, trouble, or the net values are apart): net value decides as before.
+ */
+fun fluxTie(base: Double, cand: Double, baseTrade: Double, candTrade: Double, scale: Float, troubleFree: Boolean): Boolean? {
+    if (Tuning.fluxTieBreak == 0f || !troubleFree) return null
+    if (kotlin.math.abs(cand - base) > tieBand(scale)) return null
+    return candTrade > baseTrade + Tuning.tieTradeMin
+}
+
 /**
  * Each CAT ship's plan search over successive snapshots (docs/v3-design.md §14 "Three branches"). The decision is
  * retreat time x branch; the plan is redone every snapshot, so only what the ship does now is a branch (hold, bleed
@@ -149,7 +165,8 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     private val lastByTime = Branch.entries.associateWith { HashMap<String, Float>() }
 
     // this snapshot: each ship's branches; per branch and try [armor + hull lost sum, count, net value sum, net scale
-    // sum] over clean results, then the same over the others ([record], [recAt]); validated branches
+    // sum, flux trade sum, results in trouble] over clean results, then the same over the others ([record], [recAt]);
+    // validated branches
     private val options = HashMap<String, List<Branch>>()
     private val lost = Branch.entries.associateWith { HashMap<String, HashMap<Float, FloatArray>>() }
     private val checked = Branch.entries.associateWith { HashSet<String>() }
@@ -193,6 +210,25 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         private set
     var finalCleared = 0
         private set
+    /** Ships whose best branch the flux tie-break moved in the last [decideBest] ([tieBest]). */
+    private val tiePicked = HashSet<String>()
+    /**
+     * The flux tie-break's statistics over this search's life (the replay sums them over its fresh searches): CAT
+     * ship-snapshots whose favoured branch it moved after the search ([tieBest]); verification's branch-switch verdicts
+     * and target-rule verdicts it decided against what net value alone would have, and how many of those it kept.
+     */
+    var tieBestShips = 0
+        private set
+    var tieSwitch = 0
+        private set
+    var tieSwitchKept = 0
+        private set
+    var tieRule = 0
+        private set
+    var tieRuleKept = 0
+        private set
+    /** This verification's ally clusters' members ([verify]: the cluster sums read them). */
+    private var vMembers: Map<Int, List<String>> = emptyMap()
 
     /**
      * The search on [snap]: brackets moved to it (warm start), then rounds until every ship's branches settle or
@@ -288,7 +324,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
                         all[b]!![id]!!.update(t, tr)
                         lastBy[b]!![id] = r; lastByTime[b]!![id] = snap.time
                     }
-                    record(b, id, t, r, clean)
+                    record(b, id, t, r, clean, tr >= 0f)
                     // every ship flies its flown rule here: its t = 0 target is the plan's
                     r[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
                 }
@@ -298,6 +334,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             }
             if (snap.cat.all { id -> options[id]!!.all { done(id, it) } }) break
         }
+        tieBestShips += tiePicked.size
         return sims
     }
 
@@ -347,24 +384,29 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     /** How many ships a deviation of [id] reaches, itself included (the replay's statistics). */
     internal fun reachOf(id: String): Int = (coupled[id]?.size ?: 0) + 1
 
-    /** Adds [id]'s result in [r] to its record of branch [b] at try [t]: the clean fields (0-3) or the others (4-7). */
-    internal fun record(b: Branch, id: String, t: Float, r: Map<String, VanillaSim.Result>, clean: Boolean) {
-        val rec = lost[b]!!.getOrPut(id) { HashMap() }.getOrPut(t) { FloatArray(8) }
-        val o = if (clean) 0 else 4
+    /**
+     * Adds [id]'s result in [r] to its record of branch [b] at try [t]: the clean fields (0-5) or the others (6-11);
+     * [troubled]: the judge found trouble for it in [r] (the flux tie-break's trouble-free test).
+     */
+    internal fun record(b: Branch, id: String, t: Float, r: Map<String, VanillaSim.Result>, clean: Boolean,
+                        troubled: Boolean = false) {
+        val rec = lost[b]!!.getOrPut(id) { HashMap() }.getOrPut(t) { FloatArray(12) }
+        val o = if (clean) 0 else 6
         val dealt = Judge.dealtAtEnd(id, r); val cost = Judge.ownCost(id, r)
         rec[o] += Judge.lostAtEnd(id, r); rec[o + 1] += 1f
         rec[o + 2] += dealt - cost; rec[o + 3] += dealt + if (cost.isFinite()) cost else 0f
+        rec[o + 4] += Judge.fluxTrade(id, r); if (troubled) rec[o + 5] += 1f
     }
 
     /**
-     * The mean of field [k] (0 armor + hull lost, 2 net value, 3 net scale; 1 is the count) in a branch's record at
-     * [t]: the exact try, or for "now" the earliest try under [Tuning.retreatNow]; of its clean results when it has any
-     * ([record]), else of the others (a ship sharing an enemy on another branch: one verification candidate or rule
-     * move).
+     * The mean of field [k] (0 armor + hull lost, 2 net value, 3 net scale, 4 flux trade, 5 share of results in
+     * trouble; 1 is the count) in a branch's record at [t]: the exact try, or for "now" the earliest try under
+     * [Tuning.retreatNow]; of its clean results when it has any ([record]), else of the others (a ship sharing an enemy
+     * on another branch: one verification candidate or rule move).
      */
     private fun recAt(rec: Map<Float, FloatArray>?, t: Float, k: Int): Float? {
         rec ?: return null
-        fun mean(a: FloatArray) = if (a[1] > 0f) a[k] / a[1] else a[4 + k] / a[5]
+        fun mean(a: FloatArray) = if (a[1] > 0f) a[k] / a[1] else a[6 + k] / a[7]
         rec[t]?.let { return mean(it) }
         if (t < Tuning.retreatNow) return rec.entries.filter { it.key < Tuning.retreatNow }.minByOrNull { it.key }?.value?.let { mean(it) }
         return null
@@ -398,6 +440,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
 
     private fun decideBest() {
         best.clear()
+        tiePicked.clear()
         for ((id, o) in options) {
             var bb: Branch? = null; var bv = -Float.MAX_VALUE
             // ties keep the flown branch, then the earlier one (hold, bleed short, bleed long, vent)
@@ -411,9 +454,35 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             // drop59); by net value, the same share of hold's dealt + cost ([keepsHold]: or only verification's, A/B)
             val hold = netOf(id, Branch.HOLD)
             if (bb != null && bb != Branch.HOLD && hold != null && keepsHold(bv, hold, at(id, Branch.HOLD, 3) ?: 0f)) bb = Branch.HOLD
+            if (bb != null && Tuning.fluxTieBreak != 0f) bb = tieBest(id, o, bb)
             bb?.let { best[id] = it }
         }
     }
+
+    /**
+     * The flux tie-break on a ship's best branch ([fluxTie]): of the trouble-free branches whose net value at their
+     * published retreat time is tied with [inc]'s (the net value's pick), the one with the best flux trade, if it beats
+     * [inc]'s by [Tuning.tieTradeMin]; else [inc]. Marks the ship in [tiePicked] when the pick moved.
+     */
+    private fun tieBest(id: String, o: List<Branch>, inc: Branch): Branch {
+        val v0 = netOf(id, inc) ?: return inc
+        val t0 = at(id, inc, 4) ?: return inc
+        val free0 = at(id, inc, 5) == 0f
+        val sc = at(id, inc, 3) ?: 0f
+        var pick = inc; var pickTrade = t0
+        for (b in o) {
+            if (b == inc) continue
+            val v = netOf(id, b) ?: continue
+            val t = at(id, b, 4) ?: continue
+            if (t > pickTrade && fluxTie(v0.toDouble(), v.toDouble(), t0.toDouble(), t.toDouble(), sc,
+                    free0 && at(id, b, 5) == 0f) == true) { pick = b; pickTrade = t }
+        }
+        if (pick != inc) tiePicked += id
+        return pick
+    }
+
+    /** A branch's flux trade ([Judge.fluxTrade]) at its own published retreat time (null: not simmed yet). */
+    fun tradeOf(id: String, b: Branch): Float? = at(id, b, 4)
 
     /** The branch each ship flies. */
     fun chosen(): Map<String, Branch> = HashMap(chosen)
@@ -524,43 +593,22 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     /**
      * The branch switches' and target rules' check: candidates (best branch differs from the flown one), largest
      * claimed gain first, packed at most one per cluster into up to [Tuning.verifySims] sims of the published plan
-     * with them switched; target-rule moves ([ruleMoves], one per cluster per sim, rotated across snapshots) in up to
-     * [Tuning.ruleSims] more (fewer when the packs take the workers, at least one); all of them and the plan's own
-     * sim run at once. A candidate switches when its cluster's CAT ships do better by the horizon's end than in the
-     * plan's sim (net value); a rule move is kept by [ruleAccepted]
-     * (the best kept move per cluster; none in a cluster whose branch switched, so one change at a time is judged).
-     * Returns the sims run (0: nothing to test).
+     * with them switched ([packSwitches]); target-rule moves ([ruleMoves], one per cluster per sim, rotated across
+     * snapshots, [ruleMovesFor]) in up to [Tuning.ruleSims] more (fewer when the packs take the workers, at least one);
+     * all of them and the plan's own sim run at once. A candidate switches when its cluster's CAT ships do better by
+     * the horizon's end than in the plan's sim (net value; [switchesKept]); a rule move is kept by [ruleAccepted]
+     * ([keepRuleMoves]: the best kept move per cluster; none in a cluster whose branch switched, so one change at a
+     * time is judged). Near-ties in net value go to the better flux trade ([fluxTie]). Returns the sims run (0:
+     * nothing to test).
      */
     fun verify(snap: Snapshot, firstSim: Int, onSim: (Step) -> Unit = {}): Int {
         val cands = snap.cat.filter { id -> best[id]?.let { it != chosenOf(id) } == true }
         val byId = snap.ships.associateBy { it.id }
         val cluster = clusters(snap, byId)
         val members = cluster.entries.groupBy({ it.value }, { it.key }).mapValues { (_, ids) -> ids.sorted() }
-        fun gain(id: String): Float {
-            val from = netOf(id, chosenOf(id)) ?: return Float.MAX_VALUE
-            return (netOf(id, best[id]!!) ?: from) - from
-        }
-        val packs = ArrayList<HashMap<Int, String>>()
-        val maxPacks = Tuning.verifySims.toInt().coerceAtLeast(1)
-        for (id in cands.sortedByDescending { gain(it) }) {
-            val c = cluster[id] ?: continue
-            val pack = packs.firstOrNull { c !in it }
-                ?: if (packs.size < maxPacks) HashMap<Int, String>().also { packs += it } else null
-            pack?.set(c, id)
-        }
-        // the target-rule moves: as many sims as the workers have left after the packs (at least one), each with one
-        // move per cluster, rotated so every move gets tried over a few snapshots
-        val ruleSims = min(Tuning.ruleSims.toInt(), maxOf(1, Tuning.workers.toInt() - 1 - packs.size))
-        val moves = ArrayList<HashMap<Int, Map<String, TargetRule>>>()
-        if (ruleSims > 0) {
-            val byCluster = members.mapValues { (_, ids) -> ruleMoves(ids) }
-            for (k in 0 until ruleSims) {
-                val m = HashMap<Int, Map<String, TargetRule>>()
-                for ((c, list) in byCluster) if (k < list.size) m[c] = list[(ruleCursor + k) % list.size]
-                if (m.isNotEmpty()) moves += m
-            }
-            ruleCursor = (ruleCursor + ruleSims) and 0xffffff
-        }
+        vMembers = members
+        val packs = packSwitches(cands, cluster)
+        val moves = ruleMovesFor(members, packs.size)
         // the final unsaveable check needs the plan's own sim; with nothing else to test it runs alone
         val marked = snap.cat.filter { id -> flown(id)?.let { it.unsaveable || it.carried } == true }
         if (cands.isEmpty() && moves.isEmpty() && marked.isEmpty()) return 0
@@ -572,55 +620,25 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             publishedPlan(snap, byId, ruleSwitch = sw)
         }
         val results = runAll((listOf(base) + tests + ruleTests).map { pl -> { VanillaSim(snap, params, catPolicy = pl.policy()).run() } })
-        val r0 = results[0]
         val flown = snap.cat.associateWith { chosenOf(it) }
-        recordVerify(base, r0, flown, emptySet(), false)
+        // each sim's troubles, read only by the flux tie-break's trouble-free test
+        val need = Tuning.fluxTieBreak != 0f
+        val j0 = judged(results[0], flown, need)
+        val packJ = packs.mapIndexed { k, p -> judged(results[k + 1], flown + p.values.associateWith { best[it]!! }, need) }
+        val ruleJ = moves.indices.map { k -> judged(results[1 + packs.size + k], flown, need) }
+        recordVerify(base, j0, flown, emptySet(), false)
         for ((k, p) in packs.withIndex())
-            recordVerify(tests[k], results[k + 1], flown + p.values.associateWith { best[it]!! }, p.values.toSet(), true)
+            recordVerify(tests[k], packJ[k], flown + p.values.associateWith { best[it]!! }, p.values.toSet(), true)
         for ((k, m) in moves.withIndex())
-            recordVerify(ruleTests[k], results[1 + packs.size + k], flown, m.values.flatMapTo(HashSet()) { it.keys }, false)
-        finalCheck(marked, base, r0)
-        fun clusterNet(r: Map<String, VanillaSim.Result>, c: Int) = members[c]!!.sumOf { Judge.net(it, r).toDouble() }
-        fun clusterScale(r: Map<String, VanillaSim.Result>, c: Int) = members[c]!!.sumOf { Judge.netScale(it, r).toDouble() }.toFloat()
+            recordVerify(ruleTests[k], ruleJ[k], flown, m.values.flatMapTo(HashSet()) { it.keys }, false)
+        finalCheck(marked, base, j0.r)
         // the branch switches each pack's sim confirms
-        val oks = packs.mapIndexed { k, p ->
-            val r = results[k + 1]
-            val ok = HashSet<String>()
-            for ((c, id) in p) {
-                // a switch to bleed / vent needs the margin on the cluster too; back to hold, any gain
-                val toHold = best[id] == Branch.HOLD
-                val pass = clusterNet(r, c) > clusterNet(r0, c) + if (toHold) 0f else netMargin(clusterScale(r0, c))
-                if (pass) ok += id
-            }
-            ok
-        }
+        val oks = packs.mapIndexed { k, p -> switchesKept(p, j0, packJ[k]) }
         val switchedClusters = oks.flatten().mapNotNullTo(HashSet()) { cluster[it] }
-        // the target-rule moves kept: per cluster the largest kept gain over the plan's own sim
-        for (id in snap.cat) if (id !in target0) r0[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
-        val ruleOk = moves.map { HashSet<String>() }
-        val keep = HashMap<Int, Pair<Int, Double>>()
-        for ((k, m) in moves.withIndex()) {
-            val r = results[1 + packs.size + k]
-            for ((c, mv) in m) {
-                if (c in switchedClusters) continue
-                val was = clusterNet(r0, c); val now = clusterNet(r, c)
-                if (!ruleAccepted(was, now, clusterScale(r0, c), mv.values.all { it == TargetRule.CLOSEST })) continue
-                if (keep[c]?.let { now - was <= it.second } == true) continue
-                keep[c] = k to (now - was)
-            }
-        }
-        for ((c, kg) in keep) {
-            val k = kg.first
-            val r = results[1 + packs.size + k]
-            for ((id, rule) in moves[k][c]!!) {
-                if (rule == TargetRule.CLOSEST) rules.remove(id) else rules[id] = rule
-                // its t = 0 target under the new rule (the others' don't depend on it)
-                r[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
-                ruleOk[k] += id
-            }
-        }
+        for (id in snap.cat) if (id !in target0) j0.r[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
+        val ruleOk = keepRuleMoves(moves, ruleJ, j0, switchedClusters)
         val before = HashMap(chosen)
-        onSim(Step(firstSim, base.tries, base.vents, r0, kind = "base", chosen = before,
+        onSim(Step(firstSim, base.tries, base.vents, j0.r, kind = "base", chosen = before,
             branch = snap.cat.associateWith { chosenOf(it) }, rule = base.rules, rules = HashMap(rules)))
         for ((k, p) in packs.withIndex()) {
             for (id in oks[k]) chosen[id] = best[id]!!
@@ -639,8 +657,118 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         return 1 + packs.size + moves.size
     }
 
+    /** One verification sim judged: its results and, when [verify] needs them, each CAT ship's trouble time (-1: none). */
+    private class Judged(val r: Map<String, VanillaSim.Result>, val tr: Map<String, Float>)
+
+    /** [r] with each CAT ship's trouble on its [branch] in it ([need] false: none read, none computed). */
+    private fun judged(r: Map<String, VanillaSim.Result>, branch: Map<String, Branch>, need: Boolean): Judged =
+        Judged(r, if (!need) emptyMap() else branch.mapValues { (id, b) -> troubleIn(id, b, r) })
+
+    /** [id]'s trouble time in [r] flying [b], as the search judges it (-1: none). */
+    private fun troubleIn(id: String, b: Branch, r: Map<String, VanillaSim.Result>): Float =
+        if (b == Branch.VENT) Judge.ventTrouble(id, r, Tuning.tradeRatio, Tuning.tradeSlack, margin)
+        else Judge.trouble(id, r, Tuning.tradeRatio, Tuning.tradeSlack, margin)
+
+    private fun clusterNet(r: Map<String, VanillaSim.Result>, c: Int) = vMembers[c]!!.sumOf { Judge.net(it, r).toDouble() }
+    private fun clusterScale(r: Map<String, VanillaSim.Result>, c: Int) = vMembers[c]!!.sumOf { Judge.netScale(it, r).toDouble() }.toFloat()
+    private fun clusterTrade(r: Map<String, VanillaSim.Result>, c: Int) = vMembers[c]!!.sumOf { Judge.fluxTrade(it, r).toDouble() }
+    /** No CAT ship of cluster [c] in trouble in [j]. */
+    private fun clusterFree(j: Judged, c: Int) = vMembers[c]!!.none { (j.tr[it] ?: -1f) >= 0f }
+
+    /** The branch switch candidates [cands], largest claimed gain first, at most one per cluster in each of up to [Tuning.verifySims] sims. */
+    private fun packSwitches(cands: List<String>, cluster: Map<String, Int>): List<HashMap<Int, String>> {
+        fun gain(id: String): Float {
+            val from = netOf(id, chosenOf(id)) ?: return Float.MAX_VALUE
+            return (netOf(id, best[id]!!) ?: from) - from
+        }
+        val packs = ArrayList<HashMap<Int, String>>()
+        val maxPacks = Tuning.verifySims.toInt().coerceAtLeast(1)
+        for (id in cands.sortedByDescending { gain(it) }) {
+            val c = cluster[id] ?: continue
+            val pack = packs.firstOrNull { c !in it }
+                ?: if (packs.size < maxPacks) HashMap<Int, String>().also { packs += it } else null
+            pack?.set(c, id)
+        }
+        return packs
+    }
+
     /**
-     * One verification sim [r] of [plan] (each ship on [branch], at the plan's try) into the branch records
+     * The target-rule moves to test: as many sims as the workers have left after the [packs] (at least one), each
+     * with one move per cluster, rotated so every move gets tried over a few snapshots.
+     */
+    private fun ruleMovesFor(members: Map<Int, List<String>>, packs: Int): List<Map<Int, Map<String, TargetRule>>> {
+        val ruleSims = min(Tuning.ruleSims.toInt(), maxOf(1, Tuning.workers.toInt() - 1 - packs))
+        val moves = ArrayList<Map<Int, Map<String, TargetRule>>>()
+        if (ruleSims <= 0) return moves
+        val byCluster = members.mapValues { (_, ids) -> ruleMoves(ids) }
+        for (k in 0 until ruleSims) {
+            val m = HashMap<Int, Map<String, TargetRule>>()
+            for ((c, list) in byCluster) if (k < list.size) m[c] = list[(ruleCursor + k) % list.size]
+            if (m.isNotEmpty()) moves += m
+        }
+        ruleCursor = (ruleCursor + ruleSims) and 0xffffff
+        return moves
+    }
+
+    /**
+     * The switches of pack [p] (cluster -> candidate) its sim [j] confirms against the plan's own sim [j0]: its
+     * cluster's net value beats the plan's by [netMargin] (back to hold: any gain), or, tied, by the flux trade
+     * ([fluxTie]: which can also keep the plan on a tie a net gain alone would have switched).
+     */
+    private fun switchesKept(p: Map<Int, String>, j0: Judged, j: Judged): Set<String> {
+        val ok = HashSet<String>()
+        for ((c, id) in p) {
+            val toHold = best[id] == Branch.HOLD
+            val was = clusterNet(j0.r, c); val now = clusterNet(j.r, c); val sc = clusterScale(j0.r, c)
+            val netPass = now > was + if (toHold) 0f else netMargin(sc)
+            val tie = fluxTie(was, now, clusterTrade(j0.r, c), clusterTrade(j.r, c), sc, clusterFree(j0, c) && clusterFree(j, c))
+            if (tie != null && tie != netPass) { tieSwitch++; if (tie) tieSwitchKept++ }
+            if (tie ?: netPass) ok += id
+        }
+        return ok
+    }
+
+    /**
+     * The target-rule moves kept ([ruleAccepted]; near-ties by the flux trade, [fluxTie]): per cluster not in
+     * [excluded] the best kept move (kept on net value: the largest gain over the plan's own sim [j0], ahead of those
+     * kept on the flux trade: the largest trade gain), applied to [rules] and [target0]. Returns each rule sim's kept
+     * ships.
+     */
+    private fun keepRuleMoves(moves: List<Map<Int, Map<String, TargetRule>>>, ruleJ: List<Judged>, j0: Judged,
+                              excluded: Set<Int>): List<HashSet<String>> {
+        val ruleOk = moves.map { HashSet<String>() }
+        val keep = HashMap<Int, Pair<Int, DoubleArray>>()
+        for ((k, m) in moves.withIndex()) {
+            val j = ruleJ[k]
+            for ((c, mv) in m) {
+                if (c in excluded) continue
+                val was = clusterNet(j0.r, c); val now = clusterNet(j.r, c); val sc = clusterScale(j0.r, c)
+                val netOk = ruleAccepted(was, now, sc, mv.values.all { it == TargetRule.CLOSEST })
+                val tw = clusterTrade(j0.r, c); val tn = clusterTrade(j.r, c)
+                val tie = fluxTie(was, now, tw, tn, sc, clusterFree(j0, c) && clusterFree(j, c))
+                if (tie != null && tie != netOk) { tieRule++; if (tie) tieRuleKept++ }
+                if (!(tie ?: netOk)) continue
+                val score = if (tie == null) doubleArrayOf(1.0, now - was) else doubleArrayOf(0.0, tn - tw)
+                val cur = keep[c]?.second
+                if (cur != null && (cur[0] > score[0] || (cur[0] == score[0] && score[1] <= cur[1]))) continue
+                keep[c] = k to score
+            }
+        }
+        for ((c, kg) in keep) {
+            val k = kg.first
+            val r = ruleJ[k].r
+            for ((id, rule) in moves[k][c]!!) {
+                if (rule == TargetRule.CLOSEST) rules.remove(id) else rules[id] = rule
+                // its t = 0 target under the new rule (the others' don't depend on it)
+                r[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
+                ruleOk[k] += id
+            }
+        }
+        return ruleOk
+    }
+
+    /**
+     * One verification sim [j] of [plan] (each ship on [branch], at the plan's try) into the branch records
      * ([record]): the plan's own sim is clean for every ship; a switch test is clean except for the ships sharing an
      * enemy ([isClean]) with a candidate it switches (the candidates
      * themselves, [changed] with [changedClean], are clean: everyone else flies the plan); a target-rule test is not
@@ -651,11 +779,11 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
      * ([describe]) and the trade / dealt audits ([lossOf], [netOf], [dealtOf]); n66 seed 1's enforcer had five plan
      * sims showing it untouched and none of them in its records.
      */
-    private fun recordVerify(plan: Plan, r: Map<String, VanillaSim.Result>, branch: Map<String, Branch>,
+    private fun recordVerify(plan: Plan, j: Judged, branch: Map<String, Branch>,
                              changed: Set<String>, changedClean: Boolean) {
         for ((id, t) in plan.tries) {
             val b = branch[id] ?: continue
-            record(b, id, t, r, (id !in changed || changedClean) && isClean(id, changed))
+            record(b, id, t, j.r, (id !in changed || changedClean) && isClean(id, changed), (j.tr[id] ?: -1f) >= 0f)
         }
     }
 
