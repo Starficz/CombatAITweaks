@@ -48,6 +48,8 @@ class PhaseInfo(
 class VanillaRanges(info: VanillaInfo, collisionRadius: Float) {
     /** min(primary, gun): CAT's engagement range ([Engagement.baseRange]). */
     val base = Engagement.baseRange(info.weapons, collisionRadius)
+    /** The optimal non-missile range (getOptimalNonMissileRange): the pursuit's hold reads it. */
+    val gun = Engagement.gunRange(info.weapons, collisionRadius)
     /** Shortest range of a usable non-PD weapon, missiles included, at most [base]. */
     val minWeapon: Float
     /** Longest non-missile weapon range. */

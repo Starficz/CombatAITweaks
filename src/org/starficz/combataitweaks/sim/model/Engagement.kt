@@ -112,6 +112,28 @@ object Engagement {
     }
 
     /**
+     * The attack module's optimal non-missile range (AttackAIModule.õ00000, RC7: getOptimalNonMissileRange): the
+     * best-scoring group that isn't missiles only, else the primary group's range (2000 without any group).
+     */
+    fun gunRange(weapons: List<WeaponInfo>, collisionRadius: Float): Float {
+        var bestScore = 0f; var primaryRange = Float.MAX_VALUE
+        var bestGunScore = 0f; var gunRange = Float.MAX_VALUE
+        for ((_, group) in weapons.filter { it.usable && it.group >= 0 }.groupBy { it.group }) {
+            var score = 0f; var range = 10000f; var missilesOnly = true
+            for (w in group) {
+                var weight = weight(w)
+                if (w.kind == WeaponKind.MISSILE && w.lowAmmoMissile) weight -= weight * 2f
+                score += weight
+                if (w.kind != WeaponKind.MISSILE) missilesOnly = false
+                range = min(range, groupRangeOf(w, collisionRadius))
+            }
+            if (score > bestScore || (score == bestScore && range < primaryRange)) { bestScore = score; primaryRange = range }
+            if (!missilesOnly && score > bestGunScore) { bestGunScore = score; gunRange = range }
+        }
+        return if (gunRange < Float.MAX_VALUE) gunRange else if (primaryRange < Float.MAX_VALUE) primaryRange else 2000f
+    }
+
+    /**
      * Where the group [baseRange] picks really fires, centre to centre before the target's radius: the shortest of its
      * weapons' range + mount offset along the facing; [1] is 1 when any of them is a beam over 300 range. Vanilla's
      * fire test (P.java:618-632) is dist(mount, target) <= range + effR, range - 0.4 effR for a fade-less weapon:
