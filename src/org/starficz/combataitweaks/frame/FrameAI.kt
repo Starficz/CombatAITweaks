@@ -104,7 +104,8 @@ class FrameAI(val ship: ShipAPI) {
     /**
      * For the trace: `V` vented this frame, `v` an approved vent vetoed by an instant threat, `G` a greedy vent, `g` a
      * greedy vent vetoed by missiles / fighters ([ventThreat]), `B` a bleed branch holding the shield down
-     * ([bleeding]); else empty.
+     * ([bleeding]); else empty. The letters accumulate within a frame ("BG": a bleed, then a greedy vent): the vent
+     * flags used to overwrite the shield pass's B, so a trace undercounted bleeds.
      */
     var traceVent: String = ""
         private set
@@ -118,7 +119,7 @@ class FrameAI(val ship: ShipAPI) {
     private fun vent(engine: CombatEngineAPI) {
         if (shouldVent(engine)) {
             ship.giveCommand(ShipCommand.VENT_FLUX, null, 0)
-            if (traceVent.isEmpty()) traceVent = "V"   // "G": a greedy vent
+            if ("G" !in traceVent) traceVent += "V"   // "G": a greedy vent
         } else {
             // a block drops every queued command of its type (ours too), so it's only set when not venting
             ship.blockCommandForOneFrame(ShipCommand.VENT_FLUX)
@@ -143,12 +144,12 @@ class FrameAI(val ship: ShipAPI) {
             // fighters that would put a sizeable hit on the armor during the vent (n59: hoplon annihilator rockets
             // landed on venting ships for 4k each, the sim having none of it; agents/greedy59). n60's veto (any
             // missile or fighter in reach) blocked all but one greedy vent; now only what heads for the ship counts
-            if (Tuning.ventVetoes != 0f && ventThreat(engine, ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + Tuning.vetoMargin)) { traceVent = "g"; return false }
-            traceVent = "G"; return true
+            if (Tuning.ventVetoes != 0f && ventThreat(engine, ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + Tuning.vetoMargin)) { traceVent += "g"; return false }
+            traceVent += "G"; return true
         }
         if (ship.id !in orders.ventOk) return false
         val window = ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + Tuning.vetoMargin
-        if (Tuning.ventVetoes != 0f && threatened(engine, window)) { traceVent = "v"; return false }
+        if (Tuning.ventVetoes != 0f && threatened(engine, window)) { traceVent += "v"; return false }
         return true
     }
 
