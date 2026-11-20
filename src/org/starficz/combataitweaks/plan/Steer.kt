@@ -184,7 +184,9 @@ object Steer {
                 val d2 = dx * dx + dy * dy
                 if (d2 < nearest) { nearest = d2; faceX = v.x[j]; faceY = v.y[j] }
             }
-            if (!beyondBuffer(v, self) || edgePit(v, self, sx, sy) > 0f) field = true
+            // beyond every enemy's reach it holds, unless it is far from every ally: then it keeps climbing the field
+            // (whose pull toward allies, [allyPull], takes it home) instead of parking alone
+            if (!beyondBuffer(v, self) || edgePit(v, self, sx, sy) > 0f || allyPull(v, self, sx, sy) > 0f) field = true
         } else if (mode == SteerMode.ADVANCE && target >= 0) {
             val tx = v.x[target]; val ty = v.y[target]
             var dx = sx - tx; var dy = sy - ty
@@ -524,7 +526,32 @@ object Steer {
             if (d < r) s -= we * (r - d) / max(r, 1f) * (1f - shadow(v, self, e, px, py, d))
             s += we * 1e-4f * min(d, 4000f)
         }
-        return s - Tuning.edgePit * edgePit(v, self, px, py)
+        return s - Tuning.edgePit * edgePit(v, self, px, py) - allyPull(v, self, px, py)
+    }
+
+    /**
+     * The retreat field's pull toward allies at (px, py) ([Tuning.retreatToAllies]): 0 within
+     * [Tuning.retreatAllyComfort] of the nearest ally ship holding the line (any ally ship when none holds it), then
+     * [Tuning.retreatAllyPull] per 1,000 su beyond; 0 with no ally ship in the field. A frigate's pit is 1 deep at its
+     * centre, so the pull never outweighs being in reach. Before 2026-11-20 nothing pulled a retreat toward friends: 30 %
+     * of retreat time had no ally ship within 2,000, and 33 % of those mostly-alone retreats died within 30 s after (9 %
+     * near allies; base2 + base5 traces, 860 retreats).
+     */
+    fun allyPull(v: SteerView, self: Int, px: Float, py: Float): Float {
+        if (Tuning.retreatToAllies == 0f) return 0f
+        val own = v.owner[self]
+        var holding = Float.MAX_VALUE; var any = Float.MAX_VALUE
+        for (a in 0 until v.n) {
+            if (a == self || v.owner[a] != own || v.weight[a] <= 0f) continue
+            val dx = px - v.x[a]; val dy = py - v.y[a]
+            val d2 = dx * dx + dy * dy
+            if (d2 < any) any = d2
+            if (!v.retreating[a] && d2 < holding) holding = d2
+        }
+        val d2 = if (holding < Float.MAX_VALUE) holding else any
+        if (d2 == Float.MAX_VALUE) return 0f
+        val gap = sqrt(d2) - Tuning.retreatAllyComfort
+        return if (gap > 0f) Tuning.retreatAllyPull * gap / 1000f else 0f
     }
 
     /**

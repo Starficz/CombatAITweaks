@@ -1,5 +1,6 @@
 package org.starficz.combataitweaks.sim
 
+import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.plan.Steer
 import org.starficz.combataitweaks.plan.SteerMode
 import org.starficz.combataitweaks.plan.SteerView
@@ -164,6 +165,37 @@ internal fun steerTests() {
         check(Steer.beyondBuffer(v, me), "steer field: 1,500 out is beyond the buffer")
         Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
         check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer field: beyond the buffer it holds") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    // retreating toward allies (Tuning.retreatToAllies): no pull within the comfort distance, a pull beyond it; a lone
+    // ship beyond the enemy's reach heads home instead of holding; the pull never drags it into an enemy's reach
+    run {
+        val v = SteerView(8)
+        val me = v.add(-1500f, 0f, 0f, 0f, 50f, 0)
+        val e = v.add(0f, 0f, 0f, 0f, 50f, 1)
+        val ally = v.add(-1500f, 6000f, 0f, 0f, 80f, 0)
+        v.retreating[me] = true
+        v.field(me, 650f, 2f, 300f, false, 1f, 0f)
+        v.field(e, 650f, 2f, 300f, true, 1f, 0f)
+        v.field(ally, 650f, 2f, 300f, true, 1f, 0f)
+        near(Steer.allyPull(v, me, -1500f, 6000f - 1000f), 0f, 1e-6f, "steer field: no ally pull within the comfort distance")
+        near(Steer.allyPull(v, me, -1500f, 0f), Tuning.retreatAllyPull * (6000f - Tuning.retreatAllyComfort) / 1000f, 1e-3f,
+            "steer field: the ally pull grows past the comfort distance")
+        check(Steer.beyondBuffer(v, me), "steer field: the lone ship is beyond the enemy's buffer")
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(out[1] > 100f, "steer field: a lone ship beyond the buffer heads for its allies, not holding") { "v=(${out[0]}, ${out[1]})" }
+        v.y[ally] = 1500f   // an ally within the comfort distance: it holds as before
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer field: near an ally, beyond the buffer, it still holds") { "v=(${out[0]}, ${out[1]})" }
+        // inside the enemy's reach with the allies far beyond the enemy: it still leaves the reach first
+        v.x[me] = -500f; v.x[ally] = 6000f; v.y[ally] = 0f
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(out[0] < -100f, "steer field: the ally pull doesn't drag a retreat through the enemy's reach") { "v=(${out[0]}, ${out[1]})" }
+        Tuning.set("retreatToAllies", 0f)
+        v.x[me] = -1500f; v.x[ally] = -1500f; v.y[ally] = 6000f
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer field: switched off, the lone ship holds as before") { "v=(${out[0]}, ${out[1]})" }
+        Tuning.reset()
     }
 
     // an enemy's guns don't count behind an ally in their way, but do beside it

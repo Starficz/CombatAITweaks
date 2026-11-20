@@ -394,6 +394,16 @@ object Tuning {
      */
     val retreatResume by knob("retreatResume", 0f, 0f, 10f, Group.RETREAT)
     /**
+     * A/B switch: 1 (default since 2026-11-20) pulls a retreat toward the nearest ally ship ([org.starficz.combataitweaks.plan.Steer.allyPull])
+     * and keeps a ship far from every ally moving home instead of holding once out of the enemy's reach; 0: the field
+     * as before (no pull toward friends; it parked wherever it cleared the enemy's reach).
+     */
+    val retreatToAllies by knob("retreatToAllies", 1f, 0f, 1f, Group.RETREAT)
+    /** The pull toward allies starts this far (su) from the nearest ally ship ([retreatToAllies]). */
+    val retreatAllyComfort by knob("retreatAllyComfort", 2000f, 500f, 6000f, Group.RETREAT)
+    /** The pull's strength per 1,000 su beyond [retreatAllyComfort], in the field's units (a frigate's pit is 1 deep). */
+    val retreatAllyPull by knob("retreatAllyPull", 0.5f, 0f, 5f, Group.RETREAT)
+    /**
      * The retreat field stops falling back once every enemy ship is this many seconds (at its top speed) out of reach;
      * 0: off.
      */
