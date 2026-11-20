@@ -57,6 +57,7 @@ fun main() {
     damageDealtTests()
     overloadDropTests()
     catShieldTests()
+    replanDropsTests()
     clusterSearchTests()
     tuningTests()
     missileVolleyTests()

@@ -150,6 +150,24 @@ object Tuning {
      * snapshot the planner asked for one nearly every frame; this keeps it near 10 a second.
      */
     val snapshotInterval by knob("snapshotInterval", 0.1f, 0.02f, 1f, Group.PLAN)
+    /**
+     * A/B switch, the forecast's later re-plans ([org.starficz.combataitweaks.plan.ReplanDrops]; the user's design,
+     * 2026-11-20): in game the planner re-plans every ~0.11 s and each new plan can start a vent (its vent test) and
+     * renews a bleed branch's drop, while a sim forecasts one plan whose only deliberate drops were its own (one bleed
+     * from t = 0, at most one sim vent). With it on, a sim's CAT ships decide again every [replanEvery] s of simulated
+     * time from the forecast the snapshot's search already has: a vent when the vent test's quiet window holds on their
+     * last hold sim's incoming raw, a bleed renewed while its hard flux lasts and the fire is no heavier than over the
+     * drop the search chose. 1 (default): the sims of the published plan (verification, the vent test, the replay's plan
+     * sim); 2: the search's tries too; 0: off (as before). Base5 (6 seeds, the plan's sim vs the trace, +10 s): CAT
+     * vent time 2.9 % -> 6.0 % (real 6.6 %), vent starts 0.63 -> 2.11 a ship-minute (real 2.26), CAT hull lost 0.45 ->
+     * 0.55 of real, CAT flux abs 0.125 -> 0.110.
+     */
+    val replanDrops by knob("replanDrops", 1f, 0f, 2f, Group.PLAN)
+    /**
+     * Seconds of simulated time between [replanDrops]' re-plan points: the planner's cadence in game (base5 seed 1's
+     * planner snapshots: p10 / p50 / p90 0.10 / 0.11 / 0.25 s; [snapshotInterval] is its floor). Rounded to whole sim steps.
+     */
+    val replanEvery by knob("replanEvery", 0.1f, 0.05f, 2f, Group.PLAN)
 
     // ---------------------------------------------------------------- Judging a sim
 

@@ -49,6 +49,16 @@ class CatPolicy(
      * target pick skips under every rule, closest included. Absent: none.
      */
     private val avoid: Map<String, String> = emptyMap(),
+    /**
+     * The forecast's later re-plans ([ReplanDrops], [Tuning.replanDrops]): CAT ships decide vents and renew their bleed
+     * at every re-plan point of this sim. False: the plan's own drops only (the search's tries at level 1).
+     */
+    val replan: Boolean = false,
+    /**
+     * Each CAT ship's hold forecast for the re-plans' vent test ([ReplanDrops.vent]): the raw landing on it in its last
+     * hold sim (else its last sim of any branch), as Search.ventTest reads it. Absent: no re-plan vents for it.
+     */
+    private val holdForecast: Map<String, CatShield.Forecast> = emptyMap(),
 ) {
     fun retreatAt(id: String): Float = (retreatAt[id] ?: NEVER).let { if (it >= NEVER) it else it - retreatLead }
     fun ventAt(id: String): Float = ventAt[id] ?: NEVER
@@ -57,4 +67,5 @@ class CatPolicy(
     fun previous(id: String): String? = previous[id]
     fun incoming(id: String): CatShield.Forecast? = incoming[id]
     fun avoid(id: String): String? = avoid[id]
+    fun holdForecast(id: String): CatShield.Forecast? = holdForecast[id]
 }
