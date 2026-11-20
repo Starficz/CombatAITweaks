@@ -764,6 +764,13 @@ class SimDefense(
     /** The ship's shieldTurnRateMult (an omni shield turns at 100 x this / radius rad/s, G.java:107-110). */
     val shieldTurnRateMult: Float = 1f,
 ) {
+    /**
+     * It can vent at all: a vent rate above 0. Safety Overrides (data/hullmods/SafetyOverrides.java) sets the vent
+     * rate mult to 0, as can any mod; the engine then ignores a vent (FluxTracker.ventFlux returns while
+     * getVentRate() <= 0, obf combat/entities/ship/String.java:158-171) whoever asks for it.
+     */
+    val canVent: Boolean get() = ventRate > 0f
+
     /** What the whole ship is worth in the cost unit (hull x 3 + armor): the base of its damage share (§13.3). */
     val worth: Float get() = maxHull * 3f + (armor?.rating ?: 0f)
 

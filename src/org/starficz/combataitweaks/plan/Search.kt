@@ -201,7 +201,8 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             if (free && d!!.shield != ShieldKind.NONE && d.hardFlux >= Tuning.bleedBranchFlux * d.maxFlux) {
                 o += Branch.BLEED_SHORT; o += Branch.BLEED_LONG
             }
-            if (free && d!!.flux >= Tuning.ventBranchFlux * d.maxFlux) o += Branch.VENT
+            // no vent branch for a ship that can't vent (Safety Overrides: no vent rate)
+            if (free && d!!.canVent && d.flux >= Tuning.ventBranchFlux * d.maxFlux) o += Branch.VENT
             options[id] = o
         }
         for (b in Branch.entries) {
@@ -477,6 +478,9 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         }
         val vents = HashMap(ventTimes(snap, tries, byId, branch))
         for (id in snap.cat) if (branch[id] == Branch.VENT) vents[id] = 0f
+        // a ship that can't vent (Safety Overrides) gets no sim vent: its retreat isn't ended by one
+        val defs = snap.inputs.defenses
+        vents.keys.removeAll { defs[it]?.canVent == false }
         return Plan(tries, vents, bleed, HashMap(rule), prevTargets, incoming)
     }
 
@@ -781,7 +785,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             val last = lastBy[Branch.HOLD]!![id] ?: return@filterTo false
             // a quiet gap starting now in its last hold sim (moved over to this snapshot)
             val off = snap.time - lastByTime[Branch.HOLD]!![id]!!
-            chosenOf(id) != Branch.VENT && !d.isVenting && d.overloadLeft <= 0f && d.flux >= Tuning.noFlux * d.maxFlux &&
+            chosenOf(id) != Branch.VENT && d.canVent && !d.isVenting && d.overloadLeft <= 0f && d.flux >= Tuning.noFlux * d.maxFlux &&
                 Judge.ventGap(id, last, byId, off) == off
         }
         if (cands.isEmpty()) return null

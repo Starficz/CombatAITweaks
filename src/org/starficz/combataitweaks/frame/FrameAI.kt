@@ -129,6 +129,10 @@ class FrameAI(val ship: ShipAPI) {
         // nothing worth venting: the planner's and the sim's gate too (Tuning.noFlux; n63: half the normal vents were
         // under 5 % flux, ~0.28 s of shield down and silent guns each)
         if (ft.isOverloadedOrVenting || ft.currFlux < Tuning.noFlux * ft.maxFlux) return false
+        // a ship without a vent rate (Safety Overrides) can't vent: the engine would ignore the command
+        // (FluxTracker.ventFlux returns while getVentRate() <= 0; the capture's ventRate, SimDefense.canVent)
+        val stats = ship.mutableStats
+        if (stats.fluxDissipation.modifiedValue * 2f * stats.ventRateMult.modifiedValue <= 0f) return false
         val orders = Planner.existing(engine)?.orders() ?: return false
         if (engine.getTotalElapsedTime(false) - orders.snapTime > Tuning.maxVentAge) return false
         // greedy vent: the sim found venting now loses less than holding the shield, fire and

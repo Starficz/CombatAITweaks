@@ -15,25 +15,27 @@ import org.starficz.combataitweaks.plan.netMargin
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.catPursuing
 
-private fun shieldDefense(id: String, owner: Int, flux: Float = 0f, shield: ShieldKind = ShieldKind.OMNI) = SimDefense(
+private fun shieldDefense(id: String, owner: Int, flux: Float = 0f, shield: ShieldKind = ShieldKind.OMNI,
+                          ventRate: Float = 500f) = SimDefense(
     shipId = id, hullClass = HullClass.FRIGATE, isDrone = false, collisionRadius = 50f, hitRadius = 50f, timeMult = 1f,
     shield = shield, shieldArc = 360f, shieldOffset = 0f, shieldOn = true, shieldActiveArc = 360f,
     unfoldTime = 0.5f, upkeep = 0f, fluxPerDamage = 1f, shieldDamageTakenMult = 1f,
     shieldKindMult = FloatArray(5) { 1f }, shieldDeliveryMult = FloatArray(3) { 1f },
     flux = flux, hardFlux = flux, maxFlux = 1000f, dissipation = 100f, hardFluxDissipationFraction = 0f,
-    ventRate = 500f, isVenting = false, overloadLeft = 0f, overloadTimeMod = Bonus.NONE,
+    ventRate = ventRate, isVenting = false, overloadLeft = 0f, overloadTimeMod = Bonus.NONE,
     kindMult = FloatArray(5) { 1f }, deliveryMult = FloatArray(3) { 1f },
     armor = null, rayCells = IntArray(SimDefense.RAYS) { -1 }, hull = 1000f, maxHull = 1000f,
     modules = emptyList(), owner = owner, system = null,
 )
 
 /** CAT frigate P (30 % hard flux, shield up) and an unarmed enemy frigate E [dist] away; [shots] in flight. */
-private fun shieldSnap(dist: Float = 3000f, shots: List<InFlightShot> = emptyList(), gunReach: Float = 500f): Snapshot {
+private fun shieldSnap(dist: Float = 3000f, shots: List<InFlightShot> = emptyList(), gunReach: Float = 500f,
+                       flux: Float = 300f, ventRate: Float = 500f, cat: Boolean = true): Snapshot {
     val p = ship("P", owner = 0, x = 0f, reach = gunReach)
     val e = ship("E", owner = 1, x = dist, facing = 180f, maxSpeed = 0f)
     val inputs = DamageInputs(emptyList(), shots, emptyList(),
-        mapOf("P" to shieldDefense("P", 0, 300f), "E" to shieldDefense("E", 1)))
-    return Snapshot(0f, listOf(p, e), SimParams(200), emptyMap(), emptyMap(), inputs, setOf("P"))
+        mapOf("P" to shieldDefense("P", 0, flux, ventRate = ventRate), "E" to shieldDefense("E", 1)))
+    return Snapshot(0f, listOf(p, e), SimParams(200), emptyMap(), emptyMap(), inputs, if (cat) setOf("P") else emptySet())
 }
 
 /** P's shield up at [t] s and its hard flux there, in a run of [snap] under [policy]. */
@@ -49,6 +51,33 @@ internal fun catShieldTests() {
     bleedSearchTests()
     pursuitTests()
     switchMarginTests()
+    cantVentTests()
+}
+
+/** Ships without a vent rate (Safety Overrides) never vent: no vent branch, no sim vent, the engine's no-op. */
+private fun cantVentTests() {
+    check(!shieldDefense("P", 0, ventRate = 0f).canVent && shieldDefense("P", 0).canVent, "can't vent: no vent rate")
+    // 80 % flux: a ship that can vent gets the vent branch, one that can't doesn't (the bleeds stay)
+    val ok = Search(useMargin = false); ok.run(shieldSnap(flux = 800f), 8)
+    check(ok.bracket("P", Branch.VENT) != null, "can't vent: setup, a ship that can vent has the vent branch")
+    val so = Search(useMargin = false); so.run(shieldSnap(flux = 800f, ventRate = 0f), 8)
+    check(so.bracket("P", Branch.VENT) == null && so.bracket("P", Branch.BLEED_LONG) != null,
+        "can't vent: no vent branch without a vent rate (the bleeds stay)")
+    // a CAT ship told to vent at t = 0 doesn't; one that can, does
+    val venter = VanillaSim(shieldSnap(flux = 800f), VanillaSimParams(), catPolicy = CatPolicy(ventAt = mapOf("P" to 0f))).run()["P"]!!
+    val stuck = VanillaSim(shieldSnap(flux = 800f, ventRate = 0f), VanillaSimParams(),
+        catPolicy = CatPolicy(ventAt = mapOf("P" to 0f))).run()["P"]!!
+    check(venter.vents.isNotEmpty() && stuck.vents.isEmpty(), "can't vent: the sim never vents it (CAT ship)") {
+        "${venter.vents} / ${stuck.vents}" }
+    // vanilla's vent module asks the stepper to vent (st.vent(), VentShields.kt): the engine's no-op without a vent rate
+    fun stepperVents(ventRate: Float): Boolean {
+        val st = org.starficz.combataitweaks.sim.damage.DefenseResolver(shieldDefense("P", 0, 800f, ventRate = ventRate),
+            DamageRules(), Timeline(20), FloatArray(20) { Float.NaN }, emptyMap())
+            .Stepper(org.starficz.combataitweaks.sim.damage.ShieldPlan.NORMAL)
+        st.vent()
+        return st.venting
+    }
+    check(stepperVents(500f) && !stepperVents(0f), "can't vent: nor when vanilla's vent module asks (the stepper's vent)")
 }
 
 /** The rule's pieces both the frame AI and the sim call (FrameAI.shields / threatened / predictedFire). */

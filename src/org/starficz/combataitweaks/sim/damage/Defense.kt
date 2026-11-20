@@ -408,6 +408,8 @@ class DefenseResolver(
 
         /** [hold]: the shield stays down for the whole run (VENT_NOW); else it comes back once the flux is gone. */
         fun startVent(hold: Boolean = true) {
+            // the engine ignores a vent without a vent rate (Safety Overrides: FluxTracker.ventFlux, String.java:160)
+            if (!def.canVent) return
             ventHeld = hold
             unfold = 0f
             if (ventBlocked()) { ventPending = true; pendingHold = hold; return }
