@@ -173,6 +173,12 @@ class DefenseResolver(
             state.usedUntil = state.time / state.def.timeMult + engineSeconds
         }
 
+        /**
+         * Ends the system captured on at the snapshot now (the vanilla sim's own model of that system takes over
+         * through [useSystem]: a fortress shield's AI toggling it off, its stages).
+         */
+        fun endCapturedSystem() { state.capturedCut = state.time / state.def.timeMult }
+
         /** Overloads it now for [base] s of base duration (a quantum disruptor's hit). */
         fun forceOverload(base: Float) = state.forceOverload(base, state.time)
 
@@ -343,13 +349,15 @@ class DefenseResolver(
             else -> sys.onLeft - sys.chargeDown
         }
         private val sysOnUntil = sys?.onLeft ?: 0f
+        /** Engine time the captured system was ended early ([Stepper.endCapturedSystem]); MAX_VALUE: not. */
+        var capturedCut = Float.MAX_VALUE
         private fun engineTime() = time / def.timeMult
         /** A system the sim's ship AI switches on during the run (the damper), its engine-time window. */
         var used: DefenseSystem? = null
         var usedUntil = 0f
         private fun usedOn() = used != null && engineTime() < usedUntil
-        private fun capturedEffect() = sys != null && engineTime() < sysEffectUntil && engineTime() >= sysEffectFrom
-        private fun capturedOn() = sys != null && engineTime() < sysOnUntil
+        private fun capturedEffect() = sys != null && engineTime() < min(sysEffectUntil, capturedCut) && engineTime() >= sysEffectFrom
+        private fun capturedOn() = sys != null && engineTime() < min(sysOnUntil, capturedCut)
         /** The system in force now: the captured one while it lasts, else one used during the run. */
         fun cur(): DefenseSystem? = if (capturedOn()) sys else if (usedOn()) used else null
         fun sysEffect() = capturedEffect() || (!capturedOn() && usedOn())

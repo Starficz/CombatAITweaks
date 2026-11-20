@@ -261,7 +261,8 @@ private fun ShipSystemAPI.toSystemInfo(ship: ShipAPI?): SystemInfo? {
 }
 
 /** The AI types the sim has a model for (sim/MobilitySystems.kt, DisplacerSystem.kt). */
-private val MODELLED_AI_TYPES = setOf("BURN_DRIVE", "BURN_DRIVE_TOGGLE", "MANEUVERING_JETS", "PHASE_DISPLACER", "DAMPER_FIELD", "ACAUSAL_DISRUPTOR")
+private val MODELLED_AI_TYPES = setOf("BURN_DRIVE", "BURN_DRIVE_TOGGLE", "MANEUVERING_JETS", "PHASE_DISPLACER", "DAMPER_FIELD", "ACAUSAL_DISRUPTOR",
+    "FORTRESS_SHIELD")
 
 /** Weapons as the engagement-range and facing rules see them (weapon groups only, as vanilla's scan does). */
 private fun ShipAPI.captureWeaponInfo(): List<WeaponInfo> {

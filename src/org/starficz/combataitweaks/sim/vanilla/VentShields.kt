@@ -221,10 +221,14 @@ internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<
     val dying = st.hull < 150f * a.ord() && threat
     if (omni && !dying && flux > 0.8f && a.flux50Since >= 0f && time - a.flux50Since >= a.ord()) down = true
     if (!omni && wasDown && flux > 0.8f) down = true
+    // KEEP_SHIELDS_ON (a fortress shield on, flux < 0.95: intsuper.java:83-85, RC7) keeps a raised shield up against
+    // every drop but the overload-avoidance one and the hard-flux bleed below (shields.md §2, §3)
+    val keep = st.shieldUp && time < a.keepShieldsUntil
+    if (keep) down = false
     // (DO_NOT_USE_FLUX, which also drops it, comes only from the threat-flee maneuvers, shields.md §5.1, not the
     // strafe's back-off: n41 seed 1's Enforcer backed off with its shield up, taking hard flux)
     if (evalDrop(a, time, incoming)) down = true
-    if (omni && a.target >= 0 && doNotUseFlux(a, time, agents[a.target])) down = true
+    if (omni && !keep && a.target >= 0 && doNotUseFlux(a, time, agents[a.target])) down = true
     // the behaviour module's hard-flux bleed holds it down outright (J.java:61, Q.java:49: before any danger check)
     if (time < a.noShieldUntil) down = true
     st.shieldDown = down

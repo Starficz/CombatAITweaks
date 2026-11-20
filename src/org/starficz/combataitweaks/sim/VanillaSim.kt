@@ -187,6 +187,9 @@ class VanillaSim(
         val disruptor = ship.system?.takeIf { isDisruptor(it) }?.let { Disruptor(it) }
         /** Its damper field (systems.md §3); null: none. */
         val damper = ship.system?.takeIf { isDamper(it) }?.let { Damper(it) }
+        /** Its fortress shield (FortressShield.kt); null: none. KEEP_SHIELDS_ON from its AI until (sim time). */
+        val fortress = ship.system?.takeIf { isFortress(it) }?.let { Fortress(it, phase) }
+        var keepShieldsUntil = -1f
         /** Its phase displacer (systems.md §10); null: none. */
         val disp = ship.system?.takeIf { isDisplacer(it) }?.let { Displacer(it, phase) }
         /** Its mobility system under the per-system model ([MobilityRun]); null: none. */
@@ -859,6 +862,8 @@ class VanillaSim(
             for (a in agents) a.disruptor?.let { dz -> disruptorAI(a, dz, time) }
             // the damper field's AI (CAT ships' too: vanilla's system AI runs under V3ShipAI)
             for (a in agents) a.damper?.let { dm -> damperAI(a, dm, time, queueOf[a.index]) }
+            // the fortress shield's AI and stages (CAT ships' too)
+            for (a in agents) a.fortress?.let { fs -> fortressAI(a, fs, time, queueOf[a.index]) }
             // v3's drop branch: a CAT ship's shield also comes down by the overload-avoidance rule (frame AI: the same)
             for (a in agents) {
                 if (!a.cat || !steerDrops[a.index]) continue

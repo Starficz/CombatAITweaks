@@ -367,6 +367,63 @@ internal fun VanillaSim.damperAI(a: Agent, dm: Damper, time: Float, incoming: Pr
 }
 
 /**
+ * The shield flux per second [a]'s shield takes now, at its current shield damage taken (vanilla's eval
+ * C.o00000() after its full scan, shields.md §1.4.2-1.4.3): the larger of the last second's landed hits and the
+ * hits queued for the next second, as shield flux (the sim's stand-in for the firing-weapon DPS scan, as [evalDrop]).
+ */
+internal fun VanillaSim.shieldFluxRate(a: Agent, time: Float, incoming: PriorityQueue<Hit>?): Float {
+    val st = a.stepper ?: return 0f
+    var past = 0f
+    for (x in a.shieldIn) past += x
+    var next = 0f
+    if (incoming != null) for (h in incoming) if (h.time < time + 1f) next += st.shieldFluxOf(h)
+    return max(past * (1f / (SHIELD_RATE_STEPS * DT)), next)
+}
+
+/**
+ * Vanilla's fortress shield AI (RC7 combat/ai/system/intsuper.java:62-118, systems.md §2) and its effect
+ * ([Fortress]). Not in the first second after switching on (unless flux >= 0.99); then every 0.25-0.5 s with the
+ * shield up: off when all flux is hard; KEEP_SHIELDS_ON while on below 0.95 flux; with `inc` the shield flux per
+ * second now ([shieldFluxRate]) and `full` its x0.1 multiplier: on, cost = system flux/s + inc against
+ * inc / full without it, off when 1.5 x without < cost; off, cost = system flux/s + inc x full against inc, on when
+ * cost < without. The system drops to OUT when its flux per second can't be paid (A.java:187-208).
+ */
+internal fun VanillaSim.fortressAI(a: Agent, fs: Fortress, time: Float, incoming: PriorityQueue<Hit>?) {
+    val st = a.stepper ?: return
+    val def = a.def ?: return
+    val fps = if (fs.info.fluxPerSecond > 0f) fs.info.fluxPerSecond else 0.025f * st.maxFlux
+    val stages = fs.stages ?: Fortress.stages(def, fps).also { fs.stages = it; st.endCapturedSystem() }
+    val dt = DT * a.tm()
+    fs.advance(dt)
+    if (fs.on && st.flux + fps * dt > st.maxFlux) fs.turnOff()
+    fs.onTime = if (fs.on) fs.onTime + dt else 0f
+    applyFortressStage(fs, st, stages)
+    if (!(fs.onTime > 0f && fs.onTime < 1f && a.flux() < 0.99f) && time >= fs.nextEval) {
+        fs.nextEval = time + 0.25f + 0.25f * ((hash(a.id + (time * 8f).toInt()) % 1000) / 1000f)
+        if (!st.shieldUp || a.down()) return
+        val level = a.flux()
+        val allHard = abs(level - a.hard()) <= 0.01f
+        if (allHard && fs.on) { fs.turnOff(); applyFortressStage(fs, st, stages); return }
+        if (fs.on && level < 0.95f) a.keepShieldsUntil = time + 0.5f
+        val full = max(1e-3f, def.shieldDamageTakenMult * (1f - Fortress.DAMAGE_CUT))
+        val inc = shieldFluxRate(a, time, incoming)
+        val cost = fps + if (fs.on) inc else inc * full
+        val without = if (fs.on) inc / full else inc
+        if (fs.on && without * 1.5f < cost) fs.turnOff()
+        else if (fs.state == 0 && cost < without) { fs.turnOn(); a.sysStarts += time }
+        applyFortressStage(fs, st, stages)
+    }
+}
+
+/** Puts [fs]'s current stage on the ship's defence ([DefenseResolver.Stepper.useSystem]; idle: a window of 0). */
+private fun applyFortressStage(fs: Fortress, st: DefenseResolver.Stepper, stages: Array<DefenseSystem>) {
+    val k = fs.stage()
+    if (k == fs.stage) return
+    fs.stage = k
+    if (k < 0) st.useSystem(stages[3], 0f) else st.useSystem(stages[k], Float.MAX_VALUE)
+}
+
+/**
  * Vanilla's EMP AI trigger (L.java:15-59, _c91.getPotentialTargets(false)): with flux <= 0.9 (before the use's
  * cost) and not down, an enemy missile within 500, an enemy fighter within the radii + 500, or an enemy ship (not
  * phased) within the radii + 500 whose engines (its rear) lie within 500 + my radius and aren't behind its raised
