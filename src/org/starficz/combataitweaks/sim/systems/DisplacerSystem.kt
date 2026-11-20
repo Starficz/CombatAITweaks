@@ -59,35 +59,57 @@ fun isTeleporter(info: SystemInfo) = if (info.aiType.isNotEmpty()) info.aiType =
 fun isDisplacer(info: SystemInfo) = if (info.aiType.isNotEmpty()) info.aiType == "PHASE_DISPLACER" else isDisplacer(info.id)
 
 /**
- * One ship's displacer: charges (3 at most, 0.1 regained per engine second), a use that sets the destination 300 along
- * the movement direction and moves the ship there 0.25 s later (IN), the shield forced off for the jump, and the AI's
- * evaluation interval (0.25-0.5 s).
+ * One ship's displacer or phase teleporter (systems/I.java, RC7): a use sets the destination (the displacer: its range
+ * along the movement direction; the teleporter: the AI's point) and moves the ship there at the end of the charge-up
+ * (systemActivated); the shield is toggled off at the use; the ship is phased (hits pass, no fire) through the
+ * charge-up and charge-down unless the spec makes one vulnerable (phaseteleporter: vulnerable charge-up); busy until
+ * the charge-down ends, then the cooldown. Displacer: 3 charges, 0.1 regained per engine second, IN / OUT 0.25 s,
+ * range 300; teleporter (phaseteleporter.system): no charges, IN / OUT 0.5 s, cooldown 15 s, range 1,500, the
+ * velocity halved at the jump. The AI's evaluation interval is 0.25-0.5 s.
  */
 class Displacer(info: SystemInfo, phase: Float) {
-    val maxCharges = if (info.maxCharges in 1..99) info.maxCharges else 3
+    val teleporter = isTeleporter(info)
+    /** Charges at most (0: none, a cooldown system). */
+    val maxCharges = if (info.maxCharges in 1..99) info.maxCharges else if (teleporter) 0 else 3
     private val regen = if (info.regen > 0f) info.regen else 0.1f
     var charges = (if (info.charges in 0..99) info.charges.toFloat() else maxCharges.toFloat()) +
         info.regenProgress.coerceIn(0f, 0.999f)
-    val inTime = if (info.inTime > 0f) info.inTime else 0.25f
-    val range = if (info.range > 0f) info.range else 300f
-    /** Engine time of the pending jump (-1: none), its destination. */
+    private val timed = info.inTime + info.activeDur + info.outTime > 0f
+    val inTime = if (timed) info.inTime else if (teleporter) 0.5f else 0.25f
+    val outTime = if (timed) info.outTime else if (teleporter) 0.5f else 0.25f
+    val cooldown = if (timed) info.cooldownDur else if (teleporter) 15f else 0f
+    val range = if (info.range > 0f) info.range else if (teleporter) 1500f else 300f
+    val fluxPerUse = info.fluxPerUse
+    /** Sim time of the pending jump (-1: none), its destination. */
     var jumpAt = -1f
     var destX = 0f
     var destY = 0f
+    /** Sim time it can be used again (the current use's charge-down and cooldown, or the captured wait). */
+    var readyAt = if (info.state in 1..4) info.readyIn.coerceAtMost(1e9f) else 0f
+    /** Sim time window it is phased in (the jump's charge-up and / or charge-down). */
+    var phasedFrom = -1f
+    var phasedUntil = -1f
     var nextEval = 0.25f * phase
     /** The hull at the last evaluation, and the shield-off end of the last use. */
     var lastHull = -1f
     var shieldOffUntil = -1f
+    /** The teleporter AI's time of its last offensive jump (its 3 s gap; vanilla starts the clock at 5 s). */
+    var lastAttack = -5f
 
-    val ready get() = jumpAt < 0f && charges >= 1f
-    val full get() = charges >= maxCharges.toFloat()
+    fun ready(time: Float) = jumpAt < 0f && time >= readyAt && (maxCharges == 0 || charges >= 1f)
+    val full get() = maxCharges > 0 && charges >= maxCharges.toFloat()
 
     fun regen(dt: Float) { if (charges < maxCharges) charges = minOf(maxCharges.toFloat(), charges + regen * dt) }
 
-    fun use(time: Float, x: Float, y: Float, dirX: Float, dirY: Float) {
-        charges -= 1f
-        jumpAt = time + inTime
-        destX = x + dirX * range; destY = y + dirY * range
-        shieldOffUntil = time + 2f * inTime
+    /** Uses it at [time] toward (x, y), on a ship whose time mult is [tm]. */
+    fun use(time: Float, tm: Float, x: Float, y: Float) {
+        if (maxCharges > 0) charges -= 1f
+        val k = 1f / maxOf(0.01f, tm)
+        jumpAt = time + inTime * k
+        destX = x; destY = y
+        readyAt = jumpAt + (outTime + cooldown) * k
+        phasedFrom = if (teleporter) jumpAt else time
+        phasedUntil = jumpAt + outTime * k
+        shieldOffUntil = phasedUntil
     }
 }

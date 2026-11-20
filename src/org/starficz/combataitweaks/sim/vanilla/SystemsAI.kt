@@ -949,13 +949,40 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Agent?, tim
 }
 
 /**
- * Vanilla's PhaseDisplacerAI (systems.md §10.2, Y.java:44-248) at its 0.25-0.5 s interval, on the maneuver's
- * thrust as the heading. Modelled: the retreat hop, the defensive hop (in an enemy's reach and losing > 1% hull per
- * second, or flux > 0.8), the flee from a bigger ship and the two chase hops, the destination check (ships within
- * r + 50, hostile missiles within r + 300). Not modelled: orders and the far/coast-out hop, highThreat and the
- * incoming-damage / shield-coverage test, collision directions, the PURSUING flag (a target backing off instead).
+ * One step of [a]'s displacer / teleporter ([Displacer]): charges, the jump at the end of the charge-up (the
+ * teleporter halves the velocity and faces its target from there: systems/I.java:105-125, 213-218, RC7), and the
+ * phased window (hits pass, no fire, no shield) for a ship without its own phase cloak.
+ */
+internal fun VanillaSim.displacerTick(a: Agent, ds: Displacer, time: Float) {
+    ds.regen(DT * a.tm())
+    val b = a.body
+    if (ds.jumpAt >= 0f && time >= ds.jumpAt) {
+        b.x = ds.destX; b.y = ds.destY; ds.jumpAt = -1f
+        if (ds.teleporter) {
+            b.vx *= 0.5f; b.vy *= 0.5f
+            val ti = targetOf(a)
+            if (ti >= 0 && alive(agents[ti]) && length(agents[ti].body.x - b.x, agents[ti].body.y - b.y) < 1500f)
+                b.facing = angleOf(agents[ti].body.x - b.x, agents[ti].body.y - b.y)
+        }
+    }
+    if (a.info?.phase == null) {
+        val ph = time >= ds.phasedFrom && time < ds.phasedUntil
+        if (ph != a.phased) { a.phased = ph; a.stepper?.phased = ph }
+    }
+}
+
+/**
+ * Vanilla's PhaseDisplacerAI (systems.md §10.2, RC7 _c71.java:54-238) at its 0.25-0.5 s interval, on the maneuver's
+ * thrust as the heading; ready only once the last use's charge-down is over. Nothing without a clear destination
+ * (its range along the movement direction, [displacerDestOk]). Modelled: the coast-out hop with every charge (no
+ * target, no threat, heading within 20 deg of the movement), the retreat hop, the defensive hop (losing > 1 % hull
+ * per second with an enemy in reach or a missile due, or flux > 0.8 in reach), the chase hops, the destination check.
+ * Not modelled: orders, highThreat and its DO_NOT_VENT (the threat evaluator: v3.5 decision, retired-switches
+ * threatEval), collision directions, the dangerous-volume dodge with a missile outside the shield; PURSUING as
+ * [Agent.pursuing] (a CAT ship: its target backing off). A teleporter runs [teleporterAI].
  */
 internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, heading: Float, retreating: Boolean, target: Int) {
+    if (ds.teleporter) { teleporterAI(a, ds, time, heading, retreating, target); return }
     if (time < ds.nextEval) return
     val interval = 0.25f + 0.25f * ((hash(a.id + (time * 4f).toInt()) % 1000) / 1000f)
     ds.nextEval = time + interval
@@ -963,7 +990,7 @@ internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, headin
     val maxHull = max(1f, a.def?.maxHull ?: 1f)
     val hullDrop = ds.lastHull >= 0f && (ds.lastHull - hull) / maxHull / interval > 0.01f
     ds.lastHull = hull
-    if (!ds.ready || !alive(a)) return
+    if (!ds.ready(time) || !alive(a)) return
     val b = a.body
     // the heading: the maneuver's (NaN: none); the movement direction: the velocity (the facing when slow)
     val s = b.speed
@@ -971,17 +998,17 @@ internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, headin
     val aligned20 = !heading.isNaN() && abs(shortestRotation(heading, moveDir)) < 20f
     val aligned60 = !heading.isNaN() && abs(shortestRotation(heading, moveDir)) < 60f
     val ux = cos(Math.toRadians(moveDir.toDouble())).toFloat(); val uy = sin(Math.toRadians(moveDir.toDouble())).toFloat()
-    fun use(): Boolean {
-        if (!displacerDestOk(a, b.x + ux * ds.range, b.y + uy * ds.range)) return false
-        ds.use(time, b.x, b.y, ux, uy)
-        a.sysStarts += time
-        return true
-    }
-    if (retreating && aligned20) { use(); return }
-    // the defensive hop: an enemy in reach and losing hull, or at flux > 0.8 (vanilla's threat evaluator, RC7
-    // _c15.java:156-160, was ported and dropped in v3.5 by the user's decision; see docs/v3-design.md §14)
+    val dx = b.x + ux * ds.range; val dy = b.y + uy * ds.range
+    // the system's destination must be clear before any rule (_c71.java:120-123)
+    if (!displacerDestOk(a, dx, dy)) return
+    fun use() { ds.use(time, a.tm(), dx, dy); a.sysStarts += time }
     val threat = inEnemyReach(a)
-    if ((threat && hullDrop) || (threat && a.flux() > 0.8f)) { use(); return }
+    // coast out with every charge: no target, not engaged, nothing threatening (_c71.java:114-119)
+    if (ds.full && aligned20 && target < 0 && !threat) { use(); return }
+    if (retreating && aligned20) { use(); return }
+    // the defensive hop (vanilla's threat evaluator, RC7 _c15.java:156-160, was ported and dropped in v3.5 by the
+    // user's decision: the sim's in-reach test stands in for threat > 0 and someThreat)
+    if (((threat || missileEtaAt(a) < 2f) && hullDrop) || (threat && a.flux() > 0.8f)) { use(); return }
     if (target < 0 || retreating) return
     val t = agents[target]
     if (!alive(t)) return
@@ -1006,12 +1033,19 @@ internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, headin
     if (aligned60 && toward && meBigger && far2) use()
 }
 
-/** The displacer's destination check (Y.java:248-272): no ship within r + 50 (+ its radius), no hostile missile within r + 300. */
+/**
+ * The displacer's destination check (_c71.java:248-282, RC7): no ship (no fighters) within its radius + mine + 50, no
+ * allied ship facing it (within 15 deg of its facing) within the radii + 500, no hostile missile within my radius +
+ * 300 (vanilla: + the missile's radius, and only one closing on the point).
+ */
 internal fun VanillaSim.displacerDestOk(a: Agent, x: Float, y: Float): Boolean {
     val r = a.ship.collisionRadius
     for (e in agents) {
         if (e === a || !alive(e) || e.ship.hullClass == HullClass.FIGHTER) continue
-        if (length(e.body.x - x, e.body.y - y) < r + 50f + e.ship.collisionRadius) return false
+        val d = length(e.body.x - x, e.body.y - y)
+        if (d < r + 50f + e.ship.collisionRadius) return false
+        if (e.owner == a.owner && d < r + 500f + e.ship.collisionRadius &&
+            abs(shortestRotation(e.body.facing, angleOf(x - e.body.x, y - e.body.y))) <= 15f) return false
     }
     val xy = missileXY(a.owner)
     var k = 0
@@ -1019,6 +1053,132 @@ internal fun VanillaSim.displacerDestOk(a: Agent, x: Float, y: Float): Boolean {
     return true
 }
 
+/**
+ * Vanilla's phase teleporter AI (AI type PHASE_TELEPORTER_2: RC7 combat/ai/system/B.java, identified by its
+ * teleporter-type system and its newer code; [I]) at its 0.25-0.5 s interval: the retreat jump (the full range along
+ * the heading); the defensive jump (losing > 1 % hull per second with an enemy in reach or a missile due, or in reach
+ * at flux > 1 - its use - 0.1) to the first clear point ([teleportDestOk]) on a ring of my radius + the target's reach
+ * + 300 + its radius (no target: the range) around the heading (backing off: behind), then +-30 deg steps; then
+ * [teleportAttack]. Not modelled: orders, highThreat, collisions, the dangerous-volume dodge, the back-off flux clause
+ * (its 2 s damage statistic).
+ */
+internal fun VanillaSim.teleporterAI(a: Agent, ds: Displacer, time: Float, heading: Float, retreating: Boolean, target: Int) {
+    if (time < ds.nextEval) return
+    val interval = 0.25f + 0.25f * ((hash(a.id + (time * 4f).toInt()) % 1000) / 1000f)
+    ds.nextEval = time + interval
+    val st = a.stepper ?: return
+    val maxHull = max(1f, a.def?.maxHull ?: 1f)
+    val hullDrop = ds.lastHull >= 0f && (ds.lastHull - st.hull) / maxHull / interval > 0.01f
+    ds.lastHull = st.hull
+    if (!ds.ready(time) || !alive(a) || st.flux + ds.fluxPerUse > st.maxFlux) return
+    val b = a.body
+    val t = if (target >= 0 && alive(agents[target])) agents[target] else null
+    if (retreating && !heading.isNaN()) {
+        val h = Math.toRadians(heading.toDouble())
+        teleport(a, ds, time, b.x + cos(h).toFloat() * ds.range, b.y + sin(h).toFloat() * ds.range); return
+    }
+    val threat = inEnemyReach(a)
+    val useLevel = ds.fluxPerUse / max(1f, st.maxFlux)
+    if (((threat || missileEtaAt(a) < 2f) && hullDrop) || (threat && a.flux() > 1f - useLevel - 0.1f)) {
+        val dir0 = if (a.backingOff) b.facing + 180f else if (!heading.isNaN()) heading else 360f * ((hash(a.id + "tp" + (time * 4f).toInt()) % 1000) / 1000f)
+        val ring = a.ship.collisionRadius + (if (t != null) t.threatRange() + 300f + t.ship.collisionRadius else ds.range)
+        for (k in 0..11) {
+            val off = if (k == 11) 180f else ((k + 1) / 2) * 30f * (if (k % 2 == 1) 1f else -1f)
+            val h = Math.toRadians((dir0 + off).toDouble())
+            val px = b.x + cos(h).toFloat() * ring; val py = b.y + sin(h).toFloat() * ring
+            if (teleportDestOk(a, px, py, null)) { teleport(a, ds, time, px, py); return }
+        }
+    }
+    if (t != null && !retreating && time - ds.lastAttack >= 3f) teleportAttack(a, ds, time, t)
+}
+
+private fun VanillaSim.teleport(a: Agent, ds: Displacer, time: Float, x: Float, y: Float) {
+    if (ds.fluxPerUse > 0f) a.stepper?.addFlux(ds.fluxPerUse)
+    ds.use(time, a.tm(), x, y)
+    a.sysStarts += time
+}
+
+/**
+ * The teleporter's attack (B.java:296-382, RC7), 3 s after its last one, not down, flux <= 0.5: a chase to the
+ * midpoint when the target is beyond gun range + 0.75 radii + 300 (or beyond the gun range and opening) and is
+ * vulnerable (overloaded or venting > 5 s) or pursued; or, with 1.5 x the target's free flux or under 0.1 flux, a
+ * flank: of the points every 30 deg around the target at 0.75 x the gun range + half the radii, within the range and
+ * clear, the one most behind it ([teleportFlank]); not when that is where it already is.
+ */
+private fun VanillaSim.teleportAttack(a: Agent, ds: Displacer, time: Float, t: Agent) {
+    if (a.down() || a.flux() > 0.5f) return
+    val b = a.body
+    val d = dist(a, t)
+    val rr = 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
+    val gun = a.ranges?.maxGun ?: a.ship.weaponReach
+    val pursuing = if (a.cat) t.backingOff else a.pursuing
+    if ((d > gun + rr + 300f || (d > gun + rr && closing(t, a) < 0f)) && (t.disabled(5f, 5f) || pursuing)) {
+        val mx = 0.5f * (b.x + t.body.x); val my = 0.5f * (b.y + t.body.y)
+        if (teleportDestOk(a, mx, my, t)) { teleport(a, ds, time, mx, my); ds.lastAttack = time; return }
+    }
+    if (a.fluxAvailable() <= 1.5f * t.fluxAvailable() && a.flux() >= 0.1f) return
+    val radius = 0.75f * gun + 0.5f * (a.ship.collisionRadius + t.ship.collisionRadius)
+    var best = -1f; var bx = 0f; var by = 0f
+    for (k in 0 until 12) {
+        val h = Math.toRadians((t.body.facing + 30f * k).toDouble())
+        val px = t.body.x + cos(h).toFloat() * radius; val py = t.body.y + sin(h).toFloat() * radius
+        if (length(px - b.x, py - b.y) > ds.range || !teleportDestOk(a, px, py, t)) continue
+        val score = teleportFlank(a, t, px, py)
+        if (score > best && score > 0f) { best = score; bx = px; by = py }
+    }
+    if (best <= 0f) return
+    // Misc.getPointAtRadius(p, 50): a point 50 from it (vanilla's random direction; the sim's seeded)
+    val j = Math.toRadians(360.0 * ((hash(a.id + "tpj" + (time * 4f).toInt()) % 1000) / 1000.0))
+    bx += cos(j).toFloat() * 50f; by += sin(j).toFloat() * 50f
+    if (abs(shortestRotation(angleOf(b.x - t.body.x, b.y - t.body.y), angleOf(bx - t.body.x, by - t.body.y))) < 30f &&
+        length(bx - b.x, by - b.y) < a.ship.collisionRadius + 100f) return
+    teleport(a, ds, time, bx, by); ds.lastAttack = time
+}
+
+/**
+ * A flank point's score (B.java:401-501): -1 when the enemies of size >= mine - 2 (or destroyers) within 2,200 of it,
+ * with the target, have one other than the target over 60 deg off the line from their centroid to me; else how far
+ * behind the target the point is (the angle between its facing and the bearing to the point).
+ */
+private fun VanillaSim.teleportFlank(a: Agent, t: Agent, px: Float, py: Float): Float {
+    var cx = t.body.x * sizeNum(t); var cy = t.body.y * sizeNum(t); var w = sizeNum(t)
+    for (e in agents) {
+        if (e === t || !teleportFlankCounts(a, e, px, py)) continue
+        val s = sizeNum(e); cx += e.body.x * s; cy += e.body.y * s; w += s
+    }
+    cx /= w; cy /= w
+    for (e in agents) {
+        if (e === t || !teleportFlankCounts(a, e, px, py)) continue
+        if (abs(shortestRotation(angleOf(e.body.x - cx, e.body.y - cy), angleOf(a.body.x - e.body.x, a.body.y - e.body.y))) > 60f) return -1f
+    }
+    return abs(shortestRotation(t.body.facing, angleOf(px - t.body.x, py - t.body.y)))
+}
+
+private fun VanillaSim.teleportFlankCounts(a: Agent, e: Agent, px: Float, py: Float) =
+    e.owner != a.owner && e.owner in 0..1 && alive(e) && e.ship.hullClass != HullClass.FIGHTER &&
+        (e.ord() >= a.ord() - 2 || e.ship.hullClass == HullClass.DESTROYER) && length(e.body.x - px, e.body.y - py) < 2200f
+
+/**
+ * The teleporter's destination check (B.java:147-188, RC7): no ship but [exclude] (enemy fighters count; the sim:
+ * ships only) within the radii, no allied ship facing it (15 deg) within the radii + 500, no enemy ship within the
+ * radii + 750, no hostile missile within my radius + 750 (vanilla: + its radius, closing on the point).
+ */
+internal fun VanillaSim.teleportDestOk(a: Agent, x: Float, y: Float, exclude: Agent?): Boolean {
+    val r = a.ship.collisionRadius
+    for (e in agents) {
+        if (e === a || e === exclude || !alive(e) || e.ship.hullClass == HullClass.FIGHTER) continue
+        val d = length(e.body.x - x, e.body.y - y)
+        val rs = e.ship.collisionRadius
+        if (d < r + rs) return false
+        if (e.owner == a.owner) {
+            if (d < r + rs + 500f && abs(shortestRotation(e.body.facing, angleOf(x - e.body.x, y - e.body.y))) <= 15f) return false
+        } else if (e.owner in 0..1 && d < r + rs + 750f) return false
+    }
+    val xy = missileXY(a.owner)
+    var k = 0
+    while (k < xy.size) { if (length(xy[k] - x, xy[k + 1] - y) < r + 750f) return false; k += 2 }
+    return true
+}
 /** Inside some enemy ship's threat range (+ radii). */
 internal fun VanillaSim.inEnemyReach(a: Agent): Boolean = agents.any { e ->
     e.owner != a.owner && e.owner in 0..1 && alive(e) &&

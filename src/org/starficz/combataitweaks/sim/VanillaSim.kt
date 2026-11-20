@@ -190,8 +190,8 @@ class VanillaSim(
         /** Its fortress shield (FortressShield.kt); null: none. KEEP_SHIELDS_ON from its AI until (sim time). */
         val fortress = ship.system?.takeIf { isFortress(it) }?.let { Fortress(it, phase) }
         var keepShieldsUntil = -1f
-        /** Its phase displacer (systems.md §10); null: none. */
-        val disp = ship.system?.takeIf { isDisplacer(it) }?.let { Displacer(it, phase) }
+        /** Its phase displacer (systems.md §10) or phase teleporter; null: none. */
+        val disp = ship.system?.takeIf { isDisplacer(it) || isTeleporter(it) }?.let { Displacer(it, phase) }
         /** Its mobility system under the per-system model ([MobilityRun]); null: none. */
         val mob = ship.system?.let { s -> mobilityKind(s)?.let { MobilityRun(s, it, phase) } }
         /** ~5 s averages for the jets AI: the share of time backing off, the hard flux level's slope (per second). */
@@ -638,10 +638,7 @@ class VanillaSim(
         /** Mobility ticks, decisions and movement, fighters, and this step's paths. */
         fun moveStep(i: Int, time: Float) {
             for (a in agents) { boostTick(a); a.mob?.let { tickMobility(a, it) } ?: run { a.lim = a.baseLim } }
-            for (a in agents) a.disp?.let { ds ->
-                ds.regen(DT * a.tm())
-                if (ds.jumpAt >= 0f && time >= ds.jumpAt) { a.body.x = ds.destX; a.body.y = ds.destY; ds.jumpAt = -1f }
-            }
+            for (a in agents) a.disp?.let { ds -> displacerTick(a, ds, time) }
             // decisions and movement
             for (a in agents) {
                 if (steer.steers(a)) {
