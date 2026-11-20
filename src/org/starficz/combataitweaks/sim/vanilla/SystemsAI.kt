@@ -58,22 +58,31 @@ internal fun VanillaSim.mobility(a: Agent, time: Float, want: Boolean) {
  * frigates and destroyers ended 160-330 closer to their enemies than real at +10 s).
  */
 internal fun VanillaSim.boostTick(a: Agent) {
-    if (a.boostSpeed <= 0f) return
     val st = a.stepper
-    val level = a.ship.zeroFluxLevel
     val maxF = max(1f, st?.maxFlux ?: 1f)
+    // a ship with launch bays whose fighters aren't pulled back is held at a flux floor (Ship.java:2574-2597, RC4):
+    // Helmsmanship's 1 % + a frame's dissipation + min(100, 1 % of max flux), raised as soft flux. So it never gets
+    // the zero-flux boost, and its systems' AIs never see it at zero flux (the burn drive's "flux at 0" want).
+    // Carriers ran 1.2-1.4x real speed without it (condor 75 vs 53.5); real ones idle at ~2 % flux
+    val pulledBack = carriers.getOrNull(a.index)?.pullBack ?: a.info?.pullBackFighters
+    val floor = pulledBack == false
+    if (floor && st != null && !a.down()) {
+        val at = CARRIER_FLUX_FLOOR * maxF + DT * (a.def?.dissipation ?: 0f) + min(CARRIER_FLUX_FLOOR_CAP, CARRIER_FLUX_FLOOR * maxF)
+        if (st.flux < at) st.addFlux(at - st.flux)
+    }
+    if (a.boostSpeed <= 0f) return
+    val level = a.ship.zeroFluxLevel
     // vanilla (String.java:250-283, 405-425): the timer runs while the flux level is at or below the minimum; any
     // increase that takes flux above it (shield upkeep, firing, hits) resets it; venting / overloaded reset it
     val rose = st != null && st.risePeak >= 0f && st.risePeak / maxF > level
-    // a ship with launch bays whose fighters aren't pulled back is held at a flux floor above the zero-flux level
-    // (Ship.java:2574-2597, RC4: Helmsmanship's level + a frame's dissipation + min(100, 1 % of max flux)): no boost.
-    // Carriers ran 1.2-1.4x real speed without it (condor 75 vs 53.5)
-    val pulledBack = carriers.getOrNull(a.index)?.pullBack ?: a.info?.pullBackFighters
-    val floor = pulledBack == false
     val zero = !floor && st != null && !a.down() && st.flux / maxF <= level + 1e-4f
     a.zeroFor = if (zero && !rose) a.zeroFor + DT else 0f
     a.baseLim = if (zero && a.zeroFor >= BOOST_DELAY) a.boostedLim else a.cruiseLim
 }
+
+/** The carrier flux floor's fraction of max flux (Helmsmanship.ZERO_FLUX_LEVEL 1 %, and the 1 % term) and its cap. */
+private const val CARRIER_FLUX_FLOOR = 0.01f
+private const val CARRIER_FLUX_FLOOR_CAP = 100f
 
 internal fun VanillaSim.tickMobility(a: Agent, run: MobilityRun) {
     // the system's clock runs on the ship's time (a time-mult ship's charge-up, active time and cooldown are shorter)
