@@ -21,10 +21,23 @@ import org.starficz.combataitweaks.sim.systems.*
 // ------------------------------------------------------------------------------------------------ shared inputs
 
 /**
- * The threat evaluator's threat total / k ([VanillaSim.threatLevelOf], vanilla's _c57); without it the sim's stand-in
- * (today's): 0.2 inside some enemy's reach (threat > 0, someThreat: > 0.1 k), else 0; never highThreat (> 0.5 k).
+ * The threat evaluator's level over its k (_c57.java:225-235, RC7: Σ weight / norm against k = 2 + bravery, 7 for
+ * every personality in personalities.csv), refreshed at its own 0.25-0.5 s cadence ([threatEval]): the system AIs'
+ * highThreat is > 0.5 (_c57.String()), someThreat > 0.1 (Ó00000()).
  */
-internal fun VanillaSim.threatLevel(a: Agent): Float = threatLevelOf?.invoke(a) ?: (if (inEnemyReach(a)) 0.2f else 0f)
+internal fun VanillaSim.threatLevel(a: Agent): Float {
+    threatEval(a, now)
+    return vsOf(a).threatLevel() / THREAT_K
+}
+
+/** _c57's k: 2 + the officer's bravery (personalities.csv: 5 for every personality). */
+internal const val THREAT_K = 7f
+
+/** The threat evaluator's primary threat (agent index) while IN_CRITICAL_DPS_DANGER is set (the phase AI's), else -1. */
+internal fun VanillaSim.criticalThreat(a: Agent): Int {
+    val vs = a.vs ?: return -1
+    return if (now < vs.criticalUntil) vs.primary else -1
+}
 
 /**
  * Vanilla's missileDir (CollisionAnalysisModule, shields.md §1.3): the bearing to the most dangerous imminent hostile
@@ -78,21 +91,20 @@ internal fun VanillaSim.shieldCovers(a: Agent, dir: Float): Boolean {
 }
 
 /**
- * The damper omega's disabled weight (P.java:200-226, RC7): mount weights (S1 M2 L4) of its disabled weapons + the
- * share of its engines disabled x all the weights; 0 without the damage model's hooks ([VanillaSim.weaponDisabledOf],
- * [VanillaSim.engineDisabledOf]).
+ * The damper omega's disabled weight (P.java:200-226, RC7): mount weights (S1 M2 L4) of its disabled weapons (the
+ * damage model's component health, [DefenseResolver.Stepper.weaponDisabled]) + the share of its engines disabled x all
+ * the weights.
  */
-internal fun VanillaSim.disabledWeight(a: Agent): Float {
-    val wd = weaponDisabledOf; val ed = engineDisabledOf
-    if (wd == null && ed == null) return 0f
+internal fun disabledWeight(a: Agent): Float {
     val ws = a.shooter?.weapons ?: return 0f
+    val st = a.stepper ?: return 0f
     var dis = 0f; var all = 0f
     for (k in ws.indices) {
         val w = when (ws[k].size) { 3 -> 4f; 2 -> 2f; else -> 1f }
         all += w
-        if (wd?.invoke(a, k) == true) dis += w
+        if (st.weaponDisabled(k)) dis += w
     }
-    return dis + (ed?.invoke(a) ?: 0f) * all
+    return dis + st.engineDisabledShare * all
 }
 
 private fun VanillaSim.roll(a: Agent, salt: String, time: Float) = (hash(a.id + salt + (time * 8f).toInt()) % 1000) / 1000f
@@ -110,12 +122,18 @@ internal fun VanillaSim.supportAI(a: Agent, s: SupportSystem, time: Float, incom
         SupportKind.MINE_STRIKE -> if (due(a, s, time)) mineStrikeAI(a, s, time)
         SupportKind.INTERDICTOR -> {
             // the flameout lands at the end of the charge-up
-            if (s.count >= 0 && s.effectFrom >= 0f && time >= s.effectFrom) { flameOutEngines?.invoke(agents[s.count]); s.effectFrom = -1f }
+            if (s.count >= 0 && s.effectFrom >= 0f && time >= s.effectFrom) {
+                agents[s.count].stepper?.interdict(INTERDICT_LIMIT, hash(a.id + "#interdict" + (time * 20f).toInt()).toInt())
+                s.effectFrom = -1f
+            }
             if (due(a, s, time)) interdictorAI(a, s, time)
         }
-        SupportKind.TARGETING_FEED, SupportKind.RESERVE_DEPLOYMENT, SupportKind.RECALL_DEVICE ->
+        SupportKind.TARGETING_FEED, SupportKind.RESERVE_DEPLOYMENT, SupportKind.RECALL_DEVICE -> {
+            // a reserve deployment adds its craft at full effect (the end of the charge-up: ReserveWingStats.apply)
+            if (s.kind == SupportKind.RESERVE_DEPLOYMENT && s.effectFrom >= 0f && time >= s.effectFrom) { reserveDeploy(a); s.effectFrom = -1f }
             if (due(a, s, time, if (s.kind == SupportKind.RECALL_DEVICE) 1f else 0.25f, if (s.kind == SupportKind.RECALL_DEVICE) 1f else 0.25f))
                 carrierSystemAI(a, s, time)
+        }
         SupportKind.DRONE_LAUNCHER -> if (due(a, s, time)) droneLauncherAI(a, s, time)
         SupportKind.FLARE_JAMMER -> {}
     }
@@ -412,8 +430,8 @@ internal fun VanillaSim.strikeFighter(f: SimShip): Boolean = inputs.shooterById[
  * Vanilla's interdictor AI (RC7 ai/system/OoOo.java:48-112): on its target (not phased) within 1,000 - 0.75 x the
  * radii, flux + the use <= 0.75 (unless the use alone is 0.75); used when it closes on the target (> 5 su/s) that is
  * faster than it, or an ally near the target (within 1,500 + its radius) closes on it and it is faster than that ally,
- * or the target faces it (within 105 deg) and isn't faster. Effect (InterdictorArrayStats): the target's engines flame
- * out at the end of the charge-up ([VanillaSim.flameOutEngines]; none without engine damage in the sim).
+ * or the target faces it (within 105 deg) and isn't faster. Effect (InterdictorArrayStats): at the end of the charge-up
+ * the target's engines are disabled up to its flameout fraction ([DefenseResolver.Stepper.interdict]).
  */
 private fun VanillaSim.interdictorAI(a: Agent, s: SupportSystem, time: Float) {
     if (!s.ready(time) || a.down()) return
@@ -437,65 +455,140 @@ private fun VanillaSim.interdictorAI(a: Agent, s: SupportSystem, time: Float) {
     s.effectFrom = time + s.inTime / max(0.01f, a.tm())
 }
 
+/** The engine controller's flameout fraction (ShipEngineController.getFlameoutFraction, H.java:308): the interdictor's limit. */
+internal const val INTERDICT_LIMIT = 0.5f
+
 /**
  * The carrier systems' AIs (RC7 ai/system: targeting feed S.java:44-160, reserve deployment _c73.java:42-157, recall
- * device if.java:42-170), over the ship's fighters ([VanillaSim.fighterList] with it as carrier; a wing member in an
- * attack run: one with a target within 2,000; strike-armed x2): DO_NOT_VENT while on. Targeting feed: half its
- * fighters (and half its full wings) in attack runs. Reserve deployment: a target within its fighters' range, at most
- * half in attack runs. Recall device: three quarters of its fighters (and a third of its full wings) in need of a
- * refit (under 40 % hull), or after 5 s of over 60 % / 40 %. Effect: [VanillaSim.fighterSystem].
+ * device if.java:42-170), over the carrier's wings ([CarrierFighters.wings]: their members in space, M.getWingMembers):
+ * DO_NOT_VENT while on (1 s; the recall device 3 s), nothing while cooling down or overloaded / venting, and no use when
+ * the flux + the use would pass 0.75 (unless the use alone is 0.75). The effects: [VanillaSim.carrierSystemUsed].
  */
 private fun VanillaSim.carrierSystemAI(a: Agent, s: SupportSystem, time: Float) {
     if (s.active(time)) { a.doNotVentUntil = max(a.doNotVentUntil, time + if (s.kind == SupportKind.RECALL_DEVICE) 3f else 1f); return }
     if (!s.ready(time) || a.down()) return
     val st = a.stepper ?: return
+    val cf = carriers[a.index] ?: return
     val use = s.info.fluxPerUse / max(1f, st.maxFlux)
-    if (a.flux() + use > 0.75f && use < 0.75f) return
-    var members = 0f; var spec = 0f; var attacking = 0f; var refit = 0f; var range = 0f
-    for (f in fighterList) {
-        if (f.wing?.carrier !== a) continue
-        val wt = if (strikeFighter(f.ship)) 2f else 1f
-        spec += wt
-        if (f.dead) continue
-        members += wt
-        range = max(range, f.ship.wingRange)
-        if (f.target >= 0 && length(agents[f.target].body.x - f.body.x, agents[f.target].body.y - f.body.y) < 2000f) attacking += wt
-        if (f.hp < 0.4f * f.maxHp) refit += wt
-    }
-    if (spec <= 0f) return
+    val fluxOk = !(a.flux() + use > 0.75f && use < 0.75f)
     val want = when (s.kind) {
-        SupportKind.TARGETING_FEED -> attacking / max(1f, members) >= 0.5f && attacking / max(1f, spec) >= 0.5f
-        SupportKind.RESERVE_DEPLOYMENT -> {
-            val ti = targetOf(a)
-            ti >= 0 && (range <= 0f || dist(a, agents[ti]) <= range) &&
-                attacking / max(1f, members) <= 0.5f && attacking / max(1f, spec) <= 0.5f
-        }
-        else -> {
-            if (members <= 0f) false else {
-                val a1 = max(0.1f, refit) / max(0.1f, members); val a2 = max(0.1f, refit) / max(0.1f, spec)
-                if (s.timer <= 0f && a1 > 0.6f && a2 > 0.4f) s.timer = time + 5f
-                (a1 >= 0.75f && a2 >= 0.33f) || (s.timer > 0f && time >= s.timer)
-            }
-        }
+        SupportKind.TARGETING_FEED -> fluxOk && feedWanted(cf)
+        SupportKind.RESERVE_DEPLOYMENT -> fluxOk && reserveWanted(a, cf)
+        else -> recallWanted(a, cf, s, time, fluxOk)
     }
     if (!want || !useSupport(a, s, time)) return
-    s.timer = 0f
-    a.doNotVentUntil = max(a.doNotVentUntil, time + 1f)
-    fighterSystem?.invoke(a, s.kind, s.inTime + s.activeDur + s.outTime)
+    a.doNotVentUntil = max(a.doNotVentUntil, time + if (s.kind == SupportKind.RECALL_DEVICE) 3f else 1f)
+    carrierSystemUsed(a, cf, s, time)
+}
+
+/** A wing's weight in the carrier systems' votes: bombers x2, interceptors x[interceptor]. */
+private fun wingWeight(w: Wing, interceptor: Float): Float = when (w.role) { ROLE_BOMBER -> 2f; ROLE_INTERCEPTOR -> interceptor; else -> 1f }
+
+/** The share of a wing's flying members' weapon weight (S1 M2 L4) firing (support and interceptor wings, S.java:79-110). */
+private fun VanillaSim.wingFiring(w: Wing): Float {
+    var firing = 0f; var total = 0f
+    for (f in w.members) {
+        if (f.dead || f.returning) continue
+        val g = f.gun ?: gunOf[f.id]?.also { f.gun = it } ?: continue
+        val ws = g.shooter.weapons
+        for (k in ws.indices) {
+            val wt = when (ws[k].size) { 3 -> 4f; 2 -> 2f; else -> 1f }
+            if (g.volley.cycling(k)) firing += wt
+            total += wt
+        }
+    }
+    return firing / max(1f, total)
 }
 
 /**
+ * The targeting feed's vote (S.java:63-152): its wings' members in space (weighted), those of wings whose leader is in
+ * an attack run or that are support (or interceptors firing), at least half of them and of the full wings.
+ */
+private fun VanillaSim.feedWanted(cf: CarrierFighters): Boolean {
+    var att = 0f; var cur = 0f; var full = 0f
+    for (w in cf.wings) {
+        val k = wingWeight(w, 0.5f)
+        var m = w.flying * k; var n = w.size * k
+        var fire = 0f
+        if (w.role == ROLE_SUPPORT || w.role == ROLE_INTERCEPTOR) {
+            fire = wingFiring(w)
+            if (fire > 0.45f) { m *= 0.4f; n *= 0.4f } else { m = 0f; n = 0f }
+        }
+        if (w.inRun || w.role == ROLE_SUPPORT || (w.role == ROLE_INTERCEPTOR && fire > 0.45f)) att += m
+        cur += m; full += n
+    }
+    return att / max(1f, cur) >= 0.5f && att / max(1f, full) >= 0.5f
+}
+
+/**
+ * The reserve deployment's vote (_c73.java:61-143): a ship target within its shortest wing range; at most half its
+ * members (and of the full wings) in attack runs; the extra craft already out at most a quarter of what it can add.
+ */
+private fun VanillaSim.reserveWanted(a: Agent, cf: CarrierFighters): Boolean {
+    val ti = targetOf(a)
+    if (ti < 0) return false
+    var range = Float.MAX_VALUE
+    for (w in cf.wings) if (w.range > 0f && w.range < range) range = w.range
+    if (dist(a, agents[ti]) > range) return false
+    var att = 0f; var cur = 0f; var full = 0f; var extra = 0f; var add = 0f
+    for (w in cf.wings) {
+        val k = wingWeight(w, 0.5f)
+        val m = w.flying * k
+        if (w.inRun) att += m
+        cur += m; full += w.size * k
+        extra += max(0, w.flying - w.size) * k
+        if (w.extraCraft) add += w.size * k
+    }
+    cur = max(1f, cur); full = max(1f, full); add = max(1f, add)
+    return att / cur <= 0.5f && att / full <= 0.5f && extra / add <= 0.25f
+}
+
+/**
+ * The recall device's vote (if.java:63-166): with a ship target, over its fighters in space (weight 1, bombers 2,
+ * interceptors 0.1) those needing a refit (M.fighterNeedsRefit, or under 40 % hull); used when three quarters of them
+ * and a third of the full wings' weight need one, or once its timer runs out: 5 s from the last check with over 60 % /
+ * 40 % (the timer starts at 100,000 s and is reset to that by a use).
+ */
+private fun VanillaSim.recallWanted(a: Agent, cf: CarrierFighters, s: SupportSystem, time: Float, fluxOk: Boolean): Boolean {
+    if (s.timer == 0f) s.timer = RECALL_TIMER
+    if (targetOf(a) < 0) return false
+    var need = 0f; var all = 0f; var n = 0; var full = 0f
+    for (w in cf.wings) {
+        val k = wingWeight(w, 0.1f)
+        full += w.size * k
+        for (f in w.members) {
+            if (f.dead) continue
+            n++
+            all += k
+            if (f.hp < 0.4f * f.maxHp || needsRefit(f, w, cf, a)) need += k
+        }
+    }
+    if (n <= 0) return false
+    val r1 = max(0.1f, need) / max(0.1f, all); val r2 = max(0.1f, need) / max(0.1f, full)
+    if (!fluxOk) return false
+    if (time < s.timer) {
+        if (r1 > 0.6f && r2 > 0.4f) s.timer = time + 5f
+        if (r1 < 0.75f || r2 < 0.33f) return false
+    }
+    s.timer = time + RECALL_TIMER
+    return true
+}
+
+/** The recall device AI's idle timer (if.java:30: 100,000 s, effectively never). */
+private const val RECALL_TIMER = 100000f
+
+/**
  * Vanilla's drone launcher AI (DRONE_LAUNCHER_PD / _STANDARD, RC7 ai/system/int.java:47-110) over its drones (its
- * fighters): recall (1) when their mean hull is under half and a high threat stands (the PD variant: no missileDir),
- * deploy (0) when two or more are missing or under a high threat or when they are healthy, else recall without some
- * threat. Effect: [VanillaSim.fighterSystem] with the order as the value.
+ * fighters in space): recall (1) when their mean hull is under half and a high threat stands (the PD variant: no
+ * missileDir), deploy (0) when two or more are missing or under a high threat or when they are healthy, else recall
+ * without some threat. Effect: [VanillaSim.droneOrder].
  */
 private fun VanillaSim.droneLauncherAI(a: Agent, s: SupportSystem, time: Float) {
     var hull = 0f; var n = 0f; var all = 0
     for (f in fighterList) {
         if (f.wing?.carrier !== a) continue
         all++
-        if (f.dead) continue
+        if (f.dead || f.landAt >= 0f) continue
         hull += f.hp / max(1f, f.maxHp); n++
     }
     val lvl = threatLevel(a)
@@ -509,5 +602,5 @@ private fun VanillaSim.droneLauncherAI(a: Agent, s: SupportSystem, time: Float) 
         else -> -1
     }
     // (stamp: the last order + 1; 0 none yet)
-    if (order >= 0 && order + 1 != s.stamp) { s.stamp = order + 1; fighterSystem?.invoke(a, s.kind, order.toFloat()) }
+    if (order >= 0 && order + 1 != s.stamp) { s.stamp = order + 1; droneOrder(a, order, time) }
 }

@@ -233,12 +233,16 @@ private fun ShipAPI.pdBonus(w: WeaponAPI): Float =
 private fun ShipAPI.beamsHardFlux(): Boolean =
     runCatching { hasListenerOfClass(HighScatterAmp.HighScatterAmpDamageDealtMod::class.java) }.getOrDefault(false)
 
-/** The ship system as a damage threat, when its AI hints give it threat damage (see [SystemThreat]). */
+/**
+ * The ship system as a damage threat, when its AI hints give it threat damage (see [SystemThreat]); an EMP emitter
+ * (AI type EMP: emp.system has no threat damage) always, its arcs' damage and EMP from its spec (systems/D.java:81-82).
+ */
 private fun ShipAPI.captureSystemThreat(): SystemThreat? {
     val sys = system ?: return null
     val spec = sys.specAPI
+    val empEmitter = SystemAiType.of(spec) == "EMP"
     val hints = spec.aiHints2 ?: return null
-    if (hints.threatDamage <= 0f) return null
+    if (hints.threatDamage <= 0f && !empEmitter) return null
     // systems without ammo report a huge max ammo; treat anything plausible as a real ammo count
     val hasAmmo = sys.maxAmmo in 1..1000
     val reload = if (hasAmmo && sys.ammo <= 0) {
@@ -269,13 +273,15 @@ private fun ShipAPI.captureSystemThreat(): SystemThreat? {
         readyIn = max(readyIn, reload) / tm,
         cycle = ((sys.chargeUpDur + sys.chargeActiveDur + sys.chargeDownDur + sys.cooldown) / tm).coerceAtLeast(1f),
         uses = if (hasAmmo) max(sys.ammo, 1) else Int.MAX_VALUE,
-        damage = hints.threatDamage,
+        damage = if (empEmitter) spec.damage else hints.threatDamage,
         emp = spec.empDamage.coerceAtLeast(0f),
         kind = (spec.damageType ?: DamageType.ENERGY).toKind(),
         range = provider?.takeIf { droneStrike }?.let { runCatching { it.getMaxRange(this) }.getOrNull() } ?: spec.getThreatRange(mutableStats),
         arc = spec.threatArc.takeIf { it > 0f } ?: 360f,
         angle = spec.threatAngle,
-        speed = provider?.takeIf { droneStrike }?.let { runCatching { it.missileSpeed }.getOrNull() }?.takeIf { it > 0f } ?: hints.threatSpeed,
+        // (an EMP arc lands at once)
+        speed = if (empEmitter) 100000f
+            else provider?.takeIf { droneStrike }?.let { runCatching { it.missileSpeed }.getOrNull() }?.takeIf { it > 0f } ?: hints.threatSpeed,
         id = spec.id,
         fluxPerUse = sys.fluxPerUse,
         drones = drones,

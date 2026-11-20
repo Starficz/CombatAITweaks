@@ -170,7 +170,7 @@ class VanillaSim(
                     if (id in snap.cat) catPolicy.ventAt(id) else NEVER,
                     // the game vents a CAT ship only from Tuning.noFlux (the vent test's gate)
                     Tuning.noFlux)
-                // its weapons' health (damage disables them: componentHolds); its live flux for its own hits' mods
+                // its weapons' health (damage disables them: weaponDamage); its live flux for its own hits' mods
                 .also { st -> shooter?.let { sh -> st.bindWeapons(sh.weapons); sourceMods?.get(id)?.gate = st.gate } }
         }
         // its mobility system (the pursuer's rules, plan section 5.4): on until, ready at
@@ -244,6 +244,9 @@ class VanillaSim(
          * (new.java:446-448, RC7; the flag's default 0.5 s); autofire reads it ([Volley.nonEssential]).
          */
         var nonEssentialUntil = if (info?.flags?.contains("DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS") == true) 0.5f else -1f
+        /** BACK_OFF_MIN_RANGE (its value, until): a lidar array's AI sets it for 1 s each interval with a target ([lidarFlags]). */
+        var backOffMinRange = 0f
+        var backOffMinUntil = -1f
         /**
          * The engine's "corner cheese" stand-off (CombatEngine.checkCornerCheese, oO0O.java:303-322): its target sits in
          * a map corner, so it gets BACK_OFF + BACK_OFF_MIN_RANGE 3,700 every second; kept all horizon against that
@@ -360,12 +363,10 @@ class VanillaSim(
         /** The phased top-speed cut in the captured top speed (a snapshot taken phased), else 1. */
         val capturedPhaseSpeedMult = if (info?.phase?.phasedNow == true) phaseSpeedMult(ship.hardFluxLevel) else 1f
         /** Vanilla's attack uncloak waits rand(2-8) s since the last one (shields.md §4; unknown before: from the snapshot). */
-        var attackUncloakRef = 0f
         var attackUncloakGap = 2f + 6f * ((hash(ship.id + "uncloak") % 1000) / 1000f)
         var phaseLatch = false
         var phaseToggleAt = -99f
         var uncloakedAt = -99f
-        var nextPhaseCheck = 0f
         /** CAT drop-branch ships: the drop rule's latch ([catDrop]), on the sim's clock. */
         val dropLatch = DropRule.Latch()
         /**
@@ -382,12 +383,9 @@ class VanillaSim(
         var rawSum = 0f
         val rawAll = FloatArray(steps)
         var rawAllSum = 0f
-        /** Shield AI: when flux went over 0.5 (for the omni high-flux drop), the last threat signal, held down. */
-        var flux50Since = -1f
         /** Shield flux of the hits that landed in each of the last [SHIELD_RATE_STEPS] steps (a ring), and this step's. */
         val shieldIn = FloatArray(SHIELD_RATE_STEPS)
         var shieldInNow = 0f
-        var lastThreat = -99f
         /** The vent / shield / phase modules' state (threat evaluator, scans, timers; sim/vanilla/ThreatEval.kt). */
         var vs: VsState? = null
         /** SAFE_VENT from the vent module, until; shield coverage of the biggest other threat. */
@@ -496,6 +494,14 @@ class VanillaSim(
         /** Its guns' optimal (longest non-missile) and shortest ranges (the attack AI's, AttackRunManeuver :52-60). */
         var optRange = 500f
         var minRange = 500f
+        /**
+         * A recall device lands it at this time (phased until then: no fire, no hits; RecallDeviceStats), -1 none; a
+         * reserve deployment's extra fighter heads home for refit at [refitAt] (Ship.setFighterTimeBeforeRefit), -1 none.
+         */
+        var recallAt = -1f
+        var refitAt = -1f
+        /** Docked by its drone launcher's recall ([droneOrder]); a deploy launches it again. */
+        var docked = false
     }
 
     /** One shooter's guns: its volley, the hostile sinks it fires at, its flux gate and its damage system's uses. */
@@ -503,6 +509,8 @@ class VanillaSim(
                       val index: Map<String, Int>, val targets: List<FireControl>, val gate: FluxGate,
                       val ownFlux: ShooterFlux?) {
         var sysNext = max(shooter.systemThreat?.readyIn ?: 0f, shooter.silenceTime)
+        /** Per weapon: disabled by damage this step ([weaponDamage]; the volley's [Volley.disabled]); null: none yet. */
+        var dis: BooleanArray? = null
         /** Its PD weapons' indices, and which are held this step. */
         val pd = shooter.weapons.indices.filter { shooter.weapons[it].pd }.toIntArray()
         /** The least of its PD weapons' hold reaches (range + 50): a live missile within it holds every one. */
@@ -716,6 +724,7 @@ class VanillaSim(
         }
         val missileOfAgent = Array(agents.size) { missiles[agents[it].id] }
         missileEtaAt = { a -> missileOfAgent[a.index]?.minEta(a.body.x, a.body.y, a.body.vx, a.body.vy) ?: Float.MAX_VALUE }
+        missilesInbound = { a, within, buf -> missileOfAgent[a.index]?.inbound(a.body.x, a.body.y, a.body.vx, a.body.vy, within, buf) ?: 0 }
         missileHeavy = { a, range ->
             var n = 0
             for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) n += missileSims[mk].heavyCount(a.body.x, a.body.y, range)
@@ -892,9 +901,10 @@ class VanillaSim(
                 }
                 // vanilla's DO_NOT_USE_FLUX reaches autofire too (vanilla ships; CAT ships fly their own AI)
                 if (a != null && !a.cat) g.volley.noFlux = doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)
-                a?.stepper?.let { st -> if (st.weaponsHit) componentHolds(g, st) }
+                a?.stepper?.let { st -> if (st.weaponsHit) weaponDamage(g, st) }
                 if (a != null) autofireState(g, a, time)
                 g.volley.step(i, g.gate)
+                if (a != null && g.volley.hasBoostSystem) boostFlags(g, a, time, i)
                 SimDebug.ship?.let { pre -> if (a != null && a.id.startsWith(pre) && i % 10 == 0) debugGuns(g, a, time) }
                 val threat = g.shooter.systemThreat
                 if (threat != null && a != null && threat.isDroneStrike()) {
@@ -1063,6 +1073,7 @@ class VanillaSim(
         for (i in 0 until steps) {
             val time = i * DT
             stepNow = i
+            now = time
             steer?.beginStep(i, time)
             moveStep(i, time)
             fireStep(i, time)
@@ -1132,25 +1143,16 @@ class VanillaSim(
     /** Vanilla's heavy-missile count for a ship as a volley's target: only the missiles flying at that ship. */
     internal var missileHeavyAt: (Agent, Float) -> Int = { _, _ -> 0 }
 
-    // Hooks for the vent / shield / phase modules (sim/vanilla/ThreatEval.kt, VentShields.kt) into other modules'
-    // state; null: those modules' own approximation (the behaviour before the hook was connected).
-    /** Weapon k's live barrel angle (world degrees); null: its target's bearing when engaging the ship, else its slot. */
-    internal var weaponAngleHook: ((Gun, Int) -> Float)? = null
-    /** Seconds left in weapon k's burst (getBurstFireTimeRemaining); null: its whole burst while firing. */
-    internal var burstLeftHook: ((Gun, Int) -> Float)? = null
     /**
-     * Guided missiles in flight toward a ship due within the time: (damage, DamageKind ordinal, eta, from x, from y)
-     * per missile into the buffer, returns the count; null: none (the hit queue holds landed and unguided ones).
+     * Guided missiles in flight toward a ship due within the time ([MissileSim.inbound]): (damage, DamageKind ordinal,
+     * eta, from x, from y) per missile into the buffer, returns the count; set by [run].
      */
-    internal var missilesInboundHook: ((Agent, Float, FloatArray) -> Int)? = null
-    /** A shield's active arc now (arc x unfold); null: the full arc when up, 0 when down. */
-    internal var activeArcHook: ((Agent) -> Float)? = null
-    /** Mean armor over (facing, arc) (vanilla's armor evaluator); null: the rating less the worst cell's loss. */
-    internal var armorArcHook: ((Agent, Float, Float) -> Float)? = null
-    /** The maneuver's PHASE_ATTACK_RUN flag; null: never set. */
-    internal var phaseAttackRunHook: ((Agent) -> Boolean)? = null
-    /** The shield is idle (off and out of its OUT state); null: 0.35 s since the shield AI's own drop. */
-    internal var shieldIdleHook: ((Agent) -> Boolean)? = null
+    internal var missilesInbound: (Agent, Float, FloatArray) -> Int = { _, _, _ -> 0 }
+
+    /** Vanilla's armor evaluator's sectors per armor grid and its scratch ([armorArc]; one sim runs on one thread). */
+    internal val armorSectors = java.util.IdentityHashMap<ArmorInfo, IntArray>()
+    internal val armorSectorSum = FloatArray(18)
+    internal val armorSectorN = IntArray(18)
 
     /** Each shooter's gun (its weapons and their live state), by ship id; set by [run]. */
     internal var gunOf: Map<String, Gun> = emptyMap()
@@ -1175,23 +1177,6 @@ class VanillaSim(
     internal var incomingOf: (Agent) -> PriorityQueue<Hit>? = { null }
     /** A mine laid by a ship's system ([MissileSim.launch] into its target's missiles); set by [run]. */
     internal var launchMine: (target: Agent, mine: InFlightMissile) -> Unit = { _, _ -> }
-
-    // Hooks other modules fill in (null: not available, today's behaviour; docs/vanilla-ai/systems.md §16)
-    /** Vanilla's threat evaluator (_c57, sim/vanilla/ThreatEval.kt): a ship's threat total / k (k = 2 + bravery). */
-    internal var threatLevelOf: ((Agent) -> Float)? = null
-    /** With the threat evaluator: the primary threat's agent index while IN_CRITICAL_DPS_DANGER is set, else -1. */
-    internal var criticalThreatOf: ((Agent) -> Int)? = null
-    /** A weapon of a ship disabled now (by index into its shooter's weapons). */
-    internal var weaponDisabledOf: ((Agent, Int) -> Boolean)? = null
-    /** The share of a ship's engines disabled now (0..1). */
-    internal var engineDisabledOf: ((Agent) -> Float)? = null
-    /** An interdictor's hit: flame out a ship's engines (InterdictorArrayStats: up to its flameout fraction, at least one). */
-    internal var flameOutEngines: ((Agent) -> Unit)? = null
-    /**
-     * A carrier's system acting on its fighters (FighterSystem: targeting feed x1.5 damage, reserve wing's extra
-     * fighters, recall device, drone orders) for [seconds]; the fighters model applies it.
-     */
-    internal var fighterSystem: ((carrier: Agent, kind: SupportKind, seconds: Float) -> Unit)? = null
 
     // ------------------------------------------------------------------------------------------------ geometry
 
@@ -1383,20 +1368,21 @@ class VanillaSim(
     internal val shotY = FloatArray(agents.size)
     internal val shotR = FloatArray(agents.size)
 
+    /** This step's sim time (set by [run] at each step's start): what the hooks without a time argument read. */
+    internal var now = 0f
+
     /** The run's v3 steering, while [run] runs (null otherwise). */
     internal var steering: CatSteering? = null
 
     /**
-     * Weapons disabled by damage (the defence's component health, Ship.java:4649-4684) start no new shots: held, and
-     * not forced by the attack module; a repaired one is let go unless the PD, manual-missile or regen holds own it.
+     * Weapons disabled by damage (the defence's component health, Ship.java:4649-4684) into the volley's [Volley.disabled]:
+     * the gunnery ends a burst under way into its cooldown and fires nothing (O0oO.java:723-729), its PD twin stays
+     * silent, and every AI that asks WeaponAPI.isDisabled ([Volley.isDisabled]) leaves it out.
      */
-    internal fun componentHolds(g: Gun, st: DefenseResolver.Stepper) {
+    internal fun weaponDamage(g: Gun, st: DefenseResolver.Stepper) {
         val n = g.shooter.weapons.size
-        for (k in 0 until n) {
-            if (st.weaponDisabled(k)) { g.hold[k] = true; g.force[k] = false }
-            else if (k !in g.pd && k !in g.manual && k !in g.regen) g.hold[k] = false
-        }
-        g.volley.hold = g.hold
+        val dis = g.dis ?: BooleanArray(n).also { g.dis = it; g.volley.disabled = it }
+        for (k in 0 until n) dis[k] = st.weaponDisabled(k)
     }
 
     /** Engine damage cuts speed, acceleration and turning (1 - disabled share; 0 flamed out: H.java:373-440, RC7). */

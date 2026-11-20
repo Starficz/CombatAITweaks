@@ -270,6 +270,27 @@ class MissileSim(
         return n
     }
 
+    /**
+     * The guided missiles in flight at this sim's target, for the incoming-ordnance scan (C.java:420-684, RC7): each one
+     * (not a mine) due within [within] s (vanilla's ETA, as [threatCount]) as (damage, DamageKind ordinal, eta, x, y)
+     * into [out], at most out.size / 5; returns how many.
+     */
+    fun inbound(x: Float, y: Float, vx: Float, vy: Float, within: Float, out: FloatArray): Int {
+        var n = 0
+        val max = out.size / 5
+        for (k in live.indices) {
+            if (n >= max) break
+            val f = live[k]
+            if (!(f.flight >= 0f) || f.m.info.isMine) continue
+            val eta = etaOf(f, x, y, vx, vy)
+            if (eta > within) continue
+            val o = n * 5
+            out[o] = f.m.damage; out[o + 1] = f.m.kind.ordinal.toFloat(); out[o + 2] = eta; out[o + 3] = f.x; out[o + 4] = f.y
+            n++
+        }
+        return n
+    }
+
     /** The soonest live missile's ETA at (x, y) (vanilla's ETA, as [threatCount]), or Float.MAX_VALUE. */
     fun minEta(x: Float, y: Float, vx: Float, vy: Float): Float {
         var best = Float.MAX_VALUE

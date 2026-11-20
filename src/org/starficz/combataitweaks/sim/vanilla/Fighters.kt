@@ -15,6 +15,7 @@ import org.starficz.combataitweaks.sim.VanillaSim.Fighter
 import org.starficz.combataitweaks.sim.damage.*
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.motion.*
+import org.starficz.combataitweaks.sim.systems.*
 import org.starficz.combataitweaks.sim.weapons.*
 
 // Fighters and carriers in the vanilla-mimic sim ([VanillaSim]): wings, their carriers' bays and fighter module, and
@@ -93,6 +94,13 @@ internal class Wing(
     var escSlotX = 0f; var escSlotY = 0f; var escRandom = -1; var escTarget = -1
     /** Scratch for a point (formation slots, ring points): no allocation per step. */
     var tmpX = 0f; var tmpY = 0f
+    /**
+     * A reserve deployment (ReserveWingStats): extra deployments left, the members' cap they launch up to (0: none), and
+     * whether the replacement under way is one of them (B.java:241-249, :336-341, :358-360); whether the wing gets extra
+     * craft at all (no rd_no_extra_craft tag).
+     */
+    var extraLeft = 0; var extraLimit = 0; var extraReq = false
+    var extraCraft = true
 }
 
 /** Wing formations (FormationType). */
@@ -175,6 +183,7 @@ internal fun VanillaSim.buildFighters(): Array<Fighter> {
             w.formation = when (b.formation) { "CLAW" -> FORM_CLAW; "BOX" -> FORM_BOX; "DIAMOND" -> FORM_DIAMOND; else -> FORM_V }
             w.attackOffset = b.attackPositionOffset
             for (tag in b.tags) when (tag) {
+                "rd_no_extra_craft" -> w.extraCraft = false
                 "attack_at_an_angle" -> w.atAngle = true; "keep_at_range" -> w.keepAtRange = true
                 "leader_no_swarm" -> w.leaderNoSwarm = true; "wingmen_no_swarm" -> w.wingmenNoSwarm = true
                 "rapid_reform" -> w.rapidReform = true; "match_leader_facing" -> w.matchLeaderFacing = true
@@ -183,7 +192,9 @@ internal fun VanillaSim.buildFighters(): Array<Fighter> {
             }
             val fs = ArrayList<Fighter>()
             for (m in mem) { val f = Fighter(m); f.wing = w; fs += f; placed += m.id }
-            if (tpl != null) for (s in mem.size until w.size) {
+            // a reserve deployment's carrier: slots for the extra craft it can launch (up to twice the wing)
+            val slots = if (c.support?.kind == SupportKind.RESERVE_DEPLOYMENT && w.extraCraft) 2 * w.size else w.size
+            if (tpl != null) for (s in mem.size until slots) {
                 val f = Fighter(tpl, tpl.id + "#" + c.index + "." + k + "." + s)
                 f.wing = w; f.dead = true; f.sink.gone = true
                 fs += f
@@ -258,7 +269,8 @@ internal fun VanillaSim.fighterDamage(fighters: Array<Fighter>, time: Float, ste
             val h = f.queue.peek() ?: break
             if (h.time > stepEnd) break
             f.queue.poll()
-            if (f.dead) continue
+            // dead, or phased by a recall device (hits pass through)
+            if (f.dead || f.recallAt >= 0f) continue
             val taken = if (h.delivery == Delivery.MISSILE) FIGHTER_MISSILE_TAKEN else FIGHTER_TAKEN[h.kind.ordinal]
             f.hp -= h.damage * taken
             if (f.hp <= 0f) {
@@ -289,12 +301,13 @@ internal fun VanillaSim.fighterDefense(s: SimShip, hp: Float, id: String = s.id)
  */
 internal fun VanillaSim.flyFighters(fighters: Array<Fighter>, time: Float) {
     fillFighterFoes()
+    carrierTick(fighters, time)
     for (w in wingList) wingStep(w, time)
     for (cf in carriers) if (cf != null) carrierStep(cf, time)
     for (f in fighters) {
         if (f.dead) { Motion.step(f.body, f.lim, 0f, 0f, true, DT); f.holdFire = true; continue }
         // FighterAI.doNotFireDelay: no fire for 3 s after launch (FighterAI.java:59, 264)
-        f.holdFire = time < f.noFireUntil
+        f.holdFire = time < f.noFireUntil || f.recallAt >= 0f
         val w = f.wing ?: continue
         when {
             f.returning -> flyHome(f, w, time)
@@ -313,7 +326,7 @@ internal fun VanillaSim.carrierStep(cf: CarrierFighters, time: Float) {
     if (cf.legacy && cf.legacyAt >= 0f && time >= cf.legacyAt) {
         var revived = false
         for (w in cf.wings) {
-            for (f in w.members) if (f.dead && f.landAt < 0f) { launch(f, c, time); revived = true; break }
+            for (f in w.members) if (f.dead && f.landAt < 0f && !f.docked) { launch(f, c, time); revived = true; break }
             if (revived) break
         }
         cf.legacyAt = if (revived) time + FIGHTER_REFILL else -1f
@@ -665,18 +678,20 @@ internal fun VanillaSim.wingStep(w: Wing, time: Float) {
 internal fun VanillaSim.bayStep(w: Wing, cf: CarrierFighters, c: Agent, time: Float) {
     if (time >= w.nextCheck) {
         w.nextCheck = time + 0.25f + 0.5f * w.draw()
-        for (f in w.members) if (!f.dead && !f.returning && needsRefit(f, w, cf, c)) { f.returning = true; f.target = -1 }
+        for (f in w.members) if (!f.dead && !f.returning && ((f.refitAt >= 0f && time >= f.refitAt) || needsRefit(f, w, cf, c))) {
+            f.returning = true; f.target = -1
+        }
         if (w.refit > 0f && w.left < 0f && w.size - w.flying > 0 && !c.down()) {
-            var t = w.refit
-            if (w.fast > 0) { t = min(t, 0.3f + 0.5f * w.draw()); w.fast-- }
-            w.left = t
+            w.left = replacementTime(w); w.extraReq = false
         }
     }
     if (w.refit <= 0f) return
+    // an extra deployment is requested whenever no replacement is under way (B.java:336-341)
+    if (w.left < 0f && w.extraLeft > 0) { w.left = replacementTime(w); w.extraReq = true; w.extraLeft-- }
     val working = w.left >= 0f
     w.rate += if (working && w.flying < w.size) -0.01f * DT * (if (cf.pullBack) 0.5f else 1f) else 0.01f * DT
     w.rate = w.rate.coerceIn(MIN_REPLACEMENT_RATE, 1f)
-    w.fast = min(w.fast, max(0, w.size - w.flying))
+    w.fast = min(w.fast, max(0, max(w.size, w.extraLimit) - w.flying))
     if (!working) return
     if (w.fast > 0 && w.left > 1f) {
         val t = 0.3f + 0.5f * w.draw()
@@ -685,21 +700,39 @@ internal fun VanillaSim.bayStep(w: Wing, cf: CarrierFighters, c: Agent, time: Fl
     if (!c.down()) w.left -= DT * c.tm() * sharedRate(cf)
     if (w.left > 0f) return
     w.left = -1f
+    // launched only for a short wing, an extra only below its cap (B.java:358-360)
+    val extra = w.extraReq
+    w.extraReq = false
+    if (!((w.flying < w.size || extra) && (w.flying < w.extraLimit || !extra))) return
     // the new fighter (B.for.public): a free slot, else one landing, else one still flying home (it is replaced)
     var pick: Fighter? = null
-    for (f in w.members) if (f.dead && f.landAt < 0f) { pick = f; break }
-    if (pick == null) for (f in w.members) if (f.dead) { pick = f; break }
+    for (f in w.members) if (f.dead && f.landAt < 0f && !f.docked) { pick = f; break }
+    if (pick == null) for (f in w.members) if (f.dead && !f.docked) { pick = f; break }
     if (pick == null) for (f in w.members) if (f.returning) { pick = f; break }
-    if (pick != null) launch(pick, c, time)
+    if (pick != null) {
+        launch(pick, c, time)
+        if (extra) pick.refitAt = time + RESERVE_EXTRA_DURATION
+    }
 }
 
+/** The replacement's interval: the refit time, or a fast relaunch (0.3-0.8 s) while one is banked (B.java:161-176). */
+private fun replacementTime(w: Wing): Float {
+    var t = w.refit
+    if (w.fast > 0) { t = min(t, 0.3f + 0.5f * w.draw()); w.fast-- }
+    return t
+}
+
+/** ReserveWingStats.EXTRA_FIGHTER_DURATION: an extra fighter's time before it heads home for refit. */
+internal const val RESERVE_EXTRA_DURATION = 30f
+
 /**
- * A fighter launched from [c]: whole, at the carrier, holding fire 3 s (FighterAI.doNotFireDelay). Its weapons keep
- * the state they had: a fresh fighter's full ammo needs the weapons module's rearm (not available yet).
+ * A fighter launched from [c]: whole, at the carrier, holding fire 3 s (FighterAI.doNotFireDelay), its weapons on a
+ * full magazine and ready ([Volley.rearm]: a new ship).
  */
-internal fun launch(f: Fighter, c: Agent, time: Float) {
+internal fun VanillaSim.launch(f: Fighter, c: Agent, time: Float) {
     f.dead = false; f.sink.gone = false; f.hp = f.maxHp
-    f.returning = false; f.landAt = -1f; f.postRunUntil = -1f; f.target = -1
+    f.returning = false; f.landAt = -1f; f.postRunUntil = -1f; f.target = -1; f.recallAt = -1f; f.refitAt = -1f; f.docked = false
+    (f.gun ?: gunOf[f.id]?.also { f.gun = it })?.volley?.rearm()
     f.queue.clear()
     f.body.x = c.body.x; f.body.y = c.body.y; f.body.vx = c.body.vx; f.body.vy = c.body.vy
     f.body.facing = c.body.facing; f.body.angularVelocity = 0f
@@ -872,5 +905,94 @@ internal fun VanillaSim.fillFighterFoes() {
         val o = f.ship.owner
         if (f.dead || o != 0 && o != 1) continue
         fighterLive[o][fighterLiveN[o]++] = f.index
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ carrier systems
+
+/**
+ * A carrier system's use (the AIs in SupportSystemsAI.kt): a targeting feed's x1.5 damage ([feedTick]); a reserve
+ * deployment's extra craft at the end of its charge-up ([reserveDeploy]); a recall device phases the carrier's
+ * fighters in space through its charge-up, then lands them (RecallDeviceStats: makeCurrentIntervalFast, land).
+ */
+internal fun VanillaSim.carrierSystemUsed(c: Agent, cf: CarrierFighters, s: SupportSystem, time: Float) {
+    val tm = max(0.01f, c.tm())
+    when (s.kind) {
+        SupportKind.RESERVE_DEPLOYMENT -> s.effectFrom = time + s.inTime / tm
+        SupportKind.RECALL_DEVICE -> {
+            val at = time + s.inTime / tm
+            for (w in cf.wings) for (f in w.members) if (!f.dead) { f.recallAt = at; f.sink.gone = true }
+        }
+        else -> {}
+    }
+}
+
+/** A system's effect level now (ShipSystem: 0 -> 1 over the charge-up, 1 active, 1 -> 0 over the charge-down). */
+internal fun effectLevel(s: SupportSystem, time: Float, tm: Float): Float {
+    val e = (time - s.lastUse) * tm
+    return when {
+        e < 0f -> 0f
+        e < s.inTime -> if (s.inTime > 0f) e / s.inTime else 1f
+        e < s.inTime + s.activeDur -> 1f
+        e < s.inTime + s.activeDur + s.outTime -> 1f - (e - s.inTime - s.activeDur) / max(1e-3f, s.outTime)
+        else -> 0f
+    }
+}
+
+/**
+ * Each step before the fighters fly: a targeting feed's damage on every fighter of its carrier (TargetingFeedStats:
+ * ballistic, energy and missile damage x (1 + 0.5 x effect level)); a recall device's fighters land when it reaches
+ * full effect (their bay banks a fast relaunch, B.land, and its interval under way turns fast).
+ */
+internal fun VanillaSim.carrierTick(fighters: Array<Fighter>, time: Float) {
+    for (f in fighters) {
+        val w = f.wing ?: continue
+        val c = w.carrier ?: continue
+        val s = c.support
+        if (s != null && s.kind == SupportKind.TARGETING_FEED) {
+            val g = f.gun ?: gunOf[f.id]?.also { f.gun = it }
+            g?.volley?.damageMult = 1f + 0.5f * effectLevel(s, time, max(0.01f, c.tm()))
+        }
+        if (f.recallAt >= 0f && time >= f.recallAt) {
+            f.recallAt = -1f
+            if (f.dead) continue
+            intervalFast(w)
+            f.dead = true; f.sink.gone = true; f.queue.clear(); f.returning = false; f.landAt = -1f; f.holdFire = true
+            if (w.refit > 0f) w.fast++
+        }
+    }
+}
+
+/** B.makeCurrentIntervalFast: the replacement under way done within 0.3-0.6 s. */
+private fun intervalFast(w: Wing) {
+    if (w.left < 0f) return
+    val t = 0.3f + 0.3f * w.draw()
+    if (!(w.left < t)) w.left = t
+}
+
+/**
+ * ReserveWingStats.apply at full effect: each bay's interval under way turns fast; a wing that can add craft (no
+ * rd_no_extra_craft) banks that many fast relaunches and as many extra deployments as it is short of twice its size.
+ */
+internal fun VanillaSim.reserveDeploy(c: Agent) {
+    val cf = carriers[c.index] ?: return
+    for (w in cf.wings) {
+        intervalFast(w)
+        val add = if (w.extraCraft) w.size else 0
+        val max = w.size + add
+        val actual = max - w.flying
+        if (actual > 0) { w.fast += add; w.extraLeft = actual; w.extraLimit = max }
+    }
+}
+
+/**
+ * A drone launcher's order (DroneLauncherShipSystemAPI.DroneOrders). Simplified: the sim has no drone formation, so a
+ * recall (1) docks its drones in space at once (no fire, not targets) and a deploy (0) launches the docked ones from it.
+ */
+internal fun VanillaSim.droneOrder(c: Agent, order: Int, time: Float) {
+    for (f in fighterList) {
+        if (f.wing?.carrier !== c) continue
+        if (order == 1 && !f.dead) { f.dead = true; f.sink.gone = true; f.queue.clear(); f.returning = false; f.holdFire = true; f.docked = true }
+        else if (order == 0 && f.dead && f.docked) { f.docked = false; launch(f, c, time) }
     }
 }

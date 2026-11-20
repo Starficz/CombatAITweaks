@@ -2,8 +2,10 @@ package org.starficz.combataitweaks.sim.vanilla
 
 import java.util.PriorityQueue
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 import org.starficz.combataitweaks.config.*
 import org.starficz.combataitweaks.plan.DropRule
 import org.starficz.combataitweaks.plan.SteerMode
@@ -85,7 +87,9 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
     }
     // B: above 0.7 flux longer than T with hard flux over 0.5, not under heavy threat -> BACK_OFF (0.5 s)
     if (a.highT > vs.highLimit && !lowHull && !vs.underThreat() && a.hard() > 0.5f && !avoid && !missileDir) {
+        // BACK_OFF and DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS, both the flags' default 0.5 s (new.java:446-448)
         a.backOffFlagUntil = max(a.backOffFlagUntil, time + 0.5f)
+        a.nonEssentialUntil = max(a.nonEssentialUntil, time + 0.5f)
         return
     }
     if (avoid) return
@@ -113,7 +117,7 @@ private fun VanillaSim.ventOwnWeapons(a: Agent, time: Float, ventT: Float): Int 
     val ws = g.shooter.weapons
     for (k in ws.indices) {
         val w = ws[k]
-        if (w.disabledFor > time || (g.volley.ammoLeft(k) == 0 && w.ammoPerSecond <= 0f)) continue
+        if (g.volley.isDisabled(k, time) || (g.volley.ammoLeft(k) == 0 && w.ammoPerSecond <= 0f)) continue
         if (w.pd) bits = bits or W_PD
         val cd = g.volley.cooldownLeft(k)
         if (cd <= ventT && w.fluxCost < afford) bits = bits or W_CAN_FIRE
@@ -476,6 +480,8 @@ private fun VanillaSim.phaseRest(a: Agent, vs: VsState, ph: PhaseInfo, st: Defen
         ((hullDps > hp * 0.2f && hullLevel < 0.75f) || hullDps > hp * 0.33f) && (!behindWide || hullLevel < 0.25f)
     val deadly = hullDps > hp * 0.5f
     if (t != null && !far && vs.cloakedFor > 3f && phased && !bigShot && !deadly) critical = false
+    // IN_CRITICAL_DPS_DANGER: 0.2 s while critical, else unset (null.java:359-363; the disruptor's and entropy AIs read it)
+    vs.criticalUntil = if (critical) time + 0.2f else -1f
     val armor = armor0 * 0.5f
     danger = danger || armorDps > armor
     // a dying target close by (it can explode), or one volley kills it; overlapping it
@@ -493,9 +499,14 @@ private fun VanillaSim.phaseRest(a: Agent, vs: VsState, ph: PhaseInfo, st: Defen
     val armorHit = armorDps > armor * 0.25f
     if (armorHit && lowHull) danger = true
     // the phased BACK_OFF: in danger, hard flux at 80 % of the speed floor's level, a bigger target facing it (2-4 s)
+    // (not during an attack run, its 1 s timeout or in a good spot: null.java:385-395)
     if (danger && a.hard() > 0.4f && t != null && t.ord() > a.ord() && phased && time >= a.backOffFlagUntil &&
+        !vs.attackRun && time >= vs.attackRunTimeout && !vs.goodSpot &&
         abs(shortestRotation(t.body.facing, angleOf(a.body.x - t.body.x, a.body.y - t.body.y))) <= 15f)
         a.backOffFlagUntil = max(a.backOffFlagUntil, time + 2f + 2f * roll01(a, time, 8))
+    phaseAttackRun(a, vs, ph, st, time, t, critical, d, rr)
+    // PHASE_ATTACK_RUN_IN_GOOD_SPOT: behind the target (the wide arc), not critical, hard flux under 0.75 (null.java:529-533)
+    vs.goodSpot = behindWide && !critical && a.hard() < 0.75f
     // the can't-afford latch: free flux under the use + half a second's upkeep (cloaked: half a second's), until 2x
     val half = ph.fluxPerSecond * 0.5f
     val free = st.maxFlux - st.flux
@@ -510,15 +521,91 @@ private fun VanillaSim.phaseRest(a: Agent, vs: VsState, ph: PhaseInfo, st: Defen
         deepOverlap, missileDir)
 }
 
+/**
+ * The phase AI's PHASE_ATTACK_RUN (null.java:366-481, RC7): kept while cloaked and critical (or already on), out of the
+ * target's narrow rear arc or deep inside it, the target not helpless; else, once a second (PHASE_ATTACK_RUN_TIMEOUT),
+ * rolled at the chance the flux left after reaching the point behind the target allows. Only a frigate attacking a
+ * frigate or bigger with nothing hostile beyond it (60 deg, + 1,000) and the flux for the run keeps it; a frigate's run
+ * on a frigate or a smaller target ends behind it within the attack range.
+ */
+private fun VanillaSim.phaseAttackRun(a: Agent, vs: VsState, ph: PhaseInfo, st: DefenseResolver.Stepper, time: Float,
+                                      t: Agent?, critical: Boolean, d: Float, rr: Float) {
+    val was = vs.attackRun
+    val helpless = t != null && (t.overloadLeft() > 3f || (t.venting() && t.ventLeft() > 4f))
+    // behind the target, the narrow arc (var31)
+    var behind = false
+    if (t != null) {
+        var arc = 90f
+        val sd = t.def
+        if (sd != null && sd.shield == ShieldKind.FRONT) arc = (360f - min(360f, sd.shieldArc + 40f)).coerceIn(25f, 120f)
+        arc = min(arc + max(0f, vs.cloakedFor - 3f) * 15f, 300f)
+        if (t.ship.hullClass == HullClass.FRIGATE || t.ship.hullClass == HullClass.FIGHTER) arc = max(arc, 270f)
+        behind = abs(shortestRotation(angleOf(a.body.x - t.body.x, a.body.y - t.body.y), t.body.facing)) >= 180f - arc / 2f
+    }
+    var run = (!behind || d < rr * 0.75f) && a.phased && (critical || was) && !helpless
+    // the run's flux: to the point behind the target at the phased speed, the cloak's upkeep less dissipation (var88/var89)
+    var feasible = false; var chance = 0f
+    if (t != null) {
+        val back = Math.toRadians((t.body.facing + 180f).toDouble())
+        val bx = t.body.x + cos(back).toFloat() * (rr + 50f); val by = t.body.y + sin(back).toFloat() * (rr + 50f)
+        val toGo = length(bx - a.body.x, by - a.body.y)
+        val hard = a.hard()
+        var speed = a.cruiseLim.maxSpeed + closing(a, t) / max(0.01f, a.tm())
+        val mult = 0.33f + 0.67f * (1f - hard / 0.5f)
+        speed *= (0.33f + mult) / 2f / mult
+        if (speed > 10f && (hard < 0.25f || was)) {
+            val tt = toGo / speed
+            val maxF = max(1f, st.maxFlux)
+            val cost = tt * ph.fluxPerSecond / maxF
+            val diss = min((a.def!!.dissipation - ph.fluxPerSecond) * tt / maxF, a.flux() - hard)
+            val after = a.flux() + cost - diss
+            if (after <= 0.75f) { feasible = true; chance = 1f - after / 0.75f * 0.75f }
+        }
+    }
+    if (time >= vs.attackRunTimeout) {
+        if (!run && !behind && !was && !critical && !helpless) run = roll01(a, time, 21) < chance
+        vs.attackRunTimeout = time + 1f
+    }
+    if (t != null && (t.ship.hullClass == HullClass.FIGHTER || t.ord() < a.ord())) run = false
+    if (!feasible) run = false
+    val frigate = a.ship.hullClass == HullClass.FRIGATE
+    if (a.ord() >= 4 || (a.info?.phaseBrawler == true && !frigate) || (!frigate && t != null && t.ord() >= a.ord())) run = false
+    if (t != null) {
+        if (hostilesBeyond(a, t, d + 1000f) > 0) run = false
+        val tFrig = t.ship.hullClass == HullClass.FRIGATE
+        if (d < (a.ranges?.base ?: a.ship.weaponReach) * 0.9f + rr && !critical && behind && ((frigate && tFrig) || t.ord() < a.ord())) run = false
+    }
+    vs.attackRun = run
+}
+
+/** Hostile ships (fighters: wing leaders) other than [t] within 60 deg of [a]'s bearing to it, beyond it and within [maxD] (OO0O.java:2098-2125). */
+private fun VanillaSim.hostilesBeyond(a: Agent, t: Agent, maxD: Float): Int {
+    val d = dist(a, t)
+    val brg = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
+    var n = 0
+    for (e in agents) {
+        if (e === t || e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.phased) continue
+        val de = dist(a, e)
+        if (abs(shortestRotation(brg, angleOf(e.body.x - a.body.x, e.body.y - a.body.y))) < 60f &&
+            de > d + t.ship.collisionRadius + e.ship.collisionRadius && de < maxD) n++
+    }
+    for (f in fighterList) {
+        if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1 || f.wing?.leader !== f) continue
+        val de = length(f.body.x - a.body.x, f.body.y - a.body.y)
+        if (abs(shortestRotation(brg, angleOf(f.body.x - a.body.x, f.body.y - a.body.y))) < 60f &&
+            de > d + t.ship.collisionRadius + f.ship.collisionRadius && de < maxD) n++
+    }
+    return n
+}
+
 /** The total burst damage of its weapons pointing within 45 deg of [t] (null.java:485-511, its best group). */
 private fun VanillaSim.volleyOn(a: Agent, t: Agent): Float {
     val g = gunOf[a.id] ?: return 0f
-    val ta = gunTargets(g)
     val brg = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
     var s = 0f
     val ws = g.shooter.weapons
     for (k in ws.indices) {
-        if (!weaponPointsAt(g, ta, k, a.body.facing, t, brg, 45f)) continue
+        if (!weaponPointsAt(g, k, a.body.facing, brg, 45f)) continue
         val w = ws[k]
         s += if (w.burstSize > 1) w.damage * w.burstSize else max(w.damage, w.sustainedDps)
     }
@@ -550,7 +637,7 @@ private fun VanillaSim.phaseChoose(a: Agent, vs: VsState, ph: PhaseInfo, st: Def
     val aimed = t != null && abs(shortestRotation(facing, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))) <= 15f
     val inView = t == null || abs(shortestRotation(facing, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))) <= 30f
     val helpless = t != null && (t.overloadLeft() > 3f || (t.venting() && t.ventLeft() > 4f))
-    val attackRun = phaseAttackRunHook?.invoke(a) == true
+    val attackRun = vs.attackRun
     if (!bigShot && !far && aimed && !explode && !deepOverlap && vs.sinceAttack > vs.attackGap && !critical && !attackRun && !overlap) {
         vs.attackGap = 2f + 6f * roll01(a, time, 9)
         vs.sinceAttack = roll01(a, time, 10)
@@ -600,15 +687,12 @@ private fun VanillaSim.shieldOff(a: Agent, vs: VsState, time: Float) {
     vs.offAt = time
 }
 
-/** Idle: off, and out of its OUT state ([VanillaSim.shieldIdleHook]; else 0.35 s since the AI's last toggle-off). */
-private fun VanillaSim.idle(a: Agent, vs: VsState, time: Float): Boolean =
-    shieldIdleHook?.invoke(a) ?: (time - vs.offAt >= 0.35f)
+/** Idle: off, and out of its OUT state (the defence's shield tracker, [DefenseResolver.Stepper.shieldIdle]). */
+@Suppress("UNUSED_PARAMETER")
+private fun idle(a: Agent, vs: VsState, time: Float): Boolean = a.stepper?.shieldIdle ?: (time - vs.offAt >= 0.35f)
 
-/** The shield's active arc ([VanillaSim.activeArcHook]; else the full arc when up, 0 when down). */
-private fun VanillaSim.activeArc(a: Agent): Float {
-    activeArcHook?.let { return it(a) }
-    return if (a.stepper?.shieldUp == true) a.def?.shieldArc ?: 0f else 0f
-}
+/** The shield's active arc now (arc x unfold, [DefenseResolver.Stepper.activeArc]; 0 down). */
+private fun activeArc(a: Agent): Float = a.stepper?.activeArc ?: 0f
 
 /**
  * The omni AI's rules (J.java:78-308): DO_NOT_USE_FLUX drops it; a threat signal (an active listed threat, a missile

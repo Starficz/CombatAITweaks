@@ -743,7 +743,7 @@ internal fun VanillaSim.disruptorAI(a: Agent, dz: Disruptor, time: Float) {
         if (!want) want = alliesInCone(a, angleOf(t.body.x - a.body.x, t.body.y - a.body.y), 60f, 2000f)
     }
     // or IN_CRITICAL_DPS_DANGER with the target its primary threat (_c67.java:133-135; the threat evaluator's hook)
-    if (!want && criticalThreatOf?.invoke(a) != ti) return
+    if (!want && criticalThreat(a) != ti) return
     if (dz.info.fluxPerUse > 0f) st.addFlux(dz.info.fluxPerUse)
     // DELAY_STRIKE_FIRE for half the charge-up on a shielded or phased target (_c67.java:140-142)
     if (t.stepper?.shieldUp == true || t.phased) a.delayStrikeFireUntil = time + 0.5f * dz.inTime / max(0.01f, a.tm())
@@ -785,7 +785,7 @@ internal fun VanillaSim.entropyAI(a: Agent, en: Entropy, time: Float) {
     if ((a.flux() + use > 0.75f && use < 0.75f) || st.flux + en.info.fluxPerUse > st.maxFlux) return
     val reach = a.ranges?.maxGun ?: a.ship.weaponReach
     // in reach, unless IN_CRITICAL_DPS_DANGER with the target its primary threat (O0OO.java:97, 110; the hook)
-    var want = reach >= d + rr && criticalThreatOf?.invoke(a) != ti
+    var want = reach >= d + rr && criticalThreat(a) != ti
     if (!want) for (f in agents) {
         if (f === a || f.owner != a.owner || !alive(f) || f.ship.hullClass == HullClass.FIGHTER) continue
         if (dist(f, t) < 1500f + t.ship.collisionRadius) { want = true; break }
@@ -1119,8 +1119,8 @@ internal fun VanillaSim.displacerTick(a: Agent, ds: Displacer, time: Float) {
  * (its range along the movement direction, [displacerDestOk]). Modelled: the coast-out hop with every charge (no
  * target, no threat, heading within 20 deg of the movement), the retreat hop, the defensive hop ([hopDefensive]:
  * highThreat, collisions, hull loss, the dangerous-volume dodge, flux > 0.8 under some threat), highThreat's
- * DO_NOT_VENT, the chase hops, the destination check. The threat level comes from the threat evaluator when it is
- * connected ([VanillaSim.threatLevelOf]; else the in-reach stand-in, never high). Not modelled: orders (not captured);
+ * DO_NOT_VENT, the chase hops, the destination check. The threat level is the threat evaluator's ([threatLevel]).
+ * Not modelled: orders (not captured);
  * PURSUING as [Agent.pursuing] (a CAT ship: its target backing off). A teleporter runs [teleporterAI].
  */
 internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, heading: Float, retreating: Boolean, target: Int) {
@@ -1342,4 +1342,28 @@ internal fun VanillaSim.teleportDestOk(a: Agent, x: Float, y: Float, exclude: Ag
 internal fun VanillaSim.inEnemyReach(a: Agent): Boolean = agents.any { e ->
     e.owner != a.owner && e.owner in 0..1 && alive(e) &&
         dist(a, e) < e.threatRange() + e.ship.collisionRadius + a.ship.collisionRadius
+}
+
+/**
+ * A weapon-boost system's flags (ai/system/R.java:49-51, X.java:55-82, RC7), each step after its gun fired: DO_NOT_VENT
+ * while it is on (the flag's 0.5 s); the lidar array's BACK_OFF_MIN_RANGE every interval with a ship target, whether or
+ * not it fires (X.java:155-180): the least over its hardpoint ballistic / energy weapons of the boosted range x 0.8
+ * (3,000 at most) + 0.75 x both radii - 50, for 1 s; not for a reckless officer or under an intercept order.
+ */
+/** The lidar AI's interval in steps (X.java: 0.25-0.5 s; the gunnery's weapon-boost cadence, 7 x 0.05 s). */
+private const val LIDAR_EVAL_STEPS = 7
+
+internal fun VanillaSim.boostFlags(g: Gun, a: Agent, time: Float, i: Int) {
+    if (g.volley.boostSystemOn) a.doNotVentUntil = max(a.doNotVentUntil, time + 0.5f)
+    if (!g.volley.isLidar || (i + a.index) % LIDAR_EVAL_STEPS != 0) return
+    val ti = targetOf(a)
+    if (ti < 0 || a.personality == "reckless" || a.info?.assignment == "INTERCEPT") return
+    var minR = 3000f; var has = false
+    for (w in g.shooter.weapons) {
+        if (!w.hardpoint || (w.weaponClass != WeaponClass.BALLISTIC && w.weaponClass != WeaponClass.ENERGY)) continue
+        minR = min(minR, w.range * (w.boost?.range ?: 1f) * 0.8f); has = true
+    }
+    if (!has) return
+    a.backOffMinRange = minR + 0.75f * (a.ship.collisionRadius + agents[ti].ship.collisionRadius) - 50f
+    a.backOffMinUntil = time + 1f
 }

@@ -68,6 +68,22 @@ class Volley(
         get() = gunnery.disabled
         set(v) { gunnery.disabled = v }
 
+    /** Weapon [k] disabled at [time] (sim seconds): by the damage model or captured disabled ([Gunnery.isDisabled]). */
+    fun isDisabled(k: Int, time: Float): Boolean = gunnery.isDisabled(k, time)
+
+    /** Seconds left in weapon [k]'s burst ([Gunnery.burstLeft]). */
+    fun burstLeft(k: Int): Float = gunnery.burstLeft(k)
+
+    /** A multiplier on every hit it lands ([Gunnery.damageMult]: a carrier's targeting feed). */
+    var damageMult: Float
+        get() = gunnery.damageMult
+        set(v) { gunnery.damageMult = v }
+
+    /** Its weapon-boost system (lidar array, accelerated ammo feeder, high energy focus): present, on in the last step, lidar. */
+    val hasBoostSystem: Boolean get() = gunnery.hasBoostSystem
+    val boostSystemOn: Boolean get() = gunnery.boostSystemOn
+    val isLidar: Boolean get() = gunnery.isLidar
+
     /** Hulks and untargetable (phased) ships on the field this step (the vanilla sim fills it); null: none. */
     var hulks: HulkSet? = null
     /** Per weapon: a hulk lies in its line of fire (private.java:496-498), refreshed at its target pick. */

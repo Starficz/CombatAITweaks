@@ -144,10 +144,6 @@ internal class AttackState(weapons: List<SimWeapon>) {
     val lof = BooleanArray(weapons.size)
     val ffHeld = BooleanArray(weapons.size)
     var fresh: BooleanArray? = null
-    /** The armor evaluator's scratch ([armorToward]) and per armor grid its cells' 20-degree sectors. */
-    val sectorSum = FloatArray(18)
-    val sectorN = IntArray(18)
-    val sectors = java.util.IdentityHashMap<ArmorInfo, IntArray>()
     val tgt = AttackTarget()
     var cur = AttackEval(); var best = AttackEval()
 
@@ -281,7 +277,7 @@ private fun VanillaSim.atkBody(g: Gun): Body? {
  * One FIRE step of [g]'s plan (AAM.java:297-432): 0 the plan goes on, 1 the volley is done, 2 aborted. The line of
  * fire: a hulk on the ship-to-lead-point line skips the step (:331); with FF-capable weapons, an ally danger over 0.1
  * on that line (any, for STRIKE) has each weapon checked along its own line ([lineOfFire]), any blocked skips (:332-386).
- * Not modelled: DELAY_STRIKE_FIRE (a system AI's flag).
+ * DELAY_STRIKE_FIRE (a disruptor's or entropy amplifier's AI, [Agent.delayStrikeFireUntil]) skips a STRIKE plan's step (:310).
  */
 private fun VanillaSim.atkFire(g: Gun, a: Agent, time: Float, i: Int): Int {
     val st = g.atk
@@ -290,6 +286,7 @@ private fun VanillaSim.atkFire(g: Gun, a: Agent, time: Float, i: Int): Int {
     atkShipTarget(g, a, st.ti)
     val t = if (st.fighter < 0) agents[g.planAgent] else null
     if (t != null && t.phased && a.flux() > 0.3f && st.flux) return 0
+    if (st.strike && time < a.delayStrikeFireUntil) return 0
     if (!atkFluxOk(g, a, t, st.group, time)) return 2
     if (st.aimed < st.aim) { st.aimed += DT; return 0 }
     val r = if (t != null) t.ship.collisionRadius else fighterList[st.fighter].ship.collisionRadius
@@ -351,10 +348,10 @@ private fun atkGroupOff(g: Gun, gi: Int): Boolean {
 
 /**
  * Vanilla's "group lined up" vote (AAM.java:447-563): the plan's weapons in reach of the lead point (px, py),
- * weighted by size (S 1, M 2, L 3), aimed (within the target's angular radius [r]; a STRIKE plan a quarter of it, a
- * missile hardpoint plus its lateral offset, x2) against not aimed; fire only when aimed outweighs. An alternating
- * group counts its active weapon only ([active], its index in the group; -1: all). The sim's turrets are taken as
- * tracking the target within their arc (its own gunnery still aims each shot).
+ * weighted by size (S 1, M 2, L 3), aimed (its barrel's live angle, [Volley.angle], within the target's angular radius
+ * [r]; a STRIKE plan a quarter of it, a missile hardpoint plus its lateral offset) against not aimed; fire only when
+ * aimed outweighs. An alternating group counts its active weapon only ([active], its index in the group; -1: all).
+ * Disabled weapons don't vote.
  */
 private fun VanillaSim.atkReady(g: Gun, a: Agent, px: Float, py: Float, r: Float, time: Float, active: Int): Boolean {
     val st = g.atk
@@ -365,7 +362,7 @@ private fun VanillaSim.atkReady(g: Gun, a: Agent, px: Float, py: Float, r: Float
     for (j in ks.indices) {
         val k = ks[j]
         val w = ws[k]
-        if (g.volley.ammoLeft(k) == 0 || w.hint(WeaponHint.NO_MANUAL_FIRE) || w.disabledFor > time) continue
+        if (g.volley.ammoLeft(k) == 0 || w.hint(WeaponHint.NO_MANUAL_FIRE) || g.volley.isDisabled(k, time)) continue
         if (active >= 0 && j != active) continue
         val fromShip = w.hint(WeaponHint.RANGE_FROM_SHIP)
         val mx = if (fromShip) a.body.x else a.body.x + w.mountX * cf - w.mountY * sf
@@ -382,9 +379,8 @@ private fun VanillaSim.atkReady(g: Gun, a: Agent, px: Float, py: Float, r: Float
         if (isBeam(w) && range > 300f) range -= r * 0.4f
         if (!inA && st.noAim) { range *= 0.9f; inA = true }
         if (!inA || d > range + r * 0.75f) continue
-        // a turret tracking the target within its arc: off only by how far the target is outside the arc
-        val bearing = shortestRotation(a.body.facing + w.slotAngle, angleOf(px - mx, py - my))
-        val off = if (st.noAim) 0f else max(0f, abs(bearing) - w.arc / 2f - margin)
+        // the barrel's live angle against the bearing to the lead point, less the margin (AAM.java:536-541)
+        val off = if (st.noAim) 0f else max(0f, abs(shortestRotation(a.body.facing + g.volley.angle(k), angleOf(px - mx, py - my))) - margin)
         if (off > 0f) not += sw else ready += sw
     }
     return ready > not
@@ -524,7 +520,7 @@ private fun VanillaSim.atkTargetShip(g: Gun, a: Agent, t: Agent, d: Float, i: In
     val bearing = angleOf(tg.x - a.body.x, tg.y - a.body.y)
     val armor = tdef.armor; val cells = st.armorCells
     tg.armorFace = if (armor == null || cells == null) tg.rating else
-        (armorToward(g.atk, armor, cells, 0f, 90f) + armorToward(g.atk, armor, cells, bearing + 180f - tg.facingDeg, 90f)) / 2f
+        (armorArc(armor, cells, 0f, 90f) + armorArc(armor, cells, bearing + 180f - tg.facingDeg, 90f)) / 2f
     tg.heavy = missileHeavyAt(t, 3500f)
     val on = tg.shielded && st.shieldUp
     val face = if (tg.omni && !t.omniNow.isNaN()) t.omniNow else t.body.facing + tdef.shieldOffset
@@ -576,7 +572,7 @@ private fun VanillaSim.atkTargetCommon(g: Gun, a: Agent, tCruise: Float, i: Int)
     val rating = aDef?.armor?.rating ?: 0f
     val armor = aDef?.armor; val cells = aSt?.armorCells
     val armorLow = rating > 0f && armor != null && cells != null &&
-        armorToward(g.atk, armor, cells, tg.bearing - a.body.facing, 90f) <= rating * 0.6f
+        armorArc(armor, cells, tg.bearing - a.body.facing, 90f) <= rating * 0.6f
     val defended = (aDef?.shield ?: ShieldKind.NONE) != ShieldKind.NONE || a.ship.isPhaseShip
     var panic = missilePanic(hull, maxHull, defended, a.ship.isPhaseShip, armorLow) && !tg.isFighter
     val sys = a.ship.system
@@ -595,13 +591,14 @@ private fun VanillaSim.atkTargetCommon(g: Gun, a: Agent, tCruise: Float, i: Int)
 }
 
 /**
- * Vanilla's armor evaluator (A.java:89-158, RC7) on a live grid: [info]'s [cells] binned by bearing from the ship's
- * centre into 18 sectors of 20 degrees, each its cells' mean fraction of a cell's full armor (rating / 15) x the
- * rating (no cells: the rating); the mean of the sectors over [arc] from ship-local [local] - arc / 2. Vanilla
- * refreshes its sectors every 0.2-0.4 s; this reads them live.
+ * Vanilla's armor evaluator (A.java:89-158, RC7) on a live grid, the one implementation every module reads (the attack
+ * module, the threat evaluator's and the phase / shield AIs' scans: [armorToward]): [info]'s [cells] binned by bearing
+ * from the ship's centre into 18 sectors of 20 degrees, each its cells' mean fraction of a cell's full armor (rating /
+ * 15) x the rating (no cells: the rating); the mean of the sectors over [arc] from ship-local [local] - arc / 2.
+ * Vanilla refreshes its sectors every 0.2-0.4 s; this reads them live.
  */
-internal fun armorToward(st: AttackState, info: ArmorInfo, cells: FloatArray, local: Float, arc: Float): Float {
-    val sec = st.sectors.getOrPut(info) {
+internal fun VanillaSim.armorArc(info: ArmorInfo, cells: FloatArray, local: Float, arc: Float): Float {
+    val sec = armorSectors.getOrPut(info) {
         IntArray(info.width * info.height) { c ->
             val ci = c / info.height; val cj = c % info.height
             val x = info.originX + (ci + 0.5f) * info.axisIX + (cj + 0.5f) * info.axisJX
@@ -609,7 +606,7 @@ internal fun armorToward(st: AttackState, info: ArmorInfo, cells: FloatArray, lo
             min(17, (normalizeAngle(angleOf(x, y)) / 20f).toInt())
         }
     }
-    val sum = st.sectorSum; val n = st.sectorN
+    val sum = armorSectorSum; val n = armorSectorN
     java.util.Arrays.fill(sum, 0f); java.util.Arrays.fill(n, 0)
     val full = max(1e-3f, info.rating / 15f)
     for (c in sec.indices) { sum[sec[c]] += cells[c] / full; n[sec[c]]++ }
@@ -672,7 +669,7 @@ private fun VanillaSim.atkEval(g: Gun, a: Agent, gi: Int, ti: Int, time: Float):
         if (g.volley.ammoLeft(k) == 0) continue
         e.hasAmmo = true
         val w = ws[k]
-        if (w.disabledFor > time || w.hint(WeaponHint.NO_MANUAL_FIRE) || g.volley.cooldownLeft(k) > 3f) continue
+        if (g.volley.isDisabled(k, time) || w.hint(WeaponHint.NO_MANUAL_FIRE) || g.volley.cooldownLeft(k) > 3f) continue
         atkWeapon(g, a, k, j, fl)
     }
     return atkFinish(g, a, gi, time)
@@ -971,7 +968,7 @@ internal fun VanillaSim.atkFluxOk(g: Gun, a: Agent, t: Agent?, gi: Int, time: Fl
     var shot = 0f; var n = 0
     for (k in ks) {
         val w = ws[k]
-        if (w.disabledFor > time || g.volley.ammoLeft(k) == 0 || w.fluxCost <= 0f || w.hint(WeaponHint.NO_MANUAL_FIRE)) continue
+        if (g.volley.isDisabled(k, time) || g.volley.ammoLeft(k) == 0 || w.fluxCost <= 0f || w.hint(WeaponHint.NO_MANUAL_FIRE)) continue
         shot += w.fluxCost; n++
     }
     shot /= maxF
@@ -986,7 +983,7 @@ internal fun VanillaSim.atkFluxOk(g: Gun, a: Agent, t: Agent?, gi: Int, time: Fl
     for (k in ks) {
         val w = ws[k]
         val ammo = g.volley.ammoLeft(k)
-        if (w.disabledFor > time || ammo == 0 || w.hint(WeaponHint.NO_MANUAL_FIRE)) continue
+        if (g.volley.isDisabled(k, time) || ammo == 0 || w.hint(WeaponHint.NO_MANUAL_FIRE)) continue
         val sw = when (w.size) { 1 -> 1f; 2 -> 3f; 3 -> 7f; else -> sizeWeight(w) }
         val eff = tdef.fluxPerDamage * tdef.shieldDamageTakenMult * inputs.rules.shieldMult[w.kind.ordinal]
         var cost = (w.fluxCost / max(1f, w.damage)) * f
@@ -1163,8 +1160,7 @@ private fun VanillaSim.hulkBlocks(a: Agent, skip: Int, fx: Float, fy: Float, tx:
 
 /**
  * Autofire's line-of-fire holds (private.java:480-530, RC7), per weapon of [g]'s ship [a] at its current target:
- * along its barrel (taken as pointing at the target, within its arc) to its range when the target is in reach, else
- * to the target: a hulk on it ([hulkBlocks]) holds any weapon; an ally danger over 0.1 ([ffDanger]: its own speed and
+ * along its barrel (its live angle, [Volley.angle]) to its range when the target is in reach, else to the target: a hulk on it ([hulkBlocks]) holds any weapon; an ally danger over 0.1 ([ffDanger]: its own speed and
  * burst, range + 150 for non-beams) holds a weapon whose shots hit allies. Written to [AttackState.lof], applied each
  * step by [ffHolds] and read by the attack module's fire step.
  */
@@ -1190,9 +1186,8 @@ internal fun VanillaSim.lineOfFire(g: Gun, a: Agent, agentById: Map<String, Agen
         val dt = length(cx - mx, cy - my)
         var tx = cx; var ty = cy
         if (dt <= w.range + cr && dt > 1f) {
-            // in reach: the barrel's line to its full range
-            val local = shortestRotation(a.body.facing + w.slotAngle, angleOf(cx - mx, cy - my)).coerceIn(-w.arc / 2f, w.arc / 2f)
-            val ang = Math.toRadians((a.body.facing + w.slotAngle + local).toDouble())
+            // in reach: the barrel's line to its full range (private.java:484-486)
+            val ang = Math.toRadians((a.body.facing + g.volley.angle(k)).toDouble())
             tx = mx + cos(ang).toFloat() * w.range; ty = my + sin(ang).toFloat() * w.range
         }
         if (hulkBlocks(a, ag, mx, my, tx, ty, cx, cy, cr)) { ff[k] = true; continue }

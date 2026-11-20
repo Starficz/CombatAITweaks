@@ -810,11 +810,15 @@ fuse 3 s, live 5 s), INTERDICTOR `OoOo`, TARGETING_FEED `S`, RESERVE_DEPLOYMENT 
 DRONE_LAUNCHER_PD / _STANDARD `int`. `V` wraps the phase-cloak AI (`combat/ai/null`); `float` / `OO0o` are the
 HIGH_ENERGY_FOCUS (legacy) / DYNAMIC_STABILIZER AIs, which no vanilla hull uses.
 
-Nullable hooks on `VanillaSim` (null: the sim's stand-in, the behaviour before them): `threatLevelOf` (threat total /
-k from the threat evaluator: highThreat > 0.5, someThreat > 0.1), `criticalThreatOf` (the primary threat under
-IN_CRITICAL_DPS_DANGER), `weaponDisabledOf` / `engineDisabledOf` (the damper omega's rule), `flameOutEngines` (the
-interdictor), `fighterSystem` (targeting feed, reserve deployment, recall device, drone orders: the fighters model).
-`Agent.delayStrikeFireUntil` is DELAY_STRIKE_FIRE for the attack module.
+The cross-module inputs, connected at the v3.5 merge (the nullable hooks are gone): `threatLevel` (the threat
+evaluator's total / norm over k = 2 + bravery = 7: highThreat > 0.5, someThreat > 0.1), `criticalThreat` (the
+primary threat while the phase AI's IN_CRITICAL_DPS_DANGER lasts), the damper omega's disabled weight and the
+interdictor's engine hit from the damage model's component health (`Stepper.weaponDisabled`, `engineDisabledShare`,
+`interdict`), the carrier systems over the fighters model's wings (S.java, _c73.java, if.java ported on wings; effects:
+the feed's damage x (1 + 0.5 x effect level), the reserve's fast relaunches and extra craft for 30 s, the recall's
+phase-and-land; the drone launcher's orders dock / relaunch drones, simplified). `Agent.delayStrikeFireUntil` is
+DELAY_STRIKE_FIRE for the attack module (a STRIKE plan skips its fire step). Weapon-boost systems set DO_NOT_VENT
+while on, the lidar array BACK_OFF_MIN_RANGE (`boostFlags`), which the strafe's hold reads.
 
 Not modelled: the mote attractor (`floatsuper`; the Ziggurat's motes are a continuous missile swarm the sim has no
 generator for); the Threat / Dweller CUSTOM systems (construction swarm, energy lash, convulsive lunge, darkened gaze,

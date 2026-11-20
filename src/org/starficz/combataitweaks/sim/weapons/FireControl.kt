@@ -244,7 +244,7 @@ class FireControl(
         // unguided rockets and torpedoes fly too (straight, from the launch angle): they can miss a target that moves
         // off the line, be shot down and run out of flight (2026-11-17; they used to land like a gun shot, always)
         if (missile != null && (w.mode == FireMode.GUIDED_MISSILE || missile.mirv == null && missile.dem == null)) {
-            val info = if (w.mode == FireMode.GUIDED_MISSILE) missile else straight(missile)
+            val info = boosted(w, shooter, if (w.mode == FireMode.GUIDED_MISSILE) missile else straight(missile))
             val vx = velocityX(timeline, i); val vy = velocityY(timeline, i)
             val a = worldAngle * DEG_TO_RAD
             launched += InFlightMissile(
@@ -300,6 +300,20 @@ class FireControl(
 
     /** A zeroed per-step array: from the scratch when there is one (valid for this run only). */
     private fun floats(): FloatArray = pool?.floats(steps) ?: FloatArray(steps)
+
+    /** Per launching weapon: its missiles' flight model with the shooter's missile max speed bonus (built once). */
+    private var boostedInfo: java.util.IdentityHashMap<SimWeapon, MissileInfo>? = null
+
+    /**
+     * [m] at the shooter's missile max speed bonus (MutableShipStatsAPI.getMissileMaxSpeedBonus: Missile's max speed is
+     * the spec's through it; the launcher's spec values are captured unmodified, missiles in flight with their own).
+     */
+    private fun boosted(w: SimWeapon, shooter: SimShooter, m: MissileInfo): MissileInfo {
+        val b = shooter.missileSpeed
+        if (b === Bonus.NONE || (b.percent == 0f && b.flat == 0f && b.mult == 1f)) return m
+        val map = boostedInfo ?: java.util.IdentityHashMap<SimWeapon, MissileInfo>().also { boostedInfo = it }
+        return map.getOrPut(w) { m.withMaxSpeed(b.apply(m.maxSpeed)) }
+    }
 
     companion object {
         const val BEAM_TICK = 0.1f
@@ -365,6 +379,14 @@ class Gunnery(
 
     /** Weapons the damage model has disabled this step (index as [SimShooter.weapons]); null: none. */
     var disabled: BooleanArray? = null
+    /** A multiplier on every hit this shooter lands (a carrier's targeting feed on its fighters: TargetingFeedStats). */
+    var damageMult = 1f
+
+    /** Weapon [k] disabled now: by the damage model ([disabled]) or captured disabled ([SimWeapon.disabledFor]). */
+    fun isDisabled(k: Int, time: Float): Boolean {
+        val dis = disabled
+        return (dis != null && k < dis.size && dis[k]) || time < weapons[k].disabledFor
+    }
     /** Seconds (ship time) the shooter has been silenced (venting, overloaded) without a break. */
     private var silentFor = 0f
 
@@ -586,6 +608,26 @@ class Gunnery(
     /** Weapon [k]'s cooldown left (its ship's seconds; 0 when not cooling down). */
     fun cooldownLeft(k: Int): Float = states[k].let { if (it.phase == WeaponPhase.COOLDOWN) it.timeLeft else 0f }
 
+    /**
+     * Seconds left in weapon [k]'s burst (WeaponAPI.getBurstFireTimeRemaining; its ship's seconds): a burst beam's firing
+     * window, a projectile burst's shots still to come at its burst delay; 0 outside a burst (continuous beams too).
+     */
+    fun burstLeft(k: Int): Float {
+        val st = states[k]
+        if (st.phase != WeaponPhase.FIRING) return 0f
+        val w = weapons[k]
+        return when (w.mode) {
+            FireMode.BEAM -> 0f
+            FireMode.BURST_BEAM -> max(0f, st.timeLeft)
+            else -> if (w.burstSize <= 1) 0f else max(0f, st.timeLeft + (st.shotsLeft - 1).coerceAtLeast(0) * w.burstDelay)
+        }
+    }
+
+    /** The shooter has a weapon-boost system (its clock), and whether it was on in the last step; lidar or not. */
+    val hasBoostSystem: Boolean get() = clock != null
+    val boostSystemOn: Boolean get() = systemOn
+    val isLidar: Boolean get() = lidar
+
     /** Weapon [k]'s ammo now (-1: unlimited). */
     fun ammoLeft(k: Int): Int = states[k].ammo
 
@@ -679,7 +721,7 @@ class Gunnery(
             if (lidarNow && w.weaponClass != WeaponClass.MISSILE && w.missile == null && (lidarCharging || !lidarOk[k])) canEngage = false
             val b = if (on && (!lidar || lidarOk[k])) w.boost else null
             val rof = b?.rof ?: 1f
-            val dmg = vsSize * (b?.damage ?: 1f)
+            val dmg = vsSize * (b?.damage ?: 1f) * damageMult
             val fluxCost = w.fluxCost * (b?.flux ?: 1f)
             if (canEngage && sink != null && sink.phasedNow) canEngage = firesAtPhased(w, gate, fluxCost)
             if (w.mode == FireMode.BEAM) {

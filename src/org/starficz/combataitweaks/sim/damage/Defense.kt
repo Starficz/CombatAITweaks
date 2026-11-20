@@ -181,6 +181,18 @@ class DefenseResolver(
         val weaponsHit: Boolean get() = state.weaponsHit
         /** Engine damage's cut to its speed, acceleration and turning (1 - disabled share, H.java:419-440), 0 flamed out. */
         val engineMult: Float get() = state.engineMult
+        /** The share of its engines' thrust disabled now (ShipEngineController.computeDisabledFraction; 0 without engines). */
+        val engineDisabledShare: Float get() = state.engineDisabledShare()
+        /**
+         * An interdictor array's hit (InterdictorArrayStats.apply at full effect): its working engines, in an order rolled
+         * from [seed] (vanilla shuffles them), disabled while their contributions sum to at most [limit] (the engine
+         * controller's flameout fraction, 0.5; 1 for a fighter or drone); none fitting, one engine. They repair as damage.
+         */
+        fun interdict(limit: Float, seed: Int) = state.interdict(limit, seed)
+        /** The shield's active arc now (arc x unfold; 0 down). */
+        val activeArc: Float get() = if (state.shieldUpNow()) defense.shieldArc * state.unfold else 0f
+        /** The shield is idle: not up and out of its OUT state (the shield tracker, I.java:22: 0.35 s after a drop). */
+        val shieldIdle: Boolean get() = !state.shieldUpNow() && state.time >= state.outUntil
 
         /** Starts a vent now (the vanilla sim's vent decision): the shield comes back once the flux has drained. */
         fun vent() { if (!state.venting && state.overloadLeft <= 0f) state.startVent(hold = false) }
@@ -647,11 +659,38 @@ class DefenseResolver(
          * Engine damage (ShipEngineController, H.java:373-440, RC7): speed, acceleration and turning x (1 - the disabled
          * share of thrust); over half disabled the engines flame out until at most half are.
          */
-        private fun updateEngines() {
-            if (engineTotal <= 0f) return
+        fun engineDisabledShare(): Float {
+            if (engineTotal <= 0f) return 0f
             var down = 0f
             for (c in 0 until nComp) if (def.compContribution[c] > 0f && compState[c] != 0) down += def.compContribution[c]
-            val f = down / engineTotal
+            return down / engineTotal
+        }
+
+        fun interdict(limit: Float, seed: Int) {
+            if (engineTotal <= 0f) return
+            var so = 0f; var any = false
+            var first = -1
+            for (q in 0 until nComp) {
+                // a rolled order over the components (a deterministic stand-in for Collections.shuffle)
+                val c = ((q + (seed and 0x7fffffff)) % nComp)
+                if (def.compContribution[c] <= 0f || compState[c] != 0) continue
+                if (first < 0) first = c
+                val share = def.compContribution[c] / engineTotal
+                if (so + share <= limit) { disableComp(c); so += share; any = true }
+            }
+            if (!any && first >= 0) disableComp(first)
+            updateEngines()
+        }
+
+        /** A component disabled at once (its health to 0; it repairs at its rate from now). */
+        private fun disableComp(c: Int) {
+            compState[c] = 1; compHp[c] = 0f; compSince[c] = 0f; compDisableAt[c] = Float.MAX_VALUE
+            if (def.compContribution[c] < 0f) weaponsHit = true
+        }
+
+        private fun updateEngines() {
+            if (engineTotal <= 0f) return
+            val f = engineDisabledShare()
             flamedOut = if (flamedOut) f > 0.5f else f > 0.5f || f >= 1f
             engineMult = if (flamedOut) 0f else (1f - f).coerceIn(0f, 1f)
         }

@@ -174,7 +174,12 @@ class MissileInfo(
     /** Proximity-fuse mines (GuidedProximityFuseAI): trigger range and delay; 0 unknown (the old drift-and-touch rule). */
     val mineTrigger: Float = 0f,
     val mineDelay: Float = 0f,
-)
+) {
+    /** This flight model at another max speed (a launcher's missiles under its ship's missile speed bonus). */
+    fun withMaxSpeed(v: Float) = MissileInfo(v, acceleration, maxTurnRate, turnAcceleration, launchSpeed, maxFlightTime,
+        flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange, mirv, dem,
+        hitpoints, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay)
+}
 
 /** A MIRV's split rules (vanilla MirvAI) and what it splits into. Random ranges are replaced by their midpoints. */
 class MirvInfo(

@@ -577,14 +577,10 @@ internal fun VanillaSim.bearingRate(a: Agent, t: Agent): Float =
 /// ---------------------------------------------------------------------------------------------- threat evaluator
 
 /**
- * The threat evaluator's level (_c57.java:86-470, RC7), every 0.25-0.5 s: the sum of every enemy's threat to [a]
- * ([enemyThreat]) over (2 - local enemy share) x a size factor (frigate 0.5, destroyer 0.75, cruiser 1.25, capital
- * 2). The local share (_c57.java:351-411) is over every ship within 1500: 0.25 x the deployed member strength (member
- * strength x (0.5 + 0.5 hull level); the size weight without a captured strength), an enemy's x its aimed share of the
- * weapons it has in reach (1 when it aims at us in this model, else 0); ours and its own count fully.
+ * The threat evaluator's level (_c57.java:86-470, RC7; ThreatEval.kt's port, [threatEval]), every 0.25-0.5 s: Σ entry
+ * weight over the size / local-strength norm.
  */
 internal fun VanillaSim.updateThreat(a: Agent, time: Float) {
-    // the threat evaluator is ThreatEval.kt's full port of _c57 (merged in v3.5 4c): its level is Σ weight / norm
     threatEval(a, time)
     a.threat = vsOf(a).threatLevel()
 }
@@ -596,63 +592,15 @@ internal fun VanillaSim.deployedStrength(e: Agent): Float {
 }
 
 /**
- * One enemy's threat to [a] (_c57.java:497-830, RC7): 4 x (size - 1) when it is nearly dead and [a] is inside its
- * blast; nothing more while it is overloaded or venting over 7 s; its ship system's threat when ready within 3 s and
- * [a] is in its range (+ 400 vs a front shield) and arc; then, when it aims at [a] (its target), its weapons in reach
- * ((range incl. fade) x 1.05, + radii; a front shield adds 2 x its closing speed / range), weighted S1 M2 L4, STRIKE +
- * 4 x (our size - 1), other missiles x 0.25; a frigate doesn't count missiles or STRIKE weapons. Its beams' weight
- * x 0.8 comes off when our shield (up, under 0.5 flux) dissipates more than they deal (:808-818).
- * Not modelled: a weapon pointed at us but not firing (x 0.25) or firing elsewhere (the per-weapon aim and fire state
- * is private to the autofire module: Volley.current), so every weapon of a ship aiming at us counts as firing.
+ * One enemy's threat to [a]: its entry weight in [a]'s threat evaluator (_c57.java:497-848, RC7; ThreatEval.kt's
+ * [threatEntry]: its weapons by their live barrel angle and fire state, its system, its blast).
  */
+@Suppress("UNUSED_PARAMETER")
 internal fun VanillaSim.enemyThreat(a: Agent, e: Agent, d: Float, time: Float): Float {
-    // one enemy's entry weight from ThreatEval.kt's port of _c57 (merged in v3.5 4c)
     threatEval(a, time)
     return vsOf(a).w[e.index]
 }
 
-/** The maneuvers branch's own approximation of one enemy's threat, kept for reference; superseded by [enemyThreat]. */
-@Suppress("unused")
-internal fun VanillaSim.enemyThreatApprox(a: Agent, e: Agent, d: Float, time: Float): Float {
-    var th = 0f
-    val st = e.stepper
-    if (st != null && st.hull <= 300f + 250f * (e.ord() - 1) && d < a.ship.collisionRadius + e.ship.explosionRadius + 100f)
-        th = 4f * (e.ord() - 1)
-    if (e.disabled(7f, 7f)) return th
-    val front = a.def?.shield == ShieldKind.FRONT
-    e.info?.let { inf ->
-        if (max(0f, inf.sysThreatAmount) > 0f && e.sysReadyAt - time < 3f &&
-            d < inf.sysThreatRange + a.ship.collisionRadius + e.ship.collisionRadius + (if (front) 400f else 0f) &&
-            (inf.sysThreatArc >= 360f || abs(shortestRotation(e.body.facing + inf.sysThreatAngle,
-                angleOf(a.body.x - e.body.x, a.body.y - e.body.y))) <= inf.sysThreatArc / 2f)) th += max(0f, inf.sysThreatAmount)
-    }
-    if (targetOf(e) != a.index) return th
-    val ws = e.shooter?.weapons ?: return th
-    val radii = a.ship.collisionRadius + e.ship.collisionRadius
-    val close = if (front) max(0f, closing(e, a)) else 0f
-    val frigate = a.ship.hullClass == HullClass.FRIGATE
-    var beamW = 0f; var beamDmg = 0f
-    for (w in ws) {
-        if (w.ammo == 0 && w.ammoPerSecond <= 0f) continue
-        if (frigate && (w.missile != null || (w.strike && !w.vsFrigates))) continue
-        val beam = w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM
-        val k = if (beam) 1f else 1.05f + if (close > 0f && w.range > 0f) 2f * close / w.range else 0f
-        if (d > w.range * k + radii) continue
-        var wt = when (w.size) { 3 -> 4f; 2 -> 2f; else -> 1f }
-        if (w.strike) wt += 4f * (a.ord() - 1)
-        else if (w.missile != null) wt *= 0.25f
-        th += wt
-        if (beam) {
-            beamW += wt
-            beamDmg += w.damage * when (w.kind) { DamageKind.KINETIC -> 2f; DamageKind.HIGH_EXPLOSIVE -> 0.5f
-                DamageKind.FRAGMENTATION -> 0.25f; else -> 1f }
-        }
-    }
-    val def = a.def
-    if (beamW > 0f && def != null && def.shield != ShieldKind.NONE && !a.down() && a.flux() < 0.5f &&
-        (def.dissipation - def.upkeep) * def.fluxPerDamage > beamDmg) th -= 0.8f * beamW
-    return th
-}
 /**
  * The strafe's slow update (StrafeTargetManeuverV2.java:376-466, RC7), every 0.5-1 s and at construction: enemies
  * behind (150 deg), the strafe side (the sign of the turn from the target's bearing to the enemy centroid's; with no
@@ -846,8 +794,25 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
         blast = a.ship.collisionRadius + (t.ship.explosionRadius + x * (1f - hl / 0.35f)) * (if (shieldOn) 0.5f + 0.5f * a.flux() else 1f)
         hold = max(hold, blast)
     }
-    // BACK_OFF_MIN_RANGE clamps the hold (movement.md:265)
+    // the phase AI's attack run (StrafeTargetManeuverV2.java:1093-1128): cloaked, not backing off or at a flux
+    // disadvantage, it closes to (its bearing's turn to the point behind the target) / 170 x radii + 10; in a good spot
+    // it holds at max(200 + radii, min(R, max(R / 2, its turn radius at half speed)))
+    val vs = a.vs
+    if (vs != null && vs.attackRun) {
+        if (a.phased && !backOff && !fluxDisadv) {
+            val back = Math.toRadians((t.body.facing + 180f).toDouble())
+            val bx = t.body.x + cos(back).toFloat() * 5000f; val by = t.body.y + sin(back).toFloat() * 5000f
+            val turn = abs(shortestRotation(angleOf(bx - a.body.x, by - a.body.y), angleOf(t.body.x - a.body.x, t.body.y - a.body.y)))
+            hold = turn / 170f * radii + 10f
+        }
+    } else if (vs != null && vs.goodSpot) {
+        val spd = max(10f, a.lim.maxSpeed * 0.5f)
+        val turnR = max(holdBase * 0.5f, (spd / Math.toRadians(t.ship.maxTurnRate.toDouble())).toFloat())
+        hold = max(200f + radii, min(holdBase, turnR))
+    }
+    // BACK_OFF_MIN_RANGE clamps the hold (movement.md:265): the corner stand-off, a lidar array's ([lidarFlags])
     if (corner) hold = max(hold, CORNER_STANDOFF + max(0f, a.ship.wingRange - 1500f))
+    if (time < a.backOffMinUntil) hold = max(hold, a.backOffMinRange)
     val big = a.ship.hullClass == HullClass.CRUISER || a.ship.hullClass == HullClass.CAPITAL
     val engage = ventHold || (!backOff && !a.down()) || (d >= hold && big)
     a.backingOff = !engage || backOff
