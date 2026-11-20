@@ -314,6 +314,8 @@ class SimWeapon(
      * (P.java:131-160, :559-575).
      */
     val lessVsShields: Boolean = false,
+    /** Its spec's autofire accuracy bonus (vanilla's lead inaccuracy is reduced by it, OO0O.java:3117). */
+    val accBonus: Float = 0f,
 )
 
 /** A ship or fighter that can shoot, with its flux budget (plan §5.6). */
@@ -334,6 +336,10 @@ class SimShooter(
     val systemThreat: SystemThreat? = null,
     /** Its ship system's timing, when the system boosts some of its weapons ([SimWeapon.boost]). */
     val system: ShooterSystem? = null,
+    /** Ship.getAimAccuracy() (2 - the autofire aim accuracy stat, 1..2): autofire's lead inaccuracy; 0 unknown. */
+    val aimAccuracy: Float = 0f,
+    /** pd_best_target_leading (Integrated Point Defense AI): its PD weapons lead perfectly (private.java:226-233). */
+    val pdBestLeading: Boolean = false,
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f

@@ -197,6 +197,8 @@ private fun ShipAPI.toShooter(): SimShooter? {
         shipId = id, owner = owner, flux = fluxTracker.currFlux, hardFlux = fluxTracker.hardFlux,
         maxFlux = fluxTracker.maxFlux, dissipation = stats.fluxDissipation.modifiedValue, timeMult = tm,
         silenceTime = silence, damageVsSize = vsSize, weapons = weapons, systemThreat = systemThreat, system = system,
+        aimAccuracy = 2f - stats.autofireAimAccuracy.modifiedValue.coerceIn(0f, 1f),
+        pdBestLeading = stats.dynamic.getValue(Stats.PD_BEST_TARGET_LEADING, 0f) >= 1f,
     )
 }
 
@@ -410,6 +412,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         group = getWeaponGroupFor(w)?.let { g -> weaponGroupsCopy.indexOf(g) } ?: -1,
         friendlyFire = WeaponCollision.canHitFriends(w.id) ?: true,
         lessVsShields = w.hasAIHint(WeaponAPI.AIHints.USE_LESS_VS_SHIELDS),
+        accBonus = spec.autofireAccBonus,
     )
 }
 

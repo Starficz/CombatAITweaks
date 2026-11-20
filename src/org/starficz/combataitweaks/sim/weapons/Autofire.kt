@@ -32,8 +32,11 @@ class Volley(
     private val discipline: FireDiscipline? = null,
     /** Fire a weapon-boosting system whenever it is ready and a boosted weapon could fire (vanilla AI does). */
     autoUseSystem: Boolean = false,
+    /** The shooter's collision radius and aim accuracy fallback ([Gunnery]). */
+    shipRadius: Float = 0f,
+    aimFallback: Float = 0f,
 ) {
-    private val gunnery = Gunnery(shooter, timeline, autoUseSystem)
+    private val gunnery = Gunnery(shooter, timeline, autoUseSystem, shipRadius, aimFallback)
     /** The shooter's time mult this step (a phase ship's changes as it cloaks). */
     var timeMult: Float
         get() = gunnery.timeMult
@@ -98,7 +101,7 @@ class Volley(
     private val inBurst = BooleanArray(weapons.size)
 
     fun step(i: Int, gate: FluxGate) {
-        if (i % RETARGET_STEPS == 0 || aimPending) { retarget(i); aimPending = false }
+        retarget(i, aimPending); aimPending = false
         if (discipline != null && i % FireDiscipline.EVERY_STEPS == 0) {
             val t = if (shipTarget >= 0) targets[shipTarget].target.hullClass else null
             for (k in weapons.indices) inBurst[k] = gunnery.inBurst(k)
@@ -121,33 +124,87 @@ class Volley(
         }
     }
 
-    private fun retarget(i: Int) {
+    /** Per weapon: the step it next re-chooses its target (vanilla's per-weapon interval, private.java:112-129). */
+    private val nextPick = IntArray(weapons.size)
+    /** Per weapon: the slot's size class for the interval: 0.25 small or PD, 0.5 medium, 1 large (private.java:50-58). */
+    private val pickMult = FloatArray(weapons.size) { k ->
+        val w = weapons[k]
+        if (w.pd || w.size <= 1) 0.25f else if (w.size == 2) 0.5f else 1f
+    }
+    private val seed = shooter.shipId.hashCode()
+    // per target, this retarget pass: the effective radius from the shooter (stamped by step)
+    private val effAt = FloatArray(targets.size)
+    private val effStep = IntArray(targets.size) { -1 }
+    private var mountCos = 1f
+    private var mountSin = 0f
+
+    /**
+     * Vanilla's autofire target choice per weapon (private.java:112-129, 188-216, 235-358, RC7), each weapon on its own
+     * clock: with a target, every (0.5 + 0.5 rand) x 0.25 s (small or PD), 0.5 (medium) or 1 (large); without one every
+     * 0.05-0.1 s. A weapon keeps its target while it is in range, arc and aimed (the fire test), switching to the ship's
+     * target when that one is in range and arc; otherwise it searches: the ship's target if in range and arc, else the
+     * one needing the least turn from the barrel to its aim point. Before v3.5 4c every weapon re-chose every 0.4 s and
+     * kept any target still in range and arc. [all]: every weapon now (a missile volley's aim override).
+     */
+    private fun retarget(i: Int, all: Boolean) {
+        var due = all
+        if (!due) for (k in weapons.indices) if (i >= nextPick[k]) { due = true; break }
+        if (!due) return
         val sx = timeline.x[i]; val sy = timeline.y[i]; val sf = timeline.facing[i]
+        mountCos = kotlin.math.cos(sf * DEG_TO_RAD); mountSin = kotlin.math.sin(sf * DEG_TO_RAD)
+        // nothing within any weapon's reach: every pick comes out empty (exact cull: the search's own range test)
+        var anyNear = false
+        val reach = shooter.maxRange + 200f
+        for (t in targets.indices) {
+            val tt = targets[t]
+            if (tt.gone) continue
+            val dx = tt.targetTimeline.x[i] - sx; val dy = tt.targetTimeline.y[i] - sy
+            val r = reach + tt.target.hitRadius
+            if (dx * dx + dy * dy <= r * r) { anyNear = true; break }
+        }
         val aim = aimAt
         for (k in weapons.indices) {
-            val ov = aim?.get(k) ?: -1
-            if (ov >= 0 && fits(k, targets[ov], i, sx, sy, sf) >= 0f) { current[k] = ov; continue }
-            if (shipTarget >= 0 && fits(k, targets[shipTarget], i, sx, sy, sf) >= 0f) { current[k] = shipTarget; continue }
-            val cur = current[k]
-            if (cur >= 0 && fits(k, targets[cur], i, sx, sy, sf) >= 0f) continue
-            var best = -1
-            var bestTurn = Float.MAX_VALUE
-            for (t in targets.indices) {
-                val bearing = fits(k, targets[t], i, sx, sy, sf)
-                if (bearing < 0f) continue
-                val turn = abs(shortestRotation(gunnery.angle(k), bearing - 360f))
-                if (turn < bestTurn) { bestTurn = turn; best = t }
-            }
-            current[k] = best
+            if (!all && i < nextPick[k]) continue
+            if (anyNear) pick(k, i, sx, sy, sf, aim) else current[k] = -1
+            val h = (seed * 31 + k) * 1103515245 + i * 12345
+            val r = ((h ushr 8) and 0xFFFF) / 65535f
+            val secs = if (current[k] >= 0) (0.5f + 0.5f * r) * pickMult[k] else 0.05f + 0.05f * r
+            nextPick[k] = i + max(1, kotlin.math.round(secs / DT).toInt())
         }
     }
 
-    /**
-     * Whether weapon [k] can engage [t] at step [i]: in range (its range now, + the target's radius) and arc. Returns the
-     * ship-local bearing to it + 360 (so always >= 0), or -1 when it can't.
-     */
-    private fun fits(k: Int, t: FireControl, i: Int, sx: Float, sy: Float, sf: Float): Float {
+    private fun pick(k: Int, i: Int, sx: Float, sy: Float, sf: Float, aim: IntArray?) {
+        val ov = aim?.get(k) ?: -1
+        if (ov >= 0 && fits(k, ov, i, sx, sy, sf) >= 0f) { current[k] = ov; return }
+        val cur = current[k]
         val w = weapons[k]
+        // keep a target it is on (PD weapons re-search: missiles first, private.java:189)
+        if (cur >= 0 && !targets[cur].gone && !w.pd && gunnery.onTarget(k)) {
+            if (shipTarget >= 0 && shipTarget != cur && fits(k, shipTarget, i, sx, sy, sf) >= 0f) current[k] = shipTarget
+            return
+        }
+        if (shipTarget >= 0 && fits(k, shipTarget, i, sx, sy, sf) >= 0f) { current[k] = shipTarget; return }
+        var best = -1
+        var bestTurn = Float.MAX_VALUE
+        for (t in targets.indices) {
+            val bearing = fits(k, t, i, sx, sy, sf)
+            if (bearing < 0f) continue
+            val turn = abs(shortestRotation(gunnery.angle(k), bearing - 360f))
+            if (turn < bestTurn) { bestTurn = turn; best = t }
+        }
+        current[k] = best
+    }
+
+    /**
+     * Whether weapon [k] can engage target [ti] at step [i] (the search's test, private.java:286-330, RC7): the hint
+     * rules for frigates and fighters; the mount within range + effR of its centre; its aim point ([Gunnery.leadFor])
+     * inside the slot's arc + 0.875 x effR / distance (rad) each side (DO_NOT_AIM: any). Returns the ship-local bearing
+     * from the mount to the aim point + 360 (so >= 0), or -1. Before v3.5 4c: from the ship's centre, the shield circle
+     * as the target, its centre as the aim point.
+     */
+    private fun fits(k: Int, ti: Int, i: Int, sx: Float, sy: Float, sf: Float): Float {
+        val w = weapons[k]
+        val t = targets[ti]
         if (t.gone) return -1f
         if (w.strike && !w.vsFrigates && t.target.hullClass == HullClass.FRIGATE) return -1f
         // fighters (gunnery.md §5): not for STRIKE weapons (unless PD), nor ammo-limited missiles (unless they don't aim
@@ -156,29 +213,62 @@ class Volley(
             if (w.strike && !w.pd) return -1f
             if (w.missile != null && w.ammo >= 0 && !w.noAim && !w.pd) return -1f
         }
-        val dx = t.targetTimeline.x[i] - sx; val dy = t.targetTimeline.y[i] - sy
-        val dist = sqrt(dx * dx + dy * dy)
-        val r = t.target.hitRadius
+        val tx = t.targetTimeline.x[i]; val ty = t.targetTimeline.y[i]
+        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
+        val my = sy + w.mountX * mountSin + w.mountY * mountCos
+        val cdx = tx - mx; val cdy = ty - my
+        // cheap cull first: beyond range + the largest possible effR (shield radius + 10)
+        val far = gunnery.range(k) + t.target.hitRadius + 10f
+        if (cdx * cdx + cdy * cdy > far * far) return -1f
+        if (effStep[ti] != i) { effAt[ti] = t.effRadius(sx, sy, i); effStep[ti] = i }
+        val r = effAt[ti]
+        val dist = sqrt(cdx * cdx + cdy * cdy)
         if (dist > gunnery.range(k) + r) return -1f
+        gunnery.prepareSink(t, i, sx, sy)
+        gunnery.leadFor(k, w)
+        val dx = gunnery.leadX - mx; val dy = gunnery.leadY - my
         val local = shortestRotation(sf, angleOf(dx, dy))
         if (!w.noAim) {
             val off = abs(shortestRotation(w.slotAngle, local))
-            // inside the arc itself the target's angular radius (>= 0) can't put it out: asin only near the edges
-            if (!(off <= w.arc / 2f && r >= 0f)) {
-                // the angular radius is at most 90 (asin <= pi/2; 90.001 covers float rounding): a target further off
-                // than that is out without the asin (perf: most targets of most weapons are out of arc)
-                if (off > w.arc / 2f + 90.001f) return -1f
-                val angularRadius = if (dist > r) asin(r / dist) * RAD_TO_DEG else 90f
-                if (off > w.arc / 2f + angularRadius) return -1f
-            }
+            val d = max(1f, sqrt(dx * dx + dy * dy))
+            if (off > w.arc / 2f + 0.875f * r / d * RAD_TO_DEG) return -1f
         }
         return local + 360f
     }
 
     companion object {
-        /** Vanilla re-chooses every 0.25–0.5 s; the sim every 0.4 s. */
+        /** Before v3.5 4c the sim re-chose every 0.4 s (still the fleet forecast's CAT retarget elsewhere). */
         const val RETARGET_STEPS = 8
     }
+}
+
+/**
+ * [a]'s live shield for autofire's effective radius ([FireControl.effRadius]): its omni shield's aim or its front
+ * shield's offset, NaN while down; null without a shield or a defence stepper.
+ */
+internal fun VanillaSim.shieldViewFor(a: VanillaSim.Agent): ShieldView? {
+    val d = a.def ?: return null
+    val st = a.stepper ?: return null
+    if (d.shield == ShieldKind.NONE) return null
+    return object : ShieldView {
+        override fun facing(i: Int): Float {
+            if (!st.shieldUp) return Float.NaN
+            val f = a.tl.facing[i]
+            return if (d.shield == ShieldKind.OMNI && !a.omniNow.isNaN()) a.omniNow else f + d.shieldOffset
+        }
+        override fun arc(): Float = d.shieldArc
+    }
+}
+
+/**
+ * Ship.getAimAccuracy for a snapshot that has none (older ones): its PD weapons' lead inaccuracy (2 - the aim stat - the
+ * weapon's bonus, the largest is the closest to the ship's), else 0 (the default).
+ */
+internal fun VanillaSim.aimFallback(id: String): Float {
+    val pd = inputs.pointDefense[id] ?: return 0f
+    var k = 0f
+    for (w in pd.weapons) if (w.inaccuracy > k) k = w.inaccuracy
+    return if (k > 1f) k else 0f
 }
 
 /**

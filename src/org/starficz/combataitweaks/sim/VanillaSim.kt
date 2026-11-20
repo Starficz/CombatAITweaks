@@ -452,7 +452,7 @@ class VanillaSim(
 
         // fire: a sink per ship with defences, each shooter's volley over the hostile ones
         val sinkOf = LinkedHashMap<String, FireControl>()
-        for (a in agents) if (a.def != null) sinkOf[a.id] = FireControl(a.def, a.owner, a.tl)
+        for (a in agents) if (a.def != null) sinkOf[a.id] = FireControl(a.def, a.owner, a.tl).also { s -> shieldViewFor(a)?.let { s.shield = it } }
         // the fire audit: what each shooter fired (projectiles, missiles) and what of it landed, per step
         val firedBy = HashMap<String, FloatArray>()
         val landedBy = HashMap<String, FloatArray>()
@@ -490,7 +490,8 @@ class VanillaSim(
                 def?.let {
                     FireDiscipline(it.hullClass, it.dissipation, it.upkeep, vanilla = true,
                         shieldless = it.shield == ShieldKind.NONE && snap.vanilla[id]?.phase == null)
-                } ?: FireDiscipline(HullClass.OTHER, sh.dissipation, 0f), autoUseSystem = true)
+                } ?: FireDiscipline(HullClass.OTHER, sh.dissipation, 0f), autoUseSystem = true,
+                shipRadius = snap.ships.firstOrNull { it.id == id }?.collisionRadius ?: 0f, aimFallback = aimFallback(id))
             val own = if (gate == null) ShooterFlux(sh, spent = FloatArray(steps)) else null
             guns += Gun(id, sh, tl, v, targets.withIndex().associate { (k, f) -> f.target.shipId to k }, targets,
                 gate ?: own!!, own)

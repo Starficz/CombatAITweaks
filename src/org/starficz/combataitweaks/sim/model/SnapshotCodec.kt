@@ -220,6 +220,8 @@ object SnapshotCodec {
         w.key("weapons"); run { w.beginArr(); for (e in x.weapons) { encSimWeapon(w, e) }; w.endArr() }
         w.key("systemThreat"); x.systemThreat.let { n -> if (n == null) w.nul() else { encSystemThreat(w, n) } }
         w.key("system"); x.system.let { n -> if (n == null) w.nul() else { encShooterSystem(w, n) } }
+        w.key("aimAccuracy"); w.num(x.aimAccuracy)
+        w.key("pdBestLeading"); w.bool(x.pdBestLeading)
         w.endObj()
     }
 
@@ -236,6 +238,8 @@ object SnapshotCodec {
         weapons = o.objs("weapons").map { decSimWeapon(it) },
         systemThreat = if (o.has("systemThreat")) (if (o.isNull("systemThreat")) null else decSystemThreat(o.obj("systemThreat"))) else null,
         system = if (o.has("system")) (if (o.isNull("system")) null else decShooterSystem(o.obj("system"))) else null,
+        aimAccuracy = if (o.has("aimAccuracy")) o.f("aimAccuracy") else 0f,
+        pdBestLeading = if (o.has("pdBestLeading")) o.b("pdBestLeading") else false,
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {
@@ -283,6 +287,7 @@ object SnapshotCodec {
         w.key("group"); w.int(x.group)
         w.key("friendlyFire"); w.bool(x.friendlyFire)
         w.key("lessVsShields"); w.bool(x.lessVsShields)
+        w.key("accBonus"); w.num(x.accBonus)
         w.endObj()
     }
 
@@ -333,6 +338,7 @@ object SnapshotCodec {
         // burst beam with regenerating ammo)
         lessVsShields = if (o.has("lessVsShields")) o.b("lessVsShields") else
             o.s("mode") == "BURST_BEAM" && o.s("kind") == "FRAGMENTATION" && o.f("ammoPerSecond") > 0f,
+        accBonus = if (o.has("accBonus")) o.f("accBonus") else 0f,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {

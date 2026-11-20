@@ -549,7 +549,8 @@ private fun fireControl() {
     // 100 per shot every 1 s: shots at t = 0, 1, ... 20 (21), 600 away at speed 1000 = 0.6 s travel
     val fc = fireAt(shooter(gun()))
     check(fc.hits.size == 21, "fire: refire delay sets the rate") { "${fc.hits.size} hits" }
-    near(fc.hits.first().time, 0.6f, 0.01f, "fire: hits arrive after the travel time")
+    // v3.5 4c: the shot lands at the target's rim (vanilla's effR, here the shield's 50 + 10), not its centre
+    near(fc.hits.first().time, 0.54f, 0.01f, "fire: hits arrive after the travel time to the rim")
     near(fc.hits.sumOf { it.damage.toDouble() }.toFloat(), 2100f, 0.1f, "fire: damage per shot is kept")
 
     check(fireAt(shooter(gun()), x = 2000f).hits.isEmpty(), "fire: out of range never fires")

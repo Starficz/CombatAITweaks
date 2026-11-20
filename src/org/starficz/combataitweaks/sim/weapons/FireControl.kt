@@ -12,6 +12,14 @@ import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.systems.*
 
+/** A target's live shield for autofire's effective radius ([FireControl.effRadius]). */
+interface ShieldView {
+    /** World facing of the shield at step i (the latest known), NaN when it is down. */
+    fun facing(i: Int): Float
+    /** Its arc now (degrees). */
+    fun arc(): Float
+}
+
 /** A shooter's flux as its weapons see it: whether it can fire at all this step, and what it can afford. */
 interface FluxGate {
     /** Venting or overloaded: nothing fires. */
@@ -91,6 +99,59 @@ class FireControl(
     /** A fighter target that is dead (until its carrier replaces it): no weapon picks it. */
     var gone = false
 
+    /** The target's live shield (the vanilla sim sets it); null: the snapshot's shield state, fixed. */
+    var shield: ShieldView? = null
+
+    /**
+     * The hull's ellipse (OO0O.super(Vector2f, OoOO, boolean), OO0O.java:3321-3381, RC7): half-length along the facing
+     * min(sprite height / 2, collision radius), half-width that x width / height. The sprite is taken as the armor grid's
+     * extent (it covers the sprite in cells); without a grid, the collision radius and 0.6 of it.
+     */
+    private val halfLength: Float
+    private val halfWidth: Float
+    init {
+        val a = target.armor
+        var len = target.collisionRadius; var wid = 0.6f * target.collisionRadius
+        if (a != null && a.width > 0 && a.height > 0) {
+            val ex = abs(a.width * a.axisIX) + abs(a.height * a.axisJX)
+            val ey = abs(a.width * a.axisIY) + abs(a.height * a.axisJY)
+            if (ex > 1f && ey > 1f) { len = min(ex / 2f, target.collisionRadius); wid = len * ey / ex }
+        }
+        halfLength = max(1f, len); halfWidth = max(1f, wid)
+    }
+    private var facingStep = -1
+    private var facingCos = 1f
+    private var facingSin = 0f
+
+    /**
+     * Vanilla's effective radius of this target seen from (fx, fy) at step [i] (OO0O.super(Vector2f, OoOO, true),
+     * OO0O.java:3297-3381, RC7): its shield radius + 10 when the shield is up and covers that point, else the hull
+     * ellipse's radius toward it + 10. Autofire's range, arc and aim tests and the hit use it; the sim used the shield
+     * radius for all (an unshielded frigate is ~0.5 of it).
+     */
+    fun effRadius(fx: Float, fy: Float, i: Int): Float {
+        val tx = targetTimeline.x[i]; val ty = targetTimeline.y[i]
+        val dx = fx - tx; val dy = fy - ty
+        val d = sqrt(dx * dx + dy * dy)
+        if (d < 1e-3f) return target.hitRadius + 10f
+        val sv = shield
+        if (target.shield != ShieldKind.NONE) {
+            val sf = if (sv != null) sv.facing(i) else if (target.shieldOn) targetTimeline.facing[i] + target.shieldOffset else Float.NaN
+            if (!sf.isNaN()) {
+                val arc = if (sv != null) sv.arc() else target.shieldActiveArc
+                if (arc >= 360f || abs(shortestRotation(sf, angleOf(dx, dy))) <= arc / 2f) return target.hitRadius + 10f
+            }
+        }
+        if (facingStep != i) {
+            val f = targetTimeline.facing[i] * DEG_TO_RAD
+            facingCos = cos(f); facingSin = sin(f); facingStep = i
+        }
+        val c = (dx * facingCos + dy * facingSin) / d
+        val s = (dy * facingCos - dx * facingSin) / d
+        val l = halfLength; val w = halfWidth
+        return l * w / sqrt((w * c) * (w * c) + (l * s) * (l * s)) + 10f
+    }
+
     /**
      * Shots aimed at this target blocked by hostile fighters on the line of fire (the vanilla sim): the share that
      * gets through for a shooter of [owner] at (fromX, fromY) in step i; null: none.
@@ -154,6 +215,13 @@ class FireControl(
     /** The detached runner's per-shot audit ([FireAudit]); null in the game. */
     var audit: FireAudit? = null
 
+    /** [shoot]'s geometry inputs, set by the caller first (no per-shot allocation): effective radius, velocities. */
+    internal var effR = 0f
+    internal var shooterVx = 0f
+    internal var shooterVy = 0f
+    internal var targetVx = 0f
+    internal var targetVy = 0f
+
     internal fun shoot(
         w: SimWeapon, shooter: SimShooter, timeline: Timeline, i: Int, time: Float,
         mx: Float, my: Float, worldAngle: Float, dist: Float, onTarget: Boolean, vsSize: Float,
@@ -189,12 +257,29 @@ class FireControl(
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null)
             return
         }
-        var chance = if (w.spread > 0f) {
-            val spreadRadius = dist * tan(w.spread / 2f * DEG_TO_RAD)
-            if (spreadRadius <= target.hitRadius) 1f else (target.hitRadius / spreadRadius).coerceIn(0f, 1f)
-        } else 1f
+        // where the shot goes (v3.5 4c): it leaves the mount along the barrel at its speed plus the ship's velocity
+        // (BallisticProjectile inherits it); against the target moving on at its velocity, the closest approach is the
+        // miss, and the share of the spread cone (uniform across) that passes within effR of the centre lands. Vanilla
+        // aims at a partial lead (k > 1: OO0O.java:3103-3183) within 0.75 effR, so crossing targets and the cone's edge
+        // miss; the sim used to land every aimed shot whose cone covered the shield circle (row 4/6/7 of the audit).
+        val r = effR
+        val px = mx - targetTimeline.x[i]; val py = my - targetTimeline.y[i]
+        val a = worldAngle * DEG_TO_RAD
+        val wx = cos(a) * w.speed + shooterVx - targetVx; val wy = sin(a) * w.speed + shooterVy - targetVy
+        val w2 = max(1e-3f, wx * wx + wy * wy)
+        val tc = (-(px * wx + py * wy) / w2).coerceIn(0f, max(0.05f, w.range / max(1f, w.speed) * 1.2f))
+        val qx = px + wx * tc; val qy = py + wy * tc
+        val miss = sqrt(qx * qx + qy * qy)
+        val spreadR = w.speed * tc * tan(w.spread / 2f * DEG_TO_RAD)
+        var chance = if (spreadR < 1f) { if (miss <= r) 1f else 0f }
+            else max(0f, min(miss + r, spreadR) - max(miss - r, -spreadR)) / (2f * spreadR)
+        if (chance <= 0f) {
+            audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null)
+            return
+        }
         blocking?.let { chance *= it(shooter.owner, mx, my, i) }
-        val travel = if (w.speed > 0f) dist / w.speed else 0f
+        // it reaches the rim before the closest approach
+        val travel = if (w.speed > 0f) max(0f, tc - sqrt(max(0f, r * r - miss * miss)) / sqrt(w2)) else 0f
         hits += pool.hit(
             time = time + travel,
             damage = w.damage * vsSize * chance,
@@ -247,6 +332,10 @@ class Gunnery(
     private val timeline: Timeline,
     /** Use the shooter's system whenever it is ready and a weapon it boosts could fire ([SystemClock]): enemies. */
     autoUseSystem: Boolean = false,
+    /** The shooter's collision radius (vanilla's lead measures from it); <= 0: its farthest mount. */
+    shipRadius: Float = 0f,
+    /** Its aim accuracy (Ship.getAimAccuracy) when the snapshot has none; <= 0: vanilla's default for no ship, 1.5. */
+    aimFallback: Float = 0f,
 ) {
     internal class WeaponState(w: SimWeapon) {
         var phase = w.phase
@@ -256,6 +345,12 @@ class Gunnery(
         var ammo = w.ammo
         var ammoAccrued = 0f
         var beamTick = 0f
+        /** Last step: in range, in arc and aimed at its target (vanilla's fire test, private.java:612-667). */
+        var onTarget = false
+        /** Its target, and its time on it (private.java:76-94: seconds firing, reset on a new target or 3 s idle). */
+        var sinkRef: FireControl? = null
+        var firingFor = 0f
+        var idleFor = 0f
     }
 
     private val weapons = shooter.weapons
@@ -304,6 +399,109 @@ class Gunnery(
         val last = c.lastCharge(i * DT)
         return (maxR >= edge && closing && !last) || (0.5f * maxR >= edge && !last) || (firing > 0f && firing >= 0.5f * total)
     }
+
+    private val ownRadius = if (shipRadius > 0f) shipRadius else mountRadius
+    /** Ship.getAimAccuracy (2 - the autofire aim stat): vanilla's lead inaccuracy before time on target and bonuses. */
+    private val aimAccuracy = when {
+        shooter.aimAccuracy > 0f -> shooter.aimAccuracy
+        aimFallback > 0f -> aimFallback
+        else -> 1.5f
+    }
+
+    // the current sink's geometry (prepareSink): its centre, velocity relative to the shooter, gap and closing speed
+    private var sTx = 0f; private var sTy = 0f
+    private var sRvx = 0f; private var sRvy = 0f
+    private var sGap = 0f; private var sClosing = 0f
+    private var sEffR = 0f
+    // the shooter's velocity this step
+    private var svx = 0f; private var svy = 0f; private var svStep = -1
+    // aimWeapon's results (no allocation)
+    private var aMx = 0f; private var aMy = 0f; private var aDist = 0f
+    private var aInRange = false; private var aInArc = false; private var aAimed = false
+    /** [leadFor]'s result. */
+    internal var leadX = 0f
+    internal var leadY = 0f
+
+    /** The geometry of [sink] at step [i] from the shooter at (sx, sy), for [leadFor] and its hits ([FireControl.shoot]). */
+    internal fun prepareSink(sink: FireControl, i: Int, sx: Float, sy: Float) {
+        if (svStep != i) { svx = FireControl.velocityX(timeline, i); svy = FireControl.velocityY(timeline, i); svStep = i }
+        val tl = sink.targetTimeline
+        sTx = tl.x[i]; sTy = tl.y[i]
+        val tvx = FireControl.velocityX(tl, i); val tvy = FireControl.velocityY(tl, i)
+        sRvx = tvx - svx; sRvy = tvy - svy
+        val cx = sTx - sx; val cy = sTy - sy
+        val cd = max(1e-3f, sqrt(cx * cx + cy * cy))
+        sGap = max(0f, cd - 0.75f * (ownRadius + sink.target.collisionRadius))
+        sClosing = -(cx * sRvx + cy * sRvy) / cd
+        sEffR = sink.effRadius(sx, sy, i)
+        sink.effR = sEffR; sink.shooterVx = svx; sink.shooterVy = svy; sink.targetVx = tvx; sink.targetVy = tvy
+    }
+
+    /**
+     * Vanilla autofire's aim point for weapon [k] on the prepared sink into [leadX], [leadY] (OO0O.java:3103-3183, RC7):
+     * k = Ship.getAimAccuracy() less the seconds on target / 15 (at least 1), less the weapon's autofire accuracy bonus
+     * (at least 1); the gap (centre distance less 0.75 x both radii) over k x (closing + shot speed) (20 when <= 10),
+     * shortened by the closing speed once, capped at 10 s, x the target's velocity relative to the shooter. k = 1 is a
+     * true lead; vanilla's default ~1.45 aims short of a crossing target.
+     */
+    internal fun leadFor(k: Int, w: SimWeapon) {
+        val st = states[k]
+        val tot = if (w.pd && shooter.pdBestLeading) 10000f else st.firingFor
+        var acc = aimAccuracy
+        if (tot > 0f) acc = max(1f, acc - tot / 15f)
+        acc = max(1f, acc - w.accBonus)
+        val speed = if (w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM) max(w.speed, 10000f) else w.speed
+        var denom = (sClosing + speed) * acc
+        if (denom <= 10f) denom = 20f
+        var t = sGap / denom
+        t = ((sGap - sClosing * acc * t) / denom).coerceIn(0f, 10f)
+        leadX = sTx + sRvx * t; leadY = sTy + sRvy * t
+    }
+
+    /**
+     * Weapon [k]'s fire test on the prepared [sink] (private.java:612-667, RC7): aim point [leadFor]; D = mount to it;
+     * tolerance 0.75 x effR / D (rad); in arc: the aim point within the slot's arc + the tolerance; in range: D <=
+     * range' + effR (range' = range - 0.4 effR for a beam over 300); aimed: the barrel within the tolerance of the aim
+     * point. The turret tracks the aim point. Before v3.5 4c: the target's centre, the shield circle's angular radius
+     * + 1 deg as the tolerance, the shield radius as the target's.
+     */
+    private fun aimWeapon(k: Int, w: SimWeapon, st: WeaponState, sink: FireControl, i: Int, sf: Float, cosF: Float,
+                          sinF: Float, on: Boolean) {
+        val sx = timeline.x[i]; val sy = timeline.y[i]
+        val mx = sx + w.mountX * cosF - w.mountY * sinF
+        val my = sy + w.mountX * sinF + w.mountY * cosF
+        leadFor(k, w)
+        val dx = leadX - mx; val dy = leadY - my
+        val dist = max(1f, sqrt(dx * dx + dy * dy))
+        val effR = sEffR
+        val tol = 0.75f * effR / dist * RAD_TO_DEG
+        val boost = w.boost
+        // vanilla's fire test (P.java:618-632): dist(mount, lead) <= range' + effR, range' = range - 0.4 effR for a weapon
+        // with no fade (beams) and range > 300: a CAT Executor held at its beams' edge fired six beams where the game
+        // fired the two forward-most (n49 seed 6)
+        val rangeNow = w.range * (if (on && boost != null) boost.range else 1f)
+        aInRange = dist <= rangeNow + effR - (if ((w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM) && rangeNow > 300f) 0.4f * effR else 0f)
+        val localBearing = shortestRotation(sf, angleOf(dx, dy))
+        val offSlot = shortestRotation(w.slotAngle, localBearing)
+        aInArc = w.noAim || abs(offSlot) <= w.arc / 2f + tol
+        // the turret tracks the aim point within its arc
+        val desired = w.slotAngle + offSlot.coerceIn(-w.arc / 2f, w.arc / 2f)
+        val turn = shortestRotation(st.angle, desired)
+        val maxTurn = w.turnRate * dtShip
+        st.angle = normalizeAngle(st.angle + turn.coerceIn(-maxTurn, maxTurn))
+        aAimed = w.noAim || abs(shortestRotation(st.angle, localBearing)) <= tol
+        aMx = mx; aMy = my; aDist = dist
+    }
+
+    /** Time on target (private.java:76-94): a new target resets it; firing adds, 3 s without firing resets. */
+    private fun trackTime(st: WeaponState, sink: FireControl?) {
+        if (sink !== st.sinkRef) { st.sinkRef = sink; st.firingFor = 0f; st.idleFor = 0f }
+        if (st.phase == WeaponPhase.FIRING || st.phase == WeaponPhase.CHARGING) { st.firingFor += dtShip; st.idleFor = 0f }
+        else { st.idleFor += dtShip; if (st.idleFor > 3f) { st.firingFor = 0f; st.idleFor = 0f } }
+    }
+
+    /** Whether weapon [k] was in range, in arc and aimed at its target last step (vanilla keeps such a target). */
+    fun onTarget(k: Int): Boolean = states[k].onTarget
 
     /** The turret's current aim of weapon [k], ship-local. */
     fun angle(k: Int): Float = states[k].angle
@@ -363,6 +561,7 @@ class Gunnery(
                     val reach = maxRange + sink.target.hitRadius + 150f
                     far = cdx * cdx + cdy * cdy > reach * reach
                     vsSize = shooter.damageVsSize.getOrElse(sink.target.hullClass.ordinal) { 1f }
+                    if (!far) prepareSink(sink, i, sx, sy)
                 }
             }
 
@@ -373,31 +572,11 @@ class Gunnery(
             var inArc = false
             if (!far && sink != null) {
                 if (!trig) { cosF = cos(sf * DEG_TO_RAD); sinF = sin(sf * DEG_TO_RAD); trig = true }
-                val hitRadius = sink.target.hitRadius
-                mx = sx + w.mountX * cosF - w.mountY * sinF
-                my = sy + w.mountX * sinF + w.mountY * cosF
-                val dx = px - mx; val dy = py - my
-                dist = sqrt(dx * dx + dy * dy)
-                val boost = w.boost
-                // vanilla's fire test (P.java:618-632): dist(mount, lead) <= range' + effR, range' = range - 0.4 effR for
-                // a weapon with no fade (beams) and range > 300 (the target search keeps range + effR): the sim used
-                // range + effR for all, so a CAT Executor held at its beams' edge fired six beams where the game fired
-                // the two forward-most (n49 seed 6)
-                val rangeNow = w.range * (if (on && boost != null) boost.range else 1f)
-                inRange = dist <= rangeNow + hitRadius - (if ((w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM) && rangeNow > 300f) 0.4f * hitRadius else 0f)
-                val localBearing = shortestRotation(sf, angleOf(dx, dy))
-                val angularRadius = if (dist > hitRadius) asin(hitRadius / dist) * RAD_TO_DEG else 90f
-                val offSlot = shortestRotation(w.slotAngle, localBearing)
-                inArc = w.noAim || abs(offSlot) <= w.arc / 2f + angularRadius
-
-                // the turret tracks the target within its arc
-                val desired = w.slotAngle + offSlot.coerceIn(-w.arc / 2f, w.arc / 2f)
-                val turn = shortestRotation(st.angle, desired)
-                val maxTurn = w.turnRate * dtShip
-                st.angle = normalizeAngle(st.angle + turn.coerceIn(-maxTurn, maxTurn))
-                aimed = w.noAim || abs(shortestRotation(st.angle, localBearing)) <= angularRadius + 1f
-
+                aimWeapon(k, w, st, sink, i, sf, cosF, sinF, on)
+                mx = aMx; my = aMy; dist = aDist; inRange = aInRange; inArc = aInArc; aimed = aAimed
             }
+            st.onTarget = aimed && inRange && inArc
+            trackTime(st, sink)
             val canEngage = inRange && inArc && !silenced && (enabled == null || enabled[k])
             val b = if (on) w.boost else null
             val rof = b?.rof ?: 1f
