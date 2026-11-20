@@ -107,6 +107,8 @@ class DefenseResolver(
     private val ownSystem: SystemPlan? = null,
     /** Spread hits from one direction over lanes across the hull ([SimDefense.laneCells]); false: one cell per ray. */
     private val spreadHits: Boolean = false,
+    /** The shooters whose stats or listeners act on their hits here, by ship id ([SourceMods.map]); null: none. */
+    private val sources: Map<String, SourceMods>? = null,
 ) {
     /**
      * The ship's defences one step at a time, for simulations that decide as they go (the vanilla sim, VanillaSim.kt):
@@ -163,6 +165,15 @@ class DefenseResolver(
         var shieldDown: Boolean
             get() = state.aiDown
             set(v) { state.aiDown = v }
+
+        /** Ties the shooter's weapon k ([SimWeapon.slotId]) to its component health ([weaponDisabled]). */
+        fun bindWeapons(weapons: List<SimWeapon>) = state.bindWeapons(weapons)
+        /** Whether weapon k of its shooter is disabled by damage now (Ship.java:4649-4684, ship/A.java). */
+        fun weaponDisabled(k: Int): Boolean = state.weaponDisabled(k)
+        /** Some weapon has been disabled at some point (at the snapshot or since): [weaponDisabled] is worth asking. */
+        val weaponsHit: Boolean get() = state.weaponsHit
+        /** Engine damage's cut to its speed, acceleration and turning (1 - disabled share, H.java:419-440), 0 flamed out. */
+        val engineMult: Float get() = state.engineMult
 
         /** Starts a vent now (the vanilla sim's vent decision): the shield comes back once the flux has drained. */
         fun vent() { if (!state.venting && state.overloadLeft <= 0f) state.startVent(hold = false) }
@@ -263,9 +274,14 @@ class DefenseResolver(
                 held += hit
                 return
             }
-            state.takeOnShield(hit, shieldFlux, hit.time)
+            // the shooter's damage to shields (Ship.java:4552-4557) and its dealt listeners
+            val src = sources?.get(hit.sourceId)
+            val amount = if (src == null) shieldFlux else shieldFlux * src.toShields * src.dealt(hit, px, py, defense.hitRadius)
+            state.takeOnShield(hit, amount, hit.time)
             return
         }
+        val src = sources?.get(hit.sourceId)
+        val dealt = src?.dealt(hit, px, py, defense.hitRadius) ?: 1f
 
         // modules in the way take it first
         for (module in modules) {
@@ -273,12 +289,12 @@ class DefenseResolver(
             val mt = moduleTimelines[module.def.shipId] ?: continue
             val mx = mt.x[i]; val my = mt.y[i]
             if (!segmentHitsCircle(hit.fromX, hit.fromY, px, py, mx, my, module.def.collisionRadius * 0.8f)) continue
-            module.takeOnArmor(hit, angleOf(hit.fromX - mx, hit.fromY - my) - mt.facing[i])
+            module.takeOnArmor(hit, angleOf(hit.fromX - mx, hit.fromY - my) - mt.facing[i], src, dealt)
             return
         }
 
         val before = state.hull
-        state.takeOnArmor(hit, bearing - facing)
+        state.takeOnArmor(hit, bearing - facing, src, dealt)
         if (state.hull < before && out.firstHullDamage < 0f) out.firstHullDamage = hit.time
     }
 
@@ -328,6 +344,12 @@ class DefenseResolver(
         /** Armor points the grid lost so far ([DefenseOutcome.armorHpLost]). */
         var armorHpLost = 0f
         val grid = def.armor?.let { ArmorGrid(it, rules, scratch) }
+
+        /**
+         * The shield tracker's OUT state (systems/return, built (0, 0.35), I.java:22, RC7): a shield toggled off can't
+         * come back before this ship time.
+         */
+        var outUntil = -1f
 
         /** Shield held down for the whole resolution (venting from t = 0, or as soon as the system allows it). */
         var ventHeld = false
@@ -399,7 +421,8 @@ class DefenseResolver(
         fun shieldCovers(bearing: Float, pad: Float, ignoreArc: Boolean = false): Boolean {
             if (!shieldUpNow()) return false
             if (ignoreArc) return true
-            val active = def.shieldArc * unfold
+            // G.isWithinArc: max(1, arc x unfold) (G.java:200, RC7)
+            val active = max(1f, def.shieldArc * unfold)
             return abs(shortestRotation(shieldFacing, bearing)) <= active / 2f + pad
         }
 
@@ -476,9 +499,12 @@ class DefenseResolver(
             return def.rayCells[ray]
         }
 
-        /** [localAngle]: where the hit comes from, relative to the ship's facing. */
-        fun takeOnArmor(hit: Hit, localAngle: Float) {
-            val ratio = def.kindMult[hit.kind.ordinal] * def.deliveryMult[hit.delivery.ordinal]
+        /**
+         * [localAngle]: where the hit comes from, relative to the ship's facing; [src] the shooter's mods, [dealt] its
+         * damage-dealt listeners' multiplier (on damage, hit strength and EMP alike).
+         */
+        fun takeOnArmor(hit: Hit, localAngle: Float, src: SourceMods? = null, dealt: Float = 1f) {
+            val ratio = def.kindMult[hit.kind.ordinal] * def.deliveryMult[hit.delivery.ordinal] * dealt
             val damage = hit.damage * ratio
             val strength = hit.hitStrength * ratio
             val beam = hit.delivery == Delivery.BEAM
@@ -486,24 +512,154 @@ class DefenseResolver(
             val cell = if (g != null) cellFor(rayIndex(localAngle)) else -1
             val on = sysEffect()
             val hullTaken = if (on) cur()!!.hullDamageTakenMult else def.armor?.hullDamageTakenMult ?: 1f
-            val hullDamage = if (g != null && cell >= 0) {
+            var armorDamage = 0f
+            var hullDamage = if (g != null && cell >= 0) {
                 val i = cell / g.height; val j = cell % g.height
-                val hullHit = if (on) {
-                    g.hit(i, j, damage, strength, hit.kind, beam, cur()!!.armorDamageTakenMult, hullTaken)
-                } else g.hit(i, j, damage, strength, hit.kind, beam)
+                val armorTaken = if (on) cur()!!.armorDamageTakenMult else g.info.armorDamageTakenMult
+                val hullHit = g.hit(i, j, damage, strength, hit.kind, beam, armorTaken, hullTaken, src?.strength)
                 val lost = g.armorAround(i, j, g.info.cells) - g.armorAround(i, j)
                 if (lost > armorLostMax) armorLostMax = lost
-                armorHpLost += g.lastArmorDamage
+                armorDamage = g.lastArmorDamage
+                armorHpLost += armorDamage
                 hullHit
             } else {
                 damage * rules.hullMult[hit.kind.ordinal] * hullTaken
             }
+            // the shooter's damage to hull (elite Damage Control: Ship.java:4613-4617, RC7)
+            if (src != null) hullDamage *= src.toHull
+            // weapons and engines around the hit's cell (Ship.java:4649-4684): EMP + hull + armor damage
+            if (nComp > 0 && g != null && cell >= 0) {
+                damageComponents(cell / g.height, cell % g.height, hit.emp * dealt * empTaken() + hullDamage + armorDamage, src)
+            }
+            // elite Damage Control: the first hull/armor hit 2 s after the last proc has the hull damage over 500 cut
+            // by 60 % (DamageControlDamageTakenMod sets Ship.setNextHitHullDamageThresholdMult; Ship.java:4624-4630)
+            if (def.dcThreshold >= 0f && dcSince > def.dcCooldown) {
+                dcSince = 0f
+                if (hullDamage > def.dcThreshold) hullDamage = def.dcThreshold + (hullDamage - def.dcThreshold) * def.dcMult
+            }
             hull = max(0f, hull - hullDamage)
+        }
+
+        // ---------------------------------------------------------------- skills and components (ship time)
+
+        /** Seconds since elite Damage Control's last proc; hull Combat Endurance can still regen. */
+        var dcSince = def.dcSince
+        var regenLeft = def.regenLeft
+
+        /** EMP damage taken mult now: Polarized Armor's part follows the hard flux (PolarizedArmorEffectMod.advance). */
+        fun empTaken(): Float {
+            if (def.empFluxCut <= 0f) return def.empTakenMult
+            val level = if (def.empFixedLevel >= 0f) def.empFixedLevel else hardFlux / def.maxFlux.coerceAtLeast(1f)
+            return def.empTakenMult * (1f - def.empFluxCut * level)
+        }
+
+        private val nComp = def.compHp.size
+        private val compHp = def.compHp.copyOf()
+        private val compState = def.compState.copyOf()
+        /** Seconds since each component last took damage (a working one repairs only after 5 s: ship/A.java:151-158). */
+        private val compSince = FloatArray(nComp) { if (def.compHp[it] < def.compMaxHp[it]) 0f else 99f }
+        /** When a component at 0 hp gets disabled (its health tracker checks every 0.5-1.5 s: the mean wait). */
+        private val compDisableAt = FloatArray(nComp) { if (def.compState[it] == 0 && def.compHp[it] <= 0f) DISABLE_DELAY else Float.MAX_VALUE }
+        private var weaponComp: IntArray? = null
+        var weaponsHit = def.compState.any { it == 1 }
+        private val engineTotal = def.compContribution.sumOf { max(0f, it).toDouble() }.toFloat()
+        private var flamedOut = false
+        var engineMult = 1f
+        init { if (nComp > 0) updateEngines() }
+
+        fun bindWeapons(weapons: List<SimWeapon>) {
+            if (nComp == 0) return
+            weaponComp = IntArray(weapons.size) { k ->
+                val slot = weapons[k].slotId
+                if (slot.isEmpty()) -1 else def.compSlot.indexOf(slot)
+            }
+        }
+
+        fun weaponDisabled(k: Int): Boolean {
+            val map = weaponComp ?: return false
+            val c = if (k < map.size) map[k] else -1
+            return c >= 0 && compState[c] != 0
+        }
+
+        /**
+         * Damages the components whose cell is within the 5x5 (no corners) around the hit's centre cell (i, j):
+         * [base] x 0.5 at the centre and inner ring, x 0.25 in the outer one, x the ship's weapon / engine damage-taken
+         * and the shooter's damage to weapons / engines. A disabled component takes none (ship/A.java:250-258).
+         */
+        private fun damageComponents(i: Int, j: Int, base: Float, src: SourceMods?) {
+            if (base <= 0f) return
+            for (c in 0 until nComp) {
+                if (compState[c] != 0) continue
+                val di = abs(i - def.compI[c]); val dj = abs(j - def.compJ[c])
+                if (di > 2 || dj > 2 || (di == 2 && dj == 2)) continue
+                var amount = base * (if (di <= 1 && dj <= 1) 0.5f else 0.25f)
+                amount *= if (def.compContribution[c] >= 0f) def.engineTakenMult * (src?.toEngines ?: 1f)
+                    else def.weaponTakenMult * (src?.toWeapons ?: 1f)
+                compHp[c] = max(0f, compHp[c] - amount)
+                compSince[c] = 0f
+                if (compHp[c] <= 0f && compDisableAt[c] == Float.MAX_VALUE) compDisableAt[c] = time + DISABLE_DELAY
+            }
+        }
+
+        /** Disabling and repairs over [dt] (the health tracker's advance, ship/A.java:110-170, RC7). */
+        private fun advanceComponents(dt: Float) {
+            var changed = false
+            for (c in 0 until nComp) {
+                val st = compState[c]
+                if (st == 2) continue
+                compSince[c] += dt
+                val max = def.compMaxHp[c]
+                if (st == 0) {
+                    if (compHp[c] <= 0f) {
+                        if (time >= compDisableAt[c]) {
+                            compState[c] = 1; compHp[c] = 0f; compDisableAt[c] = Float.MAX_VALUE; changed = true
+                            if (def.compContribution[c] < 0f) weaponsHit = true
+                        }
+                    } else if (compHp[c] < max && (compSince[c] > 5f || def.repairUnderFire)) {
+                        compHp[c] = min(max, compHp[c] + def.compRate[c] * dt)
+                    }
+                } else {
+                    compHp[c] += def.compRate[c] * dt
+                    if (compHp[c] >= max) { compHp[c] = max; compState[c] = 0; changed = true }
+                }
+            }
+            if (changed) updateEngines()
+        }
+
+        /**
+         * Engine damage (ShipEngineController, H.java:373-440, RC7): speed, acceleration and turning x (1 - the disabled
+         * share of thrust); over half disabled the engines flame out until at most half are.
+         */
+        private fun updateEngines() {
+            if (engineTotal <= 0f) return
+            var down = 0f
+            for (c in 0 until nComp) if (def.compContribution[c] > 0f && compState[c] != 0) down += def.compContribution[c]
+            val f = down / engineTotal
+            flamedOut = if (flamedOut) f > 0.5f else f > 0.5f || f >= 1f
+            engineMult = if (flamedOut) 0f else (1f - f).coerceIn(0f, 1f)
+        }
+
+        /** Combat Endurance's regen and the hull repair stats (CombatEnduranceRegen.advance; Ship.java:2559-2576). */
+        private fun regen(dt: Float) {
+            val maxHull = def.maxHull
+            if (regenLeft > 0f && hull < maxHull * def.regenMaxLevel) {
+                val r = minOf(regenLeft, def.regenRate * dt, maxHull * def.regenMaxLevel - hull)
+                if (r > 0f) { hull += r; regenLeft -= r }
+            }
+            if (def.repairMaxLevel > 0f && hull < maxHull * def.repairMaxLevel) {
+                hull = min(maxHull * def.repairMaxLevel, hull + def.repairRate * dt)
+            }
         }
 
         /** Flux, vent, overload and shield unfolding over [dt] seconds of this ship's time. */
         fun advance(dt: Float) {
             time += dt
+            // listeners and components run whatever the flux state (alive only)
+            if (hull > 0f) {
+                if (def.dcThreshold >= 0f) dcSince += dt
+                if (def.regenLeft > 0f || def.repairMaxLevel > 0f) regen(dt)
+                if (nComp > 0) advanceComponents(dt)
+            }
             val hitFramesNow = hitFrames
             hitFrames = 0
             if (overloadLeft > 0f) {
@@ -528,7 +684,10 @@ class DefenseResolver(
                 if (added > 0f) noteRise()
             }
             if (phased) { flux = min(def.maxFlux, flux + phaseUpkeep * dt); if (phaseUpkeep > 0f) noteRise() }
-            if (canShield()) {
+            if (canShield() && time - dt < outUntil) {
+                // OUT: a shield toggled off blocks nothing and can't be raised again for 0.35 s (shields.md §1.1)
+                unfold = 0f
+            } else if (canShield()) {
                 unfold = if (def.unfoldTime > 0f) min(1f, unfold + dt / def.unfoldTime) else 1f
                 val upkeep = if (sysEffect()) cur()!!.upkeep else def.upkeep
                 // no upkeep on the frames after a shield hit
@@ -537,18 +696,25 @@ class DefenseResolver(
                     // upkeep that would pass the max turns the shield off, no flux and no overload
                     // (increaseFlux(failIfOver = true) fails: int.java:36-40, RC7); the shield AI raises it again
                     unfold = 0f
+                    outUntil = time - dt + SHIELD_OUT
                 } else {
                     upkeepSpent += upkeep * charged
                     flux += upkeep * charged
                     if (upkeep > 0f) noteRise()
                 }
             } else {
+                // a raised shield the AI (or a system) takes down goes through OUT
+                if (unfold > 0f) outUntil = time - dt + SHIELD_OUT
                 unfold = 0f
             }
+            // a system that forbids dissipation, or hard-flux dissipation, while on (ship/D.java:197-204, 300-325)
+            val sysNow = cs != null && sysOn()
+            if (sysNow && cs!!.noDissipation) return
             // dissipation drains soft flux first; hard flux only with the shield down or by the dissipation stat
             val drained = max(0f, flux - def.dissipation * dt)
             if (drained < hardFlux) {
-                if (!shieldUpNow()) hardFlux = drained
+                if (sysNow && cs!!.noHardDissipation) Unit
+                else if (!shieldUpNow()) hardFlux = drained
                 else {
                     val fraction = def.hardFluxDissipationFraction.coerceIn(0f, 1f)
                     hardFlux -= (hardFlux - drained) * fraction
@@ -669,3 +835,13 @@ class DefenseResolver(
 
 /** The game frame rate the engine steps at: vanilla waives shield upkeep per frame ([DefenseResolver.State.hitFrames]). */
 private const val FRAMES_PER_SECOND = 60f
+
+/**
+ * Seconds from a component's hit points reaching 0 to its disabling: its health tracker checks on an
+ * IntervalTracker(0.5, 1.5) (ship/A.java:22, :110-117, RC7), so the mean wait from a random moment is
+ * E[X^2] / 2E[X] = 0.54 s.
+ */
+private const val DISABLE_DELAY = 0.54f
+
+/** The shield's OUT duration: toggled off, it blocks nothing and can't be raised for this long (I.java:22, RC7). */
+private const val SHIELD_OUT = 0.35f

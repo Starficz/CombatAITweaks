@@ -29,6 +29,8 @@ private fun defense(
     hull: Float = 1000f, hullClass: HullClass = HullClass.FRIGATE, modules: List<SimDefense> = emptyList(),
     id: String = "P", radius: Float = 50f, owner: Int = 0, system: DefenseSystem? = null,
     laneCells: IntArray = IntArray(0),
+    maxHull: Float = hull, dcThreshold: Float = -1f, regenRate: Float = 0f, regenLeft: Float = 0f,
+    comp: IntArray = IntArray(0), compHp: Float = 100f, compSlot: String = "W", compContribution: Float = -1f,
 ) = SimDefense(
     shipId = id, hullClass = hullClass, isDrone = false, collisionRadius = radius, hitRadius = radius, timeMult = 1f,
     shield = shield, shieldArc = arc, shieldOffset = 0f, shieldOn = shieldOn, shieldActiveArc = if (shieldOn) arc else 0f,
@@ -37,8 +39,14 @@ private fun defense(
     flux = flux, hardFlux = hard, maxFlux = maxFlux, dissipation = dissipation, hardFluxDissipationFraction = 0f,
     ventRate = ventRate, isVenting = venting, overloadLeft = overload, overloadTimeMod = Bonus.NONE,
     kindMult = FloatArray(5) { 1f }, deliveryMult = FloatArray(3) { 1f },
-    armor = armor, rayCells = DefenseResolver.rayCells(armor, squareBounds, 40f), hull = hull, maxHull = hull,
+    armor = armor, rayCells = DefenseResolver.rayCells(armor, squareBounds, 40f), hull = hull, maxHull = maxHull,
     modules = modules, owner = owner, system = system, laneCells = laneCells,
+    dcThreshold = dcThreshold, dcMult = 0.4f, regenRate = regenRate, regenLeft = regenLeft,
+    compI = if (comp.isEmpty()) IntArray(0) else intArrayOf(comp[0]), compJ = if (comp.isEmpty()) IntArray(0) else intArrayOf(comp[1]),
+    compHp = if (comp.isEmpty()) FloatArray(0) else floatArrayOf(compHp), compMaxHp = if (comp.isEmpty()) FloatArray(0) else floatArrayOf(100f),
+    compRate = if (comp.isEmpty()) FloatArray(0) else floatArrayOf(10f), compState = if (comp.isEmpty()) IntArray(0) else intArrayOf(0),
+    compSlot = if (comp.isEmpty()) emptyList() else listOf(compSlot),
+    compContribution = if (comp.isEmpty()) FloatArray(0) else floatArrayOf(compContribution),
 )
 
 private fun still(steps: Int = 200, x: Float = 0f, y: Float = 0f, facing: Float = 0f) = Timeline(steps).apply {
@@ -205,7 +213,66 @@ private fun systemThreats() {
     near(fire(sys(speed = 20000f)).hits.first().time, 0.05f, 0.001f, "system: an instant threat lands when used")
 }
 
+/** Skills, shooter stats and components acting through listeners (v3.5 4c damage port, RC7). */
+private fun skillsAndComponents() {
+    // elite Damage Control: the first hull hit after 2 s has its hull damage over 500 cut by 60 %
+    val dc = defense(shield = ShieldKind.NONE, armor = null, hull = 5000f, dcThreshold = 500f)
+    near(resolve(dc, listOf(hit(1f, 1000f, DamageKind.ENERGY))).hullLost.last(), 700f, 0.5f, "damage control: 500 + 40 % of the rest")
+    near(resolve(dc, listOf(hit(1f, 1000f, DamageKind.ENERGY), hit(1.5f, 1000f, DamageKind.ENERGY))).hullLost.last(), 1700f, 0.5f,
+        "damage control: once per 2 s")
+    near(resolve(dc, listOf(hit(1f, 100f, DamageKind.ENERGY), hit(1.5f, 1000f, DamageKind.ENERGY))).hullLost.last(), 1100f, 0.5f,
+        "damage control: a small hit spends the proc")
+    // elite Combat Endurance: +10 hull per second up to 50 more (half the max hull to start)
+    val ce = resolve(defense(shield = ShieldKind.NONE, armor = null, hull = 1000f, maxHull = 2000f, regenRate = 10f, regenLeft = 50f), emptyList())
+    near(ce.hullLost[ce.at(2f)], -20f, 0.6f, "combat endurance: regen per second")
+    near(ce.hullLost.last(), -50f, 0.01f, "combat endurance: up to its limit")
+    // a weapon at the cell hits from +x land on (8, 5): a 400 energy hit disables it after the check delay, 10 s repair
+    val armed = defense(shield = ShieldKind.NONE, comp = intArrayOf(8, 5))
+    val st = DefenseResolver(armed, rules, still(400), FloatArray(400) { Float.NaN }, emptyMap()).Stepper(ShieldPlan.NORMAL)
+    st.bindWeapons(listOf(gun().let { w -> SimWeapon(w.mountX, w.mountY, w.slotAngle, w.arc, w.turnRate, w.angle, w.range,
+        w.mode, w.damage, w.emp, w.kind, w.softFlux, w.chargeUp, w.burstSize, w.burstDelay, w.burstDuration, w.cooldown,
+        w.fluxCost, w.phase, w.phaseTimeLeft, w.shotsLeftInBurst, w.disabledFor, w.ammo, w.maxAmmo, w.ammoPerSecond,
+        w.reloadSize, w.speed, w.spread, w.conservative, w.noAim, w.missile, w.sustainedDps, slotId = "W") }))
+    val big = hit(1f, 400f, DamageKind.ENERGY)
+    var downAt = -1f; var upAt = -1f
+    for (i in 0 until 400) {
+        st.step(i, { if (i == 20 && big.time >= 0f) big.also { big.time = -1f } else null })
+        val t = (i + 1) * DT
+        if (st.weaponDisabled(0) && downAt < 0f) downAt = t
+        if (downAt > 0f && !st.weaponDisabled(0) && upAt < 0f) upAt = t
+    }
+    check(downAt in 1.4f..1.7f, "components: a weapon at 0 hp is disabled about half a second later") { "$downAt" }
+    check(upAt - downAt in 9.8f..10.3f, "components: and repairs over its repair time") { "$downAt -> $upAt" }
+    check(st.weaponsHit, "components: the stepper reports weapons hit")
+    // engines: the only engine disabled flames the ship out
+    val engine = defense(shield = ShieldKind.NONE, comp = intArrayOf(8, 5), compSlot = "", compContribution = 1f)
+    val es = DefenseResolver(engine, rules, still(100), FloatArray(100) { Float.NaN }, emptyMap()).Stepper(ShieldPlan.NORMAL)
+    val eh = hit(1f, 400f, DamageKind.ENERGY)
+    for (i in 0 until 60) es.step(i, { if (i == 20 && eh.time >= 0f) eh.also { eh.time = -1f } else null })
+    near(es.engineMult, 0f, 0.001f, "components: all engines down -> flamed out")
+    // the shooter's damage to hull (+15 %) and to shields (+5 %)
+    val mods = SourceMods.map(listOf(SimShooter("E", 1, 0f, 0f, 1000f, 100f, 1f, 0f, FloatArray(6) { 1f }, emptyList(),
+        toHullMult = 1.15f, toShieldsMult = 1.05f)))
+    val bare = defense(shield = ShieldKind.NONE, armor = null)
+    val hullLost = DefenseResolver(bare, rules, still(200), FloatArray(200) { Float.NaN }, emptyMap(), sources = mods)
+        .resolve(listOf(hit(1f, 100f, DamageKind.ENERGY)), ShieldPlan.NORMAL).hullLost.last()
+    near(hullLost, 115f, 0.01f, "source mods: damage to hull")
+    val sh = DefenseResolver(defense(dissipation = 0f), rules, still(200), FloatArray(200) { Float.NaN }, emptyMap(), sources = mods)
+        .resolve(listOf(hit(1f, 100f, DamageKind.ENERGY)), ShieldPlan.NORMAL).flux.last()
+    near(sh, 105f, 0.01f, "source mods: damage to shields")
+    // the shield's OUT: dropped, it can't come back for 0.35 s
+    val outSt = DefenseResolver(defense(unfoldTime = 0f), rules, still(100), FloatArray(100) { Float.NaN }, emptyMap()).Stepper(ShieldPlan.NORMAL)
+    var backAt = -1f
+    for (i in 0 until 60) {
+        outSt.shieldDown = i in 10..10
+        outSt.step(i, { null })
+        if (i > 10 && outSt.shieldUp && backAt < 0f) backAt = (i + 1) * DT
+    }
+    check(backAt in 0.85f..0.95f, "shield OUT: back 0.35 s after the drop") { "$backAt" }
+}
+
 internal fun damage() {
+    skillsAndComponents()
     systemThreats()
     noFluxDiscipline()
     upkeepAfterHits()
