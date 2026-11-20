@@ -36,6 +36,10 @@ sys.path.insert(0, HERE)
 import tune_queue as tq  # noqa: E402
 
 
+# top speed above usual by up to this is the zero-flux boost (50 base, Helmsmanship and hullmods add some)
+ZERO_FLUX_BOOST_ROOM = 75
+
+
 def runs_root():
     root = tq.smoke_config().get("work_root")
     return os.path.join(root, "combataitweaks", "tune-runs") if root else "."
@@ -176,7 +180,8 @@ def check_capture(seed_dir, every, fl, out):
                     continue
                 if v <= 1.01 and usual > 5:
                     fl.add(f"engine {field} pinned at 1", f"{sid[:8]} t={t:.0f} usual {usual}")
-                elif v > 1.8 * usual:
+                elif v > 1.8 * usual and (field != "maxSpeed" or v - usual > ZERO_FLUX_BOOST_ROOM):
+                    # top speed: the zero-flux boost (+50, more with skills) on a slow ship isn't a capture fault
                     fl.add(f"engine {field} > 1.8x usual", f"{sid[:8]} t={t:.0f} {v:.0f} vs {usual}")
     # system timers
     for (sid, f), series in sysv.items():
