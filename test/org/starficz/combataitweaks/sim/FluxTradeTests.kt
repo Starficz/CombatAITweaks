@@ -62,7 +62,7 @@ internal fun fluxTradeTests() {
     val o2 = DefenseOutcome(steps)
     for (i in 0 until steps) o2.flux[i] = 0f
     val vented = VanillaSim.Result(0, Timeline(steps), o2, 1000f, emptyList(), defense = tradeDefense("P", 0, true, flux = 400f))
-    near(Judge.fluxTrade("P", mapOf("P" to vented)), 400f, 1e-3f, "flux trade: flux shed (vent, dissipation) counts for it")
+    near(Judge.fluxTrade("P", mapOf("P" to vented)), 0f, 1e-3f, "flux trade: flux shed (vent, dissipation) earns nothing")
     near(Judge.fluxTrade("Q", mapOf("P" to me)), 0f, 0f, "flux trade: not simmed is 0")
 
     // the band: a floor, or a share of the incumbent's numbers

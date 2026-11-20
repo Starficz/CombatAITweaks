@@ -1906,8 +1906,9 @@ way more." And shared target choice.
   took (`DefenseResolver.applyHit`, the amount after the shooter's damage-to-shields mods) to the hit's source
   (`DefenseOutcome.shieldBy`, summed per shooter into `VanillaSim.Result.shieldFluxDealt`, hostile targets only).
   Hits on armor or hull aren't credited: the net value's dealt already counts them (`st.shieldFluxOf(h)`, the landing
-  callback's number, is what the shield would take, whatever it did). Own flux shed (dissipation, a vent) counts for the
-  ship. A cluster's trade is its CAT ships' sum.
+  callback's number, is what the shield would take, whatever it did). Own flux gained counts at least 0: flux shed
+  (dissipation, a vent) earns nothing (the user, 2026-11-20: counting it doubled the vents and bleeds that won ties with
+  holding, 15 -> 32 and 27 -> 45 vents on base3 seeds 2 / 6). A cluster's trade is its CAT ships' sum.
 - The rule (`fluxTie`): when both options are trouble-free and their net values are within `tieBand` (75, or
   `tieBandShare` 0.05 of the incumbent's dealt + cost when larger), the better flux trade wins; a change needs a trade
   better by `tieTradeMin` (50 flux) so the trade's own noise can't flip a tie back and forth. Otherwise net value

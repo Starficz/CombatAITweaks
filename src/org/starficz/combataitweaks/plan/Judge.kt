@@ -280,7 +280,8 @@ object Judge {
     /**
      * [id]'s flux trade in [r] (docs/v3-design.md §14 "Flux trade tie-break"): the flux its hits put on enemy shields
      * over the horizon ([VanillaSim.Result.shieldFluxDealt]) less its own flux gained (flux at the horizon's end less
-     * at the snapshot; a vent or dissipation makes that negative, so it counts for the ship). Higher is better: the
+     * at the snapshot, at least 0: shedding flux by a vent or dissipation earns nothing; the user, 2026-11-20, after
+     * counting it doubled the vents and bleeds that won ties with holding). Higher is better: the
      * secondary metric that breaks near-ties in net value ([fluxTie]). 0 when not simmed.
      */
     fun fluxTrade(id: String, r: Map<String, VanillaSim.Result>): Float {
@@ -288,7 +289,7 @@ object Judge {
         val o = me.outcome ?: return 0f
         val d = me.defense ?: return 0f
         if (o.steps <= 0) return 0f
-        return me.shieldFluxDealt - (o.flux[o.steps - 1] - d.flux)
+        return me.shieldFluxDealt - maxOf(0f, o.flux[o.steps - 1] - d.flux)
     }
 
     /** The size of [id]'s numbers in [r], dealt + own cost: the base of the net score's noise margins ([netMargin]). */
