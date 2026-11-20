@@ -317,6 +317,32 @@ class Gunnery(
     /** Weapon [k]'s ammo now (-1: unlimited). */
     fun ammoLeft(k: Int): Int = states[k].ammo
 
+    /** Weapon [k] is mid-burst. */
+    fun inBurst(k: Int): Boolean = states[k].phase == WeaponPhase.FIRING
+
+    /**
+     * A FAST_RELOAD system's use (systems/E.java:18-31, RC7): every [cls] weapon cooling down for longer than [to]
+     * (not mid-burst) has [to] left. Returns how many.
+     */
+    fun reloadTo(cls: WeaponClass, to: Float): Int {
+        var n = 0
+        for (k in states.indices) {
+            val st = states[k]
+            if (weapons[k].weaponClass == cls && st.phase == WeaponPhase.COOLDOWN && st.timeLeft > to) { st.timeLeft = to; n++ }
+        }
+        return n
+    }
+
+    /** An AMMO_RELOAD system's use (systems/null.java:27-45, RC7): every [cls] ammo weapon below its max refilled. */
+    fun refill(cls: WeaponClass): Int {
+        var n = 0
+        for (k in states.indices) {
+            val w = weapons[k]; val st = states[k]
+            if (w.weaponClass == cls && st.ammo >= 0 && w.maxAmmo > 0 && st.ammo < w.maxAmmo) { st.ammo = w.maxAmmo; n++ }
+        }
+        return n
+    }
+
     /** [SimDebug]: weapon [k]'s phase, time left in it, shots left and ammo. */
     fun debugState(k: Int): String = states[k].let { "%s %.2f shots %d ammo %d".format(it.phase, it.timeLeft, it.shotsLeft, it.ammo) }
 

@@ -187,6 +187,10 @@ class VanillaSim(
         val disruptor = ship.system?.takeIf { isDisruptor(it) }?.let { Disruptor(it) }
         /** Its entropy amplifier (EntropyAmplifierStats); null: none. */
         val entropy = ship.system?.takeIf { isEntropy(it) }?.let { Entropy(it, phase) }
+        /** Its support system (flares, flak, missile reloads, mine strike, interdictor, carrier systems); null: none. */
+        val support = ship.system?.let { s -> supportKind(s)?.let { SupportSystem(s, it, phase) } }
+        /** DELAY_STRIKE_FIRE set by its disruptor / entropy amplifier AI (sim time; the attack module may read it). */
+        var delayStrikeFireUntil = -1f
         /** Its damper field (systems.md §3); null: none. */
         val damper = ship.system?.takeIf { isDamper(it) }?.let { Damper(it) }
         /** Its fortress shield (FortressShield.kt); null: none. KEEP_SHIELDS_ON from its AI until (sim time). */
@@ -505,6 +509,7 @@ class VanillaSim(
         for (f in fighters) gun(f.ship.id, f.ship.owner, f.tl, null, null)
         gunOf = guns.associateBy { it.id }
         fighterList = fighters
+        fighterSupport = Array(fighters.size) { k -> fighters[k].ship.system?.let { s -> supportKind(s)?.let { SupportSystem(s, it, 0.5f) } } }
 
         // missiles: each target's flights, stepped as its path comes in (guidance, MIRVs, DEMs, its point defense)
         val missiles = HashMap<String, MissileSim>()
@@ -574,6 +579,24 @@ class VanillaSim(
             }
             best >= 0 && missileSims[best].zapNearest(x, y, reach).also { if (it) liveAt = -1 }
         }
+        missileImminent = { a, tLook, out ->
+            out[0] = Float.NaN; out[1] = 0f
+            val front = a.def?.shield == ShieldKind.FRONT
+            for (mk in missileSims.indices) if (missileOwner[mk] == a.owner)
+                missileSims[mk].imminent(a.body.x, a.body.y, a.body.vx, a.body.vy, a.ship.collisionRadius, tLook, front, out)
+        }
+        missileDamageNear = { a, range ->
+            var sum = 0f
+            for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) sum += missileSims[mk].damageWithin(a.body.x, a.body.y, range)
+            sum
+        }
+        missileDecoy = { own, x, y, reach, p, cloud ->
+            var n = 0
+            for (mk in missileSims.indices) if (missileOwner[mk] == own) n += missileSims[mk].decoy(x, y, reach, p, cloud)
+            if (n > 0) liveAt = -1
+            n
+        }
+        launchMine = { t, m -> missiles[t.id]?.launch(m); liveAt = -1 }
         // vanilla's missile-threat count for a ship: every hostile live missile (those flying at its side's ships)
         missileThreats = { a, within ->
             var n = 0
@@ -772,7 +795,7 @@ class VanillaSim(
                     empSystem(g, a, gunIndex[gk], i, time, fighters, threat)
                 } else if (threat != null && g.sysUses > 0 && time + DT >= g.sysNext &&
                     // systems with their own model (the quantum disruptor) don't also fire as a generic damage system
-                    threat.aiType != "ACAUSAL_DISRUPTOR" &&
+                    threat.aiType != "ACAUSAL_DISRUPTOR" && a?.support?.kind != SupportKind.MINE_STRIKE &&
                     !g.gate.silenced() && g.volley.shipTarget >= 0 &&
                     g.targets[g.volley.shipTarget].systemHit(g.shooter, g.tl, i)) {
                     g.sysUses--
@@ -862,6 +885,9 @@ class VanillaSim(
             for (a in agents) a.entropy?.let { en -> entropyAI(a, en, time) }
             // the temporal shell's AI and its time mult (CAT ships' too)
             for (a in agents) a.temporal?.let { ts -> temporalShellAI(a, ts, time, queueOf[a.index]) }
+            // support systems (flares, flak, reloads, mine strike, interdictor, carrier systems) and fighters' flares
+            for (a in agents) a.support?.let { s -> supportAI(a, s, time, queueOf[a.index]) }
+            for (k in fighterSupport.indices) fighterSupport[k]?.let { s -> fighterFlares(fighters[k], s, time) }
             // the damper field's AI (CAT ships' too: vanilla's system AI runs under V3ShipAI)
             for (a in agents) a.damper?.let { dm -> damperAI(a, dm, time, queueOf[a.index]) }
             // the fortress shield's AI and stages (CAT ships' too)
@@ -991,11 +1017,38 @@ class VanillaSim(
     internal var gunOf: Map<String, Gun> = emptyMap()
     /** The run's fighters; set by [run]. */
     internal var fighterList: Array<Fighter> = emptyArray()
+    /** Each fighter's support system (flares), by its index in [fighterList] (null: none); set by [run]. */
+    internal var fighterSupport: Array<SupportSystem?> = emptyArray()
+    /** Scratch for the system AIs (missileDir and its score; one sim runs on one thread). */
+    internal val sysScratch = FloatArray(2)
 
     /** Hostile live missiles' positions (x, y pairs) flying at side [own]'s ships this step; set by [run]. */
     internal var missileXY: (Int) -> FloatList = { FloatList() }
     /** An EMP arc on the nearest hostile live missile (flying at side own's ships) within reach of (x, y); set by [run]. */
     internal var missileZap: (own: Int, x: Float, y: Float, reach: Float) -> Boolean = { _, _, _, _ -> false }
+    /** Hostile live missiles: missileDir's candidate for a ship ([MissileSim.imminent]: out[0] bearing, out[1] score); set by [run]. */
+    internal var missileImminent: (Agent, Float, FloatArray) -> Unit = { _, _, _ -> }
+    /** Hostile live missiles' damage within a range of a ship; set by [run]. */
+    internal var missileDamageNear: (Agent, Float) -> Float = { _, _ -> 0f }
+    /** A flare cloud at (x, y) for side own ([MissileSim.decoy]); set by [run]. */
+    internal var missileDecoy: (own: Int, x: Float, y: Float, reach: Float, p: Float, cloud: Int) -> Int = { _, _, _, _, _, _ -> 0 }
+    /** A mine laid by a ship's system ([MissileSim.launch] into its target's missiles); set by [run]. */
+    internal var launchMine: (target: Agent, mine: InFlightMissile) -> Unit = { _, _ -> }
+
+    // Hooks other modules fill in (null: not available, today's behaviour; docs/vanilla-ai/systems.md §16)
+    /** Vanilla's threat evaluator (_c57, sim/vanilla/ThreatEval.kt): a ship's threat total / k (k = 2 + bravery). */
+    internal var threatLevelOf: ((Agent) -> Float)? = null
+    /** A weapon of a ship disabled now (by index into its shooter's weapons). */
+    internal var weaponDisabledOf: ((Agent, Int) -> Boolean)? = null
+    /** The share of a ship's engines disabled now (0..1). */
+    internal var engineDisabledOf: ((Agent) -> Float)? = null
+    /** An interdictor's hit: flame out a ship's engines (InterdictorArrayStats: up to its flameout fraction, at least one). */
+    internal var flameOutEngines: ((Agent) -> Unit)? = null
+    /**
+     * A carrier's system acting on its fighters (FighterSystem: targeting feed x1.5 damage, reserve wing's extra
+     * fighters, recall device, drone orders) for [seconds]; the fighters model applies it.
+     */
+    internal var fighterSystem: ((carrier: Agent, kind: SupportKind, seconds: Float) -> Unit)? = null
 
     // ------------------------------------------------------------------------------------------------ geometry
 
