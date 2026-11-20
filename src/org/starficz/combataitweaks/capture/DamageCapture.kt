@@ -332,8 +332,15 @@ private fun ShipAPI.damageFactor(w: WeaponAPI): Float {
 private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWeapon? {
     // HIDDEN slots are real guns, only not drawn: nearly every fighter's (talon's vulcan and swarmer, broadsword's
     // lightmgs, hoplon's annihilators). Dropping them left ~92% of sim fighters unarmed (fighter raw 0.1M sim vs 3.5M
-    // real, 6 seeds). A system slot or SYSTEM weapon (drone strike's terminator) belongs to the ship system's model.
-    if (w.isDecorative || w.slot.isDecorative || w.slot.isSystemSlot || w.hasAIHint(WeaponAPI.AIHints.SYSTEM) ||
+    // real, 6 seeds). A system slot belongs to the ship system's model. The SYSTEM AI hint is only the campaign's and
+    // codex's (not for sale, not shown: CampaignEngine :1375, StarfarerSettings :1600, CodexData :352); combat never
+    // reads it, and most fighter strike weapons carry it (swarmer_fighter, annihilator_fighter, sabot_fighter,
+    // irpulse_fighter): excluding it (8eb87cb) left fighters' strike payloads out (base5: 21k raw on CAT ships in the
+    // sim vs 1.12M real), as do real built-in guns (the Onslaught's thermal pulse cannons, the Mk.I's heavy
+    // adjudicators). Systems' own weapons (flares, canister flak: the system file's weaponDataId) fire from SYSTEM
+    // slots, and a SYSTEM-type weapon is out too (the campaign's test beside the hint); the EMP emitter, minelayers and
+    // DEM payloads aren't mounted at all (scripts spawn them; the EMP emitter is a system threat).
+    if (w.isDecorative || w.slot.isDecorative || w.slot.isSystemSlot || w.type == WeaponAPI.WeaponType.SYSTEM ||
         w.isPermanentlyDisabled) return null
     if (w.type == WeaponAPI.WeaponType.LAUNCH_BAY) return null
     if (w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)) return null
@@ -764,7 +771,7 @@ private fun ShipAPI.capturePointDefense(): PointDefense? {
     val list = ArrayList<PdWeapon>()
     for (w in allWeapons) {
         // HIDDEN slots count (fighters' guns), as in captureWeapon
-        if (w.isDecorative || w.slot.isDecorative || w.slot.isSystemSlot || w.hasAIHint(WeaponAPI.AIHints.SYSTEM) ||
+        if (w.isDecorative || w.slot.isDecorative || w.slot.isSystemSlot || w.type == WeaponAPI.WeaponType.SYSTEM ||
             w.isPermanentlyDisabled || w.isDisabled) continue
         if (!(w.hasAIHint(WeaponAPI.AIHints.PD) || w.hasAIHint(WeaponAPI.AIHints.PD_ONLY))) continue
         if (w.hasAIHint(WeaponAPI.AIHints.STRIKE)) continue
