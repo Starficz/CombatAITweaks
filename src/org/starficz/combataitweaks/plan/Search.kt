@@ -80,7 +80,10 @@ fun ruleAccepted(base: Double, cand: Double, scale: Float, toClosest: Boolean): 
  * Not thread-safe: one owner (the sims themselves run on [pool]).
  */
 class Search(private val params: VanillaSimParams = VanillaSimParams(),
-             /** Judge shielded ships by the event margin ([Margin]); false: by overload alone (offline comparisons). */
+             /**
+              * Judge shielded ships by the event margin ([Margin]) when [Tuning.marginEvents] is on too; false: by overload
+              * alone (offline comparisons).
+              */
              private val useMargin: Boolean = true,
              /** Workers for the sims a round or a verification runs at once; null: one after another. */
              private val pool: ExecutorService? = null) {
@@ -194,7 +197,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         target0.clear()
         best.clear()
         val byId = snap.ships.associateBy { it.id }
-        val margin = if (useMargin) Margin(snap) else null
+        val margin = if (useMargin && Tuning.marginEvents != 0f) Margin(snap) else null
         this.margin = margin
         val order = snap.cat.sorted()
         val patterns = options.values.maxOfOrNull { it.size } ?: 1

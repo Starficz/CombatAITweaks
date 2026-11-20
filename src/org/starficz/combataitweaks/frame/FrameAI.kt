@@ -113,7 +113,7 @@ class FrameAI(val ship: ShipAPI) {
      * M3 (docs/v3-design.md §8, §9.3): v3 owns venting. Vanilla's vent command is always dropped; the ship vents only
      * on a vent the planner tested on a snapshot under [Tuning.maxVentAge] old, and only if nothing it can see now reaches
      * it during the vent plus the shield's raise ([threatened]). A greedy vent ([Orders.ventGreedy]) has its own,
-     * narrower veto ([ventThreat]).
+     * narrower veto ([ventThreat]). [Tuning.ventVetoes] 0 drops both vetoes (an A/B switch).
      */
     private fun vent(engine: CombatEngineAPI) {
         if (shouldVent(engine)) {
@@ -139,12 +139,12 @@ class FrameAI(val ship: ShipAPI) {
             // fighters that would put a sizeable hit on the armor during the vent (n59: hoplon annihilator rockets
             // landed on venting ships for 4k each, the sim having none of it; agents/greedy59). n60's veto (any
             // missile or fighter in reach) blocked all but one greedy vent; now only what heads for the ship counts
-            if (ventThreat(engine, ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + Tuning.vetoMargin)) { traceVent = "g"; return false }
+            if (Tuning.ventVetoes != 0f && ventThreat(engine, ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + Tuning.vetoMargin)) { traceVent = "g"; return false }
             traceVent = "G"; return true
         }
         if (ship.id !in orders.ventOk) return false
         val window = ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + Tuning.vetoMargin
-        if (threatened(engine, window)) { traceVent = "v"; return false }
+        if (Tuning.ventVetoes != 0f && threatened(engine, window)) { traceVent = "v"; return false }
         return true
     }
 

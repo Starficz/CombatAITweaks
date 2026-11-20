@@ -140,6 +140,11 @@ object Tuning {
      * when one discrete event, mistimed by up to this, would overload it.
      */
     val marginWindow by knob("marginWindow", 1f, 0.25f, 3f, Group.JUDGE)
+    /**
+     * A/B switch: 1 judges shielded ships by the event margin ([org.starficz.combataitweaks.plan.Margin]); 0 by overload
+     * alone (the replay's `v3plan-nomargin` arm).
+     */
+    val marginEvents by knob("marginEvents", 1f, 0f, 1f, Group.JUDGE)
 
     // ---------------------------------------------------------------- Net value: what a plan is worth
 
@@ -302,6 +307,11 @@ object Tuning {
 
     // ---------------------------------------------------------------- Venting
 
+    /**
+     * A/B switch: 1 keeps the frame AI's vent vetoes (a greedy vent's missile and fighter check, trace "g"; a planned
+     * vent's threat check, trace "v"); 0 vents on every approval the planner gives, with neither veto.
+     */
+    val ventVetoes by knob("ventVetoes", 1f, 0f, 1f, Group.VENT)
     /** Vent veto: share of a missile's damage counted (some miss or are shot down by allies' PD). */
     val vetoMissileLand by knob("vetoMissileLand", 0.5f, 0f, 1f, Group.VENT)
     /**
