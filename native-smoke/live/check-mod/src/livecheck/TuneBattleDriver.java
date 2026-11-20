@@ -178,13 +178,13 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
 
     /** This game's tuneserver group ("tuneserver" or "tuneserverK"), or null when it runs none. */
     /**
-     * cat.tune.warroom: show each battle in the tactical view. Default on for the first server (group "tuneserver")
-     * only, so the user can focus that game and watch; the others stay in the normal view.
+     * cat.tune.warroom: show each battle in the tactical view. Default on for every tune server (the user, 2026-11-19:
+     * all games in the tactical view so they are easier to monitor; before, only the first server's), off elsewhere.
      */
     static boolean warroom() {
         String v = System.getProperty("cat.tune.warroom");
         if (v != null) return "true".equals(v);
-        return "tuneserver".equals(serverGroup());
+        return serverGroup() != null;
     }
 
     private boolean warroomTried = false;
