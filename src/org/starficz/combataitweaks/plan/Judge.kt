@@ -158,13 +158,28 @@ object Judge {
             val flux = o.flux[i]
             if (flux < Tuning.noFlux * def.maxFlux) return i * DT
             val length = flux / rate
-            if (length <= Tuning.minVentInRange && inRange(me, ship, r, ships, i)) continue
-            val endStep = min(steps - 1, i + ((length + def.unfoldTime) / DT).toInt() + 1)
-            val before = if (i > 0) raw[i - 1] else 0f
-            if (raw[endStep] - before <= Tuning.quietRaw) return i * DT
+            if (tooShort(length) && inRange(me, ship, r, ships, i)) continue
+            if (quiet(windowRaw(raw, i, length + def.unfoldTime))) return i * DT
         }
         return NEVER
     }
+
+    /**
+     * Raw landing in a vent window of [window] s (the vent's length + the shield's raise time) starting at step [i] of
+     * the cumulative per-step [raw] (as [VanillaSim.Result.rawAll]): step [i] through the step after its end, clipped
+     * to the run's last step.
+     */
+    fun windowRaw(raw: FloatArray, i: Int, window: Float): Float {
+        val endStep = min(raw.size - 1, i + (window / DT).toInt() + 1)
+        val before = if (i > 0) raw[i - 1] else 0f
+        return raw[endStep] - before
+    }
+
+    /** The vent test's quiet window ([ventGap]): at most [Tuning.quietRaw] raw lands in it (stray hits). */
+    fun quiet(windowRaw: Float): Boolean = windowRaw <= Tuning.quietRaw
+
+    /** A vent this short ([Tuning.minVentInRange]) isn't taken while any weapon of the ship reaches an enemy ship ([ventGap]). */
+    fun tooShort(length: Float): Boolean = length <= Tuning.minVentInRange
 
     /**
      * Armor + hull [id] has lost by the end of the horizon in [r] (the greedy vent's measure, [Search]): hull lost plus the worst

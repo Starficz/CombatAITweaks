@@ -89,5 +89,21 @@ object CatShield {
             }
             return false
         }
+
+        /**
+         * Raw damage landing from [t] (seconds from this sim's snapshot) over [window] s in the earlier run, as
+         * [Judge.ventGap] counts a vent window: the step at [t] through the step after [t] + [window], clipped to the
+         * run's end ([Judge.windowRaw]). Null when the earlier run no longer covers [t] (no forecast: no decision).
+         */
+        fun rawIn(t: Float, window: Float): Float? {
+            val age = t + offset
+            if (age < 0f) return null
+            val i = (age / DT + 0.5f).toInt()
+            if (i > raw.size - 1) return null
+            return Judge.windowRaw(raw, i, window)
+        }
+
+        /** Raw landing over [window] s from the earlier run's own start (its snapshot; [Judge.windowRaw]). */
+        fun rawFromStart(window: Float): Float = Judge.windowRaw(raw, 0, window)
     }
 }

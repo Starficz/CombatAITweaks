@@ -379,7 +379,11 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
                     if (checked[b]!!.add(id)) br.validation() else br.next()
                 }
             }
-            val plans = (0 until n).map { j -> planOf(snap, byId, assign[j]) { id, b -> tryOf[id + b.code]!! } }
+            // the later re-plans in the tries only at level 2: at 1 the tries are the re-plans' forecast (read by the
+            // published plan's sims), and each tests its branch at its retreat try alone, as before
+            val plans = (0 until n).map { j ->
+                planOf(snap, byId, assign[j]) { id, b -> tryOf[id + b.code]!! }.also { it.replan = ReplanDrops.on(searchTry = true) }
+            }
             val results = runAll(plans.map { pl -> { VanillaSim(snap, params, catPolicy = pl.policy()).run() } })
             for (j in 0 until n) {
                 val pl = plans[j]; val r = results[j]
@@ -615,10 +619,15 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
                        val rules: Map<String, TargetRule>, val previous: Map<String, String>,
                        val incoming: Map<String, CatShield.Forecast> = emptyMap(),
                        /** Ships diverted off a doomed enemy -> that enemy ([CatPolicy.avoid]). */
-                       val avoid: Map<String, String> = emptyMap()) {
+                       val avoid: Map<String, String> = emptyMap(),
+                       /** Each ship's hold forecast for the later re-plans' vent test ([CatPolicy.holdForecast]). */
+                       val hold: Map<String, CatShield.Forecast> = emptyMap()) {
         /** Seconds CAT ships retreat before their tries ([CatPolicy] retreatLead): the flown plan's sims only. */
         var lead = 0f
-        fun policy(vents: Map<String, Float> = this.vents) = CatPolicy(tries, vents, bleed, rules, previous, incoming, lead, avoid)
+        /** The sims get the later re-plans ([ReplanDrops], [CatPolicy.replan]). */
+        var replan = false
+        fun policy(vents: Map<String, Float> = this.vents) =
+            CatPolicy(tries, vents, bleed, rules, previous, incoming, lead, avoid, replan, if (replan) hold else emptyMap())
     }
 
     /**
@@ -641,18 +650,21 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         val tries = HashMap<String, Float>()
         val bleed = HashMap<String, Float>()
         val incoming = HashMap<String, CatShield.Forecast>()
+        val hold = HashMap<String, CatShield.Forecast>()
         for (id in snap.cat) {
             val b = branch[id] ?: Branch.HOLD
             tries[id] = tryOf(id, b)
             if (b.bleed() > 0f) bleed[id] = b.bleed()
             shieldForecast(snap, id, b)?.let { incoming[id] = it }
+            // the later re-plans' vent test reads the hold sim, as [ventTest] does
+            (if (b == Branch.HOLD) incoming[id] else shieldForecast(snap, id, Branch.HOLD))?.let { hold[id] = it }
         }
         val vents = HashMap(ventTimes(snap, tries, byId, branch))
         for (id in snap.cat) if (branch[id] == Branch.VENT) vents[id] = 0f
         // a ship that can't vent (Safety Overrides) gets no sim vent: its retreat isn't ended by one
         val defs = snap.inputs.defenses
         vents.keys.removeAll { defs[it]?.canVent == false }
-        return Plan(tries, vents, bleed, HashMap(rule), prevTargets, incoming, HashMap(avoids))
+        return Plan(tries, vents, bleed, HashMap(rule), prevTargets, incoming, HashMap(avoids), hold)
     }
 
     /**
@@ -668,7 +680,10 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             if (avoidSwitch.isEmpty()) avoid else avoid + avoidSwitch) { id, b ->
             // [advance]: the safe retarget test's ships, at its retreat time (not held: [keepSafe] releases them)
             if (id in advance) safeTry() else resumeHeld(id, (all[b]!![id] ?: brackets[id])?.published() ?: NEVER)
-        }.also { it.lead = Tuning.retreatBuffer }   // the frame AI retreats this much before the published time
+        }.also {
+            it.lead = Tuning.retreatBuffer   // the frame AI retreats this much before the published time
+            it.replan = ReplanDrops.on(searchTry = false)
+        }
     }
 
     /**
