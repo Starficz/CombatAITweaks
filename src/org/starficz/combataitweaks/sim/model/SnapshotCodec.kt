@@ -283,6 +283,10 @@ object SnapshotCodec {
         w.key("group"); w.int(x.group)
         w.key("friendlyFire"); w.bool(x.friendlyFire)
         w.key("lessVsShields"); w.bool(x.lessVsShields)
+        w.key("antiFighter"); w.bool(x.antiFighter)
+        w.key("dangerous"); w.bool(x.dangerous)
+        w.key("bomb"); w.bool(x.bomb)
+        w.key("firesOneBurst"); w.bool(x.firesOneBurst)
         w.endObj()
     }
 
@@ -333,6 +337,10 @@ object SnapshotCodec {
         // burst beam with regenerating ammo)
         lessVsShields = if (o.has("lessVsShields")) o.b("lessVsShields") else
             o.s("mode") == "BURST_BEAM" && o.s("kind") == "FRAGMENTATION" && o.f("ammoPerSecond") > 0f,
+        antiFighter = if (o.has("antiFighter")) o.b("antiFighter") else false,
+        dangerous = if (o.has("dangerous")) o.b("dangerous") else false,
+        bomb = if (o.has("bomb")) o.b("bomb") else false,
+        firesOneBurst = if (o.has("firesOneBurst")) o.b("firesOneBurst") else false,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -761,6 +769,7 @@ object SnapshotCodec {
         w.key("value"); w.num(x.value)
         w.key("recentDamage"); w.num(x.recentDamage)
         w.key("laneCells"); w.ints(x.laneCells)
+        w.key("shieldTurnRateMult"); w.num(x.shieldTurnRateMult)
         w.endObj()
     }
 
@@ -803,6 +812,7 @@ object SnapshotCodec {
         value = if (o.has("value")) o.f("value") else 1f,
         recentDamage = if (o.has("recentDamage")) o.f("recentDamage") else -1f,
         laneCells = if (o.has("laneCells")) o.ints("laneCells") else IntArray(0),
+        shieldTurnRateMult = if (o.has("shieldTurnRateMult")) o.f("shieldTurnRateMult") else 1f,
     )
 
     fun encDamageRules(w: JsonW, x: DamageRules) {
@@ -871,6 +881,13 @@ object SnapshotCodec {
         w.key("automated"); w.bool(x.automated)
         w.key("flags"); run { w.beginArr(); for (e in x.flags) { w.str(e) }; w.endArr() }
         w.key("phase"); x.phase.let { n -> if (n == null) w.nul() else { encPhaseInfo(w, n) } }
+        w.key("sysThreatAmount"); w.num(x.sysThreatAmount)
+        w.key("sysThreatRange"); w.num(x.sysThreatRange)
+        w.key("sysThreatArc"); w.num(x.sysThreatArc)
+        w.key("sysThreatAngle"); w.num(x.sysThreatAngle)
+        w.key("phaseBrawler"); w.bool(x.phaseBrawler)
+        w.key("nonCombat"); w.bool(x.nonCombat)
+        w.key("nonCombatOrders"); w.bool(x.nonCombatOrders)
         w.endObj()
     }
 
@@ -883,6 +900,13 @@ object SnapshotCodec {
         automated = o.b("automated"),
         flags = o.arr("flags").map { it as String },
         phase = if (o.has("phase")) (if (o.isNull("phase")) null else decPhaseInfo(o.obj("phase"))) else null,
+        sysThreatAmount = if (o.has("sysThreatAmount")) o.f("sysThreatAmount") else -1f,
+        sysThreatRange = if (o.has("sysThreatRange")) o.f("sysThreatRange") else 0f,
+        sysThreatArc = if (o.has("sysThreatArc")) o.f("sysThreatArc") else 360f,
+        sysThreatAngle = if (o.has("sysThreatAngle")) o.f("sysThreatAngle") else 0f,
+        phaseBrawler = if (o.has("phaseBrawler")) o.b("phaseBrawler") else false,
+        nonCombat = if (o.has("nonCombat")) o.b("nonCombat") else false,
+        nonCombatOrders = if (o.has("nonCombatOrders")) o.b("nonCombatOrders") else false,
     )
 
     fun encWeaponInfo(w: JsonW, x: WeaponInfo) {

@@ -410,6 +410,10 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         group = getWeaponGroupFor(w)?.let { g -> weaponGroupsCopy.indexOf(g) } ?: -1,
         friendlyFire = WeaponCollision.canHitFriends(w.id) ?: true,
         lessVsShields = w.hasAIHint(WeaponAPI.AIHints.USE_LESS_VS_SHIELDS),
+        antiFighter = w.hasAIHint(WeaponAPI.AIHints.ANTI_FTR),
+        dangerous = w.hasAIHint(WeaponAPI.AIHints.DANGEROUS),
+        bomb = w.hasAIHint(WeaponAPI.AIHints.BOMB),
+        firesOneBurst = spec.hasTag("fires_one_burst"),
     )
 }
 
@@ -698,6 +702,7 @@ private fun ShipAPI.toDefense(withModules: Boolean): SimDefense {
         shieldOn = s?.isOn == true,
         shieldActiveArc = s?.activeArc ?: 0f,
         unfoldTime = s?.unfoldTime ?: 0f,
+        shieldTurnRateMult = stats.shieldTurnRateMult.modifiedValue,
         upkeep = if (effectId == null) s?.upkeep ?: 0f else upkeepWithout(effectId),
         fluxPerDamage = s?.fluxPerPointOfDamage ?: 1f,
         shieldDamageTakenMult = stats.shieldDamageTakenMult.off(),
