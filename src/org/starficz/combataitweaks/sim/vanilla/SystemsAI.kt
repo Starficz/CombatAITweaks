@@ -40,7 +40,7 @@ import org.starficz.combataitweaks.sim.weapons.*
  */
 internal fun VanillaSim.mobility(a: Agent, time: Float, want: Boolean) {
     val sys = a.ship.system ?: return
-    if (a.mob != null || a.disp != null) return
+    if (a.mob != null || a.disp != null || a.temporal != null) return
     if (!want || time < a.sysActiveUntil || time < a.sysReadyAt || a.down()) return
     if (sys.burstPotential <= 0f && sys.activeSpeedIncrease <= 0f) return
     a.sysActiveUntil = time + sys.activeTime
@@ -411,6 +411,29 @@ internal fun VanillaSim.damperAI(a: Agent, dm: Damper, time: Float, incoming: Pr
     }
     if (time < dm.nextEval || dm.charges < 1f || a.down()) return
     dm.nextEval = time + 0.1f
+    if (!damperWants(a, time, incoming)) return
+    dm.charges -= 1f
+    val m = if (a.ord() >= 4) 0.5f else 0.33f
+    val armorMult = (def.armor?.armorDamageTakenMult ?: 1f) * m
+    val hullMult = (def.armor?.hullDamageTakenMult ?: 1f) * m
+    // full effect from IN to the end of OUT; no shield, vent or firing for IN + ACTIVE (then [Damper.outAt])
+    val restricted = max(0f, dm.duration - dm.outTime)
+    st.useSystem(DefenseSystem(restricted, 0f, def.shieldDamageTakenMult, armorMult, hullMult, def.upkeep,
+        noShield = true, noVent = true, noFiring = !dm.omega), restricted)
+    dm.onUntil = time + dm.duration / max(0.01f, a.tm())
+    dm.outAt = time + restricted / max(0.01f, a.tm())
+    a.sysStarts += time
+    if (!a.cat) st.shieldDown = true
+}
+
+/**
+ * The damper field AI's use test (P.java:70-200, RC7; shared with the temporal shell AI's defensive half, G.java:
+ * 160-247, which has the same rules): a big inbound hit the shield won't take, the shield's overload-avoidance drop,
+ * or sustained pressure from outside the evaluated arc, or a dying target about to explode (see [damperAI]).
+ */
+internal fun VanillaSim.damperWants(a: Agent, time: Float, incoming: PriorityQueue<Hit>?): Boolean {
+    val st = a.stepper ?: return false
+    val def = a.def ?: return false
     val rating = def.armor?.rating ?: 0f
     val maxHull = max(1f, def.maxHull)
     // the evaluated arc (C.java:101-130): the shield's when it is up, else toward the primary threat (its target)
@@ -458,21 +481,8 @@ internal fun VanillaSim.damperAI(a: Agent, dm: Damper, time: Float, incoming: Pr
         }
         if (lowHull && outside > 0.25f * budget) pressure = true
     }
-    val use = if (shielded) (bigShot && !lowHull && (drop || !covered)) || (drop && !nearTgt) || pressure
+    return if (shielded) (bigShot && !lowHull && (drop || !covered)) || (drop && !nearTgt) || pressure
         else bigShot || pressure
-    if (!use) return
-    dm.charges -= 1f
-    val m = if (a.ord() >= 4) 0.5f else 0.33f
-    val armorMult = (def.armor?.armorDamageTakenMult ?: 1f) * m
-    val hullMult = (def.armor?.hullDamageTakenMult ?: 1f) * m
-    // full effect from IN to the end of OUT; no shield, vent or firing for IN + ACTIVE (then [Damper.outAt])
-    val restricted = max(0f, dm.duration - dm.outTime)
-    st.useSystem(DefenseSystem(restricted, 0f, def.shieldDamageTakenMult, armorMult, hullMult, def.upkeep,
-        noShield = true, noVent = true, noFiring = !dm.omega), restricted)
-    dm.onUntil = time + dm.duration / max(0.01f, a.tm())
-    dm.outAt = time + restricted / max(0.01f, a.tm())
-    a.sysStarts += time
-    if (!a.cat) st.shieldDown = true
 }
 
 /**
@@ -743,6 +753,41 @@ internal fun VanillaSim.entropyAI(a: Agent, en: Entropy, time: Float) {
     en.from = time + 0.5f * en.inTime * k
     en.until = time + (en.inTime + en.activeDur + 0.5f * en.outTime) * k
     en.readyAt = time + (en.inTime + en.activeDur + en.outTime + en.cooldown) * k
+    a.sysStarts += time
+}
+
+/**
+ * Vanilla's temporal shell AI (RC7 combat/ai/system/G.java:52-247, every 0.25-0.5 s; DO_NOT_VENT while active) and
+ * its time mult ([TemporalShell]). With a target: nothing above 0.7 flux; used when the gun range reaches it (- 0.75 x
+ * the radii), or would with 3 s at its top speed, while closing on it at over 5 su/s, or half the gun range reaches
+ * it. Without enemies within 5,000, at zero flux and no target: used to travel. Then the damper's rules
+ * ([damperWants]: a big hit the shield won't take, the overload-avoidance drop, pressure, a dying target close by).
+ * Not modelled: orders and escorts, the heading-alignment test of the travel rule.
+ */
+internal fun VanillaSim.temporalShellAI(a: Agent, ts: TemporalShell, time: Float, incoming: PriorityQueue<Hit>?) {
+    a.sysTm = (if (time >= ts.from && time < ts.until) TemporalShell.MAX_TIME_MULT else 1f) / ts.capturedFactor
+    if (time < ts.end) a.doNotVentUntil = max(a.doNotVentUntil, ts.end + 0.3f)
+    if (time < ts.nextEval) return
+    ts.nextEval = time + 0.25f + 0.25f * ((hash(a.id + "ts" + (time * 4f).toInt()) % 1000) / 1000f)
+    if (time < ts.end || time < ts.readyAt || a.down() || !alive(a)) return
+    val st = a.stepper ?: return
+    if (st.flux + ts.info.fluxPerUse > st.maxFlux) return
+    val ti = targetOf(a)
+    val t = if (ti >= 0 && alive(agents[ti])) agents[ti] else null
+    var use = false
+    if (t != null) {
+        if (a.flux() > 0.7f) return
+        val edge = dist(a, t) - 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
+        val gun = a.ranges?.maxGun ?: a.ship.weaponReach
+        use = ((gun >= edge || gun + 3f * a.ship.cruiseSpeed >= edge) && closing(a, t) > 5f) || 0.5f * gun >= edge
+    } else if (st.flux <= 0f) {
+        use = agents.none { e -> e.owner != a.owner && e.owner in 0..1 && alive(e) && dist(a, e) < 5000f }
+    }
+    if (!use) use = damperWants(a, time, incoming)
+    if (!use) return
+    if (ts.info.fluxPerUse > 0f) st.addFlux(ts.info.fluxPerUse)
+    // the time mult without the shell (it is off now)
+    ts.use(time, a.tm())
     a.sysStarts += time
 }
 

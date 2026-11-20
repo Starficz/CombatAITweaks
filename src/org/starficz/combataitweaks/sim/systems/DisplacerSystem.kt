@@ -51,6 +51,51 @@ class Entropy(val info: SystemInfo, phase: Float) {
     }
 }
 
+/** A system run by vanilla's temporal shell AI (AI type TEMPORAL_SHELL: temporalshell, a mod's). */
+fun isTemporalShell(info: SystemInfo) = if (info.aiType.isNotEmpty()) info.aiType == "TEMPORAL_SHELL" else info.id == "temporalshell"
+
+/**
+ * One ship's temporal shell (TemporalShellStats): the ship's time mult x (1 + 2 x level^2) (x3 at full), its own clock
+ * running with it (ship systems advance on the ship's time). Over IN and OUT, the squared ramp with the faster clock
+ * gives, in engine time, IN lasting 0.676 x its ship-time length (0.513 at x1, then 0.162 at x3: the same extra time),
+ * ACTIVE a third of its, OUT 0.162 at x3 then 0.513 at x1 ([use]). Times are sim seconds.
+ */
+class TemporalShell(val info: SystemInfo, phase: Float) {
+    private val timed = info.inTime + info.activeDur + info.outTime > 0f
+    val inTime = if (timed) info.inTime else 4f
+    val activeDur = if (timed) info.activeDur else 10f
+    val outTime = if (timed) info.outTime else 2f
+    val cooldown = if (timed) info.cooldownDur else 10f
+    /** The shell's factor in the captured time mult (on at the snapshot), divided out of it. */
+    val capturedFactor = when (info.state) {
+        1 -> 1f + (MAX_TIME_MULT - 1f) * sq(1f - info.stateLeft / maxOf(0.01f, inTime))
+        2 -> MAX_TIME_MULT
+        3 -> 1f + (MAX_TIME_MULT - 1f) * sq(info.stateLeft / maxOf(0.01f, outTime))
+        else -> 1f
+    }
+    /** Its full-effect window, the use's end and when it is ready again. */
+    var from = if (info.state == 1) 0.513f * info.stateLeft else 0f
+    var until = when (info.state) { 1 -> 0.676f * info.stateLeft + activeDur / 3f + 0.162f * outTime; 2 -> info.stateLeft / 3f + 0.162f * outTime; else -> 0f }
+    var end = when (info.state) { 1, 2 -> until + 0.513f * outTime; 3 -> info.stateLeft * 0.676f; else -> 0f }
+    var readyAt = if (info.state in 1..4) info.readyIn.coerceAtMost(1e9f) else 0f
+    var nextEval = 0.25f * phase
+
+    /** Uses it at [time] on a ship whose time mult without it is [tm]. */
+    fun use(time: Float, tm: Float) {
+        val k = 1f / maxOf(0.01f, tm)
+        from = time + 0.513f * inTime * k
+        until = from + (0.162f * inTime + activeDur / 3f + 0.162f * outTime) * k
+        end = time + (0.676f * (inTime + outTime) + activeDur / 3f) * k
+        readyAt = end + cooldown * k
+    }
+
+    companion object {
+        /** TemporalShellStats.MAX_TIME_MULT. */
+        const val MAX_TIME_MULT = 3f
+        private fun sq(x: Float) = x.coerceIn(0f, 1f) * x.coerceIn(0f, 1f)
+    }
+}
+
 /** A system run by vanilla's DamperFieldAI (AI type DAMPER_FIELD: damper, damper_omega, a mod's). */
 fun isDamper(info: SystemInfo) = if (info.aiType.isNotEmpty()) info.aiType == "DAMPER_FIELD" else info.id == "damper" || info.id == "damper_omega"
 

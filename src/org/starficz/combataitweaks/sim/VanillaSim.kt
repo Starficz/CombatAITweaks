@@ -278,7 +278,10 @@ class VanillaSim(
             if (ph.baseTimeMult > 0f) ph.baseTimeMult else if (ph.phasedNow && ship.timeMult > 1.05f) ship.timeMult / 3f else ship.timeMult
         } ?: ship.timeMult
         val phasedTm: Float = info?.phase?.let { ph -> if (ph.phasedTimeMult > 0f) ph.phasedTimeMult else baseTm * 3f } ?: ship.timeMult
-        fun tm(): Float = if (info?.phase == null) ship.timeMult else if (phased) phasedTm else baseTm
+        fun tm(): Float = (if (info?.phase == null) ship.timeMult else if (phased) phasedTm else baseTm) * sysTm
+        /** Its temporal shell (TemporalShellStats); null: none. [sysTm]: the shell's factor on its time mult now. */
+        val temporal = ship.system?.takeIf { isTemporalShell(it) }?.let { TemporalShell(it, phase) }
+        var sysTm = 1f
         /** The phased top-speed cut in the captured top speed (a snapshot taken phased), else 1. */
         val capturedPhaseSpeedMult = if (info?.phase?.phasedNow == true) phaseSpeedMult(ship.hardFluxLevel) else 1f
         /** Vanilla's attack uncloak waits rand(2-8) s since the last one (shields.md §4; unknown before: from the snapshot). */
@@ -698,8 +701,9 @@ class VanillaSim(
                     a.cat -> catTargets[a.index]?.get(i)?.let { g.index[it] } ?: -1
                     else -> a.target.takeIf { it >= 0 }?.let { gunIndex[gk][it] } ?: -1
                 }
-                // a phase ship's time mult follows its cloak: its guns, flux and defence run at it this step
-                if (a != null && a.info?.phase != null) {
+                // a phase ship's time mult follows its cloak (a temporal shell's, its shell): its guns, flux and
+                // defence run at it this step
+                if (a != null && (a.info?.phase != null || a.temporal != null)) {
                     val tm = a.tm()
                     g.volley.timeMult = tm; g.ownFlux?.timeMult = tm; a.stepper?.tm = tm
                 }
@@ -856,6 +860,8 @@ class VanillaSim(
             for (a in agents) a.disruptor?.let { dz -> disruptorAI(a, dz, time) }
             // the entropy amplifier's AI and its effect on its target (CAT ships' too)
             for (a in agents) a.entropy?.let { en -> entropyAI(a, en, time) }
+            // the temporal shell's AI and its time mult (CAT ships' too)
+            for (a in agents) a.temporal?.let { ts -> temporalShellAI(a, ts, time, queueOf[a.index]) }
             // the damper field's AI (CAT ships' too: vanilla's system AI runs under V3ShipAI)
             for (a in agents) a.damper?.let { dm -> damperAI(a, dm, time, queueOf[a.index]) }
             // the fortress shield's AI and stages (CAT ships' too)
