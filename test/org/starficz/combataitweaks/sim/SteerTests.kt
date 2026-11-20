@@ -235,7 +235,10 @@ internal fun steerTests() {
         v.weight[me] = 1f   // a frigate: never flagged by the engine
         near(Steer.edgePit(v, me, 4500f, 0f), 0f, 1e-6f, "steer edge: no pit for frigates")
         v.weight[me] = 4f
-        near(Steer.edgePit(v, me, 3000f, 2500f), 1f, 1e-6f, "steer edge: a capital in a corner zone is fully in the pit")
+        near(Steer.edgePit(v, me, 3000f, 2500f), 1f + org.starficz.combataitweaks.config.Tuning.edgeSlope, 1e-5f,
+            "steer edge: a capital 500 inside a corner zone: the full pit + the slope over 500")
+        check(Steer.edgePit(v, me, 3500f, 3000f) > Steer.edgePit(v, me, 3000f, 2500f),
+            "steer edge: deeper in the zone is deeper in the pit (a way out)")
     }
 
     // a damaged retreating ship keeps its death explosion's radius from its allies

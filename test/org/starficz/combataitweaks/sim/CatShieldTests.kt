@@ -52,6 +52,33 @@ internal fun catShieldTests() {
     pursuitTests()
     switchMarginTests()
     cantVentTests()
+    mapEdgeTests()
+}
+
+/**
+ * The map's edges in the sim's CAT steering: the same [Steer.velocity] the frame AI calls, on the same map size
+ * (FrameView: engine.mapWidth / 2; the sim: [Snapshot.mapHalfW]) and hull weight ([Steer.edgePit]). A CAT destroyer
+ * retreating from an enemy between it and the map's centre: without the map it flees straight into the corner; with
+ * it, it keeps out of the corner-cheese pit.
+ */
+private fun mapEdgeTests() {
+    fun endCorner(half: Float): Float {
+        val p = ship("P", owner = 0, x = 3000f, y = 3000f, hull = HullClass.DESTROYER, maxSpeed = 150f)
+        val e = ship("E", owner = 1, x = 1800f, y = 1800f, facing = 45f, maxSpeed = 0f)
+        val inputs = DamageInputs(emptyList(), emptyList(), emptyList(),
+            mapOf("P" to shieldDefense("P", 0), "E" to shieldDefense("E", 1)))
+        val snap = Snapshot(0f, listOf(p, e), SimParams(200), emptyMap(), emptyMap(), inputs, setOf("P"),
+            mapHalfW = half, mapHalfH = half)
+        val tl = VanillaSim(snap, VanillaSimParams(), catPolicy = CatPolicy(retreatAt = mapOf("P" to 0f))).run()["P"]!!.timeline
+        val k = tl.steps - 1
+        // the distances to the two nearest edges, summed (the corner-cheese test, CombatEngine.isInCorner)
+        return (4000f - kotlin.math.abs(tl.x[k])) + (4000f - kotlin.math.abs(tl.y[k]))
+    }
+    val free = endCorner(0f)
+    val edged = endCorner(4000f)
+    check(free <= 2000f + 1f, "map edge: setup, without the map nothing takes it out of the corner") { "$free" }
+    check(edged > free + 500f && edged >= 2f * 1750f - Tuning.edgeMargin, "map edge: with it the sim's CAT ship keeps out of the corner pit") {
+        "$edged vs $free" }
 }
 
 /** Ships without a vent rate (Safety Overrides) never vent: no vent branch, no sim vent, the engine's no-op. */

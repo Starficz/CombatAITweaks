@@ -1818,4 +1818,16 @@ way more." And shared target choice.
   confirming sim; 1 charges it only in the cluster sim. Arm: `--set "switchMarginOnce=1 switchMinGain=75 switchGainShare=0.08"`.
 - Unit tests: CatShieldTests (the shared rule, the sim's forecast against the orders' bins, the sim's shield and bleed
   timing, the bleed branches offered, the pursuit flag, the margin knob); ClusterSearchTests now with rounds of 4.
+- **Safety Overrides / no vent rate** (`SimDefense.canVent`): Safety Overrides sets the vent rate mult to 0
+  (data/hullmods/SafetyOverrides.java) and the engine then ignores any vent (FluxTracker.ventFlux returns while
+  getVentRate() <= 0, obf combat/entities/ship/String.java:158-171; vanilla's vent module doesn't check, its command is
+  a no-op). Detected by the captured vent rate, not the hullmod id: no VENT branch, no sim vent and no vent test for
+  such a ship, FrameAI never vents it, and the sim's defence state ignores every vent request (CAT and vanilla).
+- **Map edges** (`Steer.edgePit`): the frame AI's only edge rule is the steering's corner-cheese pit (the retreat
+  field, RETREAT mode), and the sim's CAT steering calls the same `Steer.velocity` on the same map size
+  (`engine.mapWidth / 2` in FrameView, `Snapshot.mapHalfW` in the sim) and hull weight: one implementation already.
+  Its unit test found the pit flat inside the zone: a ship already in it had no gradient out, and the field's pull away
+  from the enemy took it deeper into the corner (in game too). Now the pit deepens inside by `Tuning.edgeSlope` (0.25)
+  per `edgeMargin` (0 = the flat floor). Vanilla's own border avoidance (BasicShipAI AVOIDING_BORDER) moves only
+  vanilla ships; CAT's thrust is the frame AI's.
 

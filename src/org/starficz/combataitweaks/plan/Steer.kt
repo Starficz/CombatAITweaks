@@ -478,16 +478,23 @@ object Steer {
     /**
      * How deep (0..1) (px, py) lies in the zone where vanilla's corner-cheese rule would flag ship [self]
      * (CombatEngine.isInCorner, RC4 :3175-3201): within 1,000 of a map edge, or with its distances to the two nearest
-     * edges summing under 2 x 1,750 (destroyers) / 2,000 (cruisers) / 2,500 (capitals); full depth inside that zone,
-     * ramping in over [Tuning.edgeMargin] before it. 0 for frigates (never flagged) and when the map size is unknown.
+     * edges summing under 2 x 1,750 (destroyers) / 2,000 (cruisers) / 2,500 (capitals); ramping in over
+     * [Tuning.edgeMargin] before it to 1 at its boundary, and deeper inside by [Tuning.edgeSlope] per
+     * [Tuning.edgeMargin] (2026-11-20: the pit was flat inside, so a ship already in it had no way out and the field's
+     * pull away from the enemy took it deeper into the corner). 0 for frigates (never flagged) and when the map size
+     * is unknown.
      */
     fun edgePit(v: SteerView, self: Int, px: Float, py: Float): Float {
         if (v.halfW <= 0f || v.halfH <= 0f || v.weight[self] <= 1f) return 0f
         val ex = v.halfW - abs(px); val ey = v.halfH - abs(py)
-        val edge = ((1000f + Tuning.edgeMargin - min(ex, ey)) / Tuning.edgeMargin).coerceIn(0f, 1f)
         val size = when { v.weight[self] >= 4f -> 2500f; v.weight[self] >= 3f -> 2000f; else -> 1750f }
-        val corner = ((2f * size + Tuning.edgeMargin - (ex + ey)) / Tuning.edgeMargin).coerceIn(0f, 1f)
-        return max(edge, corner)
+        return max(pitDepth(1000f - min(ex, ey)), pitDepth(2f * size - (ex + ey)))
+    }
+
+    /** The pit's depth at [inside] su inside the corner-cheese zone (negative: outside it) ([edgePit]). */
+    private fun pitDepth(inside: Float): Float {
+        val ramp = ((inside + Tuning.edgeMargin) / Tuning.edgeMargin).coerceIn(0f, 1f)
+        return ramp + Tuning.edgeSlope * max(0f, inside) / Tuning.edgeMargin
     }
 
     /**

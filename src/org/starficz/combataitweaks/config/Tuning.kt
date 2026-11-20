@@ -258,6 +258,11 @@ object Tuning {
     /** Steering: how far past the engine's corner zone the map-edge pit ramps in (su). */
     val edgeMargin by knob("edgeMargin", 500f, 0f, 3000f, Group.STEER)
     /**
+     * Inside the corner-cheese zone the edge pit keeps deepening by this per [edgeMargin] su, so a retreating ship
+     * already in it climbs out instead of sitting on a flat floor (0: the flat floor before 2026-11-20).
+     */
+    val edgeSlope by knob("edgeSlope", 0.25f, 0f, 2f, Group.STEER)
+    /**
      * Strafing on the ring: the share of top speed the goal runs ahead along it (the user, n61: still ships are easy
      * to hit).
      */
