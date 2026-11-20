@@ -208,6 +208,10 @@ class PdFire(
     var gun: Volley? = null
     var gunTwin: IntArray? = null
 
+    private var regStep = -1
+    private var regCos = 1f
+    private var regSin = 0f
+
     private fun resolveBefore(i: Int) {
         if (candStep in 0 until i) { resolve(candStep); candStep = -1; cCount = 0 }
     }
@@ -215,14 +219,18 @@ class PdFire(
     /** Gathers [t] at step [i] as a candidate of every PD weapon with it in range and arc (+15 deg wide, :435). */
     private fun register(t: Track, i: Int, x: Float, y: Float, vx: Float, vy: Float, ax: Float, ay: Float) {
         resolveBefore(i)
-        if ((i >= offFrom && i < offUntil) || silent?.invoke() == true) return
+        if (i >= offFrom && i < offUntil) return
         val sx = timeline.x[i]; val sy = timeline.y[i]
         val r = reach + t.missileRadius
         val cdx = x - sx; val cdy = y - sy
+        // (perf) out of reach before the silence callback (both only return)
         if (cdx * cdx + cdy * cdy > r * r) return
+        if (silent?.invoke() == true) return
         candStep = i
         val facing = timeline.facing[i]
-        val c = kotlin.math.cos(facing * DEG_TO_RAD); val s = kotlin.math.sin(facing * DEG_TO_RAD)
+        // the ship's facing at step i is fixed: its cos and sin once per step, not per missile
+        if (regStep != i) { regCos = kotlin.math.cos(facing * DEG_TO_RAD); regSin = kotlin.math.sin(facing * DEG_TO_RAD); regStep = i }
+        val c = regCos; val s = regSin
         for (k in 0 until n) {
             val w = pd.weapons[k]
             val mx = sx + w.mountX * c - w.mountY * s

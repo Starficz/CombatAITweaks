@@ -447,7 +447,8 @@ class DefenseResolver(
         override fun available() = def.maxFlux - flux
         override fun hardLevel() = hardFlux / def.maxFlux.coerceAtLeast(1f)
         override fun shieldUp() = shieldUpNow()
-        fun shieldUpNow() = canShield() && unfold > 0f
+        // (perf) the unfold first: a folded shield skips the state and system checks (both pure)
+        fun shieldUpNow() = unfold > 0f && canShield()
 
         fun shieldCovers(bearing: Float, pad: Float, ignoreArc: Boolean = false): Boolean {
             if (!shieldUpNow()) return false

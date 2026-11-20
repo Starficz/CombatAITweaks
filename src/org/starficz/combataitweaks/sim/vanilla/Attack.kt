@@ -1113,7 +1113,9 @@ internal fun VanillaSim.targetAgents(g: Gun, agentById: Map<String, Agent>): Int
 
 /** [e] is [a]'s own station: its parent, one of its modules, or a sibling module (vanilla fires through them, OO0O.java:445-466). */
 private fun related(a: Agent, e: Agent): Boolean =
-    e.ship.parentId == a.id || a.ship.parentId == e.id || (a.ship.parentId != null && a.ship.parentId == e.ship.parentId)
+    // (perf) neither is a module: none of the id comparisons can hold
+    (a.ship.parentId != null || e.ship.parentId != null) &&
+        (e.ship.parentId == a.id || a.ship.parentId == e.id || (a.ship.parentId != null && a.ship.parentId == e.ship.parentId))
 
 /**
  * Vanilla's friendly-fire danger (OO0O.java:411-520, RC7) of the line (fx, fy) -> (tx, ty) of [a]'s weapon at a target
