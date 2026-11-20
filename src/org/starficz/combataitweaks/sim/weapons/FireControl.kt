@@ -102,6 +102,9 @@ class FireControl(
     /** The target's live shield (the vanilla sim sets it); null: the snapshot's shield state, fixed. */
     var shield: ShieldView? = null
 
+    /** The target is phased this step (the vanilla sim sets it): autofire holds most weapons ([Gunnery]). */
+    var phasedNow = false
+
     /**
      * The hull's ellipse (OO0O.super(Vector2f, OoOO, boolean), OO0O.java:3321-3381, RC7): half-length along the facing
      * min(sprite height / 2, collision radius), half-width that x width / height. The sprite is taken as the armor grid's
@@ -351,6 +354,8 @@ class Gunnery(
         var sinkRef: FireControl? = null
         var firingFor = 0f
         var idleFor = 0f
+        /** A continuous beam's brightness (0..1). */
+        var level = if (w.mode == FireMode.BEAM && w.phase == WeaponPhase.FIRING) 1f else 0f
     }
 
     private val weapons = shooter.weapons
@@ -577,11 +582,16 @@ class Gunnery(
             }
             st.onTarget = aimed && inRange && inArc
             trackTime(st, sink)
-            val canEngage = inRange && inArc && !silenced && (enabled == null || enabled[k])
+            var canEngage = inRange && inArc && !silenced && (enabled == null || enabled[k])
             val b = if (on) w.boost else null
             val rof = b?.rof ?: 1f
             val dmg = vsSize * (b?.damage ?: 1f)
             val fluxCost = w.fluxCost * (b?.flux ?: 1f)
+            if (canEngage && sink != null && sink.phasedNow) canEngage = firesAtPhased(w, gate, fluxCost)
+            if (w.mode == FireMode.BEAM) {
+                beamStep(w, st, gate, sink, canEngage && aimed && st.ammo != 0, aimed && inRange, time, mx, my, dist, dmg, fluxCost)
+                continue
+            }
 
             // Run the weapon's state machine through this step's time. A phase that ends mid-step hands the rest
             // of the step to the next phase, so cycle times don't round up to whole steps.
@@ -591,33 +601,29 @@ class Gunnery(
                 when (st.phase) {
                     WeaponPhase.READY -> {
                         if (!canEngage || !aimed || st.ammo == 0) break@cycle
-                        val cost = if (w.mode == FireMode.BEAM) fluxCost * budget else fluxCost
-                        if (!gate.affords(cost)) break@cycle
-                        if (w.mode != FireMode.BEAM) gate.spend(cost)
+                        if (!gate.affords(fluxCost)) break@cycle
+                        // burst beams pay for the burst as it starts (the sim's one-point approximation); projectile
+                        // weapons pay when the charge-up completes (B.java:149-163)
+                        if (w.mode == FireMode.BURST_BEAM) gate.spend(fluxCost)
                         if (w.chargeUp > 0f) {
                             st.phase = WeaponPhase.CHARGING
-                            val beam = w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM
-                            st.timeLeft = if (beam) w.chargeUp else refireDelay(w.chargeUp, rof)
-                        } else startFiring(w, st)
+                            st.timeLeft = if (w.mode == FireMode.BURST_BEAM) w.chargeUp else refireDelay(w.chargeUp, rof)
+                        } else if (w.mode == FireMode.BURST_BEAM) startFiring(w, st)
+                        else if (!payBurst(w, st, gate, fluxCost)) break@cycle
                     }
                     WeaponPhase.CHARGING -> {
                         if (silenced) { st.phase = WeaponPhase.READY; break@cycle }
+                        // a projectile weapon's charge-up is dropped with the trigger (D.java:29-31, 79-87: no
+                        // charge-down for B's tracker), and lost when the volley can't be paid at its end (B.java:156-157)
+                        if (w.mode != FireMode.BURST_BEAM && !(canEngage && aimed)) { st.phase = WeaponPhase.READY; break@cycle }
                         if (st.timeLeft > budget + EPS) { st.timeLeft -= budget; break@cycle }
                         budget = max(0f, budget - st.timeLeft)
-                        startFiring(w, st)
+                        if (w.mode == FireMode.BURST_BEAM) startFiring(w, st)
+                        else if (!payBurst(w, st, gate, fluxCost)) { st.phase = WeaponPhase.READY; break@cycle }
                     }
                     WeaponPhase.FIRING -> {
                         if (silenced) { endBurst(w, st); break@cycle }
                         when (w.mode) {
-                            FireMode.BEAM -> {
-                                val cost = fluxCost * budget
-                                if (!canEngage || !gate.affords(cost)) {
-                                    st.phase = WeaponPhase.READY; break@cycle
-                                }
-                                gate.spend(cost)
-                                sink!!.beamTick(w, st, shooter, time, mx, my, dist, aimed, dmg, timeMult)
-                                break@cycle
-                            }
                             FireMode.BURST_BEAM -> {
                                 if (sink != null) sink.beamTick(w, st, shooter, time, mx, my, dist, aimed && inRange, dmg, timeMult)
                                 if (st.timeLeft > budget + EPS) { st.timeLeft -= budget; break@cycle }
@@ -651,6 +657,46 @@ class Gunnery(
             }
         }
         systemOn = on
+    }
+
+    /** The volley's flux at the end of the charge-up (B.java:149-163, RC7): false (and nothing fires) when unaffordable. */
+    private fun payBurst(w: SimWeapon, st: WeaponState, gate: FluxGate, fluxCost: Float): Boolean {
+        if (!gate.affords(fluxCost)) return false
+        gate.spend(fluxCost)
+        startFiring(w, st)
+        return true
+    }
+
+    /**
+     * A continuous beam's step (translation of obfuscated code: trackers/E.java:53-123 over D.java, BeamWeaponRay
+     * :147-186, RC7): while the trigger is held it pays flux x dt (released when it can't) and its brightness ramps up
+     * over the charge-up; released, it ramps down over the charge-down and a re-trigger resumes from that brightness
+     * (D.java:38-46); damage = DPS x brightness^2. Before v3.5 4c: the full charge-up again after any lost target, no
+     * flux or damage in it, and no tail after release.
+     */
+    private fun beamStep(w: SimWeapon, st: WeaponState, gate: FluxGate, sink: FireControl?, trigger: Boolean, onTarget: Boolean,
+                         time: Float, mx: Float, my: Float, dist: Float, dmg: Float, fluxCost: Float) {
+        val dt = dtShip
+        var trig = trigger
+        if (trig) { val cost = fluxCost * dt; if (gate.affords(cost)) gate.spend(cost) else trig = false }
+        val before = st.level
+        st.level = if (trig) { if (w.chargeUp > 0f) min(1f, st.level + dt / w.chargeUp) else 1f }
+                   else { if (w.chargeDown > 0f) max(0f, st.level - dt / w.chargeDown) else 0f }
+        st.phase = when { st.level >= 1f -> WeaponPhase.FIRING; st.level <= 0f -> WeaponPhase.READY
+            trig -> WeaponPhase.CHARGING; else -> WeaponPhase.COOLDOWN }
+        if (st.level <= 0f && before <= 0f) { st.beamTick = 0f; return }
+        val b = 0.5f * (before + st.level)
+        if (sink != null) sink.beamTick(w, st, shooter, time, mx, my, dist, onTarget, dmg * b * b, timeMult)
+    }
+
+    /**
+     * Autofire at a phased ship (private.java:542-558, RC7): never with ammo or a cooldown of 5 s or more; an AI ship
+     * only while its soft flux is within 0.1 of its hard flux and its free flux holds 4 volleys.
+     */
+    private fun firesAtPhased(w: SimWeapon, gate: FluxGate, fluxCost: Float): Boolean {
+        if (w.ammo >= 0 || w.cooldown >= 5f) return false
+        val max = shooter.maxFlux.coerceAtLeast(1f)
+        return gate.level() - gate.hardLevel() <= 0.1f && 1f - gate.level() >= 4f * fluxCost / max
     }
 
     private fun startFiring(w: SimWeapon, st: WeaponState) {

@@ -413,6 +413,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         friendlyFire = WeaponCollision.canHitFriends(w.id) ?: true,
         lessVsShields = w.hasAIHint(WeaponAPI.AIHints.USE_LESS_VS_SHIELDS),
         accBonus = spec.autofireAccBonus,
+        chargeDown = if (w.isBeam && !w.isBurstBeam) beamSpec?.chargedownTime ?: 0f else 0f,
     )
 }
 

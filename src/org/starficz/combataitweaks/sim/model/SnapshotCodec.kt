@@ -288,6 +288,7 @@ object SnapshotCodec {
         w.key("friendlyFire"); w.bool(x.friendlyFire)
         w.key("lessVsShields"); w.bool(x.lessVsShields)
         w.key("accBonus"); w.num(x.accBonus)
+        w.key("chargeDown"); w.num(x.chargeDown)
         w.endObj()
     }
 
@@ -339,6 +340,7 @@ object SnapshotCodec {
         lessVsShields = if (o.has("lessVsShields")) o.b("lessVsShields") else
             o.s("mode") == "BURST_BEAM" && o.s("kind") == "FRAGMENTATION" && o.f("ammoPerSecond") > 0f,
         accBonus = if (o.has("accBonus")) o.f("accBonus") else 0f,
+        chargeDown = if (o.has("chargeDown")) o.f("chargeDown") else 0f,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {

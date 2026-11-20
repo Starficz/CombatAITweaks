@@ -678,6 +678,7 @@ class VanillaSim(
         /** Every gun fires on live flux; damage systems. */
         fun fireStep(i: Int, time: Float) {
             // fire on live flux; a damage system on the ship's target when it is in its range and arc
+            for (sk in sinkList.indices) sinkList[sk].phasedNow = sinkAgent[sk].phased
             for (gk in guns.indices) {
                 val g = guns[gk]
                 val a = gunAgent[gk]

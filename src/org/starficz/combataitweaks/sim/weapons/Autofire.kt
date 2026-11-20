@@ -116,8 +116,9 @@ class Volley(
         else {
             for (k in weapons.indices) {
                 val w = weapons[k]
-                val lineBlocked = b != null && current[k] >= 0 && b[current[k]] && w.friendlyFire &&
-                    (w.mode == FireMode.PROJECTILE || w.mode == FireMode.GUIDED_MISSILE)
+                // every collision class but the *_NO_FF / fighter-only ones checks the line, beams (RAY) included
+                // (private.java:500-529, RC7); the sim used to exempt beams
+                val lineBlocked = b != null && current[k] >= 0 && b[current[k]] && w.friendlyFire
                 merged[k] = (f != null && f[k] && !lineBlocked) || ((enabled?.get(k) ?: true) && !(h != null && h[k]) && !lineBlocked)
             }
             gunnery.step(i, gate, sinkOf, merged)

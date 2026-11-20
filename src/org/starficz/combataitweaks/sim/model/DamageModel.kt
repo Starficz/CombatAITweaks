@@ -316,6 +316,8 @@ class SimWeapon(
     val lessVsShields: Boolean = false,
     /** Its spec's autofire accuracy bonus (vanilla's lead inaccuracy is reduced by it, OO0O.java:3117). */
     val accBonus: Float = 0f,
+    /** Continuous beams: the charge-down (brightness 1 -> 0 after release); 0 unknown (older snapshots: none). */
+    val chargeDown: Float = 0f,
 )
 
 /** A ship or fighter that can shoot, with its flux budget (plan §5.6). */
