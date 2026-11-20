@@ -178,7 +178,7 @@ internal fun VanillaSim.maneuverRange(a: Agent, t: Agent, harass: Boolean, moveI
     val r = a.ranges!!
     val tThreat = t.threatRange()
     // the live attacking group's range (its shortest weapon), else the primary group's (BasicShipAI.java:1053-1057)
-    val g = gunOf[a.id]
+    val g = gunFor(a)
     // (the attack module's live plan: AttackState since the attack branch, its group's weapons)
     val atk = g?.atk
     val group = if (g != null && atk != null && atk.group >= 0 && time < atk.until)

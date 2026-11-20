@@ -109,7 +109,7 @@ private fun VanillaSim.ventNow(a: Agent, st: DefenseResolver.Stepper, time: Floa
  * one mid-burst, and whether its weapons' flux per second is under its dissipation x (1.5 - flux level).
  */
 private fun VanillaSim.ventOwnWeapons(a: Agent, time: Float, ventT: Float): Int {
-    val g = gunOf[a.id] ?: return W_LOW_USE
+    val g = gunFor(a) ?: return W_LOW_USE
     val def = a.def ?: return W_LOW_USE
     val afford = a.fluxAvailable() + ventT * def.dissipation
     var bits = 0
@@ -139,7 +139,7 @@ private fun VanillaSim.ventSystemOk(a: Agent, time: Float, ventT: Float): Boolea
     if (a.ship.system == null) return true
     if (a.sysReadyAt - time >= ventT && time >= a.sysActiveUntil) return true
     val amount = a.info?.sysThreatAmount ?: -1f
-    return if (amount >= 0f) amount <= 0f else gunOf[a.id]?.shooter?.systemThreat == null
+    return if (amount >= 0f) amount <= 0f else gunFor(a)?.shooter?.systemThreat == null
 }
 
 /** Speed for the vent's arrival tests: cruise without the zero-flux boost, x2 phased-capable at low hard flux, + the system's. */
@@ -226,7 +226,7 @@ private fun VanillaSim.ventSafe(a: Agent, vs: VsState, ventT: Float, time: Float
         val down = max(e.overloadLeft(), e.ventLeft())
         var mEta = vs.mEta[k]
         var floor = 0f
-        val sth = gunOf[e.id]?.shooter?.systemThreat
+        val sth = gunFor(e)?.shooter?.systemThreat
         if (sysReady && sth != null && sth.damage > 0f) {
             floor = sth.damage
             if (sth.speed < 10000f) mEta = min(mEta, max(0f, (d - radii) / sth.speed))
@@ -316,7 +316,7 @@ internal fun ventDangerous(shot: Float, armor: Float, ownOrd: Int, enemyOrd: Int
  * [d] (range x 1.05 + both radii; with ammo or regenerating it), as [shotStrength] rates it.
  */
 internal fun VanillaSim.maxShotOn(e: Agent, a: Agent, d: Float): Float {
-    val ws = gunOf[e.id]?.shooter?.weapons ?: return 0f
+    val ws = gunFor(e)?.shooter?.weapons ?: return 0f
     val radii = a.ship.collisionRadius + e.ship.collisionRadius
     var best = 0f
     for (w in ws) {
@@ -423,7 +423,7 @@ private fun VanillaSim.phaseBrawler(a: Agent, vs: VsState, ph: PhaseInfo, st: De
     val frig = a.ship.hullClass == HullClass.FRIGATE
     val brawler = a.info?.phaseBrawler == true || (!frig && t != null && t.ord() >= a.ord()) || a.ord() >= 4
     if (!brawler) return false
-    val g = gunOf[a.id] ?: return false
+    val g = gunFor(a) ?: return false
     var total = 0f; var reloading = 0f; var firing = false; var burstFlux = 0f
     val ws = g.shooter.weapons
     for (k in ws.indices) {
@@ -600,7 +600,7 @@ private fun VanillaSim.hostilesBeyond(a: Agent, t: Agent, maxD: Float): Int {
 
 /** The total burst damage of its weapons pointing within 45 deg of [t] (null.java:485-511, its best group). */
 private fun VanillaSim.volleyOn(a: Agent, t: Agent): Float {
-    val g = gunOf[a.id] ?: return 0f
+    val g = gunFor(a) ?: return 0f
     val brg = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
     var s = 0f
     val ws = g.shooter.weapons

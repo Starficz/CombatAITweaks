@@ -282,7 +282,7 @@ private fun VanillaSim.fastReloadAI(a: Agent, s: SupportSystem, time: Float) {
     if (!s.ready(time) || a.down()) return
     val ti = targetOf(a)
     if (ti < 0) return
-    val g = gunOf[a.id] ?: return
+    val g = gunFor(a) ?: return
     val st = a.stepper ?: return
     val use = s.info.fluxPerUse / max(1f, st.maxFlux)
     var cd = 0f; var left = 0f; var total = 0f; var boosted = 0f
@@ -317,7 +317,7 @@ private fun VanillaSim.fastReloadAI(a: Agent, s: SupportSystem, time: Float) {
  */
 private fun VanillaSim.ammoReloadAI(a: Agent, s: SupportSystem, time: Float) {
     if (!s.ready(time) || time - s.lastUse < 10f) return
-    val g = gunOf[a.id] ?: return
+    val g = gunFor(a) ?: return
     val st = a.stepper ?: return
     var missing = 0f; var weight = 0f; var empty = false
     for ((k, w) in g.shooter.weapons.withIndex()) {

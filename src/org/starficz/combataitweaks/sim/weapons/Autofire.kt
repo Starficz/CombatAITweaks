@@ -35,6 +35,8 @@ class Volley(
     /** The shooter's collision radius and aim accuracy fallback ([Gunnery]). */
     shipRadius: Float = 0f,
     aimFallback: Float = 0f,
+    /** [targets]' positions per step, flat (shared by every volley on the same targets list; perf only). */
+    private val pass: TargetPass = TargetPass(targets),
 ) {
     private val gunnery = Gunnery(shooter, timeline, autoUseSystem, shipRadius, aimFallback)
     /** The shooter's time mult this step (a phase ship's changes as it cloaks). */
@@ -209,12 +211,12 @@ class Volley(
         // nothing within any weapon's reach: every pick comes out empty (exact cull: the search's own range test)
         var anyNear = false
         val reach = shooter.maxRange + 200f
+        pass.at(i)
+        val px = pass.x; val py = pass.y; val ph = pass.hit
         for (t in targets.indices) {
-            val tt = targets[t]
-            if (tt.gone) continue
-            val dx = tt.targetTimeline.x[i] - sx; val dy = tt.targetTimeline.y[i] - sy
-            val r = reach + tt.target.hitRadius
-            if (dx * dx + dy * dy <= r * r) { anyNear = true; break }
+            val dx = px[t] - sx; val dy = py[t] - sy
+            val r = reach + ph[t]
+            if (dx * dx + dy * dy <= r * r && !targets[t].gone) { anyNear = true; break }
         }
         val aim = aimAt
         for (k in weapons.indices) {
@@ -344,7 +346,16 @@ class Volley(
         if (pri >= 0 && fits(k, pri, i, sx, sy, sf) >= 0f) { current[k] = pri; return }
         var best = -1
         var bestTurn = Float.MAX_VALUE
+        // fits' range cull (beyond range + hitRadius + 10 from the mount: -1) first, on the pass's flat copies: the same
+        // arithmetic, so the same targets pass
+        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
+        val my = sy + w.mountX * mountSin + w.mountY * mountCos
+        val rng = gunnery.range(k)
+        val px = pass.x; val py = pass.y; val ph = pass.hit
         for (t in targets.indices) {
+            val cdx = px[t] - mx; val cdy = py[t] - my
+            val far = rng + ph[t] + 10f
+            if (cdx * cdx + cdy * cdy > far * far) continue
             val bearing = fits(k, t, i, sx, sy, sf)
             if (bearing < 0f) continue
             val turn = abs(shortestRotation(gunnery.angle(k), bearing - 360f))
@@ -397,6 +408,23 @@ class Volley(
     companion object {
         /** Before v3.5 4c the sim re-chose every 0.4 s (still the fleet forecast's CAT retarget elsewhere). */
         const val RETARGET_STEPS = 8
+    }
+}
+
+/**
+ * A targets list's positions at one step and hit radii, flat ([Volley]'s target search reads them per weapon and target;
+ * perf only). Refilled at the first read of each step: positions are written in the move step, before any volley steps.
+ */
+class TargetPass(private val targets: List<FireControl>) {
+    val x = FloatArray(targets.size)
+    val y = FloatArray(targets.size)
+    val hit = FloatArray(targets.size) { targets[it].target.hitRadius }
+    private var step = -1
+
+    fun at(i: Int) {
+        if (step == i) return
+        step = i
+        for (t in targets.indices) { val tl = targets[t].targetTimeline; x[t] = tl.x[i]; y[t] = tl.y[i] }
     }
 }
 

@@ -515,6 +515,8 @@ class VanillaSim(
         var sysNext = max(shooter.systemThreat?.readyIn ?: 0f, shooter.silenceTime)
         /** Per weapon: disabled by damage this step ([weaponDamage]; the volley's [Volley.disabled]); null: none yet. */
         var dis: BooleanArray? = null
+        /** Per weapon its threat hit strength ([shotStrength]: fixed per run), made on first use. */
+        var shotStr: FloatArray? = null
         /** Its PD weapons' indices, and which are held this step. */
         val pd = shooter.weapons.indices.filter { shooter.weapons[it].pd }.toIntArray()
         /** The least of its PD weapons' hold reaches (range + 50): a live missile within it holds every one. */
@@ -583,6 +585,8 @@ class VanillaSim(
         // fighters are targets too: vanilla's autofire takes them by least turn
         // when the ship target is out of a weapon's range or arc (gunnery.md §5)
         for (f in fighters) { f.sink.firedBy = firedBy; f.sink.audit = audit }
+        // one target pass per targets list (identity: hostileTo's cached lists)
+        val targetPass = java.util.IdentityHashMap<List<FireControl>, TargetPass>()
         fun hostileTo(owner: Int) = hostile.getOrPut(owner) {
             sinkOf.values.filter { it.target.owner != owner } +
                 fighters.filter { it.ship.owner != owner && it.ship.owner in 0..1 }.map { it.sink }
@@ -610,12 +614,14 @@ class VanillaSim(
             if (sh.weapons.isEmpty() && sh.systemThreat == null) return
             val targets = hostileTo(owner)
             if (targets.isEmpty()) return
+            val pass = targetPass.getOrPut(targets) { TargetPass(targets) }
             val v = Volley(sh, tl, targets, -1,
                 def?.let {
                     FireDiscipline(it.hullClass, it.dissipation, it.upkeep, vanilla = true,
                         shieldless = it.shield == ShieldKind.NONE && snap.vanilla[id]?.phase == null)
                 } ?: FireDiscipline(HullClass.FIGHTER, sh.dissipation, 0f, fighter = true), autoUseSystem = true,
-                shipRadius = snap.ships.firstOrNull { it.id == id }?.collisionRadius ?: 0f, aimFallback = aimFallback(id))
+                shipRadius = snap.ships.firstOrNull { it.id == id }?.collisionRadius ?: 0f, aimFallback = aimFallback(id),
+                pass = pass)
             val own = if (gate == null) ShooterFlux(sh, spent = FloatArray(steps)) else null
             v.hulks = hulkSet
             guns += Gun(id, sh, tl, v, targets.withIndex().associate { (k, f) -> f.target.shipId to k }, targets,
@@ -625,6 +631,8 @@ class VanillaSim(
         for (f in fighters) gun(f.id, f.ship.owner, f.tl, null, null, f.ship.id)
         gunOf = guns.associateBy { it.id }
         fighterList = fighters
+        gunByAgent = Array(agents.size) { gunOf[agents[it].id] }
+        gunByFighterShip = Array(fighters.size) { gunOf[fighters[it].ship.id] }
         fighterSupport = Array(fighters.size) { k -> fighters[k].ship.system?.let { s -> supportKind(s)?.let { SupportSystem(s, it, 0.5f) } } }
 
         // missiles: each target's flights, stepped as its path comes in (guidance, MIRVs, DEMs, its point defense)
@@ -1163,6 +1171,11 @@ class VanillaSim(
 
     /** Each shooter's gun (its weapons and their live state), by ship id; set by [run]. */
     internal var gunOf: Map<String, Gun> = emptyMap()
+    /** [gunOf] by agent index and, for [fighterList]'s fighters, by their ship's id (perf: no string lookups per step). */
+    internal var gunByAgent: Array<Gun?> = emptyArray()
+    internal var gunByFighterShip: Array<Gun?> = emptyArray()
+    /** [gunOf]`[a.id]` (null before [run] sets the guns). */
+    internal fun gunFor(a: Agent): Gun? = if (gunByAgent.isEmpty()) null else gunByAgent[a.index]
     /** The run's fighters; set by [run]. */
     internal var fighterList: Array<Fighter> = emptyArray()
     /** Each fighter's support system (flares), by its index in [fighterList] (null: none); set by [run]. */

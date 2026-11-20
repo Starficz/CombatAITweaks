@@ -213,7 +213,7 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
     val explR = if (e.ship.explosionRadius > 0f) e.ship.explosionRadius else eR + min(200f, eR)
     if (eHp <= 300f + 250f * (e.ord() - 1) + eEval && d < aR + explR + 100f) { w = 4f * (e.ord() - 1); passive = false }
     val eDown = max(e.overloadLeft(), e.ventLeft())
-    val g = gunOf[e.id]
+    val g = gunFor(e)
     if (eDown > 7f || g == null) {
         vs.w[k] = w; vs.inReach[k] = w; vs.hit[k] = if (g == null) 0f else 100f; vs.reach[k] = 300f
         vs.mEta[k] = 1000f; vs.passive[k] = if (eDown > 7f) false else passive
@@ -228,6 +228,7 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
     val closing = closing(e, a)
     sysThreat(a, e, d, front, time)?.let { amt -> w += amt; ret += amt; passive = false; reach = max(reach, sysThreatRange(e) + eR) }
     val ws = g.shooter.weapons
+    val shotStr = shotStrengths(g)
     val brg = angleOf(a.body.x - e.body.x, a.body.y - e.body.y)
     val angR = Math.toDegrees((aR / max(1f, d)).toDouble()).toFloat()
     val bigShield = a.def?.let { it.shield != ShieldKind.NONE && Math.toRadians(it.shieldArc.toDouble()) * it.hitRadius > 250.0 } == true
@@ -257,7 +258,7 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         ret += sw
         val ammo = g.volley.ammoLeft(q)
         if (ammo == 0 && wp.ammoPerSecond <= 0f) continue
-        hitS = max(hitS, shotStrength(wp))
+        hitS = max(hitS, shotStr[q])
         if (g.volley.isDisabled(q, time)) continue
         if (poor && speed > 0f) mEta = min(mEta, max(0f, (d - eR) / max(1f, speed + closing) + g.volley.cooldownLeft(q)))
         if (ownSmall && !((!missile || wp.antiFighter) && (!strikeLike || (a.ship.hullClass != HullClass.FIGHTER && wp.vsFrigates)))) continue
@@ -287,7 +288,7 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
 private fun VanillaSim.sysThreat(a: Agent, e: Agent, d: Float, front: Boolean, time: Float): Float? {
     if (e.ship.system == null || (e.sysReadyAt - time >= 3f && time >= e.sysActiveUntil)) return null
     val info = e.info
-    val sth = gunOf[e.id]?.shooter?.systemThreat
+    val sth = gunFor(e)?.shooter?.systemThreat
     val amount: Float; val arc: Float; val angle: Float
     if (info != null && info.sysThreatAmount >= 0f) {
         amount = info.sysThreatAmount; arc = info.sysThreatArc; angle = info.sysThreatAngle
@@ -304,8 +305,12 @@ private fun VanillaSim.sysThreat(a: Agent, e: Agent, d: Float, front: Boolean, t
 
 private fun VanillaSim.sysThreatRange(e: Agent): Float {
     val info = e.info
-    return if (info != null && info.sysThreatAmount >= 0f) info.sysThreatRange else gunOf[e.id]?.shooter?.systemThreat?.range ?: 0f
+    return if (info != null && info.sysThreatAmount >= 0f) info.sysThreatRange else gunFor(e)?.shooter?.systemThreat?.range ?: 0f
 }
+
+/** [shotStrength] of each of [g]'s weapons (cached on the gun: it depends on the weapon and the rules only). */
+internal fun VanillaSim.shotStrengths(g: VanillaSim.Gun): FloatArray =
+    g.shotStr ?: FloatArray(g.shooter.weapons.size) { shotStrength(g.shooter.weapons[it]) }.also { g.shotStr = it }
 
 /**
  * A weapon's threat hit strength (_c57.java:622-626, :720-733): damage per shot x its armor mult (beams: their DPS),
@@ -328,12 +333,14 @@ internal fun VanillaSim.shotStrength(w: SimWeapon): Float {
  */
 private fun VanillaSim.fighterThreat(a: Agent, vs: VsState): Float {
     var total = 0f; var active = false
-    for (f in fighterList) {
+    val fs = fighterList
+    for (fk in fs.indices) {
+        val f = fs[fk]
         if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
         val dx = a.body.x - f.body.x; val dy = a.body.y - f.body.y
         val d = length(dx, dy)
         if (d > 3000f) continue
-        val g = gunOf[f.ship.id] ?: continue
+        val g = gunByFighterShip[fk] ?: continue
         val brg = angleOf(dx, dy)
         val radii = a.ship.collisionRadius + f.ship.collisionRadius
         val front = a.def?.shield == ShieldKind.FRONT
@@ -371,7 +378,7 @@ internal fun VanillaSim.weaponScan(a: Agent, vs: VsState, time: Float, facing: F
         if (e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
         val d = dist(a, e)
         if (d > range || max(e.overloadLeft(), e.ventLeft()) > look) continue
-        val g = gunOf[e.id] ?: continue
+        val g = gunFor(e) ?: continue
         val brg = angleOf(a.body.x - e.body.x, a.body.y - e.body.y)
         if (arc < 360f && abs(shortestRotation(facing, normalizeAngle(brg + 180f))) > (arc + 2f * angDeg(a, d) + e.ship.maxTurnRate * look) / 2f) continue
         scanWeapons(a, e, g, d, brg, vs, time, look, assumeFiring, burst, missiles)
