@@ -119,7 +119,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
     private var wallNs = 0L
     private var verifySims = 0
     // the final unsaveable check: ship-snapshots marked unsaveable after the search, re-checked,
-    // cleared; drop-branch ship-snapshots of the published plan: count, the plan sim's armor (cell points) + hull
+    // cleared; bleed-branch ship-snapshots of the published plan: count, the plan sim's armor (cell points) + hull
     // lost by +10 s against the real, |error|, flux level error at +5 s, overloads within 10 s sim / real; the overload
     // cost: plan-sim CAT ship-snapshots with an overload tail past the horizon, their tail seconds and cost
     private var uMarked = 0; private var uChecked = 0; private var uCleared = 0
@@ -215,7 +215,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
                     o.shieldFluxEnd, o.ventEnd, (r.rawAll?.last() ?: 0f), o.potentialFluxEnd) } ?: FloatArray(6)) }
             if (st.kind == "bis") reality?.let { real ->
                 for ((id, b) in st.branch) {
-                    if (b == org.starficz.combataitweaks.plan.Branch.DROP) continue
+                    if (b.bleed() > 0f) continue
                     val r0 = real.at(id, s.time) ?: continue
                     if (r0.ovl) continue
                     val o = st.results[id]?.outcome ?: continue
@@ -371,7 +371,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
         }
         reality?.let { real ->
             for (id in s.cat) {
-                if (search.chosenOf(id) != org.starficz.combataitweaks.plan.Branch.DROP) continue
+                if (search.chosenOf(id).bleed() <= 0f) continue
                 val o = r[id]?.outcome ?: continue
                 val r0 = real.at(id, s.time) ?: continue
                 val k = (10f / DT).roundToInt() - 1
@@ -417,7 +417,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
                     " %.2f".format(clustersPerSnap[k] / sn) })
         System.err.println("final unsaveable check $name: ship-snapshots unsaveable after the search $uMarked, re-checked $uChecked, cleared $uCleared")
         val dn = maxOf(1.0, dropAcc[0])
-        System.err.println("drop branch $name: %.0f ship-snapshots flying d; armor + hull lost by +10 s sim %.0f real %.0f abs %.0f; flux abs err +5 s %.3f; overloads within 10 s sim %.0f real %.0f"
+        System.err.println("bleed branches $name: %.0f ship-snapshots flying b / B; armor + hull lost by +10 s sim %.0f real %.0f abs %.0f; flux abs err +5 s %.3f; overloads within 10 s sim %.0f real %.0f"
             .format(dropAcc[0], dropAcc[1] / dn, dropAcc[2] / dn, dropAcc[3] / dn, dropAcc[4] / maxOf(1.0, dropAcc[7]), dropAcc[5], dropAcc[6]))
         System.err.println("overload tail $name: %.0f plan-sim CAT ship-snapshots overload past the horizon, mean tail %.1f s, mean cost %.0f"
             .format(ovlAcc[0], ovlAcc[1] / maxOf(1.0, ovlAcc[0]), ovlAcc[2] / maxOf(1.0, ovlAcc[0])))

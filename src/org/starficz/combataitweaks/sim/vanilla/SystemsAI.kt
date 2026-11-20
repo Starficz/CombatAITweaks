@@ -10,7 +10,6 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import org.starficz.combataitweaks.config.*
 import org.starficz.combataitweaks.plan.CatPolicy
-import org.starficz.combataitweaks.plan.DropRule
 import org.starficz.combataitweaks.plan.Judge
 import org.starficz.combataitweaks.plan.RETARGET_STEPS
 import org.starficz.combataitweaks.plan.STEER_STEPS
@@ -1137,7 +1136,7 @@ internal fun VanillaSim.displacerTick(a: Agent, ds: Displacer, time: Float) {
  * highThreat, collisions, hull loss, the dangerous-volume dodge, flux > 0.8 under some threat), highThreat's
  * DO_NOT_VENT, the chase hops, the destination check. The threat level is the threat evaluator's ([threatLevel]).
  * Not modelled: orders (not captured);
- * PURSUING as [Agent.pursuing] (a CAT ship: its target backing off). A teleporter runs [teleporterAI].
+ * PURSUING as [Agent.pursuing] (a CAT ship: CAT's own pursuit, [catPursuing]). A teleporter runs [teleporterAI].
  */
 internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, heading: Float, retreating: Boolean, target: Int) {
     if (ds.teleporter) { teleporterAI(a, ds, time, heading, retreating, target); return }
@@ -1185,13 +1184,21 @@ internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, headin
     val toward = off < 60f; val away = off > 130f
     if (away && tgtBig && a.flux() - 0.3f > t.flux() && a.flux() > 0.8f) { use(); return }
     // vanilla (Y.java:204): a vulnerable / non-combat target, or the ship pursuing (PURSUING: vanilla's pursuit
-    // maneuver; a CAT ship's shadow AI pursues a target beyond its hold + radii + min(hold, 1000)); the sim took a
-    // backing-off target instead (n50 seed 4: a vanilla Wolf hopped on every charge closing in, sim 0.14 vs 1.14)
-    // (CAT ships: their shadow maneuver isn't modelled; a distance stand-in overshot, 1.26 vs 0.67 real per 10 s)
-    val pursuing = if (a.cat) t.backingOff else a.pursuing
+    // maneuver); the sim took a backing-off target instead (n50 seed 4: a vanilla Wolf hopped on every charge closing
+    // in, sim 0.14 vs 1.14). CAT ships: CAT's own pursuit ([catPursuing]; the frame AI sets the flag by the same rule)
+    val pursuing = if (a.cat) catPursuing(a, t, time) else a.pursuing
     if (aligned20 && toward && (far3 || (far1 && tgtOpening && !tgtBig)) && (tgtVuln || pursuing)) { use(); return }
     if (aligned60 && toward && meBigger && far2) use()
 }
+
+/**
+ * A CAT ship's PURSUING flag ([Steer.pursuing], the user, 2026-11-20): its steering advances on [t] (the target it
+ * steers at, [CatSteering]) and [t] is beyond its gun reach + both radii. The frame AI sets the flag on the live ship
+ * by the same rule (FrameAI.move), so vanilla's system AI, which runs under V3ShipAI, reads CAT's pursuit.
+ */
+internal fun VanillaSim.catPursuing(a: Agent, t: Agent, time: Float): Boolean =
+    Steer.pursuing(steering?.mode(a, time) == SteerMode.ADVANCE, dist(a, t), a.ship.gunReach + a.ship.collisionRadius,
+        t.ship.collisionRadius)
 
 /**
  * The displacer's and teleporter's defensive rule (_c71.java:146-157, B.java:206-226, RC7): a high threat; a
@@ -1287,7 +1294,7 @@ private fun VanillaSim.teleportAttack(a: Agent, ds: Displacer, time: Float, t: A
     val d = dist(a, t)
     val rr = 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
     val gun = a.ranges?.maxGun ?: a.ship.weaponReach
-    val pursuing = if (a.cat) t.backingOff else a.pursuing
+    val pursuing = if (a.cat) catPursuing(a, t, time) else a.pursuing
     if ((d > gun + rr + 300f || (d > gun + rr && closing(t, a) < 0f)) && (t.disabled(5f, 5f) || pursuing)) {
         val mx = 0.5f * (b.x + t.body.x); val my = 0.5f * (b.y + t.body.y)
         if (teleportDestOk(a, mx, my, t)) { teleport(a, ds, time, mx, my); ds.lastAttack = time; return }

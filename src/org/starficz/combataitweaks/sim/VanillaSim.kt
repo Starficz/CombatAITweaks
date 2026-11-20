@@ -3,7 +3,6 @@ package org.starficz.combataitweaks.sim
 // Pure: no game API, compiled into the unit tests and the detached runner.
 
 import org.starficz.combataitweaks.plan.CatPolicy
-import org.starficz.combataitweaks.plan.DropRule
 import org.starficz.combataitweaks.plan.Judge
 import org.starficz.combataitweaks.plan.RETARGET_STEPS
 import org.starficz.combataitweaks.plan.STEER_STEPS
@@ -379,8 +378,10 @@ class VanillaSim(
         var phaseLatch = false
         var phaseToggleAt = -99f
         var uncloakedAt = -99f
-        /** CAT drop-branch ships: the drop rule's latch ([catDrop]), on the sim's clock. */
-        val dropLatch = DropRule.Latch()
+        /** CAT ships: when CAT's shield rule last raised the shield ([catShield], the frame AI's raisedAt; sim time). */
+        var catRaisedAt = -99f
+        /** When a beam hit last landed on it (sim time; CAT's shield rule: a beam on the ship). */
+        var beamAt = -99f
         /**
          * Raw landed per source, accumulated in place ([rawByAcc]: one float each; a boxed Float per hit before) and
          * copied out as [rawBy] when the run ends, in the accumulator's order (the same key set and insertion history,
@@ -766,8 +767,10 @@ class VanillaSim(
         val catTargets = Array(agents.size) { k -> if (!agents[k].cat) null else arrayOfNulls<String>(steps) }
         val steer = CatSteering(catPolicy, catPaths)
         steering = steer
-        // the drop branch's ships by agent index (the policy's set looked up once, not per ship per step)
-        val steerDrops = BooleanArray(agents.size) { catPolicy.drops(agents[it].id) }
+        // CAT ships' bleeds by agent index (seconds the shield is held down from t = 0; the policy looked up once)
+        val catBleed = FloatArray(agents.size) { if (agents[it].cat) catPolicy.bleed(agents[it].id) else 0f }
+        catMissileSims = missileSims
+        catMissileOwner = IntArray(missileSims.size) { missileOwner[it] ?: -1 }
 
         // each defended ship's landing callback for its stepper, built once (perf, 2026-11-19: a capturing lambda per
         // ship per step was ~7 % of the planner's allocation); landEnd / landStep are this step's end and index
@@ -790,6 +793,7 @@ class VanillaSim(
                         a.rawByDel.getOrPut(h.sourceId) { FloatArray(3) }[when (h.delivery) { Delivery.MISSILE -> 1; Delivery.BEAM -> 2; else -> 0 }] += h.damage
                         a.shieldInNow += st.shieldFluxOf(h)
                         a.rawAllSum += h.damage
+                        if (h.delivery == Delivery.BEAM) a.beamAt = landEnd
                         agentById[h.sourceId]?.let { it.dealtAllSum += h.damage }
                         dealtAllBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += h.damage
                         if (h.delivery != Delivery.BEAM) {
@@ -1039,7 +1043,7 @@ class VanillaSim(
             missileClash(missileSims)
             if (fighters.isNotEmpty()) fighterDamage(fighters, time, stepEnd)
         }
-        /** Shield aims, the phase, shield, disruptor and damper AIs, CAT shield rules, burn-drive shields. */
+        /** Shield aims, the phase, shield, disruptor and damper AIs, burn-drive shields, CAT's shield rule. */
         fun defenceStep(i: Int, time: Float) {
             // omni shields: vanilla's aim (both sides: CAT ships keep vanilla's shield facing)
             for (a in agents) if (a.def?.shield == ShieldKind.OMNI && alive(a)) a.omni[i] = omniAim(a, time, i)
@@ -1060,26 +1064,21 @@ class VanillaSim(
             for (a in agents) a.damper?.let { dm -> damperAI(a, dm, time, queueOf[a.index]) }
             // the fortress shield's AI and stages (CAT ships' too)
             for (a in agents) a.fortress?.let { fs -> fortressAI(a, fs, time, queueOf[a.index]) }
-            // v3's drop branch: a CAT ship's shield also comes down by the overload-avoidance rule (frame AI: the same)
-            for (a in agents) {
-                if (!a.cat || !steerDrops[a.index]) continue
-                val st = a.stepper ?: continue
-                // the frame AI's rule: only while the shield would be up, never while overloaded or venting
-                st.shieldDown = if (a.down()) st.shieldDown else a.dropLatch.down(time) { catDrop(a, time, i, queueOf[a.index]) }
-            }
-            // a burning burn drive has no shield (its spec's noShield); give a CAT ship its shield back after
+            // a burning burn drive has no shield (its spec's noShield); a CAT ship's comes back by its shield rule after
             for (a in agents) {
                 val st = a.stepper ?: continue
                 val ds = a.disp
                 if (ds != null) {
                     if (time < ds.shieldOffUntil) { st.shieldDown = true; a.mobShieldHeld = true }
-                    else if (a.mobShieldHeld) { a.mobShieldHeld = false; if (a.cat) st.shieldDown = false }
+                    else if (a.mobShieldHeld) a.mobShieldHeld = false
                     continue
                 }
                 val run = a.mob ?: continue
                 if (run.noShield) { st.shieldDown = true; a.mobShieldHeld = true }
-                else if (a.mobShieldHeld) { a.mobShieldHeld = false; if (a.cat) st.shieldDown = false }
+                else if (a.mobShieldHeld) a.mobShieldHeld = false
             }
+            // CAT ships: the frame AI's shield rule (up under threat, else down) and their bleed (frame AI: the same)
+            for (a in agents) if (a.cat) catShield(a, time, queueOf[a.index], catBleed[a.index], shots, shotInfo)
         }
         /** Hits land, defences advance. */
         fun landHits(i: Int, time: Float, stepEnd: Float) {
@@ -1212,6 +1211,10 @@ class VanillaSim(
     internal var missileDamageNear: (Agent, Float) -> Float = { _, _ -> 0f }
     /** A flare cloud at (x, y) for side own ([MissileSim.decoy]); set by [run]. */
     internal var missileDecoy: (own: Int, x: Float, y: Float, reach: Float, p: Float, cloud: Int) -> Int = { _, _, _, _, _, _ -> 0 }
+    /** The run's missile sims and the side each one's missiles fly at (CAT's shield rule, [catShield]); set by [run]. */
+    internal var catMissileSims: Array<MissileSim> = emptyArray()
+    internal var catMissileOwner: IntArray = IntArray(0)
+
     /** The hits queued for a ship (its landing queue); set by [run]. */
     internal var incomingOf: (Agent) -> PriorityQueue<Hit>? = { null }
     /** A mine laid by a ship's system ([MissileSim.launch] into its target's missiles); set by [run]. */

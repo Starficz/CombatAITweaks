@@ -17,12 +17,24 @@ import kotlin.math.hypot
 import kotlin.math.min
 /** What a CAT ship does at the snapshot besides its retreat time: one of the search's branches. */
 enum class Branch(val code: String) {
-    /** Shield up whenever it can be (it can overload); the sim vent only in a quiet gap after retreating. */
+    /** CAT's shield rule ([CatShield]: up under threat, else down); the sim vent only in a quiet gap after retreating. */
     HOLD("h"),
-    /** As [HOLD], and the shield also comes down by vanilla's overload-avoidance rule (takes the fire on armor). */
-    DROP("d"),
+    /**
+     * As [HOLD], with the shield held down for [Tuning.bleedShort] s from t = 0 (hard flux drains; guns keep firing),
+     * then the rule again: an alternative to venting (the user, 2026-11-20; vanilla's behaviour module bleeds so too).
+     */
+    BLEED_SHORT("b"),
+    /** As [BLEED_SHORT], held down [Tuning.bleedLong] s. */
+    BLEED_LONG("B"),
     /** Vents at t = 0. */
-    VENT("v"),
+    VENT("v");
+
+    /** Seconds the branch holds the shield down from t = 0 (0: none). */
+    fun bleed(): Float = when (this) {
+        BLEED_SHORT -> Tuning.bleedShort
+        BLEED_LONG -> Tuning.bleedLong
+        else -> 0f
+    }
 }
 
 
@@ -35,6 +47,14 @@ enum class Branch(val code: String) {
 fun netMargin(scale: Float): Float = maxOf(Tuning.switchMinGain, Tuning.switchGainShare * scale)
 
 /**
+ * A ship's best branch other than hold, worth [best], gives way to hold (worth [hold], net scale [holdScale]) when it
+ * doesn't beat it by [netMargin] ([Tuning.switchMarginOnce] 0, today's), or doesn't beat it at all
+ * ([Tuning.switchMarginOnce] 1: the margin is paid once, in verification's cluster sim).
+ */
+fun keepsHold(best: Float, hold: Float, holdScale: Float): Boolean =
+    best < hold + if (Tuning.switchMarginOnce != 0f) 0f else netMargin(holdScale)
+
+/**
  * Whether a target-rule move is kept (docs/v3-design.md §14): the cluster's net value with it, [cand], beats the
  * incumbent plan's, [base], by [netMargin] of the incumbent's [scale]; a move only back to [TargetRule.CLOSEST] (the
  * default) needs any gain, as a branch switch back to hold does.
@@ -44,8 +64,8 @@ fun ruleAccepted(base: Double, cand: Double, scale: Float, toClosest: Boolean): 
 
 /**
  * Each CAT ship's plan search over successive snapshots (docs/v3-design.md §14 "Three branches"). The decision is
- * retreat time x branch; the plan is redone every snapshot, so only what the ship does now is a branch (hold, drop,
- * vent now) and the space splits into one retreat-time bisection per branch ([Bracket], carried across snapshots).
+ * retreat time x branch; the plan is redone every snapshot, so only what the ship does now is a branch (hold, bleed
+ * 1.5 s or 3 s, vent now) and the space splits into one retreat-time bisection per branch ([Bracket], carried across snapshots).
  *
  * - Rounds (the user's design, 2026-11-19): each round runs up to as many sims as the most branches a ship has, at
  *   once ([pool]). Its first sim flies every ship's chosen branch; in each other sim some ships fly another branch
@@ -61,7 +81,7 @@ fun ruleAccepted(base: Double, cand: Double, scale: Float, toClosest: Boolean): 
  *   untouched, as it really was; trade audits found 14-35 such death-sized rows a run (scratchpad branchbug.py).
  * - Clean evidence: a ship's result in a sim is clean when no ship sharing an enemy with it ([couplings]) flies a
  *   branch it doesn't fly there. Only clean results move its retreat bracket ([Bracket.update],
- *   the unsaveable mark included) and its last sim per branch ([lastBy]: vent gaps, the drop forecast, the frame AI's
+ *   the unsaveable mark included) and its last sim per branch ([lastBy]: vent gaps, the shield forecast, the frame AI's
  *   flux path); its branch records keep clean and other results apart and read the clean ones when a try has any
  *   ([recAt]). Verification's sims are recorded too ([recordVerify]).
  * - Each sim records each ship's armor + hull lost ([Judge.lostAtEnd]) and net value ([Judge.net]: dealt less its own
@@ -177,7 +197,10 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             val d = inputs.defenses[id]
             val o = arrayListOf(Branch.HOLD)
             val free = d != null && !d.isVenting && d.overloadLeft <= 0f
-            if (free && d!!.shield != ShieldKind.NONE) o += Branch.DROP
+            // the bleeds: a shield, and hard flux to bleed
+            if (free && d!!.shield != ShieldKind.NONE && d.hardFlux >= Tuning.bleedBranchFlux * d.maxFlux) {
+                o += Branch.BLEED_SHORT; o += Branch.BLEED_LONG
+            }
             if (free && d!!.flux >= Tuning.ventBranchFlux * d.maxFlux) o += Branch.VENT
             options[id] = o
         }
@@ -270,7 +293,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
      * branch other than its chosen one) not yet in this round ([used]) that is unfinished ([done]), then tried least
      * on this snapshot, then whose ship deviated longest ago, then whose branch did ([lastDev], [lastDevBranch],
      * carried across snapshots, so a short search still reaches every ship and every branch over a few snapshots),
-     * then the first (ship order, then hold, drop, vent). Null: none left (the cluster flies its chosen branches in that sim).
+     * then the first (ship order, then hold, bleed short, bleed long, vent). Null: none left (the cluster flies its chosen branches in that sim).
      * Records the pick in [used], [devTries], [lastDev] and [lastDevBranch].
      */
     private fun deviation(ids: List<String>, used: MutableSet<String>): Pair<String, Branch>? {
@@ -357,24 +380,21 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         return if (n.isFinite() && sc.isFinite()) (n + sc) / 2f else null
     }
 
-    /** The margin a branch other than hold must beat hold's net value by. */
-    private fun holdMargin(id: String): Float = netMargin(at(id, Branch.HOLD, 3) ?: 0f)
-
     private fun decideBest() {
         best.clear()
         for ((id, o) in options) {
             var bb: Branch? = null; var bv = -Float.MAX_VALUE
-            // ties keep the flown branch, then the earlier one (hold, drop, vent)
+            // ties keep the flown branch, then the earlier one (hold, bleed short, bleed long, vent)
             val cur = chosen[id]
             for (b in listOfNotNull(cur) + o.filter { it != cur }) {
                 val v = netOf(id, b) ?: continue
                 if (v > bv) { bv = v; bb = b }
             }
-            // dropping the shield or venting must beat holding by a margin, not by the sims' noise (n59: 46 % of greedy
-            // vents and many drops rode a saving under 5 % or 30, and real losses were 1.5-2x the prediction;
-            // agents/greedy59, drop59); by net value, the same share of hold's dealt + cost
+            // bleeding or venting must beat holding by a margin, not by the sims' noise (n59: 46 % of greedy vents and
+            // many drops rode a saving under 5 % or 30, and real losses were 1.5-2x the prediction; agents/greedy59,
+            // drop59); by net value, the same share of hold's dealt + cost ([keepsHold]: or only verification's, A/B)
             val hold = netOf(id, Branch.HOLD)
-            if (bb != null && bb != Branch.HOLD && hold != null && bv < hold + holdMargin(id)) bb = Branch.HOLD
+            if (bb != null && bb != Branch.HOLD && hold != null && keepsHold(bv, hold, at(id, Branch.HOLD, 3) ?: 0f)) bb = Branch.HOLD
             bb?.let { best[id] = it }
         }
     }
@@ -387,8 +407,12 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     fun bestOf(id: String): Branch? = best[id]
     /** Ships flying the vent-now branch: they vent now. */
     fun greedy(): Set<String> = chosen.filterValues { it == Branch.VENT }.keys.toHashSet()
-    /** Ships flying the drop branch. */
-    fun drops(): Set<String> = chosen.filterValues { it == Branch.DROP }.keys.toHashSet()
+    /** Ships flying a bleed branch -> seconds it holds their shield down from the snapshot. */
+    fun bleeds(): Map<String, Float> {
+        val out = HashMap<String, Float>()
+        for ((id, b) in chosen) if (b.bleed() > 0f) out[id] = b.bleed()
+        return out
+    }
     /** The target rule each ship flies (absent: [TargetRule.CLOSEST]). */
     fun rules(): Map<String, TargetRule> = HashMap(rules)
     fun ruleOf(id: String): TargetRule = rules[id] ?: TargetRule.CLOSEST
@@ -416,24 +440,26 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     }
 
     /**
-     * One sim's CAT plan: retreat tries, vents (each ship's quiet gap, vent-branch ships at t = 0), drop ships, target
-     * rules and the previous snapshot's targets (the rules' stickiness).
+     * One sim's CAT plan: retreat tries, vents (each ship's quiet gap, vent-branch ships at t = 0), bleeds (seconds
+     * the shield is held down from t = 0), target rules, the previous snapshot's targets (the rules' stickiness) and
+     * each ship's incoming-fire forecast (its shield rule's predicted fire).
      */
-    private class Plan(val tries: Map<String, Float>, val vents: Map<String, Float>, val drop: Set<String>,
+    private class Plan(val tries: Map<String, Float>, val vents: Map<String, Float>, val bleed: Map<String, Float>,
                        val rules: Map<String, TargetRule>, val previous: Map<String, String>,
-                       val incoming: Map<String, DropRule.Forecast> = emptyMap()) {
-        fun policy(vents: Map<String, Float> = this.vents) = CatPolicy(tries, vents, drop, rules, previous, incoming)
+                       val incoming: Map<String, CatShield.Forecast> = emptyMap()) {
+        fun policy(vents: Map<String, Float> = this.vents) = CatPolicy(tries, vents, bleed, rules, previous, incoming)
     }
 
     /**
-     * The planner's incoming fire for drop ship [id] as its drop rule reads it in a sim of [snap]
-     * ([DropRule.Forecast]): the raw landing on it in its last drop-branch sim (else
-     * its last hold sim), moved over to this snapshot, as the frame AI reads the newest orders. Null: none yet.
+     * The planner's incoming fire for ship [id] on branch [b] as its shield rule reads it in a sim of [snap]
+     * ([CatShield.Forecast]): the raw landing on it in its last sim of that branch (else its last hold sim, else of
+     * any branch), moved over to this snapshot, as the frame AI reads the newest orders. Null: none yet.
      */
-    private fun dropForecast(snap: Snapshot, id: String): DropRule.Forecast? {
-        for (b in listOf(Branch.DROP, Branch.HOLD)) {
-            val raw = lastBy[b]!![id]?.get(id)?.rawAll ?: continue
-            return DropRule.Forecast(raw, snap.time - lastByTime[b]!![id]!!)
+    private fun shieldForecast(snap: Snapshot, id: String, b: Branch): CatShield.Forecast? {
+        for (k in -2 until Branch.entries.size) {
+            val src = when (k) { -2 -> b; -1 -> Branch.HOLD; else -> Branch.entries[k] }
+            val raw = lastBy[src]!![id]?.get(id)?.rawAll ?: continue
+            return CatShield.Forecast(raw, snap.time - lastByTime[src]!![id]!!)
         }
         return null
     }
@@ -441,17 +467,17 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     private fun planOf(snap: Snapshot, byId: Map<String, SimShip>, branch: Map<String, Branch>,
                        rule: Map<String, TargetRule> = rules, tryOf: (String, Branch) -> Float): Plan {
         val tries = HashMap<String, Float>()
-        val drop = HashSet<String>()
+        val bleed = HashMap<String, Float>()
+        val incoming = HashMap<String, CatShield.Forecast>()
         for (id in snap.cat) {
             val b = branch[id] ?: Branch.HOLD
             tries[id] = tryOf(id, b)
-            if (b == Branch.DROP) drop += id
+            if (b.bleed() > 0f) bleed[id] = b.bleed()
+            shieldForecast(snap, id, b)?.let { incoming[id] = it }
         }
         val vents = HashMap(ventTimes(snap, tries, byId, branch))
         for (id in snap.cat) if (branch[id] == Branch.VENT) vents[id] = 0f
-        val incoming = HashMap<String, DropRule.Forecast>()
-        for (id in drop) dropForecast(snap, id)?.let { incoming[id] = it }
-        return Plan(tries, vents, drop, HashMap(rule), prevTargets, incoming)
+        return Plan(tries, vents, bleed, HashMap(rule), prevTargets, incoming)
     }
 
     /**
@@ -533,7 +559,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             val r = results[k + 1]
             val ok = HashSet<String>()
             for ((c, id) in p) {
-                // a switch to drop / vent needs the margin on the cluster too; back to hold, any gain
+                // a switch to bleed / vent needs the margin on the cluster too; back to hold, any gain
                 val toHold = best[id] == Branch.HOLD
                 val pass = clusterNet(r, c) > clusterNet(r0, c) + if (toHold) 0f else netMargin(clusterScale(r0, c))
                 if (pass) ok += id

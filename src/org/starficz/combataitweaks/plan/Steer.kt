@@ -150,6 +150,15 @@ object Steer {
     private val SIN = FloatArray(HEADINGS) { sin(2.0 * Math.PI * it / HEADINGS).toFloat() }
 
     /**
+     * CAT's pursuit (the PURSUING flag vanilla's system AIs read: the phase displacer's and teleporters' chase hops),
+     * from CAT's own plan: the ship's steering [advancing] on its target, and the target's centre [dist] beyond its gun
+     * reach + own radius ([reach], [SteerView.reach]) + the target's radius ([targetRadius]). The frame AI sets the flag
+     * by it (FrameAI.move); the sim's CAT ships read it (VanillaSim.catPursuing).
+     */
+    fun pursuing(advancing: Boolean, dist: Float, reach: Float, targetRadius: Float): Boolean =
+        advancing && dist > reach + targetRadius
+
+    /**
      * The desired velocity for ship [self] in [v], into [out] (vx, vy, facing in degrees).
      * @param target the ship it advances on (index into [v]), or -1.
      * @param range centre-to-centre distance it holds from [target] when advancing.

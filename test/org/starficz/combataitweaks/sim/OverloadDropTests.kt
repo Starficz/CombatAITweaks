@@ -1,11 +1,10 @@
 package org.starficz.combataitweaks.sim
 
-// Unit tests for the 2026-11-19 overload changes (docs/v3-design.md §14 "Overloads in the net score, the drop rule
-// shared, the final unsaveable check"): sim/v3/Judge.kt (overloadCost in ownCost), sim/v3/DropRule.kt (the frame AI's
-// drop rule, its latch and the sim's forecast), sim/v3/Search.kt (verify's final unsaveable check).
+// Unit tests for the 2026-11-19 overload changes (docs/v3-design.md §14 "Overloads in the net score, the final
+// unsaveable check"): plan/Judge.kt (overloadCost in ownCost), plan/Search.kt (verify's final unsaveable check). The
+// drop rule's tests went with the drop branch (2026-11-20; the bleed branches' tests: CatShieldTests.kt).
 
 import org.starficz.combataitweaks.plan.Branch
-import org.starficz.combataitweaks.plan.DropRule
 import org.starficz.combataitweaks.plan.Judge
 import org.starficz.combataitweaks.plan.Search
 import org.starficz.combataitweaks.sim.damage.*
@@ -40,7 +39,6 @@ private fun ovlResult(id: String, owner: Int, ovl: Float = -1f, dur: Float = 0f,
 
 internal fun overloadDropTests() {
     overloadCostTests()
-    dropRuleTests()
     finalCheckTests()
 }
 
@@ -72,35 +70,6 @@ private fun overloadCostTests() {
     // the hull part can't exceed the hull left at the horizon's end
     val low = ovlResult("P", 0, ovl = 8f, dur = 15f, rawRate = 5000f, hull = 950f)
     check(cost(low) <= 4f * 50f + 0.4f * 13f * 0.12f * 5000f + 1f, "overload cost: hull capped at what's left") { "${cost(low)}" }
-}
-
-private fun dropRuleTests() {
-    // a frigate (limit 1 s, ord 2) at 0.8 flux (all hard), 1,000 max, 1,000 hull, armor gone (0)
-    fun wants(flux: Float = 800f, past: Float = 400f, next: Float = 400f, ahead: Float = 1200f, armor: Float = 1f,
-              hull: Float = 1000f, front: Boolean = false) =
-        DropRule.wants(flux, flux, 1000f, past, next, ahead, armor, hull, 2, front, 1f)
-    check(wants(), "drop rule: 200 free flux at 400/s (0.5 s of tanking) drops on a frigate")
-    check(!wants(flux = 150f), "drop rule: no drop under 0.2 flux")
-    check(!wants(ahead = 150f), "drop rule: no drop unless the next 3 s's forecast really overloads the shield")
-    check(!wants(past = 0f, next = 0f), "drop rule: no drop with no incoming")
-    check(!wants(past = 100f, next = 100f), "drop rule: 2 s of tanking is over the frigate's 1 s limit")
-    check(!wants(armor = 0f, hull = 200f), "drop rule: kept up on low hull with the armor gone")
-    // the latch: a drop holds 0.5 s at least, then no new one for 3 s
-    val l = DropRule.Latch()
-    check(l.down(0f) { true }, "drop latch: a drop takes the shield down")
-    check(l.down(0.3f) { false }, "drop latch: and holds it down 0.5 s")
-    check(!l.down(0.6f) { false }, "drop latch: then up when the rule no longer holds")
-    var ran = false
-    check(!l.down(2f) { ran = true; true } && !ran, "drop latch: no new drop (nor test) within the 3 s re-arm")
-    check(l.down(3.6f) { true }, "drop latch: re-armed after 3 s")
-    val c = DropRule.Latch()
-    c.down(0f) { true }; c.down(0.4f) { true }
-    check(c.down(0.8f) { false }, "drop latch: a drop goes on while the rule holds (each pass re-arms it)")
-    // the sim's forecast: raw 100/s cumulative, from a run 1 s older
-    val f = DropRule.Forecast(FloatArray(200) { 100f * (it + 1) * DT }, 1f)
-    near(f.sum(0f, 3f)!!, 300f, 1f, "drop forecast: 3 s of the earlier run's raw, moved over by its age")
-    near(f.sum(7.5f, 3f)!!, 300f, 1f, "drop forecast: scaled up from the part the earlier run still covers")
-    check(f.sum(8.5f, 3f) == null, "drop forecast: none when under 1 s is covered")
 }
 
 /** A lone CAT frigate P (flux [flux], overloaded for [overload] s) 3,000 from an unarmed enemy frigate E. */

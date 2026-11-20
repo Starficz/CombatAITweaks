@@ -52,8 +52,11 @@ class Orders(
      * ([org.starficz.combataitweaks.plan.Search]): the frame AI vents them without its threat veto.
      */
     val ventGreedy: Set<String>,
-    /** CAT ships flying the drop branch: the frame AI also drops their shield by the overload-avoidance rule. */
-    val dropShield: Set<String>,
+    /**
+     * CAT ships flying a bleed branch -> seconds the frame AI holds their shield down from [snapTime]
+     * ([org.starficz.combataitweaks.plan.CatShield.bleeding]); re-planned every snapshot.
+     */
+    val bleed: Map<String, Float>,
     /** Game time of the snapshot the sim ran on. */
     val snapTime: Float,
     /** CAT ship id -> seconds after [snapTime] it overloads (absent: not within the horizon). */
@@ -74,7 +77,7 @@ class Orders(
     val rule: Map<String, TargetRule> = emptyMap(),
 ) {
     companion object {
-        const val INCOMING_BIN = 0.25f
+        const val INCOMING_BIN = org.starficz.combataitweaks.plan.CatShield.INCOMING_BIN
         const val INCOMING_SECONDS = 4f
     }
 }
@@ -362,7 +365,7 @@ class Planner private constructor() {
         val incoming = HashMap<String, FloatArray>()
         val plan = this.search.published()
         val ventGreedy = this.search.greedy()
-        val dropShield = this.search.drops()
+        val bleed = this.search.bleeds()
         val per = (Orders.INCOMING_BIN / org.starficz.combataitweaks.sim.model.DT).toInt().coerceAtLeast(1)
         val nBins = (Orders.INCOMING_SECONDS / Orders.INCOMING_BIN).toInt()
         for (id in snap.cat) {
@@ -389,7 +392,7 @@ class Planner private constructor() {
             targets[id] = t
             ranges[id] = Pursuit.approachDistance(me, byId[t]?.collisionRadius ?: 0f)
         }
-        published.set(Orders(++cycle, incoming, sims, retreat, unsaveable, search, ventOk, ventGreedy, dropShield, snap.time, overloads, targets, ranges,
+        published.set(Orders(++cycle, incoming, sims, retreat, unsaveable, search, ventOk, ventGreedy, bleed, snap.time, overloads, targets, ranges,
             snap.cat.size, captureMs, simMs, this.search.rules()))
     }
 

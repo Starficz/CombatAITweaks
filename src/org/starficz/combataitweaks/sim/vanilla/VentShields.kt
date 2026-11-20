@@ -7,7 +7,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import org.starficz.combataitweaks.config.*
-import org.starficz.combataitweaks.plan.DropRule
+import org.starficz.combataitweaks.plan.CatShield
 import org.starficz.combataitweaks.plan.SteerMode
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
@@ -966,40 +966,55 @@ private fun dropWanted(a: Agent, st: DefenseResolver.Stepper, level: Float, rate
 }
 
 /**
- * CAT drop-branch ships' shield rule: FrameAI.overloadDrop's test ([DropRule.wants]) on this sim's state at step
- * [step]: the shield flux landed over the last second, and the planner's forecast of the raw landing over the next
- * second and [Tuning.dropHorizon] s ([CatPolicy.incoming], as shield flux: the frame AI's flux per damage x the shield
- * damage taken). With no forecast covering the moment (the first snapshot, past an earlier run's end): the hits
- * queued for those windows or the last second's landed raw going on, whichever is more.
+ * CAT ships' shield (the user, 2026-11-20: "a faithful CAT shield model in the sim"): the frame AI's rule
+ * (FrameAI.shields, [CatShield]) on this sim's state at [time]. Left alone while overloaded or venting (the frame AI
+ * returns there too) or while a burning burn drive holds it down. A bleed branch ([bleed] s from t = 0,
+ * [CatShield.bleeding]) holds it down; otherwise up when [catThreat] sees fire reaching it within the shield's raise
+ * time + [Tuning.shieldMargin], or when raised less than [Tuning.minShieldUp] ago; else down, so hard flux drains.
+ * Before 2026-11-20 CAT ships here kept the shield up whenever they could (n60: up 87 % of the time in the sim, 45 %
+ * really). Per step, no allocation.
  */
-internal fun VanillaSim.catDrop(a: Agent, time: Float, step: Int, incoming: PriorityQueue<Hit>?): Boolean {
-    val st = a.stepper ?: return false
-    val def = a.def ?: return false
-    if (def.shield == ShieldKind.NONE) return false
-    if (st.flux / max(1f, st.maxFlux) < Tuning.dropMinLevel) return false
-    var past = 0f
-    for (x in a.shieldIn) past += x
-    past /= SHIELD_RATE_STEPS * DT
-    val per = def.fluxPerDamage * def.shieldDamageTakenMult
-    val fc = catPolicy.incoming(a.id)
-    var next = fc?.sum(time, 1f)
-    var ahead = fc?.sum(time, Tuning.dropHorizon)
-    if (next == null || ahead == null) {
-        var q1 = 0f; var q3 = 0f
-        if (incoming != null) for (h in incoming) {
-            if (h.time < time + 1f) q1 += h.damage
-            if (h.time < time + Tuning.dropHorizon) q3 += h.damage
-        }
-        val last = step - 1
-        val recent = if (last < 0) 0f else a.rawAll[last] - (if (last - SHIELD_RATE_STEPS >= 0) a.rawAll[last - SHIELD_RATE_STEPS] else 0f)
-        val perSec = recent / (SHIELD_RATE_STEPS * DT)
-        next = max(q1, perSec); ahead = max(q3, perSec * Tuning.dropHorizon)
+internal fun VanillaSim.catShield(a: Agent, time: Float, incoming: PriorityQueue<Hit>?, bleed: Float,
+                                  shots: List<FloatArray>, shotInfo: List<InFlightShot>) {
+    val st = a.stepper ?: return
+    val def = a.def ?: return
+    if (def.shield == ShieldKind.NONE) return
+    if (a.down() || a.mobShieldHeld) return
+    val on = !st.shieldDown
+    val up = !CatShield.bleeding(time, bleed) && (CatShield.held(on, time - a.catRaisedAt) ||
+        catThreat(a, time, CatShield.window(def.unfoldTime), incoming, shots, shotInfo))
+    if (up && !on) a.catRaisedAt = time
+    st.shieldDown = !up
+}
+
+/**
+ * Fire reaching CAT ship [a] within [window] s of [time], as the frame AI's shield rule sees it (FrameAI.shields):
+ * - predicted fire (FrameAI.predictedFire, the published orders' forecast): the planner's forecast for this sim
+ *   ([CatPolicy.incoming][org.starficz.combataitweaks.plan.CatPolicy.incoming], an earlier sim's raw on it binned as
+ *   the orders bin it, [CatShield.Forecast.fireIn]);
+ * - seen fire (FrameAI.threatened): a beam on it (a beam hit within the last tick), a hit queued to land within the
+ *   window (shots fired: in flight or about to land), a hostile missile that could reach it at its top speed
+ *   ([CatShield.missileNear]), a snapshot shot still in flight whose straight path passes within its radius +
+ *   [Tuning.threatPad] ([CatShield.shotPasses]).
+ */
+private fun VanillaSim.catThreat(a: Agent, time: Float, window: Float, incoming: PriorityQueue<Hit>?,
+                                 shots: List<FloatArray>, shotInfo: List<InFlightShot>): Boolean {
+    if (catPolicy.incoming(a.id)?.fireIn(time, window) == true) return true
+    if (time - a.beamAt <= org.starficz.combataitweaks.sim.weapons.FireControl.BEAM_TICK + DT) return true
+    val head = incoming?.peek()
+    if (head != null && head.time < time + window) return true
+    val r = a.ship.collisionRadius + Tuning.threatPad
+    val ms = catMissileSims
+    val mo = catMissileOwner
+    for (k in ms.indices) if (mo[k] == a.owner && ms[k].anyNear(a.body.x, a.body.y, window, r)) return true
+    val b = a.body
+    for (k in shots.indices) {
+        val info = shotInfo[k]
+        if (info.owner == a.owner || info.owner !in 0..1 || time + DT <= info.delay) continue
+        val sh = shots[k]
+        if (CatShield.shotPasses(sh[0] - b.x, sh[1] - b.y, info.vx - b.vx, info.vy - b.vy, window, r)) return true
     }
-    val rating = def.armor?.rating ?: 0f
-    val armor = if (rating > 0f) max(0f, (1f - st.armorLostMax / rating) - 0.5f) * 2f else 0f
-    val limit = when (a.ship.hullClass) { HullClass.FRIGATE -> 1f; HullClass.CAPITAL -> 3f; else -> 2f }
-    return DropRule.wants(st.flux, st.hardFlux, st.maxFlux, past, next * per, ahead * per, armor, st.hull, a.ord(),
-        def.shield == ShieldKind.FRONT, limit)
+    return false
 }
 
 // ------------------------------------------------------------------------------------------------ omni aim

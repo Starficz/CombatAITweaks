@@ -1779,3 +1779,43 @@ way more." And shared target choice.
   agreement 98.4 / 99.4 / 99.8 % and mean regret 97 / 17 / 3 at 12 / 24 / 48 sims, settle 77 / 93 / 99 %, flattening
   past ~24; the same day the sims got ~3.3x faster (VanillaSim.run had been over the JIT's 8,000-byte limit and ran
   interpreted in the smoke games; agents/speed), so 24 now costs less than 12 did. Unit tests: JudgeTests "death".
+
+### Bleed branches, CAT's shield rule in the sim, CAT's pursuit, the switch margin A/B (the user, 2026-11-20)
+- **Branches** (`plan/Search.kt` `Branch`): `HOLD` "h" (CAT's shield rule), `BLEED_SHORT` "b" and `BLEED_LONG` "B"
+  (the shield held down `Tuning.bleedShort` 1.5 s / `bleedLong` 3 s from the plan's start, then the rule again: hard
+  flux drains while the guns keep firing and the shield comes back sooner than after a vent; vanilla's behaviour module
+  bleeds the same way with DO_NOT_USE_SHIELDS), `VENT` "v" (vent at t = 0). The drop branch "d" is gone with
+  `plan/DropRule.kt` (docs/vanilla-ai/retired-switches.md). The bleeds are offered to a free ship (not overloaded or
+  venting) with a shield and hard flux >= `bleedBranchFlux` (0.05) of max; vent as before (flux >= `ventBranchFlux`).
+  Each is valued by net value like the others and must beat hold by the switch margin.
+- **Budget**: a round runs as many sims as the most branches a ship has: 4 with a hot shielded ship (hold, b, B, v),
+  3 when no ship has the flux to vent, 2 for shieldless ships (hold, v). `maxSims` 24 = 6 rounds of 4 (8 of 3 before),
+  every branch of every ship one retreat try a round; then verification (1 + up to `verifySims` 3 + `ruleSims` 2) and
+  the vent test, outside the 24. Fewer retreat tries per branch at the same budget than with three branches; the
+  rotation carries deviations across snapshots as before.
+- **In game** (`FrameAI.shields`, `bleeding`): `Orders.bleed` (ship -> seconds) holds the shield down while
+  `now - orders.snapTime` < the bleed; the plan is redone every snapshot, so a ship that stays on a bleed branch keeps
+  bleeding. Trace: `vt` "B" while a bleed holds it down.
+- **CAT's shield rule, shared** (`plan/CatShield.kt`; FrameAI.shields and the sim's `VanillaSim.catShield`): up when
+  fire reaches the ship within the raise time + `shieldMargin` (`window`): seen fire (a beam on it; a missile within its
+  top speed x the window + radius + `threatPad`; a shot whose straight path passes within radius + `threatPad`) or
+  predicted fire (the planner's forecast, `binsAny` on the orders' 0.25 s bins); a raised shield held `minShieldUp`;
+  else down. In the sim: the forecast is `CatShield.Forecast` (an earlier sim of the ship's branch, else hold, else any,
+  moved over by its age, binned as the orders bin it; past its end the sim falls back to what it can see), the seen
+  fire is a hit queued to land within the window, a beam hit in the last tick, the missile sims' live missiles and the
+  snapshot's shots in flight. Before, CAT ships in the sim kept the shield up whenever they could (n60: 87 % up in the
+  sim, 45 % real). Unlike the retired `catShieldRule` (2026-11-19) there is no "enemy in gun reach" stand-in: the
+  forecast plays that part, as in game.
+- **CAT's pursuit** (`Steer.pursuing`): the PURSUING flag vanilla's system AIs read (the phase displacer's and the
+  teleporters' chase hops; Y.java:204, C.java:325, oo0O.java:162) is, for a CAT ship, its steering advancing on its
+  target with the target beyond its gun reach + both radii. CAT ships use their systems through vanilla's system AI
+  (V3ShipAI runs BasicShipAI.advance; the frame AI owns only shield, movement and vent), so the frame AI sets the flag
+  by that rule after vanilla each frame (`FrameAI.move`; unset otherwise) and the sim's `catPursuing` reads the same
+  (before: a stand-in, the target backing off). Vanilla's own pursuit maneuver (maneuvers/_c71) still sets the flag
+  each frame before the system AI runs, so in game the flag is CAT's or vanilla's shadow pursuit's.
+- **Switch margin A/B** (`Tuning.switchMarginOnce`, `keepsHold`): 0 (default, today's) charges the margin
+  (`switchMinGain` 150, `switchGainShare` 0.15) twice for one switch, at the ship's best-branch pick and in the cluster's
+  confirming sim; 1 charges it only in the cluster sim. Arm: `--set "switchMarginOnce=1 switchMinGain=75 switchGainShare=0.08"`.
+- Unit tests: CatShieldTests (the shared rule, the sim's forecast against the orders' bins, the sim's shield and bleed
+  timing, the bleed branches offered, the pursuit flag, the margin knob); ClusterSearchTests now with rounds of 4.
+

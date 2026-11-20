@@ -366,6 +366,19 @@ class MissileSim(
         }
     }
 
+    /**
+     * A live missile that could reach (x, y) within [window] s at its top speed, from within its reach + [pad]
+     * (CAT's shield rule, [org.starficz.combataitweaks.plan.CatShield.missileNear]).
+     */
+    fun anyNear(x: Float, y: Float, window: Float, pad: Float): Boolean {
+        for (k in live.indices) {
+            val f = live[k]
+            if (f.flight >= 0f && org.starficz.combataitweaks.plan.CatShield.missileNear(f.x - x, f.y - y,
+                    f.m.info.maxSpeed, window, pad)) return true
+        }
+        return false
+    }
+
     /** The damage of this sim's live missiles within [range] of (x, y). */
     fun damageWithin(x: Float, y: Float, range: Float): Float {
         var sum = 0f

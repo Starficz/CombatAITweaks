@@ -10,7 +10,6 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import org.starficz.combataitweaks.config.*
 import org.starficz.combataitweaks.plan.CatPolicy
-import org.starficz.combataitweaks.plan.DropRule
 import org.starficz.combataitweaks.plan.Judge
 import org.starficz.combataitweaks.plan.RETARGET_STEPS
 import org.starficz.combataitweaks.plan.STEER_STEPS

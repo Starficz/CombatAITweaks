@@ -56,6 +56,7 @@ fun main() {
     netValueTests()
     damageDealtTests()
     overloadDropTests()
+    catShieldTests()
     clusterSearchTests()
     tuningTests()
     missileVolleyTests()

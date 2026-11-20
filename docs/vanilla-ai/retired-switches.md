@@ -98,3 +98,20 @@ Old snapshots and run commands that still set them get a "unknown setting" warni
 
 The planner and frame AI's tunable values moved into `sim/Tuning.kt` as typed knobs at the same time; their keys lost
 the `v3` prefix (`v3MaxSims` is `maxSims`), and the old keys still work (`Tuning.LEGACY`).
+
+## The drop branch (retired 2026-11-20)
+
+The user replaced the drop branch (`Branch.DROP`, trace "d": the shield also came down by the overload-avoidance rule,
+`plan/DropRule.kt`, the frame AI's `overloadDrop` and the sim's `catDrop`) with two bleed branches (`Branch.BLEED_SHORT`
+"b" and `BLEED_LONG` "B": shield held down 1.5 / 3 s from the plan's start, then CAT's shield rule;
+docs/v3-design.md §14 "Bleed branches"). The drop rule had no use outside its branch (the frame AI ran it only for
+ships in `Orders.dropShield`), so it went whole. Its knobs, now unknown settings:
+
+| Knob | Default | What it was |
+|---|---|---|
+| `dropHorizon` | 3 | seconds of forecast fire a drop had to overload the shield within |
+| `dropRearm` | 3 | seconds after a drop before another |
+| `dropMinDown` | 0.5 | least time a drop held the shield down |
+| `dropMinLevel` | 0.2 | no drop below this flux |
+| `dropMinCover` | 1 | seconds of a window the drop forecast had to cover |
+

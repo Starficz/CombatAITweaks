@@ -11,7 +11,7 @@ import com.fs.starfarer.combat.entities.Ship
 import org.starficz.combataitweaks.capture.toKind
 import org.starficz.combataitweaks.sim.model.NEVER
 import org.starficz.combataitweaks.config.Tuning
-import org.starficz.combataitweaks.plan.DropRule
+import org.starficz.combataitweaks.plan.CatShield
 import org.starficz.combataitweaks.plan.Judge
 import org.starficz.combataitweaks.plan.Steer
 import org.starficz.combataitweaks.plan.SteerMode
@@ -95,7 +95,6 @@ class FrameAI(val ship: ShipAPI) {
         if (engine.isUIAutopilotOn && engine.playerShip === ship) return
         lastRun = engine.getTotalElapsedTime(false)
         traceVent = ""
-        sampleHardFlux(lastRun)
         shields(engine)
         move(engine)
         vent(engine)
@@ -103,8 +102,8 @@ class FrameAI(val ship: ShipAPI) {
 
     /**
      * For the trace: `V` vented this frame, `v` an approved vent vetoed by an instant threat, `G` a greedy vent, `g` a
-     * greedy vent vetoed by missiles / fighters ([ventThreat]), `D` the
-     * drop branch's overload-avoidance drop holding the shield down; else empty.
+     * greedy vent vetoed by missiles / fighters ([ventThreat]), `B` a bleed branch holding the shield down
+     * ([bleeding]); else empty.
      */
     var traceVent: String = ""
         private set
@@ -162,10 +161,7 @@ class FrameAI(val ship: ShipAPI) {
         val age = engine.getTotalElapsedTime(false) - orders.snapTime
         if (age > Tuning.maxOrderAge) return false
         val bins = orders.incoming[ship.id] ?: return false
-        val from = (age / Orders.INCOMING_BIN).toInt().coerceAtLeast(0)
-        val to = ((age + window) / Orders.INCOMING_BIN).toInt()
-        for (k in from..minOf(to, bins.size - 1)) if (bins[k] > 0f) return true
-        return false
+        return CatShield.binsAny(bins, age, window, Orders.INCOMING_BIN)
     }
 
     /**
@@ -176,7 +172,7 @@ class FrameAI(val ship: ShipAPI) {
     private fun ventThreat(engine: CombatEngineAPI, window: Float): Boolean {
         val sx = ship.location.x; val sy = ship.location.y
         val svx = ship.velocity.x; val svy = ship.velocity.y
-        val r = ship.collisionRadius + 30f
+        val r = ship.collisionRadius + Tuning.threatPad
         val limit = VentThreat.threshold(ship.armorGrid?.armorRating ?: 0f, ship.maxHitpoints)
         var sum = 0f
         for (m in engine.missiles) {
@@ -215,21 +211,16 @@ class FrameAI(val ship: ShipAPI) {
 
     private fun threatened(engine: CombatEngineAPI, window: Float): Boolean {
         val sx = ship.location.x; val sy = ship.location.y
-        val r = ship.collisionRadius + 30f
+        val r = ship.collisionRadius + Tuning.threatPad
         for (b in engine.beams) if (b.damageTarget === ship && (b.source?.owner ?: ship.owner) != ship.owner) return true
         for (p in engine.projectiles) {
             if (p.owner == ship.owner || p.owner !in 0..1 || p.isFading || p.didDamage() || p.isExpired) continue
             val dx = p.location.x - sx; val dy = p.location.y - sy
             if (p is com.fs.starfarer.api.combat.MissileAPI) {
-                val reach = p.maxSpeed * window + r
-                if (dx * dx + dy * dy <= reach * reach) return true
+                if (CatShield.missileNear(dx, dy, p.maxSpeed, window, r)) return true
                 continue
             }
-            val vx = p.velocity.x - ship.velocity.x; val vy = p.velocity.y - ship.velocity.y
-            val v2 = vx * vx + vy * vy
-            val t = if (v2 < 1f) 0f else (-(dx * vx + dy * vy) / v2).coerceIn(0f, window)
-            val cx = dx + vx * t; val cy = dy + vy * t
-            if (cx * cx + cy * cy <= r * r) return true
+            if (CatShield.shotPasses(dx, dy, p.velocity.x - ship.velocity.x, p.velocity.y - ship.velocity.y, window, r)) return true
         }
         return false
     }
@@ -261,6 +252,13 @@ class FrameAI(val ship: ShipAPI) {
         // the steering's inputs and output, for the trace: target, its hold range and distance, the desired velocity
         val tgt = view.ships[t]
         val dist = kotlin.math.hypot(tgt.location.x - ship.location.x, tgt.location.y - ship.location.y)
+        // CAT's pursuit as the PURSUING flag vanilla's system AI reads (displacer and teleporter chase hops), the
+        // sim's too (VanillaSim.catPursuing); vanilla's own pursuit maneuver still sets it before its system AI runs
+        ship.aiFlags?.let { flags ->
+            if (Steer.pursuing(!retreat, dist, view.view.reach[self], tgt.collisionRadius))
+                flags.setFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.PURSUING)
+            else flags.unsetFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.PURSUING)
+        }
         traceMove = (if (retreat) "R" else "A") + " " + (if (retreatIn >= NEVER) "inf" else "%.1f".format(retreatIn)) +
             " " + "@%s r%.0f d%.0f v%.0f,%.0f".format(tgt.id.take(8), range, dist, out[0], out[1]) +
             " " + (orders.search[ship.id] ?: "")
@@ -274,98 +272,39 @@ class FrameAI(val ship: ShipAPI) {
     private var raisedAt = -99f
 
     /**
-     * M4 (docs/v3-design.md §9.3): the shield's on/off is v3's (facing stays vanilla's). Up when fire reaches the ship
-     * within the shield's raise time + [Tuning.shieldMargin]: fire the planner's sim predicts ([predictedFire], shots not
-     * fired yet) or fire it can see now ([threatened]); otherwise down, so hard flux drains. Vanilla's toggle command is
-     * dropped every frame. (n39: seen fire alone dropped shields between volleys; armor took 3x the raw damage.)
+     * M4 (docs/v3-design.md §9.3): the shield's on/off is v3's (facing stays vanilla's), by CAT's shield rule
+     * ([CatShield]; the sim's CAT ships run the same, VanillaSim.catShield). Up when fire reaches the ship within the
+     * shield's raise time + [Tuning.shieldMargin]: fire the planner's sim predicts ([predictedFire], shots not fired yet)
+     * or fire it can see now ([threatened]); a raised shield stays up [Tuning.minShieldUp]; otherwise down, so hard flux
+     * drains. A bleed branch holds it down for its duration from the orders' snapshot ([bleeding]). Vanilla's toggle
+     * command is dropped every frame. (n39: seen fire alone dropped shields between volleys; armor took 3x the raw
+     * damage.)
      */
     private fun shields(engine: CombatEngineAPI) {
         val shield = ship.shield ?: return
         if (ship.fluxTracker.isOverloadedOrVenting) return
         ship.blockCommandForOneFrame(ShipCommand.TOGGLE_SHIELD_OR_PHASE_CLOAK)
         val now = engine.getTotalElapsedTime(false)
-        val window = shield.unfoldTime + Tuning.shieldMargin
-        var up = threatened(engine, window) || predictedFire(engine, window) ||
-            (shield.isOn && now - raisedAt < Tuning.minShieldUp)
-        // the drop branch: down when it would overload too soon (and kept down a moment, against chatter): a drop goes
-        // on while it holds; once over, no new one for Tuning.dropRearm s ([DropRule.Latch], the sim's too)
-        if (up && dropLatch.down(now) { overloadDrop(engine, now) }) { up = false; traceVent += "D" }
+        val window = CatShield.window(shield.unfoldTime)
+        val bleed = bleeding(engine, now)
+        val up = !bleed && (CatShield.held(shield.isOn, now - raisedAt) || threatened(engine, window) ||
+            predictedFire(engine, window))
+        if (bleed) traceVent += "B"
         if (up && shield.isOff) { shield.toggleOn(); raisedAt = now }
         else if (!up && shield.isOn) shield.toggleOff()
         audit.wantShield = up
     }
 
-    /** The drop branch's latch: when it last took the shield down ([DropRule.Latch], game time). */
-    private val dropLatch = DropRule.Latch()
-    // hard flux every 0.1 s over the last second: the drop rule's past-second shield intake (shield hits are hard flux,
-    // and with the shield up it doesn't drain)
-    private val hardRing = FloatArray(HARD_SAMPLES)
-    private var hardAt = -99f
-    private var hardIdx = 0
-
-    private fun sampleHardFlux(now: Float) {
-        if (now - hardAt < 0.1f) return
-        if (hardAt < 0f) java.util.Arrays.fill(hardRing, ship.fluxTracker.hardFlux)
-        hardAt = now
-        hardRing[hardIdx] = ship.fluxTracker.hardFlux
-        hardIdx = (hardIdx + 1) % HARD_SAMPLES
-    }
-
     /**
-     * The drop branch ([Orders.dropShield]): [DropRule.wants] on the ship's flux, the hard flux gained over the last
-     * second (shield hits are hard flux, and with the shield up it doesn't drain), and the planner's predicted damage
-     * over the next second and the next [Tuning.dropHorizon] s ([Orders.incoming], as shield flux). The sim's CAT drop
-     * ships run the same rule on its own forecast (VanillaSim.catDrop).
+     * A bleed branch ([Orders.bleed]): the shield held down for the branch's seconds from the orders' snapshot (the
+     * plan is redone every snapshot, so a ship that stays on the branch keeps bleeding). Stale orders: none.
      */
-    private fun overloadDrop(engine: CombatEngineAPI, now: Float): Boolean {
+    private fun bleeding(engine: CombatEngineAPI, now: Float): Boolean {
         val orders = Planner.existing(engine)?.orders() ?: return false
-        if (ship.id !in orders.dropShield || now - orders.snapTime > Tuning.maxOrderAge) return false
-        val shield = ship.shield ?: return false
-        val ft = ship.fluxTracker
-        if (ft.fluxLevel < Tuning.dropMinLevel) return false
-        val past = (ft.hardFlux - hardRing[hardIdx]).coerceAtLeast(0f)
-        val perDamage = shield.fluxPerPointOfDamage * ship.mutableStats.shieldDamageTakenMult.modifiedValue
-        fun incoming(window: Float): Float {
-            val bins = orders.incoming[ship.id] ?: return 0f
-            val age = now - orders.snapTime
-            val from = (age / Orders.INCOMING_BIN).toInt().coerceAtLeast(0)
-            val to = ((age + window) / Orders.INCOMING_BIN).toInt()
-            var sum = 0f
-            for (k in from until minOf(to, bins.size)) sum += bins[k]
-            return sum * perDamage
-        }
-        val ord = when (ship.hullSize) {
-            com.fs.starfarer.api.combat.ShipAPI.HullSize.DESTROYER -> 3
-            com.fs.starfarer.api.combat.ShipAPI.HullSize.CRUISER -> 4
-            com.fs.starfarer.api.combat.ShipAPI.HullSize.CAPITAL_SHIP -> 5
-            else -> 2
-        }
-        val limit = when (ship.hullSize) {
-            com.fs.starfarer.api.combat.ShipAPI.HullSize.FRIGATE -> 1f
-            com.fs.starfarer.api.combat.ShipAPI.HullSize.CAPITAL_SHIP -> 3f
-            else -> 2f
-        }
-        return DropRule.wants(ft.currFlux, ft.hardFlux, ft.maxFlux, past, incoming(1f), incoming(Tuning.dropHorizon),
-            ((worstArmor() - 0.5f) * 2f).coerceAtLeast(0f), ship.hitpoints, ord,
-            shield.type == com.fs.starfarer.api.combat.ShieldAPI.ShieldType.FRONT, limit)
+        if (now - orders.snapTime > Tuning.maxOrderAge) return false
+        return CatShield.bleeding(now - orders.snapTime, orders.bleed[ship.id] ?: 0f)
     }
-
-    /** The armor left at the ship's most damaged cell, as a fraction of a full cell (the sim's worst-region drop). */
-    private fun worstArmor(): Float {
-        val grid = ship.armorGrid ?: return 0f
-        val full = grid.maxArmorInCell
-        if (full <= 0f) return 0f
-        var worst = 1f
-        val cells = grid.grid
-        for (col in cells) for (c in col) worst = minOf(worst, c / full)
-        return worst
-    }
-
-
 }
-
-/** Hard flux samples (every 0.1 s) the drop rule keeps: one second. */
-private const val HARD_SAMPLES = 10
 
 /**
  * This frame's ships as [Steer] reads them, built once per frame for every v3 ship. Each ship's line of fire is its

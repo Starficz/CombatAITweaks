@@ -18,10 +18,10 @@ class CatPolicy(
     private val retreatAt: Map<String, Float> = emptyMap(),
     private val ventAt: Map<String, Float> = emptyMap(),
     /**
-     * Ships flying the drop branch ([Search]): their shield also comes down by vanilla's overload-avoidance rule
-     * (the sim's evalDrop, shields.md §1.4.2), taking the fire on armor when the shield would overload within 1-3 s.
+     * Ships flying a bleed branch ([Branch.BLEED_SHORT], [Branch.BLEED_LONG]; [Search]): seconds their shield is held
+     * down from t = 0 ([CatShield.bleeding]), then CAT's shield rule raises it again. Absent: the rule alone (hold).
      */
-    private val drop: Set<String> = emptySet(),
+    private val bleed: Map<String, Float> = emptyMap(),
     /**
      * Each ship's target rule ([TargetRule], docs/v3-design.md §14 "Net value and target rules"), re-applied at every
      * retarget step; absent: [TargetRule.CLOSEST] (the pick before 2026-11-19).
@@ -33,16 +33,16 @@ class CatPolicy(
      */
     private val previous: Map<String, String> = emptyMap(),
     /**
-     * Drop-branch ships' incoming fire as the planner forecasts it ([DropRule.Forecast], from an earlier sim of the
-     * branch): the drop rule's gates read it, as the frame AI's read the published orders. Absent: the sim's own
-     * queued hits and recent fire.
+     * Each CAT ship's incoming fire as the planner forecasts it ([CatShield.Forecast], from an earlier sim of its
+     * branch): CAT's shield rule reads it as the frame AI reads the published orders. Absent: the sim's own queued hits
+     * and seen fire only.
      */
-    private val incoming: Map<String, DropRule.Forecast> = emptyMap(),
+    private val incoming: Map<String, CatShield.Forecast> = emptyMap(),
 ) {
     fun retreatAt(id: String): Float = retreatAt[id] ?: NEVER
     fun ventAt(id: String): Float = ventAt[id] ?: NEVER
-    fun drops(id: String): Boolean = id in drop
+    fun bleed(id: String): Float = bleed[id] ?: 0f
     fun rule(id: String): TargetRule = rule[id] ?: TargetRule.CLOSEST
     fun previous(id: String): String? = previous[id]
-    fun incoming(id: String): DropRule.Forecast? = incoming[id]
+    fun incoming(id: String): CatShield.Forecast? = incoming[id]
 }

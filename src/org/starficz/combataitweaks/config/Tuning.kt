@@ -32,7 +32,7 @@ object Tuning {
         TARGET("Target rules"),
         STEER("Steering (sim and frame AI)"),
         RETREAT("Retreating"),
-        SHIELD("Shields and the drop rule"),
+        SHIELD("Shields and the bleed branches"),
         VENT("Venting"),
         FRAME("The frame AI"),
     }
@@ -100,6 +100,13 @@ object Tuning {
     val switchMinGain by knob("switchMinGain", 150f, 0f, 1000f, Group.PLAN)
     /** The share of the incumbent's dealt + own cost a switch must gain (with the floor [switchMinGain]). */
     val switchGainShare by knob("switchGainShare", 0.15f, 0f, 1f, Group.PLAN)
+    /**
+     * A/B switch: where a branch switch pays the margin ([switchMinGain], [switchGainShare]). 0 (today's): twice, when
+     * each ship picks its best branch (it must beat hold by the margin) and again in the cluster's confirming sim; 1:
+     * once, in the cluster's confirming sim only (the best branch is the highest net value). An A/B arm:
+     * `switchMarginOnce=1 switchMinGain=75 switchGainShare=0.08`.
+     */
+    val switchMarginOnce by knob("switchMarginOnce", 0f, 0f, 1f, Group.PLAN)
     /**
      * The vent-now branch is offered from this flux level (n59: vents under 10 % flux were 41 %, 0.1-0.9 s, no gain).
      */
@@ -282,24 +289,26 @@ object Tuning {
     /** Below this hull level a retreating ship keeps its death explosion's radius from its allies. */
     val retreatSpaceBelowHull by knob("retreatSpaceBelowHull", 0.35f, 0f, 1f, Group.RETREAT)
 
-    // ---------------------------------------------------------------- Shields and the drop rule
+    // ---------------------------------------------------------------- Shields and the bleed branches
 
     /**
-     * Seconds of incoming fire (the planner's forecast) a shield drop must overload the shield within (n59
-     * agents/drop59).
+     * The short bleed branch ([org.starficz.combataitweaks.plan.Branch.BLEED_SHORT], trace "b"): seconds the shield is
+     * held down from the plan's start (hard flux only drains with the shield down), then CAT's shield rule again. The
+     * user, 2026-11-20 (replacing the drop branch): vanilla's behaviour module bleeds the same way (DO_NOT_USE_SHIELDS).
      */
-    val dropHorizon by knob("dropHorizon", 3f, 0.5f, 10f, Group.SHIELD)
+    val bleedShort by knob("bleedShort", 1.5f, 0.25f, 10f, Group.SHIELD)
+    /** The long bleed branch ([org.starficz.combataitweaks.plan.Branch.BLEED_LONG], trace "B"): see [bleedShort]. */
+    val bleedLong by knob("bleedLong", 3f, 0.25f, 10f, Group.SHIELD)
     /**
-     * After a drop ends, seconds before another may start (n59: shields flickered down and up every ~0.5 s under
-     * sustained fire, taking hold-level losses; agents/drop59).
+     * The bleed branches are offered from this hard flux level (share of max flux): with no hard flux there is
+     * nothing to bleed, and they would take two of every round's sims for nothing.
      */
-    val dropRearm by knob("dropRearm", 3f, 0f, 10f, Group.SHIELD)
-    /** Least time a drop holds the shield down (against chatter). */
-    val dropMinDown by knob("dropMinDown", 0.5f, 0f, 3f, Group.SHIELD)
-    /** No drop below this flux level (vanilla's eval uses the same). */
-    val dropMinLevel by knob("dropMinLevel", 0.2f, 0f, 1f, Group.SHIELD)
-    /** A drop forecast must still cover this many seconds of a window to be used. */
-    val dropMinCover by knob("dropMinCover", 1f, 0f, 3f, Group.SHIELD)
+    val bleedBranchFlux by knob("bleedBranchFlux", 0.05f, 0f, 0.5f, Group.SHIELD)
+    /**
+     * The shield rule's and the vent veto's seen fire: a shot counts when its straight path passes within the ship's
+     * radius + this (su); a missile when within its top speed x the window + radius + this.
+     */
+    val threatPad by knob("threatPad", 30f, 0f, 300f, Group.SHIELD)
     /** Frame AI: seconds added to the shield's raise time when looking for threats. */
     val shieldMargin by knob("shieldMargin", 0.3f, 0f, 2f, Group.SHIELD)
     /** Frame AI: least time a raised shield stays up (against chatter). */

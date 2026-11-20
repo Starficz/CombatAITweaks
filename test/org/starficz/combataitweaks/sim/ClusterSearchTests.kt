@@ -32,7 +32,7 @@ private fun clusterResult(id: String, hull: Float): VanillaSim.Result {
 
 /**
  * Unarmed ships (nothing can hurt anyone, so every branch settles on its first try): CAT P1 and P2 300 apart (one
- * cluster), Q1 10,000 away (its own); each shielded with 30 % flux, so hold, drop and vent; one enemy far off.
+ * cluster), Q1 10,000 away (its own); each shielded with 30 % (hard) flux, so hold, both bleeds and vent; one enemy far off.
  */
 private fun clusterSnap(time: Float): Snapshot {
     val ships = listOf(ship("P1", 0, x = 0f, y = 0f), ship("P2", 0, x = 0f, y = 300f), ship("Q1", 0, x = 0f, y = 10000f),
@@ -50,14 +50,14 @@ internal fun clusterSearchTests() {
     val n = s.run(clusterSnap(0f), 12) { steps += it }
     fun off(st: Search.Step) = st.branch.filter { (id, b) -> b != st.chosen[id] }.keys
     check(steps.all { off(it) == it.deviators }, "cluster search: the steps list the deviating ships")
-    // rounds of 3 (three branches): the first of each flies the chosen branches
-    check(steps.filter { (it.sim - 1) % 3 == 0 }.all { off(it).isEmpty() }, "cluster search: each round opens with the chosen branches") {
+    // rounds of 4 (four branches): the first of each flies the chosen branches
+    check(steps.filter { (it.sim - 1) % 4 == 0 }.all { off(it).isEmpty() }, "cluster search: each round opens with the chosen branches") {
         steps.joinToString { "${it.sim}:${off(it)}" } }
     check(steps.any { st -> off(st).count { it in setOf("P1", "P2") } == 2 && "Q1" in off(st) },
         "cluster search: ships sharing no enemy deviate in the same sim")
     val tried = steps.flatMap { st -> off(st).map { it + st.branch[it]!!.code } }.toSet()
-    check(tried.containsAll(listOf("P1d", "P1v", "P2d", "P2v", "Q1d", "Q1v")), "cluster search: every ship's other branches tried") { "$tried" }
-    check(n == 3 && listOf("P1", "P2", "Q1").all { id -> Branch.entries.all { s.done(id, it) } },
+    check(tried.containsAll(listOf("P1b", "P1B", "P1v", "P2b", "P2B", "P2v", "Q1b", "Q1B", "Q1v")), "cluster search: every ship's other branches tried") { "$tried" }
+    check(n == 4 && listOf("P1", "P2", "Q1").all { id -> Branch.entries.all { s.done(id, it) } },
         "cluster search: settles in one round when every branch settles on its first try") { "sims $n" }
 
     // clean evidence: a record from a sim with a coupled ship off its branch doesn't move the mean while a clean one exists
