@@ -1293,8 +1293,15 @@ class VanillaSim(
 
         /** Vanilla's own target per CAT ship ([ShadowTarget]): what its body faces and its guns prefer while vanilla faces it. */
         val shadow = ShadowTarget(this@VanillaSim)
-        /** The target [a]'s guns prefer at [time]: vanilla's own ([ShadowTarget]: vanilla faces it, the guns follow). */
-        fun gunTarget(a: Agent, time: Float): Int = shadow.of(a, time, target[a.index])
+        /** CAT's own facing ([Tuning.catFacing], [CatFacingSim]); null: vanilla faces. */
+        val facing = if (Tuning.catFacing != 0f) CatFacingSim(this@VanillaSim) else null
+        /** CAT has [a]'s facing: [facing] on, advancing on a target (retreats keep vanilla's). */
+        fun catFaces(a: Agent, time: Float) = facing != null && target[a.index] >= 0 && mode(a, time) == SteerMode.ADVANCE
+        /**
+         * The target [a]'s guns prefer at [time]: CAT's when CAT faces it, else vanilla's own ([ShadowTarget]: vanilla
+         * faces that one, and the guns follow the facing).
+         */
+        fun gunTarget(a: Agent, time: Float): Int = if (catFaces(a, time)) target[a.index] else shadow.of(a, time, target[a.index])
 
         fun targetId(a: Agent): String? = target[a.index].takeIf { it >= 0 }?.let { agents[it].id }
         /** [targetId] as an agent index (-1: none). */
@@ -1421,6 +1428,9 @@ class VanillaSim(
             // the facing is vanilla's maneuver's on vanilla's own target ([ShadowTarget]) when that isn't CAT's
             val vt = shadow.of(a, time, target[a.index])
             if (vt != target[a.index]) shadowStrafe(a, vt, time)?.let { face = it[2] }
+            // CAT's facing (the frame AI's: [CatFacingSim]) turns the body instead when on; vanilla's system AIs still
+            // read their own maneuver's facing ([face])
+            val body = if (catFaces(a, time)) facing!!.heading(a, agents[target[a.index]], steerNow) else Float.NaN
             // its displacer: vanilla's system AI runs under V3ShipAI too (CAT's retreat isn't the game's: isRetreating()
             // stays false); the heading vanilla's system AI reads is its own maneuver's: the shadow's, as for the jets
             a.disp?.let { ds ->
@@ -1436,11 +1446,13 @@ class VanillaSim(
                 if (run.forward) {
                     val f = Math.toRadians(a.body.facing.toDouble())
                     Motion.steerToVelocity(a.body, a.lim, (cos(f) * a.lim.maxSpeed).toFloat(), (sin(f) * a.lim.maxSpeed).toFloat(), DT)
+                    if (!body.isNaN()) face = body
                     if (run.noTurn || face.isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, face, DT)
                     return
                 }
             }
             Motion.steerToVelocity(a.body, a.lim, d[0], d[1], DT)
+            if (!body.isNaN()) face = body
             if (face.isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, face, DT)
         }
 
