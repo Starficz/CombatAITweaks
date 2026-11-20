@@ -72,7 +72,8 @@ internal fun VanillaSim.boostTick(a: Agent) {
 }
 
 internal fun VanillaSim.tickMobility(a: Agent, run: MobilityRun) {
-    run.advance(DT)
+    // the system's clock runs on the ship's time (a time-mult ship's charge-up, active time and cooldown are shorter)
+    run.advance(DT * a.tm())
     val st = a.stepper
     // venting or overloaded: the system goes to charge-down (n49: 99 of 115 short real jets phases coincide with a
     // vent or overload; the sim ran them the full 5 s)
@@ -111,6 +112,8 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, target: Int, desiredFa
     v.desiredFacing = desiredFacing; v.desiredVx = dvx; v.desiredVy = dvy
     v.flux = a.flux(); v.hardFlux = a.hard()
     v.engaged = engaged; v.backOff = backOff
+    v.threatened = inEnemyReach(a)
+    v.useLevel = if (st != null) run.info.fluxPerUse / max(1f, st.maxFlux) else 0f
     v.backingOffAvg = a.backOffAvg; v.hardSlope = a.hardSlope
     // the nearest enemy ship (frigate or bigger): moving away faster than 20 su/s?
     var near: Agent? = null; var nearD = Float.MAX_VALUE
@@ -131,12 +134,23 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, target: Int, desiredFa
         v.targetBigger = t.ord() > a.ord(); v.targetSmaller = t.ord() < a.ord()
         v.behindTarget = abs(shortestRotation(t.body.facing, angleOf(b.x - t.body.x, b.y - t.body.y))) > 90f
     }
+    if (run.on) {
+        // the burn drive's early stop has its own path test (A.java:663-760), checked only past its 3 s
+        if (run.kind == MobilityKind.BURN && run.activeFor > 3f) {
+            v.pathSafe = dashPathSafe(a, run) && burnStopClear(a, run, t)
+            if (run.wantsStop(v)) run.stop()
+        }
+        return
+    }
     v.pathSafe = dashPathSafe(a, run) && burnPathClear(a, run, target, time)
-    if (run.on) { if (run.wantsStop(v)) run.stop(); return }
     val want = if (run.kind == MobilityKind.BURN) burnToggleWant(a, run, t, time, backOff)
         else if (run.kind == MobilityKind.MICROBURN) microburnWant(a, run, t, time, backOff)
         else run.wantsUse(v)
-    if (want) { if (run.info.fluxPerUse > 0f) st?.addFlux(run.info.fluxPerUse); run.use(); a.sysStarts += time }
+    if (want) {
+        if (run.info.fluxPerUse > 0f) st?.addFlux(run.info.fluxPerUse)
+        run.use(); a.sysStarts += time
+        run.offAtUse = if (t != null) abs(v.targetOff) else 0f
+    }
 }
 
 /**
@@ -199,22 +213,88 @@ internal fun VanillaSim.burnPathClear(a: Agent, run: MobilityRun, target: Int, t
         val extra = if (closing(t, a) >= 10f) a.ship.collisionRadius + 100f else 100f
         if (dist(a, t) > mr + extra) return true
     }
+    return !burnSurrounded(a, target, ex, ey, ex, ey, look)
+}
+
+/**
+ * The burn drives' surround test (A.java:800-899, RC7), at the point (px, py): enemies (no fighters) of size >= own
+ * - 2, or destroyers, within 2,200 of it; their size-weighted centroid; surrounded when one of them other than the
+ * target sits more than 60 deg off the line from the centroid to the ship. Not when the dash's end (ex, ey) isn't
+ * closer to that centroid than the ship by 0.1 x [look] (moving away). (Not modelled: vanilla's fighters near frigates
+ * and destroyers.) Two passes over the ships, no allocation.
+ */
+internal fun VanillaSim.burnSurrounded(a: Agent, target: Int, px: Float, py: Float, ex: Float, ey: Float, look: Float): Boolean {
     var cx = 0f; var cy = 0f; var w = 0f
-    // (not modelled: vanilla's fighters near frigates/destroyers; MANEUVER_RANGE_FROM_TARGET as captured, all horizon)
-    val near = agents.filter { e -> e.owner != a.owner && e.owner in 0..1 && alive(e) && e.ship.hullClass != HullClass.FIGHTER &&
-        (e.ord() >= a.ord() - 2 || e.ship.hullClass == HullClass.DESTROYER) && length(e.body.x - ex, e.body.y - ey) <= 2200f }
-    for (e in near) { val s = sizeNum(e); cx += e.body.x * s; cy += e.body.y * s; w += s }
-    if (w <= 0f) return true
+    for (e in agents) {
+        if (!burnSurroundCounts(a, e, px, py)) continue
+        val s = sizeNum(e); cx += e.body.x * s; cy += e.body.y * s; w += s
+    }
+    if (w <= 0f) return false
     cx /= w; cy /= w
     // moving away from the centroid: not surrounded
-    if (length(ex - cx, ey - cy) > length(a.body.x - cx, a.body.y - cy) - 0.1f * look) return true
+    if (length(ex - cx, ey - cy) > length(a.body.x - cx, a.body.y - cy) - 0.1f * look) return false
     // vanilla (A.java:886-899): the angle between centroid->enemy and enemy->ship, for each enemy but the target
-    for (e in near) {
-        if (e.index == target) continue
+    for (e in agents) {
+        if (e.index == target || !burnSurroundCounts(a, e, px, py)) continue
         val ang = abs(shortestRotation(angleOf(e.body.x - cx, e.body.y - cy), angleOf(a.body.x - e.body.x, a.body.y - e.body.y)))
-        if (ang > 60f) return false
+        if (ang > 60f) return true
     }
-    return true
+    return false
+}
+
+private fun VanillaSim.burnSurroundCounts(a: Agent, e: Agent, px: Float, py: Float) =
+    e.owner != a.owner && e.owner in 0..1 && alive(e) && e.ship.hullClass != HullClass.FIGHTER &&
+        (e.ord() >= a.ord() - 2 || e.ship.hullClass == HullClass.DESTROYER) && length(e.body.x - px, e.body.y - py) <= 2200f
+
+/**
+ * The burn drive's path test while it burns (A.java:663-760, RC7): look-ahead L = 2 x the burning speed; friendly-fire
+ * danger along it (1.5 s); an enemy ship (size filter as [burnPathClear]) in a 30-deg cone to L / 2; a hostile missile
+ * in a 210-deg arc to L + r; the target about to explode ahead ([aboutToExplode]); or surrounded at the point r + 300
+ * ahead when it wasn't at the use (the sim: never at the use, its activation needs it clear), unless moving away
+ * (L). Not modelled: bombers, hulks, asteroids.
+ */
+internal fun VanillaSim.burnStopClear(a: Agent, run: MobilityRun, t: Agent?): Boolean {
+    val speed = run.activeSpeed(a.baseLim.maxSpeed)
+    val look = 2f * speed
+    val f = Math.toRadians(a.body.facing.toDouble())
+    val ux = cos(f).toFloat(); val uy = sin(f).toFloat()
+    val ex = a.body.x + ux * look; val ey = a.body.y + uy * look
+    if (ffDanger(a, t?.index ?: -1, ex, ey, speed, 1.5f, look) > 0.1f) return false
+    for (e in agents) {
+        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.ship.hullClass == HullClass.FIGHTER ||
+            e.ord() < a.ord() - 1 - burnSizeDrop(a)) continue
+        val dx = e.body.x - a.body.x; val dy = e.body.y - a.body.y
+        val d = length(dx, dy)
+        if (d > 0.5f * look + a.ship.collisionRadius + e.ship.collisionRadius || d < 1f) continue
+        if (abs(shortestRotation(a.body.facing, angleOf(dx, dy))) <= 15f) return false
+    }
+    val xy = missileXY(a.owner)
+    var k = 0
+    while (k < xy.size) {
+        val dx = xy[k] - a.body.x; val dy = xy[k + 1] - a.body.y
+        if (length(dx, dy) <= look + a.ship.collisionRadius && abs(shortestRotation(a.body.facing, angleOf(dx, dy))) <= 105f) return false
+        k += 2
+    }
+    if (t != null && aboutToExplode(a, t, run.info.cooldownDur)) return false
+    if (a.reckless) return true
+    val r = a.ship.collisionRadius + 300f
+    return !burnSurrounded(a, t?.index ?: -1, a.body.x + ux * r, a.body.y + uy * r, ex, ey, look)
+}
+
+/**
+ * The burn drives' "target about to explode" (A.java:898-920, RC7): the target under a third of its hull, within my
+ * radius + its explosion radius (r + min(200, r)) + (200, or 400 with my shield off or flux over 0.95; + 100 per size
+ * over a frigate with a cooldown <= 1 s) x (1 - its hull level / 0.33), within 60 deg ahead.
+ */
+internal fun VanillaSim.aboutToExplode(a: Agent, t: Agent, cooldown: Float): Boolean {
+    val maxHull = t.def?.maxHull ?: return false
+    val level = (t.stepper?.hull ?: maxHull) / max(1f, maxHull)
+    if (level >= 0.33f) return false
+    var extra = if (a.def?.shield == ShieldKind.NONE || a.flux() > 0.95f || a.stepper?.shieldUp != true) 400f else 200f
+    if (cooldown <= 1f) extra += 100f * (a.ord() - 2)
+    val reach = a.ship.collisionRadius + t.ship.collisionRadius + min(200f, t.ship.collisionRadius) + extra * (1f - level / 0.33f)
+    val dx = t.body.x - a.body.x; val dy = t.body.y - a.body.y
+    return length(dx, dy) < reach && abs(shortestRotation(a.body.facing, angleOf(dx, dy))) <= 30f
 }
 
 /**
@@ -666,14 +746,20 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Agent?, ti
     val range = run.info.inTime * speed * 0.5f + run.info.activeDur * speed + a.ship.collisionRadius
     val look = 3f * speed
     val dur = run.info.inTime + run.info.activeDur
-    val settledFull = a.settledFor > 3f && b.speed >= 0.95f * a.baseLim.maxSpeed
-    val settledAny = a.settledFor > 0f
+    // settled (A.java:321-325): 3 s without turning and at 95 % of top speed; a drive that may turn (combat_burn): 75 %
+    val settledFull = if (run.turnAllowed) b.speed >= 0.75f * a.baseLim.maxSpeed else a.settledFor > 3f && b.speed >= 0.95f * a.baseLim.maxSpeed
+    val settledAny = run.turnAllowed || a.settledFor > 0f
+    // the target about to explode ahead blocks it (A.java:330-332)
+    if (t != null && aboutToExplode(a, t, run.info.cooldownDur)) return false
     // BACK_OFF: only facing away (>= 100 deg) from the target
     if (backOff) { if (t == null) return false; if (abs(shortestRotation(angleOf(t.body.x - b.x, t.body.y - b.y), b.facing)) < 100f) return false }
     if (t == null) {
-        // coast out: no threat, heading aligned (none wished counts), settled at full speed, not engaged
-        val engaged = !a.backingOff && inEnemyReach(a)
-        return !inEnemyReach(a) && settledFull && !engaged
+        // coast out: no threat, the maneuver's heading within 5 deg of the facing (none wished counts: A.java:385-389),
+        // settled at full speed, not engaged
+        val v = mobView
+        val aligned = v.desiredVx.isNaN() || (v.desiredVx * v.desiredVx + v.desiredVy * v.desiredVy < 1e-6f) ||
+            abs(shortestRotation(angleOf(v.desiredVx, v.desiredVy), b.facing)) < 5f
+        return !inEnemyReach(a) && settledFull && aligned
     }
     val flux = a.flux(); val tf = t.flux()
     // moving well away from the enemy centroid lifts the flux guard (A.java:345, var41)
