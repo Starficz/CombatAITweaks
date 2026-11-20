@@ -30,16 +30,25 @@ internal fun statHistoryTests() {
     check(isDisplacer("displacer") && !isDisplacer("burndrive"), "displacer: ids")
     val d = Displacer(info, 0f)
     near(d.charges, 2.5f, 1e-4f, "displacer: charges include the regen progress")
-    d.use(1f, 0f, 0f, 1f, 0f)
-    near(d.destX, 300f, 1e-4f, "displacer: the destination is 300 along the direction")
+    d.use(1f, 1f, 300f, 0f)
+    near(d.destX, 300f, 1e-4f, "displacer: the destination is the AI's point")
     near(d.jumpAt, 1.25f, 1e-4f, "displacer: the jump lands after IN (0.25 s)")
-    check(!d.ready, "displacer: not ready while a jump is pending")
+    check(!d.ready(1.1f), "displacer: not ready while a jump is pending")
     d.jumpAt = -1f
-    check(d.ready, "displacer: 1.5 charges left -> ready")
-    d.use(2f, 0f, 0f, 1f, 0f); d.jumpAt = -1f
-    check(!d.ready, "displacer: 0.5 charges -> not ready")
+    // vanilla's AI waits for !isActive(): the charge-down (0.25 s) after the jump too (_c71.java:56)
+    check(!d.ready(1.4f), "displacer: busy until its charge-down ends")
+    check(d.ready(1.5f), "displacer: 1.5 charges left -> ready")
+    check(d.phasedFrom == 1f && d.phasedUntil == 1.5f, "displacer: phased through its charge-up and charge-down")
+    d.use(2f, 1f, 300f, 0f); d.jumpAt = -1f
+    check(!d.ready(3f), "displacer: 0.5 charges -> not ready")
     d.regen(5f)
-    check(d.ready, "displacer: 5 s of regen at 0.1/s -> a charge back")
+    check(d.ready(3f), "displacer: 5 s of regen at 0.1/s -> a charge back")
+    val tp = Displacer(SystemInfo(0f, 0.5f, 15.5f, 1000f, 0f, id = "phaseteleporter", aiType = "PHASE_TELEPORTER_2",
+        inTime = 0.5f, outTime = 0.5f, cooldownDur = 15f, range = 1500f), 0f)
+    tp.use(0f, 1f, 1000f, 0f)
+    check(tp.teleporter && tp.phasedFrom == 0.5f && tp.phasedUntil == 1f, "teleporter: vulnerable charge-up, phased charge-down")
+    tp.jumpAt = -1f
+    check(!tp.ready(15.9f) && tp.ready(16f), "teleporter: 15 s cooldown after its charge-down")
 
     // systems by vanilla AI type: a mod's system with a vanilla AI type gets that model
     fun sys(id: String, ai: String, mods: FloatArray? = null, state: Int = 0) =

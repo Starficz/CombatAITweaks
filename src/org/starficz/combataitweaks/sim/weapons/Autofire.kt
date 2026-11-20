@@ -79,6 +79,10 @@ class Volley(
     /** Weapon [k]'s cooldown left and ammo now (the attack module's candidate test). */
     fun cooldownLeft(k: Int): Float = gunnery.cooldownLeft(k)
     fun ammoLeft(k: Int): Int = gunnery.ammoLeft(k)
+    /** Ship systems acting on the weapons ([Gunnery.inBurst], [Gunnery.reloadTo], [Gunnery.refill]). */
+    fun inBurst(k: Int): Boolean = gunnery.inBurst(k)
+    fun reloadTo(cls: org.starficz.combataitweaks.sim.systems.WeaponClass, to: Float): Int = gunnery.reloadTo(cls, to)
+    fun refill(cls: org.starficz.combataitweaks.sim.systems.WeaponClass): Int = gunnery.refill(cls)
 
     /** [SimDebug]: weapon [k]'s barrel angle (ship-local) and gunnery state. */
     fun debugWeapon(k: Int): String = "ang %.0f %s".format(gunnery.angle(k), gunnery.debugState(k))

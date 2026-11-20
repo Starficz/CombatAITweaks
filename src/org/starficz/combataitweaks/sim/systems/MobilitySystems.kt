@@ -66,6 +66,10 @@ class MobilityView {
     /** Share of the last ~5 s spent backing off, and the hard flux level's slope over it (per second). */
     var backingOffAvg = 0f
     var hardSlope = 0f
+    /** Inside some enemy ship's reach (the sim's stand-in for the threat evaluator's threat > 0, not all passive). */
+    var threatened = false
+    /** The system's flux per use as a share of the max flux. */
+    var useLevel = 0f
     /** The nearest enemy ship (frigate or bigger) moving away faster than 20 su/s. */
     var enemyReceding = false
     /** Centre distance to its target (NaN: none), its facing's angle off the bearing to it, the closing speed. */
@@ -95,16 +99,29 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
     var charges = info.charges
         private set
     private var progress = info.regenProgress
-    /** Seconds in the active phase of the current use (the burn drive's early stop waits 3 s). */
-    var activeFor = 0f
+    /**
+     * Seconds since the current use began, its charge-up included (the burn drive's early stop waits 3 s of it: vanilla
+     * counts while isActive(), A.java:636-638, RC7).
+     */
+    var activeFor = if (state == State.IN || state == State.ACTIVE) 3f else 0f
         private set
-    /** Microburn's post-boost seconds left (accel and turning stay up for 3 s after it). */
+    /**
+     * Microburn's residual plasma (MicroBurnStats.PBBoostPostSystemUse): accel, decel and turn accel +200 %, turn rate
+     * +100 %, at full strength from its charge-down's start until 3 s after its end (the listener's duration is reset to
+     * 3 s every charge-down frame). Seconds left.
+     */
     private var post = 0f
     private var nextEval = 0.25f * phase
+    /** The effect level the charge-down started from (the scripts leave accel / turn accel at their last values in OUT). */
+    private var outLevel = 1f
+    /** combat_burn: a burn drive that may turn (no noTurning in ship_systems.csv); its stop rules differ (A.java:648-665). */
+    val turnAllowed = kind != MobilityKind.BURN || info.id == "combat_burn"
+    /** The burn drive's target off-angle at its use (A.java:392), for the early stop's 45-deg rule. */
+    var offAtUse = 0f
 
     val on get() = state == State.IN || state == State.ACTIVE
     val forward get() = on && (kind == MobilityKind.BURN || kind == MobilityKind.MICROBURN)
-    val noTurn get() = on && kind == MobilityKind.BURN
+    val noTurn get() = on && kind == MobilityKind.BURN && !turnAllowed
     val noStrafe get() = on && (kind == MobilityKind.BURN || kind == MobilityKind.MICROBURN)
     val noShield get() = on && kind == MobilityKind.BURN
 
@@ -123,8 +140,8 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
             progress += info.regen * dt
             while (progress >= 1f && charges < info.maxCharges) { charges++; progress -= 1f }
         }
-        if (state == State.ACTIVE) activeFor += dt
-        if (post > 0f) post -= dt
+        if (state == State.IN || state == State.ACTIVE) activeFor += dt
+        if (state == State.OUT && hasPost) post = POST_BOOST else if (post > 0f) post -= dt
         if (state == State.IDLE) return
         left -= dt
         while (left <= 0f && state != State.IDLE) {
@@ -139,10 +156,14 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
     }
 
     private fun enterOut() {
+        outLevel = if (state == State.IN) level() else 1f
         state = State.OUT
         left += info.outTime
-        if (kind == MobilityKind.MICROBURN) post = 3f
+        if (hasPost) post = POST_BOOST
     }
+
+    /** MicroBurnStats' residual plasma (microburn only: microburn_omega, nova_burst, orion_device have none). */
+    private val hasPost = kind == MobilityKind.MICROBURN && (info.id == "microburn" || info.id.isEmpty())
 
     /** Activates it (the caller has checked [ready] and paid [SystemInfo.fluxPerUse]). */
     fun use() {
@@ -161,98 +182,71 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
         enterOut()
     }
 
-    /** [limits] undone at the current state: an older snapshot's engine stats, captured with the system on. */
-    fun unapply(captured: EngineLimits): EngineLimits {
-        val lvl = level()
-        val onNow = on
-        if (info.engineMods != null && !(kind == MobilityKind.MICROBURN && !onNow)) {
-            if (state == State.IDLE || state == State.COOLDOWN) return captured
-            return learnedLimits(captured, lvl, true)
+    /**
+     * The system's modifiers on the five engine stats now ([flat, percent / 100, mult] x max speed, accel, decel, turn
+     * accel, turn rate; modified = (base x (1 + percent) + flat) x mult), from its stats script: ManeuveringJetsStats,
+     * PlasmaJetsStats, BurnDriveStats, MicroBurnStats (data/shipsystems/scripts, api/impl/combat). In IN / ACTIVE the
+     * scripts set every stat (the jets' top speed and turn rate unscaled, the rest x the effect level); in OUT they
+     * unmodify only the top speed (and the jets' turn rate), so accel / decel / turn accel keep their last values
+     * ([outLevel]) to the end of OUT. Microburn's residual plasma on top. Learned modifiers ([SystemInfo.engineMods],
+     * seen at level 1) follow the same pattern. False: no effect.
+     */
+    private fun effect(m: FloatArray): Boolean {
+        m.fill(0f)
+        for (s in 0 until 5) m[s * 3 + 2] = 1f
+        val inOrActive = on
+        val out = state == State.OUT
+        var any = false
+        if (inOrActive || out) {
+            any = true
+            val lvl = if (out) outLevel else level()
+            val jets = kind == MobilityKind.JETS || kind == MobilityKind.PLASMA_JETS
+            val learned = info.engineMods
+            if (learned != null) {
+                for (s in 0 until 5) {
+                    val speedLike = s == 0 || s == 4
+                    if (out && speedLike) continue
+                    val k = if (speedLike && jets) 1f else lvl
+                    m[s * 3] = learned[s * 3] * k; m[s * 3 + 1] = learned[s * 3 + 1] / 100f * k
+                    m[s * 3 + 2] = 1f + (learned[s * 3 + 2] - 1f) * k
+                }
+            } else when (kind) {
+                MobilityKind.JETS, MobilityKind.PLASMA_JETS -> {
+                    val plasma = kind == MobilityKind.PLASMA_JETS
+                    if (!out) { m[0] = if (plasma) 125f else 50f; m[12] = 15f; m[13] = 1f }
+                    val pct = (if (plasma) 3.75f else 2f) * lvl
+                    m[4] = pct; m[7] = pct
+                    m[9] = (if (plasma) 20f else 30f) * lvl; m[10] = (if (plasma) 1f else 2f) * lvl
+                }
+                MobilityKind.BURN -> { if (!out) m[0] = 200f * lvl; m[3] = 200f * lvl }
+                MobilityKind.MICROBURN -> { if (!out) m[0] = 600f * lvl; m[3] = 1200f * lvl }
+            }
         }
-        return when (kind) {
-            MobilityKind.JETS, MobilityKind.PLASMA_JETS -> {
-                if (state == State.IDLE || state == State.COOLDOWN) return captured
-                val plasma = kind == MobilityKind.PLASMA_JETS
-                val pct = (if (plasma) 3.75f else 2f) * lvl
-                EngineLimits(
-                    max(1f, captured.maxSpeed - if (onNow) (if (plasma) 125f else 50f) else 0f),
-                    captured.acceleration / (1f + pct), captured.deceleration / (1f + pct), captured.strafeFactor,
-                    max(1f, (captured.turnAcceleration - 30f * lvl) / (1f + 2f * lvl)),
-                    if (onNow) max(1f, (captured.maxTurnRate - 15f) / 2f) else captured.maxTurnRate,
-                )
-            }
-            MobilityKind.BURN -> {
-                if (!onNow) return captured
-                EngineLimits(max(1f, captured.maxSpeed - 200f * lvl), max(1f, captured.acceleration - 200f * lvl),
-                    captured.deceleration, captured.strafeFactor, captured.turnAcceleration, captured.maxTurnRate)
-            }
-            MobilityKind.MICROBURN -> {
-                if (onNow) EngineLimits(max(1f, captured.maxSpeed - 600f * lvl), max(1f, captured.acceleration - 1200f * lvl),
-                    captured.deceleration, captured.strafeFactor, captured.turnAcceleration, captured.maxTurnRate)
-                else if (post > 0f) {
-                    val k = min(1f, post)
-                    EngineLimits(captured.maxSpeed, captured.acceleration / (1f + 2f * k), captured.deceleration / (1f + 2f * k),
-                        captured.strafeFactor, captured.turnAcceleration / (1f + 2f * k), captured.maxTurnRate / (1f + k))
-                } else captured
-            }
-        }
+        if (post > 0f) { any = true; m[4] += 2f; m[7] += 2f; m[10] += 2f; m[13] += 1f }
+        return any
     }
 
-    /** A learned modifier on stat [s] (0 speed, 1 accel, 2 decel, 3 turn accel, 4 turn rate) at effect level [lvl]. */
-    private fun mod(base: Float, s: Int, lvl: Float): Float {
-        val m = info.engineMods ?: return base
-        return (base * (1f + m[s * 3 + 1] / 100f * lvl) + m[s * 3] * lvl) * (1f + (m[s * 3 + 2] - 1f) * lvl)
-    }
-    private fun unmod(v: Float, s: Int, lvl: Float): Float {
-        val m = info.engineMods ?: return v
-        return max(1f, (v / max(0.01f, 1f + (m[s * 3 + 2] - 1f) * lvl) - m[s * 3] * lvl) / max(0.01f, 1f + m[s * 3 + 1] / 100f * lvl))
-    }
-    private fun learnedLimits(b: EngineLimits, lvl: Float, inv: Boolean): EngineLimits {
-        fun f(v: Float, s: Int) = if (inv) unmod(v, s, lvl) else mod(v, s, lvl)
-        return EngineLimits(f(b.maxSpeed, 0), f(b.acceleration, 1), f(b.deceleration, 2), b.strafeFactor, f(b.turnAcceleration, 3), f(b.maxTurnRate, 4))
+    private val mods = FloatArray(15)
+
+    private fun fwd(base: Float, s: Int) = (base * (1f + mods[s * 3 + 1]) + mods[s * 3]) * mods[s * 3 + 2]
+    private fun inv(v: Float, s: Int) = max(1f, (v / max(0.01f, mods[s * 3 + 2]) - mods[s * 3]) / max(0.01f, 1f + mods[s * 3 + 1]))
+
+    /** [limits] undone at the current state: an older snapshot's engine stats, captured with the system on. */
+    fun unapply(captured: EngineLimits): EngineLimits {
+        if (!effect(mods)) return captured
+        return EngineLimits(inv(captured.maxSpeed, 0), inv(captured.acceleration, 1), inv(captured.deceleration, 2),
+            captured.strafeFactor, inv(captured.turnAcceleration, 3), inv(captured.maxTurnRate, 4))
     }
 
     /** The top speed while fully on (the burn AIs' dash speed): learned, else vanilla's numbers for the kind. */
-    fun activeSpeed(baseSpeed: Float): Float = if (info.engineMods != null) mod(baseSpeed, 0, 1f)
-        else baseSpeed + when (kind) { MobilityKind.BURN -> 200f; MobilityKind.MICROBURN -> 600f; MobilityKind.PLASMA_JETS -> 125f; else -> 50f }
+    fun activeSpeed(baseSpeed: Float): Float = info.engineMods?.let { m -> (baseSpeed * (1f + m[1] / 100f) + m[0]) * m[2] }
+        ?: (baseSpeed + when (kind) { MobilityKind.BURN -> 200f; MobilityKind.MICROBURN -> 600f; MobilityKind.PLASMA_JETS -> 125f; else -> 50f })
 
-    /** The engine limits with the system's effect (the stats scripts; modified = (base x (1 + pct) + flat)). */
+    /** The engine limits with the system's effect ([effect]). */
     fun limits(base: EngineLimits): EngineLimits {
-        val lvl = level()
-        val onNow = on
-        // learned from the game (any system of a modelled AI type): its own modifiers; the microburn's after-burst
-        // maneuvering stays vanilla's
-        if (info.engineMods != null && !(kind == MobilityKind.MICROBURN && !onNow)) {
-            if (state == State.IDLE || state == State.COOLDOWN) return base
-            return learnedLimits(base, lvl, false)
-        }
-        return when (kind) {
-            MobilityKind.JETS, MobilityKind.PLASMA_JETS -> {
-                if (state == State.IDLE || state == State.COOLDOWN) return base
-                val plasma = kind == MobilityKind.PLASMA_JETS
-                val pct = (if (plasma) 3.75f else 2f) * lvl
-                EngineLimits(
-                    base.maxSpeed + if (onNow) (if (plasma) 125f else 50f) else 0f,
-                    base.acceleration * (1f + pct), base.deceleration * (1f + pct), base.strafeFactor,
-                    base.turnAcceleration * (1f + 2f * lvl) + 30f * lvl,
-                    if (onNow) base.maxTurnRate * 2f + 15f else base.maxTurnRate,
-                )
-            }
-            MobilityKind.BURN -> {
-                if (!onNow) return base
-                EngineLimits(base.maxSpeed + 200f * lvl, base.acceleration + 200f * lvl, base.deceleration,
-                    base.strafeFactor, base.turnAcceleration, base.maxTurnRate)
-            }
-            MobilityKind.MICROBURN -> {
-                if (onNow) EngineLimits(base.maxSpeed + 600f * lvl, base.acceleration + 1200f * lvl, base.deceleration,
-                    base.strafeFactor, base.turnAcceleration, base.maxTurnRate)
-                else if (post > 0f) {
-                    val k = min(1f, post)
-                    EngineLimits(base.maxSpeed, base.acceleration * (1f + 2f * k), base.deceleration * (1f + 2f * k),
-                        base.strafeFactor, base.turnAcceleration * (1f + 2f * k), base.maxTurnRate * (1f + k))
-                } else base
-            }
-        }
+        if (!effect(mods)) return base
+        return EngineLimits(fwd(base.maxSpeed, 0), fwd(base.acceleration, 1), fwd(base.deceleration, 2), base.strafeFactor,
+            fwd(base.turnAcceleration, 3), fwd(base.maxTurnRate, 4))
     }
 
     /** Whether the AI evaluates at [time] (every 0.25-0.5 s, per ship). */
@@ -268,20 +262,29 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
         MobilityKind.BURN, MobilityKind.MICROBURN -> burnWant(v)
     }
 
-    /** Vanilla's early stop for the burn drive toggle (checked after 3 s active). */
+    /**
+     * Vanilla's early stop for the burn drive toggle (A.java:636-760, RC7), checked 3 s after the use (charge-up
+     * included) at its interval: a no-turn drive whose target's off-angle moved over 45 deg since the use; a turning
+     * one (combat_burn) not backing off, at 90 % of its top speed, closing on the target at under 20 % of its speed;
+     * no target for 10 s; or the path no longer clear ([MobilityView.pathSafe]: the stop's own path test).
+     */
     fun wantsStop(v: MobilityView): Boolean {
-        if (kind != MobilityKind.BURN || state != State.ACTIVE || activeFor < 3f) return false
-        if (v.targetDist.isNaN()) return true
-        if (!v.pathSafe) return true
-        val top = v.maxSpeed + 200f
-        return !v.backOff && v.closingSpeed < 0.2f * top && v.speed >= 0.9f * top
+        if (kind != MobilityKind.BURN || !on || activeFor <= 3f) return false
+        if (!v.targetDist.isNaN()) {
+            if (!turnAllowed && abs(abs(v.targetOff) - offAtUse) > 45f) return true
+            if (turnAllowed && !v.backOff && v.closingSpeed < 0.2f * v.speed && v.speed >= 0.9f * activeSpeed(v.maxSpeed)) return true
+        } else if (activeFor > 10f) return true
+        return !v.pathSafe
     }
 
     /** Maneuvering jets (classsuper): run mode, a turn or speed change it can't make in 2 s, or a stuck back-off. */
     private fun jetsWant(v: MobilityView): Boolean {
         val gain = activeSpeed(0f).takeIf { info.engineMods != null } ?: if (kind == MobilityKind.PLASMA_JETS) 125f else 50f
-        val run = gain > 50f || v.flux <= 0f
-        if (run && !v.engaged && v.targetDist.isNaN() && v.speed > 0.5f * v.maxSpeed) return true
+        val run = gain > 50f || (v.flux <= 0f && info.fluxPerSecond <= 0f && info.fluxPerUse <= 0f)
+        // quiet (W.java:98-112, RC7): no target, not engaged, over half speed, no threat (no orders in the sim: the
+        // order-distance branch and isRetreating() never apply)
+        if (run && !v.engaged && v.targetDist.isNaN() && v.speed > 0.5f * v.maxSpeed && !v.threatened) return true
+        if (info.fluxPerUse > 0f && v.flux + v.useLevel > 0.75f) return false
         val limit = min(2f, info.cooldownDur * 0.5f).takeIf { it > 0f } ?: 2f
         if (!v.desiredFacing.isNaN() && v.maxTurnRate > 0f) {
             val diff = shortest(v.facing, v.desiredFacing)
@@ -292,12 +295,15 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
             }
             if (abs(diff) > 90f || t > limit) return true
         }
-        if (!v.desiredVx.isNaN() && (v.targetDist.isNaN() || v.targetDist > 500f)) {
+        // the velocity change (W.java:136-152): whenever the maneuver has a heading (with no orders: always; the sim
+        // gated it on the target being over 500 away); the angle to the velocity (the facing under 5 su/s)
+        val ds = if (v.desiredVx.isNaN()) 0f else sqrt(v.desiredVx * v.desiredVx + v.desiredVy * v.desiredVy)
+        if (ds > 1e-3f) {
             val dvx = v.desiredVx - v.vx; val dvy = v.desiredVy - v.vy
             val dv = sqrt(dvx * dvx + dvy * dvy)
             val acc = 0.5f * (v.acceleration + v.deceleration)
-            val ds = sqrt(v.desiredVx * v.desiredVx + v.desiredVy * v.desiredVy)
-            if (ds > 10f && v.speed > 10f && (v.desiredVx * v.vx + v.desiredVy * v.vy) < 0f) return true
+            val ref = if (v.speed > 5f) bearing(0f, 0f, v.vx, v.vy) else v.facing
+            if (abs(shortest(ref, bearing(0f, 0f, v.desiredVx, v.desiredVy))) > 90f) return true
             if (acc > 0f && dv / acc > limit) return true
         }
         return v.backingOffAvg > 0.8f && v.hardSlope > -0.02f && v.hardFlux > 0.03f && !v.enemyReceding
@@ -333,6 +339,8 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
     }
 
     companion object {
+        /** MicroBurnStats.POST_ENGINE_BOOST_DUR. */
+        const val POST_BOOST = 3f
         /** Bearing in degrees from (x, y) to (tx, ty). */
         fun bearing(x: Float, y: Float, tx: Float, ty: Float): Float =
             Math.toDegrees(atan2((ty - y).toDouble(), (tx - x).toDouble())).toFloat()

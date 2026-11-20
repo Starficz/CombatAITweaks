@@ -260,14 +260,22 @@ private fun ShipSystemAPI.toSystemInfo(ship: ShipAPI?): SystemInfo? {
         fluxPerUse = fluxPerUse, fluxPerSecond = fluxPerSecond,
         aiType = aiType,
         // the quantum disruptor's reach is its stats' 500 through the system range bonus (AcausalDisruptorStats.getMaxRange)
+        // the entropy amplifier's: 1,500 through it (EntropyAmplifierStats.getMaxRange)
         range = ship?.let { s -> if (aiType == "ACAUSAL_DISRUPTOR") s.mutableStats.systemRangeBonus.computeEffective(500f)
+            else if (aiType == "ENTROPY_AMPLIFIER") s.mutableStats.systemRangeBonus.computeEffective(1500f)
+            // the mine strike's: MineStrikeStats.getRange, 1,000 through it
+            else if (aiType == "MINE_STRIKE") s.mutableStats.systemRangeBonus.computeEffective(1000f)
             else runCatching { specAPI.getRange(s.mutableStats) }.getOrNull() } ?: 0f,
         engineMods = EngineEffects.of(id),
     )
 }
 
 /** The AI types the sim has a model for (sim/MobilitySystems.kt, DisplacerSystem.kt). */
-private val MODELLED_AI_TYPES = setOf("BURN_DRIVE", "BURN_DRIVE_TOGGLE", "MANEUVERING_JETS", "PHASE_DISPLACER", "DAMPER_FIELD", "ACAUSAL_DISRUPTOR")
+private val MODELLED_AI_TYPES = setOf("BURN_DRIVE", "BURN_DRIVE_TOGGLE", "MANEUVERING_JETS", "PHASE_DISPLACER", "DAMPER_FIELD", "ACAUSAL_DISRUPTOR",
+    "FORTRESS_SHIELD", "PHASE_TELEPORTER_2", "PHASE_TELEPORTER", "ENTROPY_AMPLIFIER", "TEMPORAL_SHELL",
+    // the support systems (sim/systems/SupportSystems.kt)
+    "FLARE", "FLARE_JAMMER", "CANISTER_FLAK", "FAST_RELOAD", "AMMO_RELOAD", "MINE_STRIKE", "INTERDICTOR",
+    "TARGETING_FEED", "RESERVE_DEPLOYMENT", "RECALL_DEVICE", "DRONE_LAUNCHER_PD", "DRONE_LAUNCHER_STANDARD")
 
 /** Weapons as the engagement-range and facing rules see them (weapon groups only, as vanilla's scan does). */
 private fun ShipAPI.captureWeaponInfo(): List<WeaponInfo> {

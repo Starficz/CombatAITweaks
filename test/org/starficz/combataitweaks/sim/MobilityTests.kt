@@ -77,7 +77,11 @@ internal fun mobilityTests() {
         v.angularVelocity = 0f; v.speed = 255f; v.closingSpeed = 10f
         check(!r.wantsStop(v), "mobility: the burn drive doesn't stop in its first 3 s active")
         r.advance(2.1f)
-        check(r.wantsStop(v), "mobility: it stops after 3 s when not closing on its target")
+        // vanilla (A.java:642-655): the closing-speed rule is a turning drive's (combat_burn); a no-turn burn drive
+        // stops when its target's bearing moved over 45 deg since the use
+        check(!r.wantsStop(v), "mobility: a no-turn burn drive doesn't stop on the closing-speed rule")
+        v.targetOff = 60f
+        check(r.wantsStop(v), "mobility: it stops when its target's bearing moved over 45 deg since the use")
         r.stop()
         check(r.state == MobilityRun.State.OUT, "mobility: a stop goes to the charge-down")
     }

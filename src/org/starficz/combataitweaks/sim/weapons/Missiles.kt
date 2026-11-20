@@ -108,6 +108,8 @@ class MissileSim(
         var finalApproach = false
         /** HeatseekerAI's orbit radius offset (0-100), rolled at its first step. */
         var radiusOffset = Float.NaN
+        /** The last flare cloud it rolled against ([decoy]; 0: none). */
+        var cloud = 0
         fun roll(): Float { rng = rng * 1103515245 + 12345; return ((rng ushr 8) and 0xFFFF) / 65535f }
         /** Per-missile rolls (seeded like [offset]): armed after flameout (Missile.java:242), its MIRV split range. */
         val armedFizzling = m.info.dudChance <= 0f || roll() > m.info.dudChance
@@ -296,6 +298,91 @@ class MissileSim(
             best2 = min(best2, dx * dx + dy * dy)
         }
         return if (best2 == Float.POSITIVE_INFINITY) Float.MAX_VALUE else sqrt(best2)
+    }
+
+    /**
+     * An EMP emitter's arc on the nearest live missile within [reach] of (x, y) (systems.D.advanceImpl, RC7: it flames
+     * out a guided missile and disarms any, so it does no more damage): that missile's flight ends. False: none in reach.
+     */
+    fun zapNearest(x: Float, y: Float, reach: Float): Boolean {
+        var best = -1; var best2 = reach * reach
+        for (k in live.indices) {
+            val f = live[k]
+            if (!(f.flight >= 0f)) continue
+            val dx = f.x - x; val dy = f.y - y
+            val d2 = dx * dx + dy * dy
+            if (d2 <= best2) { best2 = d2; best = k }
+        }
+        if (best < 0) return false
+        intercepted++
+        audit?.missileEnd(live[best].m, FireAudit.Fate.PD)
+        live[best] = live[live.size - 1]; live.removeAt(live.size - 1)
+        return true
+    }
+
+    /**
+     * Vanilla's missileDir candidate among this sim's live missiles (CollisionAnalysisModule, shields.md §1.3) for a
+     * ship at (x, y) moving (vx, vy) with [radius] and look-ahead [tLook]: within its damage (x4 for a front shield
+     * within 2,000) of the hull, imminent (eta < tLook or inside R + 50, and inside R or eta < 2; R = the radii, x10 for a
+     * front shield), the most dangerous by max(0, 5 - eta) x damage. Writes its bearing and score to [out] (score 0:
+     * none); keeps an existing better one.
+     */
+    fun imminent(x: Float, y: Float, vx: Float, vy: Float, radius: Float, tLook: Float, frontShield: Boolean, out: FloatArray) {
+        for (k in live.indices) {
+            val f = live[k]
+            if (!(f.flight >= 0f)) continue
+            val dx = x - f.x; val dy = y - f.y
+            val cd = sqrt(dx * dx + dy * dy)
+            var d = cd - radius
+            if (frontShield && d < 2000f) d *= 0.25f
+            if (d > f.m.damage) continue
+            val r = (radius + f.m.radius) * (if (frontShield) 10f else 1f)
+            val v = if (cd > 1e-3f) ((f.vx - vx) * dx + (f.vy - vy) * dy) / cd else 0f
+            val eta = if (v > 1e-3f) max(0f, cd - r) / v else Float.MAX_VALUE
+            if (!((eta < tLook || cd < r + 50f) && (cd < r || eta < 2f))) continue
+            val score = max(0f, 5f - eta) * f.m.damage
+            if (score > out[1]) { out[0] = angleOf(f.x - x, f.y - y); out[1] = score }
+        }
+    }
+
+    /** The damage of this sim's live missiles within [range] of (x, y). */
+    fun damageWithin(x: Float, y: Float, range: Float): Float {
+        var sum = 0f
+        for (k in live.indices) {
+            val f = live[k]
+            if (f.flight >= 0f && length(f.x - x, f.y - y) <= range) sum += f.m.damage
+        }
+        return sum
+    }
+
+    /**
+     * Flares (FlareAI, RC7 ai/missile/FlareAI.java:38-72): every guided missile within [reach] of (x, y) that hasn't
+     * met the flare cloud [cloud] yet rolls once (each flare: one roll per missile, a miss makes it immune) and is decoyed
+     * (its flight ends: it chases the flare) with [p] = 1 - (1 - chance)^flares; the roll is seeded by the missile's
+     * launch state and the cloud (deterministic). Returns how many it decoyed.
+     */
+    fun decoy(x: Float, y: Float, reach: Float, p: Float, cloud: Int): Int {
+        var n = 0
+        var k = 0
+        while (k < live.size) {
+            val f = live[k]
+            val info = f.m.info
+            if (f.flight >= 0f && f.cloud != cloud && !info.isMine && info.dem == null && info.maxTurnRate > 0f &&
+                length(f.x - x, f.y - y) <= reach) {
+                f.cloud = cloud
+                val h = ((java.lang.Float.floatToIntBits(f.m.x) * 31 + java.lang.Float.floatToIntBits(f.m.flightTime)) * 31 + cloud) *
+                    1103515245 + 12345
+                if (((h ushr 8) and 0xFFFF) / 65535f < p) {
+                    intercepted++
+                    audit?.missileEnd(f.m, FireAudit.Fate.PD)
+                    live[k] = live[live.size - 1]; live.removeAt(live.size - 1)
+                    n++
+                    continue
+                }
+            }
+            k++
+        }
+        return n
     }
 
     /** Appends the positions of the missiles [nearestLive] measures to [out], as x, y pairs. */

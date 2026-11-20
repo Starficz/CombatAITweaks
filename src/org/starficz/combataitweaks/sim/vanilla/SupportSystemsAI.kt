@@ -1,0 +1,513 @@
+package org.starficz.combataitweaks.sim.vanilla
+
+import java.util.PriorityQueue
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import org.starficz.combataitweaks.sim.*
+import org.starficz.combataitweaks.sim.VanillaSim.Agent
+import org.starficz.combataitweaks.sim.VanillaSim.Fighter
+import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.systems.*
+
+// Ship systems' AIs, part 2: the support systems ([SupportSystem]: flares, canister flak, fast missile racks, forge
+// vats, mine strike, interdictor array, targeting feed, reserve deployment, recall device, drone launchers) and the
+// inputs several system AIs share (missileDir, collisionDir, the dangerous-volume test, the threat level). RC7 classes
+// in combat/ai/system (docs/vanilla-ai/systems.md §15-16). Translation of obfuscated code.
+
+// ------------------------------------------------------------------------------------------------ shared inputs
+
+/**
+ * The threat evaluator's threat total / k ([VanillaSim.threatLevelOf], vanilla's _c57); without it the sim's stand-in
+ * (today's): 0.2 inside some enemy's reach (threat > 0, someThreat: > 0.1 k), else 0; never highThreat (> 0.5 k).
+ */
+internal fun VanillaSim.threatLevel(a: Agent): Float = threatLevelOf?.invoke(a) ?: (if (inEnemyReach(a)) 0.2f else 0f)
+
+/**
+ * Vanilla's missileDir (CollisionAnalysisModule, shields.md §1.3): the bearing to the most dangerous imminent hostile
+ * missile, look-ahead min(5, top speed / mean accel); NaN: none.
+ */
+internal fun VanillaSim.missileDir(a: Agent): Float {
+    val acc = 0.5f * (a.baseLim.acceleration + a.baseLim.deceleration)
+    val tLook = if (acc > 0f) min(5f, a.baseLim.maxSpeed / acc) else 5f
+    missileImminent(a, tLook, sysScratch)
+    return if (sysScratch[1] > 0f) sysScratch[0] else Float.NaN
+}
+
+/**
+ * Vanilla's collisionDir (shields.md §1.3): the bearing to a ship it is about to hit (inside the radii, or closing to
+ * them within 2 s) that matters (vanilla: heavier x 0.75, or hp < 2 x mass; the sim: its size or bigger, hulks too);
+ * NaN: none. (Asteroids: none in the sim.)
+ */
+internal fun VanillaSim.collisionDir(a: Agent): Float {
+    val b = a.body
+    for (e in agents) {
+        if (e === a || e.ship.hullClass == HullClass.FIGHTER || e.ord() < a.ord()) continue
+        val dx = e.body.x - b.x; val dy = e.body.y - b.y
+        val d = length(dx, dy)
+        val r = a.ship.collisionRadius + e.ship.collisionRadius
+        val v = if (d > 1e-3f) ((b.vx - e.body.vx) * dx + (b.vy - e.body.vy) * dy) / d else 0f
+        if (d < r || (v > 1f && (d - r) / v < 2f)) return angleOf(dx, dy)
+    }
+    return Float.NaN
+}
+
+/**
+ * The incoming-ordnance assessor's non-strict danger (C.java:404-410: armor damage over half the armor rating or a
+ * quarter of the hull) for what is within [range] of the ship: the hits queued for it arriving within range / 1,000 s
+ * (projectiles at ~1,000 su/s), and hostile missiles within the range.
+ */
+internal fun VanillaSim.dangerNear(a: Agent, time: Float, incoming: PriorityQueue<Hit>?, range: Float): Boolean {
+    val st = a.stepper ?: return false
+    var total = missileDamageNear(a, range + a.ship.collisionRadius)
+    val within = time + range / 1000f
+    if (incoming != null) for (h in incoming) if (h.time < within) total += h.damage * inputs.rules.armorMult[h.kind.ordinal]
+    val rating = a.def?.armor?.rating ?: 0f
+    return total > 0.5f * rating || total > 0.25f * st.hull
+}
+
+/** [dir] (a bearing) inside [a]'s raised shield's arc. */
+internal fun VanillaSim.shieldCovers(a: Agent, dir: Float): Boolean {
+    val def = a.def ?: return false
+    if (def.shield == ShieldKind.NONE || a.stepper?.shieldUp != true) return false
+    val facing = if (def.shield == ShieldKind.OMNI && !a.omniNow.isNaN()) a.omniNow else a.body.facing + def.shieldOffset
+    return abs(shortestRotation(facing, dir)) <= def.shieldArc / 2f
+}
+
+/**
+ * The damper omega's disabled weight (P.java:200-226, RC7): mount weights (S1 M2 L4) of its disabled weapons + the
+ * share of its engines disabled x all the weights; 0 without the damage model's hooks ([VanillaSim.weaponDisabledOf],
+ * [VanillaSim.engineDisabledOf]).
+ */
+internal fun VanillaSim.disabledWeight(a: Agent): Float {
+    val wd = weaponDisabledOf; val ed = engineDisabledOf
+    if (wd == null && ed == null) return 0f
+    val ws = a.shooter?.weapons ?: return 0f
+    var dis = 0f; var all = 0f
+    for (k in ws.indices) {
+        val w = when (ws[k].size) { 3 -> 4f; 2 -> 2f; else -> 1f }
+        all += w
+        if (wd?.invoke(a, k) == true) dis += w
+    }
+    return dis + (ed?.invoke(a) ?: 0f) * all
+}
+
+private fun VanillaSim.roll(a: Agent, salt: String, time: Float) = (hash(a.id + salt + (time * 8f).toInt()) % 1000) / 1000f
+
+// ------------------------------------------------------------------------------------------------ support systems
+
+/** One step of [a]'s support system: its charges, its effect running, and its AI at the AI's interval. */
+internal fun VanillaSim.supportAI(a: Agent, s: SupportSystem, time: Float, incoming: PriorityQueue<Hit>?) {
+    s.regen(DT * a.tm())
+    when (s.kind) {
+        SupportKind.FLARE -> { flareCloud(a.owner, a.body.x, a.body.y, a.ship.collisionRadius, s, time); if (due(a, s, time)) flareAI(a, s, time, incoming) }
+        SupportKind.CANISTER_FLAK -> { flakTick(a, s, time); if (due(a, s, time)) flakAI(a, s, time, incoming) }
+        SupportKind.FAST_RELOAD -> if (due(a, s, time)) fastReloadAI(a, s, time)
+        SupportKind.AMMO_RELOAD -> if (due(a, s, time, 1.5f, 1f)) ammoReloadAI(a, s, time)
+        SupportKind.MINE_STRIKE -> if (due(a, s, time)) mineStrikeAI(a, s, time)
+        SupportKind.INTERDICTOR -> {
+            // the flameout lands at the end of the charge-up
+            if (s.count >= 0 && s.effectFrom >= 0f && time >= s.effectFrom) { flameOutEngines?.invoke(agents[s.count]); s.effectFrom = -1f }
+            if (due(a, s, time)) interdictorAI(a, s, time)
+        }
+        SupportKind.TARGETING_FEED, SupportKind.RESERVE_DEPLOYMENT, SupportKind.RECALL_DEVICE ->
+            if (due(a, s, time, if (s.kind == SupportKind.RECALL_DEVICE) 1f else 0.25f, if (s.kind == SupportKind.RECALL_DEVICE) 1f else 0.25f))
+                carrierSystemAI(a, s, time)
+        SupportKind.DRONE_LAUNCHER -> if (due(a, s, time)) droneLauncherAI(a, s, time)
+        SupportKind.FLARE_JAMMER -> {}
+    }
+}
+
+/** The AI's interval tracker (vanilla's IntervalTracker(min, min + span)). */
+private fun VanillaSim.due(a: Agent, s: SupportSystem, time: Float, min: Float = 0.25f, span: Float = 0.25f): Boolean {
+    if (time < s.nextEval) return false
+    s.nextEval = time + min + span * roll(a, "sup", time)
+    return true
+}
+
+private fun VanillaSim.useSupport(a: Agent, s: SupportSystem, time: Float): Boolean {
+    val st = a.stepper
+    if (st != null && st.flux + s.info.fluxPerUse > st.maxFlux) return false
+    if (s.info.fluxPerUse > 0f) st?.addFlux(s.info.fluxPerUse)
+    s.use(time, a.tm())
+    a.sysStarts += time
+    return true
+}
+
+/**
+ * Vanilla's flare AI (RC7 ai/system/E.java:39-127): ready, with a missileDir (a bomber fighter: always); unless a
+ * dangerous volume is within 1,000 it keeps its last 3 charges; with its shield up and covering the missile (flux < 0.9,
+ * a charged launcher) only against a high threat outside the shield; then used when a hostile guided missile is
+ * within the flares' range + its radius (+ 500, less the missile's closing speed, for the active launcher). (Vanilla
+ * also tests the launcher slots' arcs: 180 deg for guided missiles; the sim takes every direction.)
+ */
+private fun VanillaSim.flareAI(a: Agent, s: SupportSystem, time: Float, incoming: PriorityQueue<Hit>?) {
+    if (!s.ready(time) || a.down()) return
+    val dir = missileDir(a)
+    if (dir.isNaN()) return
+    if (s.maxCharges > 0 && s.charges <= 3f && !dangerNear(a, time, incoming, 1000f)) return
+    if (s.maxCharges > 0 && a.flux() < 0.9f && shieldCovers(a, dir)) {
+        val ti = targetOf(a)
+        val high = threatLevel(a) > 0.5f
+        if (!high || ti < 0 || shieldCovers(a, angleOf(agents[ti].body.x - a.body.x, agents[ti].body.y - a.body.y))) return
+    }
+    val spec = FlareSpec.of(s.info.id)
+    val active = s.info.id.contains("active")
+    val reach = spec.range + a.ship.collisionRadius + (if (active) 500f else 0f)
+    val xy = missileXY(a.owner)
+    var k = 0
+    var found = false
+    while (k < xy.size) { if (length(xy[k] - a.body.x, xy[k + 1] - a.body.y) <= reach) { found = true; break }; k += 2 }
+    if (!found || !useSupport(a, s, time)) return
+    startCloud(a, s, time, spec)
+}
+
+private fun VanillaSim.startCloud(a: Agent, s: SupportSystem, time: Float, spec: FlareSpec) {
+    s.stamp = (a.index + 1) * 4096 + (s.stamp and 4095) + 1
+    s.effectFrom = time
+    s.effectUntil = time + spec.life / max(0.01f, a.tm())
+}
+
+/**
+ * A flare cloud while it lasts (FlareAI.java:38-72): each hostile guided missile within the flares' effect range (300)
+ * of the launching ship's area (its radius, + 200 for seeker flares that chase missiles) rolls once against the cloud
+ * and is decoyed with 1 - (1 - chance)^flares ([MissileSim.decoy]). Simplified: the flares stay around the ship.
+ */
+private fun VanillaSim.flareCloud(own: Int, x: Float, y: Float, radius: Float, s: SupportSystem, time: Float) {
+    if (s.effectUntil < 0f || time >= s.effectUntil) return
+    val spec = FlareSpec.of(s.info.id)
+    val p = 1f - (1f - spec.chance).pow(spec.flares)
+    val reach = FlareSpec.EFFECT_RANGE + radius + (if (s.info.id.contains("active")) 200f else 0f)
+    missileDecoy(own, x, y, reach, p, s.stamp)
+}
+
+/**
+ * A fighter's flares (flarelauncher_fighter / _single, AI type FLARE_JAMMER: RC7 ai/system/_c72.java:38-80): ready,
+ * with an enemy ship within 1,000 whose shield (or hull) edge + 75 is 50 to 400 away, it launches its flares there;
+ * then the cloud ([flareCloud]) follows it.
+ */
+internal fun VanillaSim.fighterFlares(f: Fighter, s: SupportSystem, time: Float) {
+    if (f.dead) return
+    s.regen(DT)
+    flareCloud(f.ship.owner, f.body.x, f.body.y, f.ship.collisionRadius, s, time)
+    if (time < s.nextEval) return
+    s.nextEval = time + 0.25f + 0.25f * ((hash(f.ship.id + (time * 8f).toInt()) % 1000) / 1000f)
+    if (!s.ready(time)) return
+    var best: Agent? = null; var bestD = 1000f
+    for (e in agents) {
+        if (e.owner == f.ship.owner || e.owner !in 0..1 || !alive(e)) continue
+        val d = length(e.body.x - f.body.x, e.body.y - f.body.y)
+        if (d < bestD) { bestD = d; best = e }
+    }
+    val e = best ?: return
+    val r = (e.def?.hitRadius ?: e.ship.collisionRadius) + 75f
+    if (bestD >= r + 400f || bestD <= r - 50f) return
+    s.use(time, 1f)
+    s.stamp = 1_000_000 + (s.stamp and 4095) + 1
+    s.effectFrom = time
+    s.effectUntil = time + FlareSpec.of(s.info.id).life
+}
+
+/**
+ * Vanilla's canister flak AI (RC7 ai/system/_c68.java:55-101): enemy fighters within 0.75 x its radius + the flak's
+ * range (200) count as near, those closing at over half their speed that arrive within half the canisters' flight
+ * time (1 s) too, the rest as far; used when near > far or near > 3, or against a dangerous volume within 1,000 with a
+ * missileDir. Its effect: [flakTick].
+ */
+private fun VanillaSim.flakAI(a: Agent, s: SupportSystem, time: Float, incoming: PriorityQueue<Hit>?) {
+    if (!s.ready(time)) return
+    val reach = 0.75f * a.ship.collisionRadius + 200f
+    var near = 0; var far = 0
+    for (f in fighterList) {
+        if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
+        val dx = f.body.x - a.body.x; val dy = f.body.y - a.body.y
+        val d = length(dx, dy)
+        if (d < reach) { near++; continue }
+        val v = -(f.body.vx * dx + f.body.vy * dy) / max(1f, d)
+        if (v >= 0.5f * length(f.body.vx, f.body.vy)) { if ((d - reach) / max(v, 1f) <= 1f) near++ else far++ }
+    }
+    if (!(near > far || near > 3) && !(dangerNear(a, time, incoming, 1000f) && !missileDir(a).isNaN())) return
+    if (!useSupport(a, s, time)) return
+    s.count = 5; s.timer = time
+}
+
+/**
+ * Canister flak's canisters (canister_flak.wpn: 5 HE 200 bomblets, proximity fuse 40, blast 75; CanisterFlakPlugin:
+ * a 0.25-1 s refire, drifting 0.5-2 s): one every 0.6 s, each lingering 1.5 s around the ship (0.75 x its radius +
+ * 200) and spent on the first enemy fighter (200 HE) or hostile missile (destroyed) that comes within it.
+ */
+private fun VanillaSim.flakTick(a: Agent, s: SupportSystem, time: Float) {
+    if (s.count <= 0 || time < s.timer) return
+    val reach = 0.75f * a.ship.collisionRadius + 200f + 40f
+    var hit = false
+    for (f in fighterList) {
+        if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
+        if (length(f.body.x - a.body.x, f.body.y - a.body.y) > reach) continue
+        f.queue += Hit(time, 200f, 200f, 0f, DamageKind.HIGH_EXPLOSIVE, Delivery.MISSILE, false, false, a.body.x, a.body.y, a.id)
+        hit = true; break
+    }
+    if (!hit) hit = missileZap(a.owner, a.body.x, a.body.y, reach)
+    if (hit || time > s.timer + 1.5f) { s.count--; s.timer = if (hit) time + 0.6f else s.timer + 0.6f }
+}
+
+/**
+ * Vanilla's fast missile racks AI (FAST_RELOAD, RC7 ai/system/F.java:38-129): with a target; over its missile
+ * weapons whose cooldown is >= 2 s + 5 x the use's flux share, the share of cooldown left (not mid-burst) >= the
+ * system's minFractionToReload (0.5); weights by OP (the sim: mount size S1 M2 L4) x0.1 PD, x2 STRIKE, x1.5 missiles;
+ * flux after the use <= the boosted weapons' weight share (x2 on a target down for 5 s). Effect (systems/E.java):
+ * their cooldowns to the charge-up time.
+ */
+private fun VanillaSim.fastReloadAI(a: Agent, s: SupportSystem, time: Float) {
+    if (!s.ready(time) || a.down()) return
+    val ti = targetOf(a)
+    if (ti < 0) return
+    val g = gunOf[a.id] ?: return
+    val st = a.stepper ?: return
+    val use = s.info.fluxPerUse / max(1f, st.maxFlux)
+    var cd = 0f; var left = 0f; var total = 0f; var boosted = 0f
+    for ((k, w) in g.shooter.weapons.withIndex()) {
+        var wt = when (w.size) { 3 -> 4f; 2 -> 2f; else -> 1f }
+        if (w.pd) wt *= 0.1f
+        if (w.strike) wt *= 2f
+        if (w.weaponClass == WeaponClass.MISSILE) wt *= 1.5f
+        total += wt
+        if (w.weaponClass != WeaponClass.MISSILE || w.cooldown < 2f + use * 5f) continue
+        cd += w.cooldown
+        if (!g.volley.inBurst(k)) left += g.volley.cooldownLeft(k)
+        boosted += wt
+    }
+    if (cd <= 0f || left <= 0f || total <= 0f) return
+    var share = boosted / total
+    if (agents[ti].disabled(5f, 5f)) share *= 2f
+    val flux = a.flux()
+    if (use > 1f - flux) return
+    if (flux + use > share || (flux + use > 0.9f && use > 0.025f)) return
+    if (left / cd < 0.5f) return
+    if (!useSupport(a, s, time)) return
+    g.volley.reloadTo(WeaponClass.MISSILE, s.inTime)
+}
+
+/**
+ * Vanilla's forge vats AI (AMMO_RELOAD, RC7 ai/system/Q.java:39-140), every 1.5-2.5 s, 10 s after its last use: with a
+ * missile launcher empty, the weighted missing ammo share (weights by mount size; a regenerating launcher's share
+ * scaled by its time to refill / 60 s) >= minFractionToReload (0.6); flux after the use <= 0.99 (or a cheap use),
+ * not over 0.7 with a costly use and a high threat. Effect (systems/null.java): its missile launchers refilled.
+ */
+private fun VanillaSim.ammoReloadAI(a: Agent, s: SupportSystem, time: Float) {
+    if (!s.ready(time) || time - s.lastUse < 10f) return
+    val g = gunOf[a.id] ?: return
+    val st = a.stepper ?: return
+    var missing = 0f; var weight = 0f; var empty = false
+    for ((k, w) in g.shooter.weapons.withIndex()) {
+        if (w.weaponClass != WeaponClass.MISSILE || w.maxAmmo <= 0) continue
+        val ammo = g.volley.ammoLeft(k)
+        if (ammo < 0) continue
+        val wt = when (w.size) { 3 -> 4f; 2 -> 2f; else -> 1f }
+        weight += wt
+        val miss = (w.maxAmmo - ammo).toFloat()
+        if (miss <= 0f) continue
+        val k2 = if (w.ammoPerSecond > 0f) min(1f, miss / w.ammoPerSecond / 60f) else 1f
+        if (ammo <= 0) empty = true
+        missing += wt * miss / w.maxAmmo * k2
+    }
+    if (!empty || missing <= 0f || weight <= 0f || missing / weight < 0.6f) return
+    val use = s.info.fluxPerUse / max(1f, st.maxFlux)
+    val flux = a.flux()
+    if (use > 1f - flux || (flux + use > 0.99f && use > 0.025f)) return
+    if (flux + use > 0.7f && use > 0.25f && missing / weight < 1f && threatLevel(a) > 0.5f) return
+    if (!useSupport(a, s, time)) return
+    g.volley.refill(WeaponClass.MISSILE)
+}
+
+/**
+ * Vanilla's mine strike AI (RC7 ai/system/nullsuper.java:58-246) at 0.25-0.5 s, flux + the use < 0.95: the best enemy
+ * ship within the mine range (1,000 x the system range bonus) + its radius + 100 by 1, +2 PD under a third of its
+ * weapons, +4 overloaded / venting, +3 high flux (>= 0.75) with 20 % of its hull in damage over 10 s, x2 its own
+ * target; mined (a full set of charges, or a score >= 5) at its radius + 100 behind it (moving: ahead along its
+ * velocity), the point clear of allies within 500. Or an enemy wing within the range + 200 by its members (x2
+ * strike-armed, +3 within 500) over the ships' best (bombers, two or more fighters, or full charges): its fighters
+ * within the blast (250) take it. The mine (MineStrikeStats: minelayer2, 2,000 HE, proximity 175, 5 s live) lands
+ * as a mine in the sim's missiles after its 3 s fuse (getFuseTime), live to 5 s ([VanillaSim.launchMine]).
+ */
+private fun VanillaSim.mineStrikeAI(a: Agent, s: SupportSystem, time: Float) {
+    if (!s.ready(time) || a.down()) return
+    val st = a.stepper ?: return
+    if (a.flux() + s.info.fluxPerUse / max(1f, st.maxFlux) >= 0.95f) return
+    val range = if (s.info.range > 0f) s.info.range else 1000f
+    val own = targetOf(a)
+    var best = -1; var bestScore = 0f
+    for (e in agents) {
+        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.ship.hullClass == HullClass.FIGHTER) continue
+        if (dist(a, e) > range + e.ship.collisionRadius + 100f) continue
+        var pd = 0f; var tot = 1e-4f
+        for (w in e.shooter?.weapons ?: emptyList()) { if (!w.pd) continue; val wt = when (w.size) { 3 -> 4f; 2 -> 2f; else -> 1f }; pd += wt; tot += wt }
+        var sc = 1f
+        if (pd / tot < 0.34f) sc += 2f
+        if (e.down()) sc += 4f
+        val recent = (e.def?.recentDamage ?: 0f).coerceAtLeast(0f) * max(0f, 1f - time / 10f) + recentRaw(e, time)
+        if (e.flux() >= 0.75f && recent >= 0.2f * max(1f, e.def?.maxHull ?: 1f)) sc += 3f
+        if (e.index == own) sc *= 2f
+        if (sc > bestScore && mineSpot(a, e) != null) { bestScore = sc; best = e.index }
+    }
+    // the fighter-wing branch: wings grouped by their carrier
+    var wingScore = 0f; var wingCarrier: String? = null; var wx = 0f; var wy = 0f; var wingSize = 0
+    for (f in fighterList) {
+        if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
+        val cid = f.ship.carrierId ?: f.ship.id
+        if (cid == wingCarrier) continue
+        val d = length(f.body.x - a.body.x, f.body.y - a.body.y)
+        if (d > range + 200f) continue
+        var n = 0f; var strike = false
+        for (o in fighterList) if (!o.dead && (o.ship.carrierId ?: o.ship.id) == cid && length(o.body.x - f.body.x, o.body.y - f.body.y) <= 300f) {
+            n++; if (strikeFighter(o.ship)) strike = true
+        }
+        if (strike) n *= 2f
+        if (d < 500f) n += 3f
+        if (n > wingScore) { wingScore = n; wingCarrier = cid; wx = f.body.x; wy = f.body.y; wingSize = n.toInt() }
+    }
+    if (wingCarrier != null && wingScore > bestScore && (wingSize >= 2 || s.full)) {
+        if (!useSupport(a, s, time)) return
+        for (f in fighterList) if (!f.dead && f.ship.owner != a.owner && length(f.body.x - wx, f.body.y - wy) <= 250f)
+            f.queue += Hit(time + 1f, 2000f, 2000f, 0f, DamageKind.HIGH_EXPLOSIVE, Delivery.MISSILE, false, false, wx, wy, a.id)
+        return
+    }
+    if (best < 0 || !(s.full || bestScore >= 5f)) return
+    val t = agents[best]
+    val spot = mineSpot(a, t) ?: return
+    if (!useSupport(a, s, time)) return
+    launchMine(t, InFlightMissile(spot[0], spot[1], 0f, 0f, 0f, 0f, a.owner, 2000f, 0f, DamageKind.HIGH_EXPLOSIVE, false,
+        MINE_INFO, -3f, t.id, sourceId = a.id, hitpoints = 500f, radius = 15f, spawnX = spot[0], spawnY = spot[1]))
+}
+
+/** A mine strike's spot by [t] (nullsuper.java:216-233): r + 100 behind it, or ahead when it moves forward, clear of the user's allies within 500. */
+private fun VanillaSim.mineSpot(a: Agent, t: Agent): FloatArray? {
+    val r = t.ship.collisionRadius + 100f
+    val f = Math.toRadians(t.body.facing.toDouble())
+    val fwd = t.body.vx * cos(f).toFloat() + t.body.vy * sin(f).toFloat()
+    val sgn = if (fwd > 30f) 1f else -1f
+    val x = t.body.x + cos(f).toFloat() * r * sgn; val y = t.body.y + sin(f).toFloat() * r * sgn
+    for (e in agents) if (e.owner == a.owner && alive(e) && length(e.body.x - x, e.body.y - y) < 500f) return null
+    return floatArrayOf(x, y)
+}
+
+/** Raw damage that landed on [e] over the last 10 s of the run. */
+private fun VanillaSim.recentRaw(e: Agent, time: Float): Float {
+    val i = (time / DT).toInt()
+    if (i <= 0) return 0f
+    val win = (10f / DT).toInt()
+    return e.rawAll[i - 1] - (if (i - 1 - win >= 0) e.rawAll[i - 1 - win] else 0f)
+}
+
+/** MineStrikeStats' heavy mine (minelayer2 / minelayer_mine_heavy.proj): still, live 5 s (2 s past its fuse), proximity 175. */
+private val MINE_INFO = MissileInfo(0f, 0f, 0f, 0f, 0f, 2f, 0f, 0f, 0f, false, false, isMine = true, mineRange = 175f,
+    hitpoints = 500f, radius = 15f)
+
+/** A fighter armed for strikes (vanilla: a bomber wing, or STRIKE / DANGEROUS weapons; the sim: a STRIKE weapon). */
+internal fun VanillaSim.strikeFighter(f: SimShip): Boolean = inputs.shooterById[f.id]?.weapons?.any { it.strike } == true
+
+/**
+ * Vanilla's interdictor AI (RC7 ai/system/OoOo.java:48-112): on its target (not phased) within 1,000 - 0.75 x the
+ * radii, flux + the use <= 0.75 (unless the use alone is 0.75); used when it closes on the target (> 5 su/s) that is
+ * faster than it, or an ally near the target (within 1,500 + its radius) closes on it and it is faster than that ally,
+ * or the target faces it (within 105 deg) and isn't faster. Effect (InterdictorArrayStats): the target's engines flame
+ * out at the end of the charge-up ([VanillaSim.flameOutEngines]; none without engine damage in the sim).
+ */
+private fun VanillaSim.interdictorAI(a: Agent, s: SupportSystem, time: Float) {
+    if (!s.ready(time) || a.down()) return
+    val ti = targetOf(a)
+    if (ti < 0) return
+    val t = agents[ti]
+    val st = a.stepper ?: return
+    if (!alive(t) || t.phased) return
+    if (dist(a, t) + 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius) > 1000f) return
+    val use = s.info.fluxPerUse / max(1f, st.maxFlux)
+    if (a.flux() + use > 0.75f && use < 0.75f) return
+    val faster = t.ship.cruiseSpeed > a.ship.cruiseSpeed
+    var ally: Agent? = null
+    for (e in agents) if (e !== a && e.owner == a.owner && alive(e) && e.ship.hullClass != HullClass.FIGHTER &&
+        dist(e, t) < 1500f + t.ship.collisionRadius) { ally = e; break }
+    val allyChase = ally != null && closing(ally, t) > 5f && t.ship.cruiseSpeed > ally.ship.cruiseSpeed
+    val facesMe = abs(shortestRotation(t.body.facing, angleOf(a.body.x - t.body.x, a.body.y - t.body.y))) <= 105f
+    if (!((closing(a, t) > 5f && faster) || allyChase || (facesMe && !faster))) return
+    if (!useSupport(a, s, time)) return
+    s.count = ti
+    s.effectFrom = time + s.inTime / max(0.01f, a.tm())
+}
+
+/**
+ * The carrier systems' AIs (RC7 ai/system: targeting feed S.java:44-160, reserve deployment _c73.java:42-157, recall
+ * device if.java:42-170), over the ship's fighters ([VanillaSim.fighterList] with it as carrier; a wing member in an
+ * attack run: one with a target within 2,000; strike-armed x2): DO_NOT_VENT while on. Targeting feed: half its
+ * fighters (and half its full wings) in attack runs. Reserve deployment: a target within its fighters' range, at most
+ * half in attack runs. Recall device: three quarters of its fighters (and a third of its full wings) in need of a
+ * refit (under 40 % hull), or after 5 s of over 60 % / 40 %. Effect: [VanillaSim.fighterSystem].
+ */
+private fun VanillaSim.carrierSystemAI(a: Agent, s: SupportSystem, time: Float) {
+    if (s.active(time)) { a.doNotVentUntil = max(a.doNotVentUntil, time + if (s.kind == SupportKind.RECALL_DEVICE) 3f else 1f); return }
+    if (!s.ready(time) || a.down()) return
+    val st = a.stepper ?: return
+    val use = s.info.fluxPerUse / max(1f, st.maxFlux)
+    if (a.flux() + use > 0.75f && use < 0.75f) return
+    var members = 0f; var spec = 0f; var attacking = 0f; var refit = 0f; var range = 0f
+    for (f in fighterList) {
+        if (f.wing?.carrier !== a) continue
+        val wt = if (strikeFighter(f.ship)) 2f else 1f
+        spec += wt
+        if (f.dead) continue
+        members += wt
+        range = max(range, f.ship.wingRange)
+        if (f.target >= 0 && length(agents[f.target].body.x - f.body.x, agents[f.target].body.y - f.body.y) < 2000f) attacking += wt
+        if (f.hp < 0.4f * f.maxHp) refit += wt
+    }
+    if (spec <= 0f) return
+    val want = when (s.kind) {
+        SupportKind.TARGETING_FEED -> attacking / max(1f, members) >= 0.5f && attacking / max(1f, spec) >= 0.5f
+        SupportKind.RESERVE_DEPLOYMENT -> {
+            val ti = targetOf(a)
+            ti >= 0 && (range <= 0f || dist(a, agents[ti]) <= range) &&
+                attacking / max(1f, members) <= 0.5f && attacking / max(1f, spec) <= 0.5f
+        }
+        else -> {
+            if (members <= 0f) false else {
+                val a1 = max(0.1f, refit) / max(0.1f, members); val a2 = max(0.1f, refit) / max(0.1f, spec)
+                if (s.timer <= 0f && a1 > 0.6f && a2 > 0.4f) s.timer = time + 5f
+                (a1 >= 0.75f && a2 >= 0.33f) || (s.timer > 0f && time >= s.timer)
+            }
+        }
+    }
+    if (!want || !useSupport(a, s, time)) return
+    s.timer = 0f
+    a.doNotVentUntil = max(a.doNotVentUntil, time + 1f)
+    fighterSystem?.invoke(a, s.kind, s.inTime + s.activeDur + s.outTime)
+}
+
+/**
+ * Vanilla's drone launcher AI (DRONE_LAUNCHER_PD / _STANDARD, RC7 ai/system/int.java:47-110) over its drones (its
+ * fighters): recall (1) when their mean hull is under half and a high threat stands (the PD variant: no missileDir),
+ * deploy (0) when two or more are missing or under a high threat or when they are healthy, else recall without some
+ * threat. Effect: [VanillaSim.fighterSystem] with the order as the value.
+ */
+private fun VanillaSim.droneLauncherAI(a: Agent, s: SupportSystem, time: Float) {
+    var hull = 0f; var n = 0f; var all = 0
+    for (f in fighterList) {
+        if (f.wing?.carrier !== a) continue
+        all++
+        if (f.dead) continue
+        hull += f.hp / max(1f, f.maxHp); n++
+    }
+    val lvl = threatLevel(a)
+    val pd = s.info.aiType != "DRONE_LAUNCHER_STANDARD"
+    val weak = n > 0f && hull / n < 0.5f
+    val healthy = hull * 1.05f >= n
+    val order = when {
+        (!pd || missileDir(a).isNaN()) && lvl > 0.5f && weak -> 1
+        n < all - 2 || lvl > 0.5f || healthy -> 0
+        lvl <= 0.1f -> 1
+        else -> -1
+    }
+    // (stamp: the last order + 1; 0 none yet)
+    if (order >= 0 && order + 1 != s.stamp) { s.stamp = order + 1; fighterSystem?.invoke(a, s.kind, order.toFloat()) }
+}

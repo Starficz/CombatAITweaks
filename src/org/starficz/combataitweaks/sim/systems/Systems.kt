@@ -38,9 +38,8 @@ class WeaponBoost(
 }
 
 /**
- * When a shooter's ship system can be on. Times are engine seconds after the snapshot.
- * The effect counts at full strength over the whole on-time, charge-up and charge-down included: the worst case for
- * the ship it is used against.
+ * When a shooter's ship system can be on. Times are engine seconds after the snapshot. A use already on at the
+ * snapshot counts at full strength over its whole on-time left; a new one by its ramps ([SystemClock]).
  */
 class ShooterSystem(
     /** Seconds of the effect still to come at the snapshot (charge-up, active and charge-down left); 0 = off. */
@@ -66,17 +65,25 @@ class ShooterSystem(
 
 /**
  * One branch's run of a [ShooterSystem].
- * @param autoUse used again whenever it is ready and one of the weapons it strengthens could fire (the worst case,
- * for enemies). Without it only a use already on at the snapshot counts, without its charge-down (the protected ship's
- * and its side's own fire: vanilla decides those, so the sim doesn't count on them).
+ * @param autoUse used again whenever it is ready and its AI wants it (the vanilla sim: every ship). Without it only a
+ * use already on at the snapshot counts, without its charge-down (the protected ship's and its side's own fire:
+ * vanilla decides those, so the sim doesn't count on them).
+ *
+ * A new use's effect counts at full strength from the middle of its charge-up to the middle of its charge-down: the
+ * same integrated effect as the stats scripts' linear ramps (AmmoFeedStats rate of fire 1 + level, HighEnergyFocusStats
+ * +50 % x level; the sim used to count the whole on-time, +8 % for the ammo feeder). The use itself (busy, cooldown)
+ * spans the whole on-time.
  */
 class SystemClock(private val sys: ShooterSystem, private val autoUse: Boolean) {
+    private var onFrom = 0f
     private var onUntil = if (autoUse) sys.onLeft else max(0f, sys.onLeft - sys.chargeDown)
+    /** The current use's end (charge-down included): no new use before it. */
+    private var usedUntil = sys.onLeft
     private var readyAt = sys.readyIn
     private var charges = if (sys.charges == Int.MAX_VALUE) Float.MAX_VALUE else sys.charges + sys.regenProgress
     private var lastTime = 0f
 
-    fun isOn(time: Float): Boolean = time < onUntil
+    fun isOn(time: Float): Boolean = time >= onFrom && time < onUntil
 
     /** Seconds since the current use began (while on; a use on at the snapshot began before 0). */
     fun sinceUse(time: Float): Float = if (sys.onTime == Float.MAX_VALUE) Float.MAX_VALUE else time - (onUntil - sys.onTime)
@@ -87,16 +94,19 @@ class SystemClock(private val sys: ShooterSystem, private val autoUse: Boolean) 
         return charges != Float.MAX_VALUE && sys.maxCharges > 1 && charges < 2f
     }
 
-    /** Uses it at [time] if it can be used then; true when it is on from [time]. */
+    /** Uses it at [time] if it can be used then (not while a use runs); true when its effect is on at [time]. */
     fun tryUse(time: Float): Boolean {
-        if (isOn(time)) return true
+        if (time < usedUntil) return isOn(time)
         if (!autoUse || time < readyAt) return false
         regenTo(time)
         if (charges < 1f) return false
         if (charges != Float.MAX_VALUE) charges -= 1f
-        onUntil = if (sys.onTime == Float.MAX_VALUE) Float.MAX_VALUE else time + sys.onTime
-        readyAt = if (sys.onTime == Float.MAX_VALUE) Float.MAX_VALUE else onUntil + sys.cooldown
-        return true
+        val toggle = sys.onTime == Float.MAX_VALUE
+        onFrom = time + 0.5f * sys.chargeUp
+        onUntil = if (toggle) Float.MAX_VALUE else time + sys.onTime - 0.5f * sys.chargeDown
+        usedUntil = if (toggle) Float.MAX_VALUE else time + sys.onTime
+        readyAt = if (toggle) Float.MAX_VALUE else usedUntil + sys.cooldown
+        return isOn(time)
     }
 
     private fun regenTo(time: Float) {

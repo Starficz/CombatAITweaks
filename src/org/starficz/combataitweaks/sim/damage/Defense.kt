@@ -157,6 +157,11 @@ class DefenseResolver(
             get() = state.phaseUpkeep
             set(v) { state.phaseUpkeep = v }
 
+        /** A multiplier on all damage it takes (shield, armor, hull) from an enemy's system: an entropy amplifier's x1.3. */
+        var takenMult: Float
+            get() = state.takenMult
+            set(v) { state.takenMult = v }
+
         /** Adds soft flux now (a phase cloak's cost per use), up to the max. */
         fun addFlux(f: Float) { state.flux = min(defense.maxFlux, state.flux + f); if (f > 0f) state.noteRise() }
 
@@ -185,6 +190,12 @@ class DefenseResolver(
             state.used = system
             state.usedUntil = state.time / state.def.timeMult + engineSeconds
         }
+
+        /**
+         * Ends the system captured on at the snapshot now (the vanilla sim's own model of that system takes over
+         * through [useSystem]: a fortress shield's AI toggling it off, its stages).
+         */
+        fun endCapturedSystem() { state.capturedCut = state.time / state.def.timeMult }
 
         /** Overloads it now for [base] s of base duration (a quantum disruptor's hit). */
         fun forceOverload(base: Float) = state.forceOverload(base, state.time)
@@ -367,13 +378,15 @@ class DefenseResolver(
             else -> sys.onLeft - sys.chargeDown
         }
         private val sysOnUntil = sys?.onLeft ?: 0f
+        /** Engine time the captured system was ended early ([Stepper.endCapturedSystem]); MAX_VALUE: not. */
+        var capturedCut = Float.MAX_VALUE
         private fun engineTime() = time / def.timeMult
         /** A system the sim's ship AI switches on during the run (the damper), its engine-time window. */
         var used: DefenseSystem? = null
         var usedUntil = 0f
         private fun usedOn() = used != null && engineTime() < usedUntil
-        private fun capturedEffect() = sys != null && engineTime() < sysEffectUntil && engineTime() >= sysEffectFrom
-        private fun capturedOn() = sys != null && engineTime() < sysOnUntil
+        private fun capturedEffect() = sys != null && engineTime() < min(sysEffectUntil, capturedCut) && engineTime() >= sysEffectFrom
+        private fun capturedOn() = sys != null && engineTime() < min(sysOnUntil, capturedCut)
         /** The system in force now: the captured one while it lasts, else one used during the run. */
         fun cur(): DefenseSystem? = if (capturedOn()) sys else if (usedOn()) used else null
         fun sysEffect() = capturedEffect() || (!capturedOn() && usedOn())
@@ -395,6 +408,8 @@ class DefenseResolver(
 
         /** The ship's AI holds the shield down (the vanilla sim's shield AI); false in every other run. */
         var aiDown = false
+        /** [Stepper.takenMult]: 1 in every other run. */
+        var takenMult = 1f
         /** Phased (the vanilla sim's phase AI): hits pass through, no fire, no shield, [phaseUpkeep] flux per second. */
         var phased = false
         var phaseUpkeep = 0f
@@ -432,7 +447,7 @@ class DefenseResolver(
             if (def.shield == ShieldKind.NONE) return 0f
             val d = hit.damage * def.shieldKindMult[hit.kind.ordinal] * def.shieldDeliveryMult[hit.delivery.ordinal]
             val taken = if (sysEffect()) cur()!!.shieldDamageTakenMult else def.shieldDamageTakenMult
-            return d * rules.shieldMult[hit.kind.ordinal] * taken * def.fluxPerDamage
+            return d * rules.shieldMult[hit.kind.ordinal] * taken * def.fluxPerDamage * takenMult
         }
 
         fun takeOnShield(hit: Hit, amount: Float, at: Float) {
@@ -507,7 +522,7 @@ class DefenseResolver(
          */
         fun takeOnArmor(hit: Hit, localAngle: Float, src: SourceMods? = null, dealt: Float = 1f) {
             val ratio = def.kindMult[hit.kind.ordinal] * def.deliveryMult[hit.delivery.ordinal] * dealt
-            val damage = hit.damage * ratio
+            val damage = hit.damage * ratio * takenMult
             val strength = hit.hitStrength * ratio
             val beam = hit.delivery == Delivery.BEAM
             val g = grid
