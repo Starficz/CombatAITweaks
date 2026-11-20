@@ -21,8 +21,50 @@ enum class TargetRule(val code: String) {
     QUICK_KILL("q"),
     /** Within reach, the cluster's shared quickest kill: effective HP over every CAT ship's damage rate that reaches it. */
     FOCUS("f"),
+    /**
+     * Within a few seconds' closing ([TargetScene.safeReach]), the target whose surroundings are least dangerous: the
+     * quickest kill, its time scaled up by the other enemies' dps that could reach the ship at its engagement range from
+     * it ([TargetScene.danger], [TargetScene.safety]). Only the safe retarget test gives it ([Search.verify], for a
+     * ship the plan has retreating; not one of [Search.ruleMoves]); the user, 2026-11-20.
+     */
+    SAFE("s"),
 }
 
+
+/** One CAT ship as the overkill diversion's candidate test sees it ([divertCandidates]). */
+class DivertShip(val id: String, val x: Float, val y: Float, val reach: Float,
+                 /** It flies at the target (the plan's t = 0 pick). */
+                 val assigned: Boolean)
+
+/**
+ * The overkill diversion's candidates (the user, 2026-11-20; docs/v3-design.md §14 "Overkill diversion") on a target at
+ * ([tx], [ty]) of radius [tRadius] that dies anyway: the [ships] assigned to it and not yet in weapon reach of it (edge
+ * distance over their reach) with an ally ahead on their approach, one that is assigned to it or already in reach of
+ * it, nearer the target and within [Tuning.divertCone] degrees of the line from the target to the ship (the cone's
+ * apex at the target, so it is the ship's own side of the target). Furthest first. A ship with no ally ahead is
+ * flanking or cutting the target off, and keeps it.
+ */
+fun divertCandidates(tx: Float, ty: Float, tRadius: Float, ships: List<DivertShip>): List<String> {
+    fun dist(s: DivertShip) = hypot(tx - s.x, ty - s.y)
+    fun inRange(s: DivertShip) = dist(s) - tRadius <= s.reach
+    val cosCone = kotlin.math.cos(Math.toRadians(Tuning.divertCone.toDouble())).toFloat()
+    val out = ArrayList<Pair<String, Float>>()
+    for (s in ships) {
+        if (!s.assigned || inRange(s)) continue
+        val ds = dist(s)
+        if (ds < 1f) continue
+        // the cone's apex at the target: an ally near the target is "ahead" only on this ship's side of it, so a ship
+        // closing from another side (a flanker) isn't diverted by an ally hugging the target elsewhere
+        val ux = (s.x - tx) / ds; val uy = (s.y - ty) / ds
+        val ahead = ships.any { a ->
+            if (a === s || !(a.assigned || inRange(a))) return@any false
+            val da = dist(a)
+            da < ds && (da < 1f || ((a.x - tx) * ux + (a.y - ty) * uy) / da >= cosCone)
+        }
+        if (ahead) out += s.id to ds
+    }
+    return out.sortedByDescending { it.second }.map { it.first }
+}
 
 /**
  * The ships as the target rules see them at one retarget step, filled by the sim ([org.starficz.combataitweaks.sim.VanillaSim]'s
@@ -71,6 +113,41 @@ class TargetScene(val n: Int) {
         effHp[e] / max(1f, dps[s]) + max(0f, gap(s, e) - reach[s]) / max(50f, speed[s])
 
     /**
+     * [TargetRule.SAFE]'s reach: [s] gets [e] within its weapon reach after [Tuning.safeReachTime] s of closing at its top
+     * speed (floor 50 su/s).
+     */
+    fun safeReach(s: Int, e: Int): Boolean = gap(s, e) - reach[s] <= max(50f, speed[s]) * Tuning.safeReachTime
+
+    /**
+     * [TargetRule.SAFE]'s danger of [e] for [s]: the summed dps of the other live enemies whose weapons could reach [s]
+     * standing at its engagement range from [e] (on the line from [e] to [s], [e]'s radius + [s]'s reach from [e]'s
+     * centre; where [s] is now when it is nearer): full when they reach it there, fading to none at
+     * [Tuning.safeReachTime] s of closing (their top speed, floor 50 su/s).
+     */
+    fun danger(s: Int, e: Int): Float {
+        val dx = x[s] - x[e]; val dy = y[s] - y[e]
+        val d = hypot(dx, dy)
+        val stand = radius[e] + reach[s]
+        val px = if (d <= stand || d < 1f) x[s] else x[e] + dx / d * stand
+        val py = if (d <= stand || d < 1f) y[s] else y[e] + dy / d * stand
+        var sum = 0f
+        for (o in 0 until n) {
+            if (o == e || !hostile(s, o)) continue
+            val g = hypot(x[o] - px, y[o] - py) - radius[s] - reach[o]
+            val close = max(50f, speed[o]) * Tuning.safeReachTime
+            if (g >= close) continue
+            sum += dps[o] * if (g <= 0f || close <= 0f) 1f else 1f - g / close
+        }
+        return sum
+    }
+
+    /**
+     * [TargetRule.SAFE]'s cost of [e] for [s] (lower: better): its kill time ([killTime]) x (1 + [Tuning.safeDanger] x
+     * [danger] over [s]'s own dps): the quickest kill among quiet targets, a crowded one counting as a longer job.
+     */
+    fun safety(s: Int, e: Int): Float = killTime(s, e) * (1f + Tuning.safeDanger * danger(s, e) / max(1f, dps[s]))
+
+    /**
      * [TargetRule.FOCUS]'s shared score, once per retarget step: per enemy, its effective HP over the summed dps of
      * every CAT ship ([cat]) that reaches it. Every CAT ship reads the same numbers, so ships whose reach overlaps
      * converge on one target: focus fire only pays when several ships do it.
@@ -86,21 +163,22 @@ class TargetScene(val n: Int) {
     }
 
     /**
-     * [s]'s pick under [rule] among the enemies in its reach ([current]: its target so far, -1 none, favoured a little);
+     * [s]'s pick under [rule] among the enemies in its reach, never [skip] (the overkill diversion's doomed target) ([current]: its target so far, -1 none, favoured a little);
      * -1 when [rule] is [TargetRule.CLOSEST] or no enemy is in reach (the caller then takes the closest). Ties: the nearer.
      */
-    fun pick(rule: TargetRule, s: Int, current: Int): Int {
+    fun pick(rule: TargetRule, s: Int, current: Int, skip: Int = -1): Int {
         if (rule == TargetRule.CLOSEST) return -1
         var best = -1
         var bestScore = 0f
         var bestGap = 0f
         for (e in 0 until n) {
-            if (!hostile(s, e) || !inReach(s, e)) continue
+            if (e == skip || !hostile(s, e) || !(if (rule == TargetRule.SAFE) safeReach(s, e) else inReach(s, e))) continue
             val g = gap(s, e)
             // a higher-is-better score for every rule
             val score = when (rule) {
                 TargetRule.VULNERABLE -> vulnerability(s, e) + if (e == current) Tuning.vulnStick else 0f
                 TargetRule.QUICK_KILL -> -killTime(s, e) * (if (e == current) Tuning.timeStick else 1f)
+                TargetRule.SAFE -> -safety(s, e) * (if (e == current) Tuning.timeStick else 1f)
                 else -> -focus[e] * (if (e == current) Tuning.timeStick else 1f)
             }
             if (best < 0 || score > bestScore || (score == bestScore && g < bestGap)) { best = e; bestScore = score; bestGap = g }

@@ -276,7 +276,9 @@ class Planner private constructor() {
         val onSim = { st: org.starficz.combataitweaks.plan.Search.Step ->
             if (tracing) traceLines += predictionLine(snap, st.results, st.sim, st.kind, st.tries, st.vents, st.cands, st.ok,
                 troubles = st.troubles, branch = st.branch, chosen = st.chosen, rule = st.rule, rules = st.rules)
-            if (st.kind != "rule") {
+            // a rule test's, the safe retarget test's or the overkill diversion test's forecast is of a plan not flown (unless kept: then the next
+            // published sim flies it)
+            if (st.kind != "rule" && st.kind != "safe" && st.kind != "divert") {
                 publish(snap, st.results, byId, st.sim, captureMs, (System.nanoTime() - started) / 1e6f, emptySet())
                 started = System.nanoTime()
             }

@@ -112,6 +112,29 @@ object Tuning {
      */
     val switchMarginOnce by knob("switchMarginOnce", 1f, 0f, 1f, Group.PLAN)
     /**
+     * A/B switch: 1 (default, 2026-11-20) breaks near-ties in net value by the flux trade
+     * ([org.starficz.combataitweaks.plan.fluxTie], [org.starficz.combataitweaks.plan.Judge.fluxTrade]: shield flux forced
+     * onto enemy shields less own flux gained over the horizon) wherever the planner compares two options (a ship's
+     * best branch, verification's branch switches, target-rule moves, the safe retarget): when both are trouble-free
+     * and their net values are within [tieBand] / [tieBandShare] of each other, the better flux trade wins (by
+     * [tieTradeMin] for a change). The user: net value doesn't count shield pressure, so two safe options that both
+     * deal no armor or hull were a coin flip, or the idle one won because advancing costs a little armor. 0: net value
+     * alone (before).
+     */
+    val fluxTieBreak by knob("fluxTieBreak", 1f, 0f, 1f, Group.PLAN)
+    /**
+     * The flux tie-break's band ([fluxTieBreak]): two options' net values are tied within this (armor + hull points),
+     * or [tieBandShare] of the incumbent's dealt + own cost when larger. A first guess at the switch margin's floor.
+     */
+    val tieBand by knob("tieBand", 75f, 0f, 1000f, Group.PLAN)
+    /** The flux tie-break's band as a share of the incumbent's dealt + own cost (see [tieBand]). */
+    val tieBandShare by knob("tieBandShare", 0.05f, 0f, 1f, Group.PLAN)
+    /**
+     * Within the tie band a change must improve the flux trade by more than this (flux points over the horizon), so
+     * the sims' noise in the trade can't flip a tied choice back and forth.
+     */
+    val tieTradeMin by knob("tieTradeMin", 50f, 0f, 2000f, Group.PLAN)
+    /**
      * The vent-now branch is offered from this flux level (n59: vents under 10 % flux were 41 %, 0.1-0.9 s, no gain).
      */
     val ventBranchFlux by knob("ventBranchFlux", 0.1f, 0f, 0.5f, Group.PLAN)
@@ -226,6 +249,52 @@ object Tuning {
     val vulnStick by knob("vulnStick", 0.5f, 0f, 3f, Group.TARGET)
     /** The time rules (quick kill, focus): the current target's time is scaled by this (stickiness). */
     val timeStick by knob("timeStick", 0.8f, 0.1f, 1f, Group.TARGET)
+    /**
+     * A/B switch: 1 (default, 2026-11-20) runs the safe retarget test ([org.starficz.combataitweaks.plan.Search.verify]):
+     * a CAT ship the plan has retreating now (published retreat time within [retreatBuffer]; not venting or
+     * overloaded), one per cluster a snapshot, flies [org.starficz.combataitweaks.plan.TargetRule.SAFE] and advances (its
+     * retreat time [safeAdvance]) in one more sim of the published plan; kept when it and its cluster's allies get no new trouble and the cluster's net
+     * value is not worse by more than the tie band ([tieBand]; within it the flux trade decides, [fluxTieBreak]): the
+     * ship then flies the safe rule, advancing, with fresh retreat brackets. The user, 2026-11-20: ~6 % of CAT ship-time
+     * was a ship parked beyond its range, mostly retreating from a target too deadly to advance on, its guns idle; no
+     * rule weighed danger and a rule move tested for a retreating ship still retreated. 0: no such test (before).
+     */
+    val safeRetarget by knob("safeRetarget", 1f, 0f, 1f, Group.TARGET)
+    /**
+     * The safe rule's reach (seconds): targets the ship gets within its weapon reach in this many seconds' closing; the
+     * other enemies count as danger from as far as they close in this long ([org.starficz.combataitweaks.plan.TargetScene.danger]).
+     */
+    val safeReachTime by knob("safeReachTime", 5f, 0.5f, 20f, Group.TARGET)
+    /**
+     * The safe rule's weight of danger: a target's kill time is scaled by 1 + this x the other enemies' dps reaching
+     * the ship there over its own dps ([org.starficz.combataitweaks.plan.TargetScene.safety]).
+     */
+    val safeDanger by knob("safeDanger", 1f, 0f, 10f, Group.TARGET)
+    /**
+     * The safe retarget test's retreat time (seconds from the snapshot, as published; the sim's ship turns back
+     * [retreatBuffer] before it, as the frame AI does): the advance it must survive. At or past [horizon]: no retreat
+     * at all. 3 = [retreatResume]: the least advance the retreat hold would let a retreating ship resume on (replayed
+     * 2026-11-20: advancing the whole horizon, the event margin's trouble at 2-4 s rejected nearly every test).
+     */
+    val safeAdvance by knob("safeAdvance", 3f, 1f, 20f, Group.TARGET)
+    /**
+     * A/B switch: 1 (default, 2026-11-20) runs the overkill diversion test ([org.starficz.combataitweaks.plan.Search.verify]):
+     * an enemy two or more CAT ships fly at that dies within the horizon in the plan's sim is doomed; of its assignees
+     * not yet in weapon reach with an ally ahead on their approach ([divertCone]), the furthest, one per cluster a
+     * snapshot, flies [org.starficz.combataitweaks.plan.TargetRule.SAFE] skipping that enemy in one more sim of the
+     * published plan; kept by the safe test's rule (no new trouble, net value within the tie band, the flux trade
+     * inside it) when the enemy still dies, no more than [divertSlip] later. The user, 2026-11-20: ships chased or piled
+     * onto an enemy their allies were already killing. 0: no such test (before).
+     */
+    val overkillDivert by knob("overkillDivert", 1f, 0f, 1f, Group.TARGET)
+    /**
+     * The overkill diversion's "ally ahead" cone (degrees, half-angle) around the line from the doomed target to a
+     * candidate (apex at the target): an ally nearer the target inside it means the candidate trails the pack; none, it
+     * flanks and stays.
+     */
+    val divertCone by knob("divertCone", 30f, 5f, 90f, Group.TARGET)
+    /** The overkill diversion: the doomed enemy's death may come at most this many seconds later in the test sim. */
+    val divertSlip by knob("divertSlip", 0.5f, 0f, 5f, Group.TARGET)
 
     // ---------------------------------------------------------------- Steering (sim and frame AI)
 

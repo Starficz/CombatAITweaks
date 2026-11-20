@@ -1896,3 +1896,111 @@ way more." And shared target choice.
   `Steer.velocity` call either way (12 ships, an obstacle; within the noise, under +5 %).
 - Unit tests (SteerTests): a far goal at 10 deg is flown at 9.97 deg (0 deg off); with `steerInterp` 0 the velocity is
   the best of the 33 samples exactly (with and without an obstacle).
+
+### Flux trade tie-break (the user, 2026-11-20; `Tuning.fluxTieBreak` 1, 0 = before)
+- Why: net value (armor + hull dealt less own cost) doesn't value shield pressure, and trouble only vetoes plans near
+  our own limits, so two options that both deal no armor or hull and are both safe were a coin flip, or the idle one
+  won because advancing costs a little armor.
+- Secondary metric, the flux trade (`Judge.fluxTrade`): the shield flux a ship forced onto enemy shields over the
+  horizon less its own flux gained (flux at the horizon's end less at the snapshot). The sim credits each hit a shield
+  took (`DefenseResolver.applyHit`, the amount after the shooter's damage-to-shields mods) to the hit's source
+  (`DefenseOutcome.shieldBy`, summed per shooter into `VanillaSim.Result.shieldFluxDealt`, hostile targets only).
+  Hits on armor or hull aren't credited: the net value's dealt already counts them (`st.shieldFluxOf(h)`, the landing
+  callback's number, is what the shield would take, whatever it did). Own flux shed (dissipation, a vent) counts for the
+  ship. A cluster's trade is its CAT ships' sum.
+- The rule (`fluxTie`): when both options are trouble-free and their net values are within `tieBand` (75, or
+  `tieBandShare` 0.05 of the incumbent's dealt + cost when larger), the better flux trade wins; a change needs a trade
+  better by `tieTradeMin` (50 flux) so the trade's own noise can't flip a tie back and forth. Otherwise net value
+  decides as before. Applied wherever the planner compares options:
+  - `decideBest` (`tieBest`): of the trouble-free branches tied with the net value's pick (each at its published retreat
+    time), the best trade. The branch records now keep a flux trade sum and a count of results in trouble (`record`:
+    fields 4, 5; the verification sims' records too).
+  - `verify`'s branch switches (`switchesKept`) and target-rule moves (`keepRuleMoves`): the cluster's summed net value
+    and trade in the switched sim against the plan's own; trouble-free: no CAT ship of the cluster in trouble in either
+    (trouble judged per sim only when the switch is on, `judged`). A tie can keep the plan too (a switch back to hold with
+    a tiny net gain and a worse trade stays). Rule moves kept on net value rank ahead of those kept on the trade.
+- Statistics (`Search.tieBestShips`, `tieSwitch`, `tieRule`; the replay's `flux tie-break` line): how often the
+  tie-break moved a favoured branch, and decided a switch or rule verdict against net value alone.
+- Unit tests: FluxTradeTests (the sim's credit, shield up and down; the trade; the band; the tie rule).
+
+### Safe retarget (the user, 2026-11-20; `Tuning.safeRetarget` 1, 0 = before)
+- Why: about 6 % of CAT ship-time was a ship sitting still beyond its range, ~55-60 % of it while the plan had it
+  retreating (advancing on its target too deadly), its guns idle. No target rule weighed danger, and a rule move
+  tested for a retreating ship still retreated in the test sim, so "advance on a safer enemy" was never evaluated.
+- The rule `TargetRule.SAFE` ("s"; `TargetScene.safety`): among the enemies the ship gets within weapon reach in
+  `safeReachTime` (5 s) of closing at its top speed (`safeReach`), the least `killTime x (1 + safeDanger x danger /
+  own dps)`; `danger` sums the dps of the OTHER live enemies that could reach the ship standing at its engagement range
+  from that target (on the line from the target to the ship, the target's radius + the ship's reach from its centre;
+  full when they reach it there, fading to 0 at `safeReachTime` s of their closing). Not one of `ruleMoves`: only the
+  safe test gives it (a ship on it can move off by the usual rule moves).
+- The test (`Search.verify`: `safePicks`, `keepSafe`, `safeVerdict`): per cluster one CAT ship the published plan has
+  retreating now (published retreat time, after `resumeHeld`, within `retreatBuffer`: what the frame AI acts on), not
+  venting, overloaded, on the vent branch or marked unsaveable (the one tested longest ago, then one out of every
+  enemy's gun reach, then the lowest flux) flies SAFE and advances, its retreat time `safeAdvance` (3 s, as published:
+  the sim's ship turns back `retreatBuffer` before it, as the frame AI would; >= the horizon: no retreat at all), in
+  one more sim of the published plan, run with the verification's sims (one sim on top of them a snapshot). Why not
+  the whole horizon (the user's first spec): replayed on base3 seed 2, 70 of 73 judged tests failed on the ship's own
+  trouble, 51 of them within 0-4 s and mostly the event margin with the ship's flux near 0 (an enemy salvo within
+  reach), none kept; the bracket would have had those ships retreat a few seconds later anyway. 3 s is the least
+  advance the retreat hold (`retreatResume`) would let a retreating ship resume on. Kept when the ship has no
+  trouble there, no ally of its cluster gets trouble the plan's own sim doesn't show, and the cluster's net value is not
+  worse than the plan's by more than the tie band (`tieBand`); better by more than the band, kept; inside it the flux
+  trade decides (`tieTradeMin`; with `fluxTieBreak` off, any net gain), so idling at a trade of ~0 loses to pressing a
+  shield. One change a cluster: a branch switch first, then the safe retarget, then a rule move.
+- Kept: the ship's rule becomes SAFE, its t = 0 target the test's (`Orders.target`), its retreat brackets restart with
+  the test as their first evidence (safe = the test's retreat time: the next snapshot searches retreat times against
+  the new target), its
+  last sim of its branch is the test's (the shield forecast, vent gaps). The retreat hold (`retreatResume`,
+  `resumeHeld`: a retreating ship stays "now" unless its new time is >= 3 s) would publish "now" again for a ship that
+  was retreating, so the ship leaves `retreating`, and the next snapshot doesn't read its captured `catRetreating`
+  (`released`: a capture taken before the frame AI saw the new orders would still show the retreat). The published
+  retreat time is then the test's (beyond the buffer), so the frame AI advances on the published target (`FrameAI.move`: `retreatAt` beyond the
+  buffer, not unsaveable). If the next snapshot's search finds advancing on it deadly after all, the retreat comes back
+  on fresh evidence.
+- Trace: `v3s` kind "safe" (`vc` on the candidate: kept), not published (as the rule tests); `tg s`. Statistics:
+  `Search.safeStats` (candidates, out of reach, tested, verdicts by `SafeVerdict`); the replay's `safe retarget` line.
+- Replayed (v3plan12, 1 worker, base3 seeds 2 / 6; both switches off -> on): safe tests 83 / 124 (of 229 / 149
+  retreating candidates, 202 / 100 out of every enemy's gun reach), kept 11 / 45 (9 / 41 of them out of reach; 10 / 37
+  inside the tie band on the flux trade); rejected on the ship's or a new ally trouble 41 / 30, worse 2 / 6, tied with no
+  better trade 13 / 17. With the tie-break off (safe only) kept 2 / 14: inside the band net value alone rarely moves.
+  Advancing the whole horizon (`safeAdvance` 20): kept 0 / 3. Plan dealt per CAT ship-snapshot 1030 -> 982 / 1037 ->
+  1029 (safe only 1031 / 1040), CAT plan-sim hull lost 10.6 -> 10.7 / 8.3 -> 8.1 (safe only 10.6 / 7.7), armor 9.0 ->
+  9.7 / 7.1 -> 7.7. CPU per snapshot 241 -> 251 / 293 -> 300 ms (+2-4 %; the replay's search is fresh each snapshot).
+  The flux tie-break alone confirms about twice the vents and bleeds (seed 2 vent 15 -> 32, bleeds 5 -> 15; seed 6 vent
+  27 -> 45, bleeds 19 -> 36): shedding flux counts as trade, so a vent tied with hold wins.
+- Unit tests: SafeRetargetTests (the pick, danger, reach; the verdict; no rule move to SAFE; a whole search: a ship
+  retreating from a gunship advances on a quiet shielded enemy instead, published advancing, and stays so on the next
+  snapshot).
+
+### Overkill diversion (the user, 2026-11-20; `Tuning.overkillDivert` 1, 0 = before)
+- Why (the user): ships chased or piled onto an enemy their allies were already killing; divert the furthest allies
+  with that target that aren't in range yet and have allies in front of them, keep the ones flanking or cutting it off.
+- Doomed target (`Search.divertPicks`): in this snapshot's last search sim with every ship on its chosen branch
+  (`lastPlanSim`: the plan's branches and rules at the search's retreat tries; read before verification's sims run, so
+  they all still run at once), an enemy ship two or more CAT ships fly at (their t = 0 pick) that dies within the
+  horizon (`Judge.deathTime`).
+- Candidates (`divertCandidates`, pure): its assignees not yet in weapon reach of it (edge distance over
+  `weaponReach`) with an ally ahead: a CAT ship assigned to it or already in reach of it, nearer the target, within
+  `divertCone` (30 deg) of the line from the target to the candidate. The cone's apex is at the target, not the
+  candidate: from the candidate any ally hugging the target falls inside a 30 deg cone whatever side it engages from,
+  so a ship closing from the north would count an ally fighting on the east side as "ahead" and be diverted; seen from
+  the target, "ahead" means on the candidate's own side. No separate flank-bearing test: a ship with no ally ahead on
+  its side keeps its target. Furthest first; per cluster the furthest free one (not venting or overloaded, not
+  diverted already) is tested.
+- Test: one more sim of the published plan (with the verification's), the candidates flying `TargetRule.SAFE` and
+  skipping their doomed enemy (`CatPolicy.avoid`: every rule's pick and the closest fallback skip it; retreat times as
+  published). Kept (`keepDivert`) when the doomed enemy still dies in the test sim, no more than `divertSlip` (0.5 s)
+  later than in the plan's own sim (when it dies there; "SLIPPED" otherwise), and then by the safe test's rule
+  (`safeVerdict`: no trouble for the ship or new trouble for its allies, cluster net value within the tie band or
+  better, the flux trade inside the band). One change a cluster: a branch switch, then a safe retarget, then a
+  diversion, then a rule move.
+- Kept: the ship flies SAFE with the enemy in `Search.avoid` (carried into every later sim of the plan, so the frame
+  AI's `Orders.target` is the new pick); the diversion is dropped once that enemy no longer dies in the plan's sim, or
+  leaves the field.
+- Replayed (v3plan12, base3 seeds 2 / 6, everything else on; diversion only in brackets): doomed enemy-snapshots 51 / 97,
+  candidates 71 / 49, tested 25 / 31, kept 5 / 3 (9 / 5), the enemy's death slipped 3 / 13 (6 / 16), tied with no better
+  trade 7 / 7, trouble 2 / 1, skipped (cluster changed otherwise) 8 / 6. The kept ones' doomed enemy dies 0.03 / 0.27 s
+  sooner (0.18 / 0.43). Plan dealt per CAT ship-snapshot 982 -> 976 / 1029 -> 1030 (off: 1030 -> 1032 / 1037 -> 1039).
+  0.2 more sims a snapshot.
+- Unit tests: OverkillDivertTests (in range, flankers, the cone and its knob, an in-range ally that flies elsewhere,
+  furthest first; the sim skipping the doomed enemy under closest and safe).

@@ -99,7 +99,12 @@ class VanillaSim(
                  /** Seconds from the snapshot of each use of its ship system (mobility systems and the displacer). */
                  val sysStarts: List<Float> = emptyList(),
                  /** [rawBy] split by delivery: projectile, missile, beam. */
-                 val rawByDel: Map<String, FloatArray> = emptyMap())
+                 val rawByDel: Map<String, FloatArray> = emptyMap(),
+                 /**
+                  * As a shooter: the flux its hits put on enemy shields over the run (the hits the shields took;
+                  * [DefenseOutcome.shieldBy]), the flux trade's credit ([org.starficz.combataitweaks.plan.Judge.fluxTrade]).
+                  */
+                 val shieldFluxDealt: Float = 0f)
 
     internal val steps = snap.params.steps
     internal val inputs = snap.fullInputs()
@@ -1131,8 +1136,10 @@ class VanillaSim(
                 "${w.mode.name.take(6)} ${w.kind.name.take(4)} r%.0f d%.0f: %.0f shots %.0f dmg".format(w.range, w.damage, v[0], v[1]) })
         val out = HashMap<String, Result>()
         for (a in agents) for ((src, acc) in a.rawByAcc) a.rawBy[src] = acc[0]
+        val shieldFluxBy = shieldFluxBy()
         for (a in agents) out[a.id] = Result(a.owner, a.tl, a.stepper?.finish(), a.def?.maxFlux ?: 1f, a.vents, a.raw,
-            firedBy[a.id], landedBy[a.id], a.rawBy, a.targets, a.def, a.rawAll, dealtAllBy[a.id], a.sysStarts, a.rawByDel)
+            firedBy[a.id], landedBy[a.id], a.rawBy, a.targets, a.def, a.rawAll, dealtAllBy[a.id], a.sysStarts, a.rawByDel,
+            shieldFluxBy[a.id] ?: 0f)
         for (f in fighters) if (!f.phantom) out[f.id] = Result(f.ship.owner, f.tl, null, 1f, emptyList())
         return out
     }
@@ -1238,6 +1245,21 @@ class VanillaSim(
      * every [STEER_STEPS] steps with [Steer] on everyone's positions at the start of that step; in between it keeps
      * thrusting toward the last desired velocity.
      */
+    /** Per shooter, the flux its hits put on enemy shields over the run ([DefenseOutcome.shieldBy], hostile targets only). */
+    private fun shieldFluxBy(): Map<String, Float> {
+        val out = HashMap<String, Float>()
+        val owner = HashMap<String, Int>()
+        for (a in agents) owner[a.id] = a.owner
+        for (a in agents) {
+            val o = a.stepper?.out ?: continue
+            for ((src, acc) in o.shieldBy) {
+                if (owner[src] == a.owner) continue
+                out[src] = (out[src] ?: 0f) + acc[0]
+            }
+        }
+        return out
+    }
+
     internal inner class CatSteering(val policy: CatPolicy, val catPaths: Map<String, Timeline>?) {
         /** When its sim vent ended (-1: not yet); it advances again once its shield is back up. */
         val ventOver = FloatArray(agents.size) { -1f }
@@ -1274,6 +1296,10 @@ class VanillaSim(
         val retreatAtOf = FloatArray(agents.size) { policy.retreatAt(agents[it].id) }
         val ventAtOf = FloatArray(agents.size) { policy.ventAt(agents[it].id) }
 
+        /** Each CAT agent's diverted-off enemy ([CatPolicy.avoid]) as an agent index (-1: none). */
+        private val avoidIdx = IntArray(agents.size) { k ->
+            if (!agents[k].cat) -1 else policy.avoid(agents[k].id)?.let { e -> agents.indexOfFirst { it.id == e } } ?: -1
+        }
         /** Each agent's target rule (non-CAT ships: closest, unused). */
         private val rules = Array(agents.size) { k -> if (agents[k].cat) policy.rule(agents[k].id) else TargetRule.CLOSEST }
         /** The rules' view of the ships, only when some steered ship flies a rule other than closest. */
@@ -1308,11 +1334,12 @@ class VanillaSim(
         private fun pickTarget(a: Agent, i: Int): Int {
             val sc = scene
             val rule = rules[a.index]
-            if (sc == null || rule == TargetRule.CLOSEST) return closestEnemy(a)
+            val skip = avoidIdx[a.index]
+            if (sc == null || rule == TargetRule.CLOSEST) return closestEnemy(a, skip)
             // the previous snapshot's target at t = 0, so the live ship keeps it unless another is clearly better
             val cur = if (i == 0) policy.previous(a.id)?.let { id -> agents.indexOfFirst { it.id == id } } ?: -1 else target[a.index]
-            val t = sc.pick(rule, a.index, cur)
-            return if (t >= 0) t else closestEnemy(a)
+            val t = sc.pick(rule, a.index, cur, skip)
+            return if (t >= 0) t else closestEnemy(a, skip)
         }
 
         fun beginStep(i: Int, time: Float) {
@@ -1403,11 +1430,12 @@ class VanillaSim(
             if (face.isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, face, DT)
         }
 
-        private fun closestEnemy(a: Agent): Int {
+        /** [a]'s closest live enemy, not [skip] (an agent index; -1: none skipped). */
+        private fun closestEnemy(a: Agent, skip: Int = -1): Int {
             var best = -1
             var bestD = Float.MAX_VALUE
             for (e in agents) {
-                if (e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
+                if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.index == skip) continue
                 val d = dist(a, e) - e.ship.collisionRadius
                 if (d < bestD) { bestD = d; best = e.index }
             }
