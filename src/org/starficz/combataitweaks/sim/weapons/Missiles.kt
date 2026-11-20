@@ -10,6 +10,9 @@ import kotlin.math.sqrt
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.model.*
 
+/** Where a missile whose target is gone goes ([MissileSim.retargetLive]): the sim of its new target, or null. */
+fun interface MissileRetarget { fun pick(x: Float, y: Float, owner: Int): MissileSim? }
+
 /** Ships a missile can run into on its way to its target ([MissileSim.blockers]). */
 fun interface MissileBlockers {
     /**
@@ -288,6 +291,30 @@ class MissileSim(
         if (m.owner == targetOwner) return
         if (!m.info.isMine && m.targetId != null && m.targetId != target.shipId) return
         live += Flight(m).also { it.tracks = tracksFor(m) }
+    }
+
+    /**
+     * This sim's target is gone (a hulk): every live missile that steers re-acquires the nearest hostile ship
+     * (MissileAI.java:197-199, 312-350, RC7: isTargetValid fails, acquireAndPrepare picks the nearest to the missile;
+     * HeatseekerAI likewise every 0.5-1 s) and moves to that ship's sim from its next step, turning to it before it
+     * thrusts again. The sim used to fly them on at the wreck.
+     */
+    fun retargetLive(pick: MissileRetarget) {
+        var k = 0
+        while (k < live.size) {
+            val f = live[k]
+            val info = f.m.info
+            if (f.flight < 0f || f.m.targetId == null || info.isMine || info.maxTurnRate <= 0f || info.aiType == "ROCKET" ||
+                (info.dem != null && f.dem != DemState.WAIT)) { k++; continue }
+            val to = pick.pick(f.x, f.y, f.m.owner)
+            if (to == null || to === this) { k++; continue }
+            val m = f.m
+            val moved = InFlightMissile(f.x, f.y, f.vx, f.vy, f.facing, f.angVel, m.owner, m.damage, m.emp, m.kind, m.softFlux,
+                info, f.flight, to.target.shipId, m.conservative, f.dem, f.demElapsed, m.sourceId, f.hp, m.radius,
+                m.spawnX, m.spawnY)
+            to.live += Flight(moved).also { nf -> nf.tracks = to.tracksFor(moved); nf.next = f.next; nf.seeking = false }
+            live[k] = live[live.size - 1]; live.removeAt(live.size - 1)
+        }
     }
 
     /**
@@ -765,5 +792,20 @@ internal fun VanillaSim.missileBlockers(sinks: Map<String, FireControl>, deliver
                 m.conservative, x0, y0, m.sourceId))
             true
         }
+    }
+}
+/** [MissileRetarget] over the vanilla sim's ships: the nearest live ship hostile to the missile with a missile sim. */
+internal fun VanillaSim.nearestMissileSim(sims: Map<String, MissileSim>): MissileRetarget {
+    val simAt = Array(agents.size) { sims[agents[it].id] }
+    return MissileRetarget { x, y, owner ->
+        var best: MissileSim? = null; var bestD = Float.MAX_VALUE
+        for (a in agents) {
+            if (a.owner == owner || a.owner !in 0..1 || !alive(a)) continue
+            val s = simAt[a.index] ?: continue
+            val dx = a.body.x - x; val dy = a.body.y - y
+            val d = dx * dx + dy * dy
+            if (d < bestD) { bestD = d; best = s }
+        }
+        best
     }
 }

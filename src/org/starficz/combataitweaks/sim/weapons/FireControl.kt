@@ -763,7 +763,9 @@ class Gunnery(
     }
 
     private fun regenAmmo(w: SimWeapon, st: WeaponState) {
-        if (st.ammo < 0 || w.ammoPerSecond <= 0f || st.ammo >= w.maxAmmo) return
+        if (st.ammo < 0 || w.ammoPerSecond <= 0f) return
+        // vanilla zeroes the accumulator whenever the magazine is full (trackers/_c79.advance, audit row 15)
+        if (st.ammo >= w.maxAmmo) { st.ammoAccrued = 0f; return }
         st.ammoAccrued += w.ammoPerSecond * dtShip
         val chunk = if (w.reloadSize > 0f) w.reloadSize else 1f
         while (st.ammoAccrued >= chunk && st.ammo < w.maxAmmo) {

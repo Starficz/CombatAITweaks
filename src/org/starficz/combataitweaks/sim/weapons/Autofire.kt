@@ -449,7 +449,9 @@ class FireDiscipline(
             for (k in members) {
                 val w = weapons[k]
                 shot += w.fluxCost
-                if (w.conservative) conserve = true
+                // vanilla's conserve (AttackAIModule.java:1792): limited ammo that never regenerates; the capture's flag
+                // also takes regen under 0.2/s (audit row 25)
+                if (w.conservative && w.ammoPerSecond <= 0f) conserve = true
                 if (costs[k] > 0f || w.fluxCost > 0f) usesFlux = true
                 if (w.pd) hasPd = true
                 val wt = when (w.size) { 2 -> 2f; 3 -> 4f; else -> 1f }
