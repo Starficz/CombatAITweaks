@@ -161,8 +161,9 @@ class SimShip(
 
     /**
      * The engine stats (include the zero-flux boost while it is active), without engine damage (the sim cuts them by
-     * its own engine state from the captured components) since 2026-11-20; before, the engine controller's effective
-     * values, engine damage included (counted twice) and 1 while the engines were disabled.
+     * its own engine state from the captured components) and the microburn's 3 s post-use boost since 2026-11-20;
+     * before, the engine controller's effective values, engine damage included (counted twice) and 1 while the
+     * engines were disabled.
      */
     val maxSpeed: Float,
     val acceleration: Float,

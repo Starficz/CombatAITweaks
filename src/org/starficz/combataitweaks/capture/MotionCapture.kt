@@ -39,6 +39,9 @@ class MotionCapture(
 /** Engine damage's modifier id on the engine stats (ship/_c85.java:54 ENGINE_DAMAGE_KEY, :437; RC4). */
 private const val ENGINE_DAMAGE_PENALTY = "engine_damage_penalty"
 
+/** The microburn's post-use boost's modifier id (MicroBurnStats.PBBoostPostSystemUse.BONUS_ID, data/shipsystems/scripts). */
+private const val MICROBURN_POST_BOOST = "PBBoostPostSystemUse_bonus"
+
 /** Toggle systems (burn drive toggle and the like) have no fixed active time; assume they stay on this long. */
 private const val TOGGLE_ACTIVE_TIME = 10f
 
@@ -96,8 +99,10 @@ private fun ShipAPI.toSimShip(): SimShip {
     // Always from the stats, never the engine controller's effective getters (ShipAPI.getMaxSpeed() & co.): those
     // include engine damage's "engine_damage_penalty" mult (1 - disabled share on all five stats,
     // ship/_c85.java:426-450), which the sim applies again from the captured engine components (Defense.engineMult),
-    // and read 1 for everything while the engines are disabled (_c85.java:499-505).
-    val leftOut = listOfNotNull(ownEffect, travelEffect, ENGINE_DAMAGE_PENALTY)
+    // and read 1 for everything while the engines are disabled (_c85.java:499-505). Left out too: the microburn's
+    // post-use boost (MicroBurnStats.PBBoostPostSystemUse, its own id: +200 % acceleration, deceleration and turn
+    // acceleration, +100 % turn rate for 3 s after each use, kept as the ship's agility for the whole forecast).
+    val leftOut = listOfNotNull(ownEffect, travelEffect, ENGINE_DAMAGE_PENALTY, MICROBURN_POST_BOOST)
     // (the effective getters' floor of 1, _c85.java:522-544)
     fun com.fs.starfarer.api.combat.MutableStat.noSys(): Float = valueWithout(leftOut).coerceAtLeast(1f)
     var topSpeed = mutableStats.maxSpeed.noSys()
