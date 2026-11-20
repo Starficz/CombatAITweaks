@@ -456,6 +456,11 @@ class SimShooter(
     val aimAccuracy: Float = 0f,
     /** pd_best_target_leading (Integrated Point Defense AI): its PD weapons lead perfectly (private.java:226-233). */
     val pdBestLeading: Boolean = false,
+    /**
+     * Its attack module's lockouts at the snapshot: seconds left per weapon group (by [SimWeapon.group], 0: free);
+     * empty: not captured (older snapshots, other mods' AIs), every group free.
+     */
+    val attackLocks: FloatArray = FloatArray(0),
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f

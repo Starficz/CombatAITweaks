@@ -1,0 +1,28 @@
+package org.starficz.combataitweaks.sim
+
+// Unit tests for the captured attack-module lockouts (SimShooter.attackLocks -> AttackState.lock): a group locked at
+// the snapshot stays out of the attack module's choice for the seconds left; uncaptured, every group starts free.
+
+import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.vanilla.AttackState
+
+private fun grouped(group: Int) = SimWeapon(
+    mountX = 0f, mountY = 0f, slotAngle = 0f, arc = 30f, turnRate = 90f, angle = 0f, range = 800f, mode = FireMode.PROJECTILE,
+    damage = 100f, emp = 0f, kind = DamageKind.ENERGY, softFlux = false, chargeUp = 0f, burstSize = 1, burstDelay = 0.1f,
+    burstDuration = 0f, cooldown = 1f, fluxCost = 0f, phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0,
+    disabledFor = 0f, ammo = -1, maxAmmo = 0, ammoPerSecond = 0f, reloadSize = 0f, speed = 1000f, spread = 0f,
+    conservative = false, noAim = false, missile = null, sustainedDps = 100f, group = group,
+)
+
+internal fun attackLockTests() {
+    // the ship's groups 1 and 3 (the attack state orders groups by index: 1 is its first, 3 its second)
+    val ws = listOf(grouped(3), grouped(1), grouped(3))
+    val free = AttackState(ws)
+    check(free.lock.all { it < 0f }, "attack locks: not captured, every group starts free") { free.lock.joinToString() }
+    val locked = AttackState(ws, floatArrayOf(0f, 0f, 0f, 4.5f, 0f, 0f, 0f))
+    near(locked.lock[1], 4.5f, 1e-6f, "attack locks: a captured lockout holds its group for the seconds left")
+    check(locked.lock[0] < 0f, "attack locks: a group free at the snapshot stays free") { locked.lock.joinToString() }
+    val short = AttackState(ws, floatArrayOf(0f, 2f))
+    near(short.lock[0], 2f, 1e-6f, "attack locks: groups past the captured list's end start free, the rest as captured")
+    check(short.lock[1] < 0f, "attack locks: a group index outside the captured list starts free") { short.lock.joinToString() }
+}

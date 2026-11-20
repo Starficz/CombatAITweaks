@@ -295,6 +295,7 @@ object SnapshotCodec {
         w.key("missileSpeed"); encBonus(w, x.missileSpeed)
         w.key("aimAccuracy"); w.num(x.aimAccuracy)
         w.key("pdBestLeading"); w.bool(x.pdBestLeading)
+        w.key("attackLocks"); w.floats(x.attackLocks)
         w.endObj()
     }
 
@@ -322,6 +323,7 @@ object SnapshotCodec {
         missileSpeed = if (o.has("missileSpeed")) decBonus(o.obj("missileSpeed")) else Bonus.NONE,
         aimAccuracy = if (o.has("aimAccuracy")) o.f("aimAccuracy") else 0f,
         pdBestLeading = if (o.has("pdBestLeading")) o.b("pdBestLeading") else false,
+        attackLocks = if (o.has("attackLocks")) o.floats("attackLocks") else FloatArray(0),
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {

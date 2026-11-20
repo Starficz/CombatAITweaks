@@ -111,7 +111,7 @@ internal class AttackTarget {
  * Vanilla's attack module state for one ship ([VanillaSim.Gun.atk]; AttackAIModule.java, RC7): its weapon groups,
  * their lockouts, the plan it fires, its ship target, the friendly-fire holds and its scratch.
  */
-internal class AttackState(weapons: List<SimWeapon>) {
+internal class AttackState(weapons: List<SimWeapon>, locks: FloatArray = FloatArray(0)) {
     /** The ship's weapon groups (by [SimWeapon.group]; older snapshots: by missile type or gun type), weapon indices. */
     val groups: Array<IntArray>
     /** Per group: its static flags ([G_NO_AIM]...). */
@@ -156,7 +156,11 @@ internal class AttackState(weapons: List<SimWeapon>) {
             else byKey.getOrPut(w.missile ?: "${w.mode}/${w.kind}/${w.damage}/${w.range}") { ArrayList() } += k
         }
         groups = (byGroup.values + byKey.values).map { it.toIntArray() }.toTypedArray()
-        lock = FloatArray(groups.size) { -1f }
+        // the captured lockouts (seconds left at t = 0, by the ship's weapon group index); none: every group free
+        lock = FloatArray(groups.size) { gi ->
+            val g = weapons[groups[gi][0]].group
+            if (g in locks.indices && locks[g] > 0f) locks[g] else -1f
+        }
         gflags = IntArray(groups.size) { gi -> groupFlags(weapons, groups[gi]) }
     }
 

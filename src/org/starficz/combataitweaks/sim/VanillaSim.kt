@@ -553,7 +553,7 @@ class VanillaSim(
         val force = BooleanArray(shooter.weapons.size)
         /** The attack module's plan target's agent index (-1: none yet), and its state ([attackModule], [AttackState]). */
         var planAgent = -1
-        val atk = AttackState(shooter.weapons)
+        val atk = AttackState(shooter.weapons, shooter.attackLocks)
         var sysUses = shooter.systemThreat?.uses ?: 0
         /** The drone strike's drones (fractional: the next one rebuilding), at most, its AI's next evaluation. */
         val dsMax = shooter.systemThreat?.takeIf { it.isDroneStrike() }?.let { if (it.maxDrones > 0) it.maxDrones else 2 } ?: 0
