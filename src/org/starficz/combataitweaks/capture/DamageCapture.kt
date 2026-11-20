@@ -84,9 +84,6 @@ private class Geometry(
 /** Enemy ships this close to a protected ship get their defences captured: its fire is resolved on them (§13.2). */
 private const val TARGET_CAPTURE_RANGE = 4000f
 
-/** Each weapon's live/spec refire ratio, last seen out of a burst (see the capture's fire rate). Main thread only. */
-private val refireRatios = java.util.WeakHashMap<WeaponAPI, Float>()
-
 fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
     val rules = captureRules()
     val shooters = ArrayList<SimShooter>()
@@ -356,21 +353,15 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
     val projSpec = spec as? ProjectileWeaponSpecAPI
     val beamSpec = spec as? BeamWeaponSpecAPI
     val specRefire = projSpec?.refireDelay ?: 0f
-    // the live refire delay is the weapon's current one: mid-burst it is the burst delay (n41: a Locust launcher caught
-    // mid-burst read 0.1 s for its 5 s cooldown, and the ratio shrank its burst delay to nothing, so the sim fired 414
-    // missiles per launcher in 10 s against ~37 real). Mid-burst: the spec's delay x the ratio last seen out of a burst.
-    // The live delay can read the burst delay outside isInBurst too (a burst's last shot, a weapon disabled mid-burst):
-    // the ratio became burstDelay / refire (base3 seed 6: an eagle's needler read 0.05 for its 4.55 s cooldown, 1/91,
-    // and kept it while out of range, never firing again; the sim fired it at 15,500 dps and its own flux margin passed
-    // the ship's cap, so the planner held it "unsaveable" for 3 minutes. base2: 1,482 such weapon-snapshots, seeds 1
-    // and 4 most). A delay at the burst delay's scale on a weapon whose cooldown is well above it is mid-burst.
-    val specBurstDelay = projSpec?.burstDelay ?: 0f
-    val burstScale = specBurstDelay > 0f && spec.burstSize > 1 && specRefire > specBurstDelay * 2f &&
-        w.refireDelay > 0f && w.refireDelay < (specBurstDelay + specRefire) / 2f
-    val inBurst = runCatching { w.isInBurst }.getOrDefault(false) || burstScale
-    val refireRatio = if (inBurst) refireRatios[w] ?: 1f
-        else (if (specRefire > 0f && w.refireDelay > 0f) w.refireDelay / specRefire else 1f).also { refireRatios[w] = it }
-    val liveRefire = if (inBurst && specRefire > 0f) specRefire * refireRatio else w.refireDelay
+    // Timings come from the spec. The weapon's fire tracker is built from the spec's refire delay, burst delay and
+    // charge time (ship/A/J.java:137-147, RC4) and keeps them; the ship's fire-rate stat runs its clock faster
+    // ([rof] below). getRefireDelay() only reads the tracker timer's current length: the burst delay during a burst,
+    // and left there by a mid-burst reset (trackers/_c87 øO0000) or a script's setRefireDelay (canister flak), until
+    // the next burst ends. A ratio learned from it (before 2026-11-20) caught those transients and kept them: n41 a
+    // Locust at 0.1 s for its 5 s cooldown; base3 seed 6 an eagle's needler at 1/91 of its cooldown (15,500 dps in the
+    // sim, its own flux margin past the ship's cap, "unsaveable" at full hull for 3 minutes); base2 1,482 such
+    // weapon-snapshots. No spec delay (a weapon type without one): the live value.
+    val liveRefire = if (specRefire > 0f) specRefire else w.refireDelay
     // fire rate (translation of obfuscated code: the projectile and burst beam weapon trackers, combat.entities.ship.A.J
     // and A.G): the ship's fire-rate stat for the weapon's type isn't in getRefireDelay(); it runs the weapon's clock
     // faster (projectile weapons: charge, burst delay and cooldown; burst beams: the cooldown), never below
@@ -383,7 +374,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
     }.coerceAtLeast(0.01f)
     val rof = liveRof / sys.rof.now
     val burst = if (w.isBeam) 1 else spec.burstSize.coerceAtLeast(1)
-    val burstDelay = refireDelay((projSpec?.burstDelay ?: 0f) * refireRatio, rof)
+    val burstDelay = refireDelay(projSpec?.burstDelay ?: 0f, rof)
     // Burst beams ramp (translation of obfuscated code: the beam weapon tracker and BeamWeaponRay): brightness goes
     // 0 -> 1 linearly over the charge-up, holds for the burst, then 1 -> 0 over the charge-down, and damage scales
     // with brightness squared, so each ramp is worth a third of its length at full power. The sim fires at full power
