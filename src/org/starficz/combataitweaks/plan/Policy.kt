@@ -38,8 +38,14 @@ class CatPolicy(
      * and seen fire only.
      */
     private val incoming: Map<String, CatShield.Forecast> = emptyMap(),
+    /**
+     * Seconds every ship's retreat comes before its [retreatAt] in this sim: the frame AI retreats once the published
+     * retreat time is within [Tuning.retreatBuffer] (FrameAI.move), so the sims that forecast the flown plan (the search's
+     * published-plan sims) use that lead; the search's own tries use 0 (each sim tests the exact retreat time it records).
+     */
+    private val retreatLead: Float = 0f,
 ) {
-    fun retreatAt(id: String): Float = retreatAt[id] ?: NEVER
+    fun retreatAt(id: String): Float = (retreatAt[id] ?: NEVER).let { if (it >= NEVER) it else it - retreatLead }
     fun ventAt(id: String): Float = ventAt[id] ?: NEVER
     fun bleed(id: String): Float = bleed[id] ?: 0f
     fun rule(id: String): TargetRule = rule[id] ?: TargetRule.CLOSEST

@@ -62,6 +62,7 @@ fun main() {
     missileVolleyTests()
     shieldBleedTests()
     ventDangerTests()
+    policyTests()
     println()
     println("UNIT TESTS: $passed ok, $failed failed")
     if (failed > 0) kotlin.system.exitProcess(1)

@@ -448,7 +448,9 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     private class Plan(val tries: Map<String, Float>, val vents: Map<String, Float>, val bleed: Map<String, Float>,
                        val rules: Map<String, TargetRule>, val previous: Map<String, String>,
                        val incoming: Map<String, CatShield.Forecast> = emptyMap()) {
-        fun policy(vents: Map<String, Float> = this.vents) = CatPolicy(tries, vents, bleed, rules, previous, incoming)
+        /** Seconds CAT ships retreat before their tries ([CatPolicy] retreatLead): the flown plan's sims only. */
+        var lead = 0f
+        fun policy(vents: Map<String, Float> = this.vents) = CatPolicy(tries, vents, bleed, rules, previous, incoming, lead)
     }
 
     /**
@@ -494,7 +496,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         for (id in snap.cat) branch[id] = switch[id] ?: chosenOf(id)
         return planOf(snap, byId, branch, if (ruleSwitch.isEmpty()) rules else rules + ruleSwitch) { id, b ->
             (all[b]!![id] ?: brackets[id])?.published() ?: NEVER
-        }
+        }.also { it.lead = Tuning.retreatBuffer }   // the frame AI retreats this much before the published time
     }
 
     /**
