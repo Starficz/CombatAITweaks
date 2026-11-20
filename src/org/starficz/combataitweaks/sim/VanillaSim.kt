@@ -414,8 +414,7 @@ class VanillaSim(
         var dsNextEval = 0f
         /** The EMP AI's next evaluation. */
         var empNextEval = 0f
-        /** Per target: an ally blocks the line (friendly-fire hold), and the target's agent index (-1: none). */
-        val blocked = BooleanArray(targets.size)
+        /** Per target: its agent index (-1: none). */
         var targetAgent: IntArray? = null
         /**
          * Autofire's ammo latches (private.java:134-181, RC7): USE_LESS_VS_SHIELDS weapons, and regenerating-ammo
@@ -722,8 +721,9 @@ class VanillaSim(
                 }
                 if (g.regen.isNotEmpty()) regenHolds(g, gf?.body ?: a?.body, i, agentById)
                 if (a != null) {
-                    if ((i + gk) % LOF_STEPS == 0) lineOfFire(g, a, agentById)
-                    g.volley.blocked = g.blocked
+                    // per weapon: allies and hulks in its line of fire hold it (AttackState.lof)
+                    if ((i + gk) % LOF_STEPS == 0) lineOfFire(g, a, agentById, i)
+                    ffHolds(g)
                 }
                 // vanilla's DO_NOT_USE_FLUX reaches autofire too (vanilla ships; CAT ships fly their own AI)
                 if (a != null && !a.cat) g.volley.noFlux = doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)

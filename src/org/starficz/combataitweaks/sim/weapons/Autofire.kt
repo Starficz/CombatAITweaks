@@ -75,6 +75,11 @@ class Volley(
     var aimAt: IntArray? = null
     var aimPending = false
     /**
+     * The target autofire prefers (an index in [targets]; -1 none), when it isn't [shipTarget] (-2): for vanilla's AI
+     * the ship target its attack module sets (AttackAIModule.java:294, :308, RC7), not the maneuver target.
+     */
+    var priority = -2
+    /**
      * Vanilla's DO_NOT_USE_FLUX on the ship this step (the vanilla sim sets it): autofire switches off every group
      * with a flux-using weapon (AutofireManagerV2.java:88, :231, RC7) and leaves the rest as they were.
      */
@@ -105,10 +110,11 @@ class Volley(
     private fun retarget(i: Int) {
         val sx = timeline.x[i]; val sy = timeline.y[i]; val sf = timeline.facing[i]
         val aim = aimAt
+        val pri = if (priority == -2) shipTarget else priority
         for (k in weapons.indices) {
             val ov = aim?.get(k) ?: -1
             if (ov >= 0 && fits(k, targets[ov], i, sx, sy, sf) >= 0f) { current[k] = ov; continue }
-            if (shipTarget >= 0 && fits(k, targets[shipTarget], i, sx, sy, sf) >= 0f) { current[k] = shipTarget; continue }
+            if (pri >= 0 && fits(k, targets[pri], i, sx, sy, sf) >= 0f) { current[k] = pri; continue }
             val cur = current[k]
             if (cur >= 0 && fits(k, targets[cur], i, sx, sy, sf) >= 0f) continue
             var best = -1

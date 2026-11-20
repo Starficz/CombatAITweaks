@@ -59,12 +59,15 @@ private fun rof(w: SimWeapon): Float =
 private fun burstTime(w: SimWeapon): Float =
     if (w.mode == FireMode.BURST_BEAM) w.burstDuration else w.burstDelay * max(0, w.burstSize - 1)
 
+private fun isBeam(w: SimWeapon) = w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM
+
 /**
  * One (group, target) evaluation of the attack module (AAM.java:727-1710), and the per-weapon temporaries of its
  * weapon loop: scratch, reused ([AttackState.cur], [AttackState.best]).
  */
 internal class AttackEval {
-    var group = -1; var agent = -1; var ti = -1; var d = 0f; var speed = Float.MAX_VALUE
+    /** Its group, target (an agent, or a fighter in [VanillaSim.fighterList]), the target's index in the gun's targets, distance. */
+    var group = -1; var agent = -1; var fighter = -1; var ti = -1; var d = 0f; var speed = Float.MAX_VALUE
     /** The plan: score, fire duration, maxShots, aim time, weapons in reach, beams (speed > 100000), speed sum, flux to fire. */
     var score = 0f; var dur = Float.MAX_VALUE; var maxShots = Float.MAX_VALUE; var aim = 0f
     var count = 0; var nInf = 0; var speedSum = 0f; var fluxCost = 0f; var minRange = 10000f
@@ -75,11 +78,10 @@ internal class AttackEval {
     var dur0 = Float.MAX_VALUE; var hasAmmo = false
     // per weapon (the weapon loop's locals)
     var wt = 0f; var travel = 0f; var dissGain = 0f; var dist = 0f; var noAimLike = false; var conserveAt = 0f
-    var ammo = 0; var uses = false; var overkill = false; var excess = 0f; var once1 = false
-    var big = false; var useIt = false; var reserve = false; var kinHold = false; var hold = false
+    var ammo = 0; var uses = false; var overkill = false; var excess = 0f; var once1 = false; var hold = false
 
-    fun reset(gi: Int, t: Agent, tIndex: Int, dist: Float) {
-        group = gi; agent = t.index; ti = tIndex; d = dist
+    fun reset(gi: Int, tg: AttackTarget, tIndex: Int) {
+        group = gi; agent = tg.agent; fighter = tg.fighter; ti = tIndex; d = tg.d
         score = 0f; dur = Float.MAX_VALUE; maxShots = Float.MAX_VALUE; aim = 0f
         count = 0; nInf = 0; speedSum = 0f; fluxCost = 0f; minRange = 10000f
         strike = false; once = false; noAim = false; ff = false; alt = -1
@@ -89,8 +91,14 @@ internal class AttackEval {
 
 /** The target-level inputs of an evaluation (AAM.java:765-998, 907-919), shared by its groups. */
 internal class AttackTarget {
-    var r = 0f; var d = 0f; var hp = 0f; var maxHp = 0f; var rating = 0f; var armorNow = 0f
-    var shielded = false; var omni = false; var phaseShip = false; var noDefences = false
+    /** An agent's index, or (-1) a fighter's index in [VanillaSim.fighterList]. */
+    var agent = -1; var fighter = -1
+    var x = 0f; var y = 0f; var vx = 0f; var vy = 0f; var facingDeg = 0f
+    var r = 0f; var d = 0f; var hp = 0f; var maxHp = 0f; var rating = 0f; var armorFace = 0f
+    var ord = 2; var hullClass = HullClass.OTHER; var isFighter = false; var module = false; var phased = false
+    var venting = false; var diss = 0f; var fluxPerDamage = 1f; var shieldTaken = 1f; var shieldArc = 0f
+    var shieldUp = false; var heavy = 0
+    var shielded = false; var omni = false; var frontShield = false; var phaseShip = false; var noDefences = false
     /** Shield on and facing us within max(30, arc) (var126), facing within 120 of its facing (var127), within arc + 130 (var128); we're within its front 120 (var129). */
     var facing = false; var front = false; var near = false; var inFront = false
     var closing = 0f; var crossing = 0f; var speed = 0f; var bearing = 0f
@@ -101,7 +109,7 @@ internal class AttackTarget {
 
 /**
  * Vanilla's attack module state for one ship ([VanillaSim.Gun.atk]; AttackAIModule.java, RC7): its weapon groups,
- * their lockouts, the plan it fires and its scratch.
+ * their lockouts, the plan it fires, its ship target, the friendly-fire holds and its scratch.
  */
 internal class AttackState(weapons: List<SimWeapon>) {
     /** The ship's weapon groups (by [SimWeapon.group]; older snapshots: by missile type or gun type), weapon indices. */
@@ -113,18 +121,33 @@ internal class AttackState(weapons: List<SimWeapon>) {
     /** The plan: its group (-1: none), target index in the gun's targets, timeout, duration, fire clock, aim time and clock. */
     var group = -1; var ti = -1; var until = 0f; var dur = 0f; var elapsed = 0f; var aim = 0f; var aimed = 0f
     var maxShots = Float.MAX_VALUE; var ammo0 = 0; var strike = false; var ff = false; var noAim = false
-    /** The plan's group uses flux, and its weapons' mean projectile speed (MAX_VALUE: beams only). */
-    var flux = false; var speed = Float.MAX_VALUE
+    /** The plan's fighter target ([VanillaSim.fighterList] index; -1: a ship, [VanillaSim.Gun.planAgent]). */
+    var fighter = -1
+    /** The plan's group uses flux, its weapons' mean projectile speed (MAX_VALUE: beams only), longest burst, least range. */
+    var flux = false; var speed = Float.MAX_VALUE; var burst = 0f; var minRange = 0f
     /** Alternating: the weapon the plan fires (-1: every weapon, or a same-weapon group's rotation), the rotation. */
     var alt = -1; var rot = 0
     /** Vanilla's alternating trigger pull timer (a module field: kept across plans), and the next selection. */
     var pull = 0.15f; var nextEval = 0f
+    /**
+     * The ship target (an index in the gun's targets; -1 none; -2 not set yet): vanilla's AI sets it only here, to the
+     * plan's target while it fires, and clears it on an abort; autofire prefers it (AAM.java:294, :308).
+     */
+    var shipTarget = -2
     /** The primary group's and the best gun group's range (vanilla's øO0000 and String), whether it has a gun (Õo0000). */
     var primaryRange = -1f; var gunRange = 2000f; var hasGun = false
     /** Manual weapons (never autofired: [VanillaSim.Gun.manual]), set on first use. */
     var manual: BooleanArray? = null
     /** Per weapon, the attack module's aim target while it plans (-1: none). */
     val aimArr = IntArray(weapons.size) { -1 }
+    /** Per weapon: an ally or a hulk in its line of fire ([lineOfFire]); held for it ([ffHolds]); hold rewritten each step by another rule. */
+    val lof = BooleanArray(weapons.size)
+    val ffHeld = BooleanArray(weapons.size)
+    var fresh: BooleanArray? = null
+    /** The armor evaluator's scratch ([armorToward]) and per armor grid its cells' 20-degree sectors. */
+    val sectorSum = FloatArray(18)
+    val sectorN = IntArray(18)
+    val sectors = java.util.IdentityHashMap<ArmorInfo, IntArray>()
     val tgt = AttackTarget()
     var cur = AttackEval(); var best = AttackEval()
 
@@ -179,22 +202,25 @@ internal class AttackState(weapons: List<SimWeapon>) {
  * Vanilla's attack module (AAM.java:155-445, RC7): ONE plan at a time over the ship's weapon groups that aren't on
  * autofire (manual missile groups and groups the autofire discipline switched off). SELECT runs whenever no plan is
  * on: no candidate waits 1 s; a candidate starts FIRE, which times out after 3 s + its aim time. Each step of FIRE:
- * its target gone, its group back on autofire or the flux-efficiency vote failing aborts (a 0.25-0.75 s wait);
- * DO_NOT_USE_FLUX, a phased target (flux-using plans, own flux over 0.3), the aim clock, an ally in the line, or the
- * group not lined up (most of its weight not aimed) skip the step; else the trigger is pulled (alternating
- * same-weapon groups: once every 0.2-0.3 s) and the fire clock runs. The volley ends when its clock reaches the
- * duration or its shots are spent (maxShots): the group is locked out 3-6 s and SELECT runs at once. Every lockout is
- * cleared while the plan's target stays overloaded or venting over 4 s. Vanilla runs this while the ship vents or is
- * overloaded too: its plans "fire" nothing then and still lock their groups out.
+ * its target gone, its group back on autofire or the flux-efficiency vote failing aborts (a 0.25-0.75 s wait, the
+ * ship target cleared); DO_NOT_USE_FLUX, a phased target (flux-using plans, own flux over 0.3), the aim clock, a hulk
+ * or an ally in the line, or the group not lined up (most of its weight not aimed) skip the step; else the trigger is
+ * pulled (alternating same-weapon groups: once every 0.2-0.3 s) and the fire clock runs. The volley ends when its
+ * clock reaches the duration or its shots are spent (maxShots): the group is locked out 3-6 s and SELECT runs at
+ * once. Every lockout is cleared while the plan's target stays overloaded or venting over 4 s. Vanilla runs this
+ * while the ship vents or is overloaded too: its plans "fire" nothing then and still lock their groups out. A ship
+ * the vanilla AI flies gets its autofire priority target from here ([AttackState.shipTarget]).
  */
 internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, missiles: Boolean, guns: Boolean) {
     java.util.Arrays.fill(g.force, false)
     val st = g.atk
     if (st.manual == null) st.manual = BooleanArray(g.shooter.weapons.size).also { m -> for (k in g.manual) m[k] = true }
     if (st.primaryRange < 0f) atkRanges(st, g.shooter.weapons, a.ship.collisionRadius)
+    // the ship target: the snapshot's at first; cleared once it's gone (BasicShipAI.java:272-274)
+    if (st.shipTarget == -2) atkShipTarget(g, a, a.ship.shipTargetId?.let { g.index[it] } ?: -1)
+    else if (st.shipTarget >= 0 && g.targets[st.shipTarget].gone) atkShipTarget(g, a, -1)
     if (st.group >= 0) {
-        val t = agents[g.planAgent]
-        if (t.down() && max(t.overloadLeft(), t.ventLeft()) > 4f) java.util.Arrays.fill(st.lock, -1f)
+        if (atkTargetDown(st, g) && atkTargetDefenceless(st, g) > 4f) java.util.Arrays.fill(st.lock, -1f)
         if (time >= st.until) {
             atkEnd(g, a, time, "timeout")
             st.nextEval = time
@@ -203,7 +229,7 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
             val vt = g.volley.shipTarget
             val own = if (vt >= 0) g.targetAgent?.getOrNull(vt) ?: -1 else if (a.cat) -1 else a.target
             if (doNotUseFlux(a, time, if (own >= 0) agents[own] else null)) return
-            when (atkFire(g, a, t, time, i)) {
+            when (atkFire(g, a, time, i)) {
                 0 -> return
                 1 -> {
                     st.lock[st.group] = time + 3f + 3f * roll01(hash(a.id) + i, 7)
@@ -212,6 +238,7 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
                 }
                 else -> {
                     atkEnd(g, a, time, "abort")
+                    atkShipTarget(g, a, -1)
                     st.nextEval = time + 0.5f * (0.5f + roll01(hash(a.id) + i, 11))
                 }
             }
@@ -220,6 +247,18 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
     if (time < st.nextEval) return
     atkSelect(g, a, time, i, missiles || guns, guns)
 }
+
+/** Sets [g]'s ship target ([AttackState.shipTarget]) and, for a ship the vanilla AI flies, autofire's priority target. */
+private fun atkShipTarget(g: Gun, a: Agent, ti: Int) {
+    g.atk.shipTarget = ti
+    if (!a.cat) g.volley.priority = ti
+}
+
+private fun VanillaSim.atkTargetDown(st: AttackState, g: Gun): Boolean =
+    st.fighter < 0 && g.planAgent >= 0 && agents[g.planAgent].down()
+
+private fun VanillaSim.atkTargetDefenceless(st: AttackState, g: Gun): Float =
+    if (st.fighter >= 0 || g.planAgent < 0) 0f else agents[g.planAgent].let { max(it.overloadLeft(), it.ventLeft()) }
 
 /** Ends [g]'s plan: its weapons back to autofire targeting. */
 private fun VanillaSim.atkEnd(g: Gun, a: Agent, time: Float, why: String) {
@@ -231,23 +270,43 @@ private fun VanillaSim.atkEnd(g: Gun, a: Agent, time: Float, why: String) {
     g.volley.aimAt = null; g.volley.aimPending = true
 }
 
-/**
- * One FIRE step of [g]'s plan at [t] (AAM.java:297-432): 0 the plan goes on, 1 the volley is done, 2 aborted.
- * Approximated: the friendly-fire hold is the ship-to-target line ([lineOfFire], refreshed every [LOF_STEPS]), not
- * vanilla's group line then each weapon's; no hulks; DELAY_STRIKE_FIRE (a system AI's flag) isn't modelled.
- */
-private fun VanillaSim.atkFire(g: Gun, a: Agent, t: Agent, time: Float, i: Int): Int {
+/** The plan target's body (a ship or a fighter), null once it is dead. */
+private fun VanillaSim.atkBody(g: Gun): Body? {
     val st = g.atk
-    if (!alive(t)) return 2
+    if (st.fighter >= 0) return fighterList[st.fighter].takeIf { !it.dead }?.body
+    return agents[g.planAgent].takeIf { alive(it) }?.body
+}
+
+/**
+ * One FIRE step of [g]'s plan (AAM.java:297-432): 0 the plan goes on, 1 the volley is done, 2 aborted. The line of
+ * fire: a hulk on the ship-to-lead-point line skips the step (:331); with FF-capable weapons, an ally danger over 0.1
+ * on that line (any, for STRIKE) has each weapon checked along its own line ([lineOfFire]), any blocked skips (:332-386).
+ * Not modelled: DELAY_STRIKE_FIRE (a system AI's flag).
+ */
+private fun VanillaSim.atkFire(g: Gun, a: Agent, time: Float, i: Int): Int {
+    val st = g.atk
+    val tb = atkBody(g) ?: return 2
     if (!atkGroupOff(g, st.group)) return 2
-    if (t.phased && a.flux() > 0.3f && st.flux) return 0
+    atkShipTarget(g, a, st.ti)
+    val t = if (st.fighter < 0) agents[g.planAgent] else null
+    if (t != null && t.phased && a.flux() > 0.3f && st.flux) return 0
     if (!atkFluxOk(g, a, t, st.group, time)) return 2
     if (st.aimed < st.aim) { st.aimed += DT; return 0 }
-    if (st.ff && st.ti >= 0 && g.blocked[st.ti]) return 0
+    val r = if (t != null) t.ship.collisionRadius else fighterList[st.fighter].ship.collisionRadius
+    val lead = if (st.speed >= 100000f) 0f else min(3f, length(tb.x - a.body.x, tb.y - a.body.y) / max(1f, st.speed))
+    val px = tb.x + (tb.vx - a.body.vx) * lead; val py = tb.y + (tb.vy - a.body.vy) * lead
+    val skip = t?.index ?: -1
+    if (hulkBlocks(a, skip, a.body.x, a.body.y, px, py, tb.x, tb.y, r)) return 0
     val ks = st.groups[st.group]
+    val ws = g.shooter.weapons
+    if (st.ff) {
+        val loose = t == null || t.phased
+        val danger = ffDanger(a, skip, a.body.x, a.body.y, px, py, tb.x, tb.y, r, tb.vx, tb.vy, loose, st.speed, st.burst, st.minRange)
+        if (danger > 0.1f || (st.strike && danger > 0f)) for (k in ks) if (!ws[k].hint(WeaponHint.NO_MANUAL_FIRE) && st.lof[k]) return 0
+    }
     val sameAlt = st.alt < 0 && (st.gflags[st.group] and (AttackState.G_ALT or AttackState.G_SAME)) ==
         (AttackState.G_ALT or AttackState.G_SAME)
-    if (!atkReady(g, a, t, time, if (sameAlt) st.rot % ks.size else st.alt)) return 0
+    if (!atkReady(g, a, px, py, r, time, if (sameAlt) st.rot % ks.size else st.alt)) return 0
     var dt = DT
     if (sameAlt) {
         // one trigger pull every 0.2-0.3 s, 3 % of the frames skipped, each pull one frame of the volley clock
@@ -258,7 +317,6 @@ private fun VanillaSim.atkFire(g: Gun, a: Agent, t: Agent, time: Float, i: Int):
         dt = FRAME
     }
     if (st.dur > 0f && st.maxShots > 0f) {
-        val ws = g.shooter.weapons
         when {
             st.alt >= 0 -> g.force[ks[st.alt]] = true
             sameAlt -> {
@@ -292,19 +350,15 @@ private fun atkGroupOff(g: Gun, gi: Int): Boolean {
 }
 
 /**
- * Vanilla's "group lined up" vote (AAM.java:447-563): the plan's weapons in reach of the lead point, weighted by size
- * (S 1, M 2, L 3), aimed (within the target's angular radius; a STRIKE plan a quarter of it, a missile hardpoint
- * plus its lateral offset, x2) against not aimed; fire only when aimed outweighs. An alternating group counts its
- * active weapon only ([active], its index in the group; -1: all). The sim's turrets are taken as tracking the
- * target within their arc (its own gunnery still aims each shot).
+ * Vanilla's "group lined up" vote (AAM.java:447-563): the plan's weapons in reach of the lead point (px, py),
+ * weighted by size (S 1, M 2, L 3), aimed (within the target's angular radius [r]; a STRIKE plan a quarter of it, a
+ * missile hardpoint plus its lateral offset, x2) against not aimed; fire only when aimed outweighs. An alternating
+ * group counts its active weapon only ([active], its index in the group; -1: all). The sim's turrets are taken as
+ * tracking the target within their arc (its own gunnery still aims each shot).
  */
-private fun VanillaSim.atkReady(g: Gun, a: Agent, t: Agent, time: Float, active: Int): Boolean {
+private fun VanillaSim.atkReady(g: Gun, a: Agent, px: Float, py: Float, r: Float, time: Float, active: Int): Boolean {
     val st = g.atk
     val ws = g.shooter.weapons
-    val r = t.ship.collisionRadius
-    // the lead point at the plan's mean projectile speed (vanilla's OO0O lead, simplified: relative velocity x flight)
-    val lead = if (st.speed >= 100000f) 0f else min(3f, dist(a, t) / max(1f, st.speed))
-    val px = t.body.x + (t.body.vx - a.body.vx) * lead; val py = t.body.y + (t.body.vy - a.body.vy) * lead
     val cf = cos(Math.toRadians(a.body.facing.toDouble())).toFloat(); val sf = sin(Math.toRadians(a.body.facing.toDouble())).toFloat()
     var ready = 0f; var not = 0f
     val ks = st.groups[st.group]
@@ -325,7 +379,7 @@ private fun VanillaSim.atkReady(g: Gun, a: Agent, t: Agent, time: Float, active:
         val margin = (k15 * r + side) / (2f * Math.PI.toFloat() * max(1f, d)) * 360f
         var inA = inArc(a.body.facing + w.slotAngle, w.arc + margin * k17, mx, my, px, py)
         var range = w.range
-        if ((w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM) && range > 300f) range -= r * 0.4f
+        if (isBeam(w) && range > 300f) range -= r * 0.4f
         if (!inA && st.noAim) { range *= 0.9f; inA = true }
         if (!inA || d > range + r * 0.75f) continue
         // a turret tracking the target within its arc: off only by how far the target is outside the arc
@@ -370,8 +424,9 @@ private fun atkRanges(st: AttackState, ws: List<SimWeapon>, radius: Float) {
 }
 
 /**
- * SELECT (AAM.java:569-662): every (group not on autofire and not locked out, enemy ship within the farthest reach)
- * pair is evaluated ([atkEval]); the best score wins, the nearer on a tie. Flux-using groups only with [guns].
+ * SELECT (AAM.java:569-662): every (group not on autofire and not locked out, enemy within the farthest reach and
+ * not hidden by the fog of war at the capture) pair is evaluated ([atkEval]); the best score wins, the nearer on a
+ * tie; plans against fighters only when no ship has one (they sort last). Flux-using groups only with [guns].
  */
 private fun VanillaSim.atkSelect(g: Gun, a: Agent, time: Float, i: Int, others: Boolean, guns: Boolean) {
     val st = g.atk
@@ -382,23 +437,40 @@ private fun VanillaSim.atkSelect(g: Gun, a: Agent, time: Float, i: Int, others: 
     for (gi in st.groups.indices) if (atkCandidate(g, gi, time, others, guns)) { any = true; break }
     var found = false
     if (any) for (t in agents) {
-        if (t.owner == a.owner || t.owner !in 0..1 || !alive(t)) continue
+        if (t.owner == a.owner || t.owner !in 0..1 || !alive(t) || t.ship.fogHidden) continue
         val ti = g.index[t.id] ?: continue
         if (t.stepper == null || t.def == null) continue
         val d = dist(a, t)
         if (d - a.ship.collisionRadius - t.ship.collisionRadius > reach) continue
-        atkTarget(g, a, t, d, i)
-        for (gi in st.groups.indices) {
-            if (!atkCandidate(g, gi, time, others, guns)) continue
-            if (!atkEval(g, a, t, gi, ti, d, time, i)) continue
-            val c = st.cur; val b = st.best
-            if (!found || c.score > b.score || (c.score == b.score && (c.d - b.d).toInt() < 0)) {
-                st.cur = b; st.best = c; found = true
-            }
-        }
+        atkTargetShip(g, a, t, d, i)
+        if (atkGroups(g, a, ti, time, others, guns, found)) found = true
+    }
+    if (any && !found) for (fi in fighterList.indices) {
+        val f = fighterList[fi]
+        if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1 || f.ship.fogHidden) continue
+        val ti = g.index[f.ship.id] ?: continue
+        val d = length(f.body.x - a.body.x, f.body.y - a.body.y)
+        if (d - a.ship.collisionRadius - f.ship.collisionRadius > reach) continue
+        atkTargetFighter(g, a, fi, d, i)
+        if (atkGroups(g, a, ti, time, others, guns, found)) found = true
     }
     if (!found) { st.nextEval = time + 1f; return }
     atkStart(g, a, time)
+}
+
+/** Evaluates [g]'s candidate groups against the target in [AttackState.tgt]; true when one beat the best so far. */
+private fun VanillaSim.atkGroups(g: Gun, a: Agent, ti: Int, time: Float, others: Boolean, guns: Boolean, found0: Boolean): Boolean {
+    val st = g.atk
+    var found = found0; var beat = false
+    for (gi in st.groups.indices) {
+        if (!atkCandidate(g, gi, time, others, guns)) continue
+        if (!atkEval(g, a, gi, ti, time)) continue
+        val c = st.cur; val b = st.best
+        if (!found || c.score > b.score || (c.score == b.score && (c.d - b.d).toInt() < 0)) {
+            st.cur = b; st.best = c; found = true; beat = true
+        }
+    }
+    return beat
 }
 
 private fun atkCandidate(g: Gun, gi: Int, time: Float, others: Boolean, guns: Boolean): Boolean {
@@ -410,70 +482,112 @@ private fun atkCandidate(g: Gun, gi: Int, time: Float, others: Boolean, guns: Bo
 /** Starts the plan in [AttackState.best]: FIRE until 3 s + its aim time (AAM.java:654-660). */
 private fun VanillaSim.atkStart(g: Gun, a: Agent, time: Float) {
     val st = g.atk; val b = st.best
-    st.group = b.group; st.ti = b.ti; g.planAgent = b.agent
+    val ws = g.shooter.weapons
+    st.group = b.group; st.ti = b.ti; g.planAgent = b.agent; st.fighter = b.fighter
     st.dur = b.dur; st.maxShots = b.maxShots; st.aim = b.aim; st.aimed = 0f; st.elapsed = 0f
     st.until = time + 3f + b.aim
-    st.strike = b.strike; st.ff = b.ff; st.noAim = b.noAim; st.alt = b.alt; st.speed = b.speed
+    st.strike = b.strike; st.ff = b.ff; st.noAim = b.noAim; st.alt = b.alt; st.speed = b.speed; st.minRange = b.minRange
     st.flux = st.gflags[b.group] and AttackState.G_FLUX != 0
+    st.burst = 0f
+    for (k in st.groups[b.group]) if (!ws[k].hint(WeaponHint.NO_MANUAL_FIRE)) st.burst = max(st.burst, burstTime(ws[k]))
     st.ammo0 = atkAmmo(g, b.group)
     java.util.Arrays.fill(st.aimArr, -1)
     for (k in st.groups[b.group]) st.aimArr[k] = b.ti
     g.volley.aimAt = st.aimArr; g.volley.aimPending = true
     if (SimDebug.ship?.let { a.id.startsWith(it) } == true) SimDebug.out(
         "    atk t+%.2f %s plan group %d at %s: score %.1f dur %.2f maxShots %.0f aim %.2f".format(time, a.id.take(8),
-            b.group, agents[b.agent].id.take(8), b.score, b.dur, b.maxShots, b.aim))
+            b.group, g.targets[b.ti].target.shipId.take(8), b.score, b.dur, b.maxShots, b.aim))
 }
 
 /**
- * The target-level inputs of SELECT's evaluations of [t] (AAM.java:765-806, 907-998): geometry, shield coverage,
- * crossing and closing speed, defenceless time, the shooter's panic, and near / very near (the closing roll).
- * Approximated: the shooter's armor toward the target is its armor less its worst regional loss (no armor
- * evaluator by bearing); the missile reload system's ammo is the snapshot's.
+ * The target-level inputs of SELECT's evaluations of ship [t] (AAM.java:765-806, 907-919): its state, shield
+ * coverage, its armor ([armorToward]: the mean of its front and the side facing us) and the in-flight heavy missiles;
+ * then [atkTargetCommon].
  */
-private fun VanillaSim.atkTarget(g: Gun, a: Agent, t: Agent, d: Float, i: Int) {
+private fun VanillaSim.atkTargetShip(g: Gun, a: Agent, t: Agent, d: Float, i: Int) {
     val tg = g.atk.tgt
     val st = t.stepper!!; val tdef = t.def!!
+    tg.agent = t.index; tg.fighter = -1
     tg.seed = rollHash(a, t, 0, i)
+    tg.x = t.body.x; tg.y = t.body.y; tg.vx = t.body.vx; tg.vy = t.body.vy; tg.facingDeg = t.body.facing
     tg.r = t.ship.collisionRadius; tg.d = d
+    tg.ord = t.ord(); tg.hullClass = t.ship.hullClass; tg.isFighter = false; tg.module = t.ship.isModule
+    tg.phased = t.phased; tg.venting = t.venting()
     tg.hp = st.hull; tg.maxHp = tdef.maxHull; tg.rating = tdef.armor?.rating ?: 0f
-    tg.armorNow = max(0f, tg.rating - st.armorLostMax)
+    tg.diss = tdef.dissipation; tg.fluxPerDamage = tdef.fluxPerDamage; tg.shieldTaken = tdef.shieldDamageTakenMult
+    tg.shieldArc = tdef.shieldArc; tg.shieldUp = st.shieldUp
     tg.shielded = tdef.shield != ShieldKind.NONE; tg.omni = tdef.shield == ShieldKind.OMNI
+    tg.frontShield = tdef.shield == ShieldKind.FRONT
     tg.phaseShip = t.ship.isPhaseShip; tg.noDefences = !tg.shielded && !tg.phaseShip
     tg.flux = t.flux(); tg.hard = t.hard(); tg.fluxAvail = st.maxFlux - st.flux
     tg.down = t.down(); tg.defenceless = if (t.venting()) t.ventLeft() else t.overloadLeft()
-    val dx = t.body.x - a.body.x; val dy = t.body.y - a.body.y
+    val bearing = angleOf(tg.x - a.body.x, tg.y - a.body.y)
+    val armor = tdef.armor; val cells = st.armorCells
+    tg.armorFace = if (armor == null || cells == null) tg.rating else
+        (armorToward(g.atk, armor, cells, 0f, 90f) + armorToward(g.atk, armor, cells, bearing + 180f - tg.facingDeg, 90f)) / 2f
+    tg.heavy = missileHeavyAt(t, 3500f)
+    val on = tg.shielded && st.shieldUp
+    val face = if (tg.omni && !t.omniNow.isNaN()) t.omniNow else t.body.facing + tdef.shieldOffset
+    tg.facing = on && inArc(face, max(30f, tdef.shieldArc), tg.x, tg.y, a.body.x, a.body.y)
+    tg.front = on && abs(shortestRotation(t.body.facing, face)) <= 60f
+    tg.near = on && inArc(face, tdef.shieldArc + 130f, tg.x, tg.y, a.body.x, a.body.y)
+    atkTargetCommon(g, a, t.ship.cruiseSpeed, i)
+}
+
+/** The target-level inputs for fighter [fi] of [VanillaSim.fighterList]: no shield, flux or armor; [atkTargetCommon]. */
+private fun VanillaSim.atkTargetFighter(g: Gun, a: Agent, fi: Int, d: Float, i: Int) {
+    val tg = g.atk.tgt
+    val f = fighterList[fi]
+    tg.agent = -1; tg.fighter = fi
+    tg.seed = (hash(a.id) * 1_000_003L + f.ship.id.hashCode()) * 31L + i
+    tg.x = f.body.x; tg.y = f.body.y; tg.vx = f.body.vx; tg.vy = f.body.vy; tg.facingDeg = f.body.facing
+    tg.r = f.ship.collisionRadius; tg.d = d
+    tg.ord = 1; tg.hullClass = HullClass.FIGHTER; tg.isFighter = true; tg.module = false
+    tg.phased = false; tg.venting = false
+    tg.hp = f.hp; tg.maxHp = f.maxHp; tg.rating = 0f; tg.armorFace = 0f
+    tg.diss = 0f; tg.fluxPerDamage = 1f; tg.shieldTaken = 1f; tg.shieldArc = 0f; tg.shieldUp = false
+    tg.shielded = false; tg.omni = false; tg.frontShield = false; tg.phaseShip = false; tg.noDefences = true
+    tg.flux = 0f; tg.hard = 0f; tg.fluxAvail = 0f; tg.down = false; tg.defenceless = 0f; tg.heavy = 0
+    tg.facing = false; tg.front = false; tg.near = false
+    atkTargetCommon(g, a, f.ship.cruiseSpeed, i)
+}
+
+/**
+ * The target inputs common to ships and fighters (AAM.java:765-806, 915, 978-998): we're in its front 120 degrees,
+ * closing and crossing speed, the shooter's panic (its armor toward the target from [armorToward]; never against a
+ * fighter except missile_reload / ALWAYS_PANIC; the ammo-reload system roll with the snapshot's charges), and near /
+ * very near with the closing roll.
+ */
+private fun VanillaSim.atkTargetCommon(g: Gun, a: Agent, tCruise: Float, i: Int) {
+    val tg = g.atk.tgt
+    val dx = tg.x - a.body.x; val dy = tg.y - a.body.y
     val dl = max(1e-3f, length(dx, dy))
     tg.bearing = angleOf(dx, dy)
-    val face = if (tg.omni && !t.omniNow.isNaN()) t.omniNow else t.body.facing + tdef.shieldOffset
-    val on = tg.shielded && st.shieldUp
-    tg.facing = on && inArc(face, max(30f, tdef.shieldArc), t.body.x, t.body.y, a.body.x, a.body.y)
-    tg.front = on && abs(shortestRotation(t.body.facing, face)) <= 60f
-    tg.near = on && inArc(face, tdef.shieldArc + 130f, t.body.x, t.body.y, a.body.x, a.body.y)
-    tg.inFront = inArc(t.body.facing, 120f, t.body.x, t.body.y, a.body.x, a.body.y)
+    tg.inFront = inArc(tg.facingDeg, 120f, tg.x, tg.y, a.body.x, a.body.y)
     // closing speed (OO0O.java:1054): the distance now less the distance a second on
-    val rvx = t.body.vx - a.body.vx; val rvy = t.body.vy - a.body.vy
+    val rvx = tg.vx - a.body.vx; val rvy = tg.vy - a.body.vy
     tg.closing = dl - length(dx + rvx, dy + rvy)
-    tg.speed = length(t.body.vx, t.body.vy)
+    tg.speed = length(tg.vx, tg.vy)
     val rl = length(rvx, rvy)
     val dot = if (rl < 1e-3f) 0f else (dx * rvx + dy * rvy) / (dl * rl)
     tg.crossing = (1f - abs(dot)) * tg.speed
-    // panic (var44)
     val aSt = a.stepper; val aDef = a.def
     val hull = aSt?.hull ?: 1f; val maxHull = max(1f, aDef?.maxHull ?: 1f)
     val rating = aDef?.armor?.rating ?: 0f
-    val armorLow = rating > 0f && rating - (aSt?.armorLostMax ?: 0f) <= rating * 0.6f
+    val armor = aDef?.armor; val cells = aSt?.armorCells
+    val armorLow = rating > 0f && armor != null && cells != null &&
+        armorToward(g.atk, armor, cells, tg.bearing - a.body.facing, 90f) <= rating * 0.6f
     val defended = (aDef?.shield ?: ShieldKind.NONE) != ShieldKind.NONE || a.ship.isPhaseShip
-    var panic = missilePanic(hull, maxHull, defended, a.ship.isPhaseShip, armorLow) || a.ship.missilePanic
+    var panic = missilePanic(hull, maxHull, defended, a.ship.isPhaseShip, armorLow) && !tg.isFighter
     val sys = a.ship.system
-    if (!panic && sys != null && sys.aiType == "AMMO_RELOAD" &&
+    if (!panic && !tg.isFighter && sys != null && sys.aiType == "AMMO_RELOAD" &&
         (sys.charges == Int.MAX_VALUE || sys.charges > 3 || (sys.charges > 1 && sys.regen > 0f))) {
         val cap = max(1f, aSt?.maxFlux ?: 1f)
         if (a.flux() + sys.fluxPerUse / cap + 0.75f * roll01(tg.seed, 1) < 0.75f) panic = true
     }
-    tg.panic = panic
-    // near / very near (var61 / var62), the closing roll (var64)
-    val faster = a.ship.cruiseSpeed > t.ship.cruiseSpeed
-    val edge = (d - a.ship.collisionRadius - tg.r) * (if (faster) 0.7f else 1f)
+    tg.panic = panic || a.ship.missilePanic
+    val faster = a.ship.cruiseSpeed > tCruise
+    val edge = (tg.d - a.ship.collisionRadius - tg.r) * (if (faster) 0.7f else 1f)
     val gs = g.atk
     if (gs.hasGun) { tg.near61 = edge < gs.gunRange * 0.8f; tg.near62 = edge < gs.gunRange * 0.5f }
     else { tg.near61 = edge < gs.primaryRange * 0.7f; tg.near62 = edge < gs.primaryRange * 0.4f }
@@ -481,14 +595,42 @@ private fun VanillaSim.atkTarget(g: Gun, a: Agent, t: Agent, d: Float, i: Int) {
 }
 
 /**
- * Evaluates group [gi] against [t] (AAM.java:727-1710) into [AttackState.cur]; false: no plan. The group pass and
- * the volley's duration (AAM.java:814-972), each weapon ([atkWeapon]), then alternating groups, the flux to fire,
- * the aim-time penalty and the flux-efficiency vote.
+ * Vanilla's armor evaluator (A.java:89-158, RC7) on a live grid: [info]'s [cells] binned by bearing from the ship's
+ * centre into 18 sectors of 20 degrees, each its cells' mean fraction of a cell's full armor (rating / 15) x the
+ * rating (no cells: the rating); the mean of the sectors over [arc] from ship-local [local] - arc / 2. Vanilla
+ * refreshes its sectors every 0.2-0.4 s; this reads them live.
  */
-private fun VanillaSim.atkEval(g: Gun, a: Agent, t: Agent, gi: Int, ti: Int, d: Float, time: Float, i: Int): Boolean {
+internal fun armorToward(st: AttackState, info: ArmorInfo, cells: FloatArray, local: Float, arc: Float): Float {
+    val sec = st.sectors.getOrPut(info) {
+        IntArray(info.width * info.height) { c ->
+            val ci = c / info.height; val cj = c % info.height
+            val x = info.originX + (ci + 0.5f) * info.axisIX + (cj + 0.5f) * info.axisJX
+            val y = info.originY + (ci + 0.5f) * info.axisIY + (cj + 0.5f) * info.axisJY
+            min(17, (normalizeAngle(angleOf(x, y)) / 20f).toInt())
+        }
+    }
+    val sum = st.sectorSum; val n = st.sectorN
+    java.util.Arrays.fill(sum, 0f); java.util.Arrays.fill(n, 0)
+    val full = max(1e-3f, info.rating / 15f)
+    for (c in sec.indices) { sum[sec[c]] += cells[c] / full; n[sec[c]]++ }
+    val steps = (arc / 20f).toInt()
+    var total = 0f
+    for (s in 0..steps) {
+        val b = min(17, (normalizeAngle(local - arc / 2f + s * 20f) / 20f).toInt())
+        total += if (n[b] <= 0) info.rating else sum[b] / n[b] * info.rating
+    }
+    return total / (steps + 1f)
+}
+
+/**
+ * Evaluates group [gi] against the target in [AttackState.tgt] (AAM.java:727-1710) into [AttackState.cur]; false:
+ * no plan. The group pass and the volley's duration (AAM.java:814-972), each weapon ([atkWeapon]), then alternating
+ * groups, the flux to fire, the aim-time penalty and the flux-efficiency vote.
+ */
+private fun VanillaSim.atkEval(g: Gun, a: Agent, gi: Int, ti: Int, time: Float): Boolean {
     val st = g.atk; val e = st.cur; val tg = st.tgt
     val ws = g.shooter.weapons; val ks = st.groups[gi]; val fl = st.gflags[gi]
-    e.reset(gi, t, ti, d)
+    e.reset(gi, tg, ti)
     e.noAim = fl and AttackState.G_NO_AIM != 0
     e.ff = fl and AttackState.G_FF != 0
     var small = true; var shots = Float.MAX_VALUE; var minRof = 1000f
@@ -512,8 +654,8 @@ private fun VanillaSim.atkEval(g: Gun, a: Agent, t: Agent, gi: Int, ti: Int, d: 
     val heat = fl and AttackState.G_HEAT != 0
     if (!tg.panic && small) {
         if ((heat || worth) && same) {
-            var s = volleyLessInFlight(shots.toInt(), missileHeavyAt(t, 3500f), tg.defenceless,
-                t.ship.hullClass == HullClass.FRIGATE && tg.noDefences).toFloat()
+            var s = volleyLessInFlight(shots.toInt(), tg.heavy, tg.defenceless,
+                tg.hullClass == HullClass.FRIGATE && tg.noDefences).toFloat()
             if (worth && !heat && s > 0f) {
                 e.dur = s / minRof / ks.size + 0.01f
                 if (fl and AttackState.G_ALT != 0) e.dur = min(e.dur, 1f)
@@ -521,8 +663,8 @@ private fun VanillaSim.atkEval(g: Gun, a: Agent, t: Agent, gi: Int, ti: Int, d: 
             } else e.dur = if (s > 0f) 0.01f else 0f
             if (s < 0f) s = 0f
             e.maxShots = s
-        } else if (kinLow && same) e.dur = if (tg.flux < 0.25f) 0.01f else 0.5f
-        else if (kin && same) e.dur = if (tg.flux < 0.25f) 0.01f else 1f
+        } else if (kinLow && same) e.dur = if (tg.isFighter || tg.flux < 0.25f) 0.01f else 0.5f
+        else if (kin && same) e.dur = if (tg.isFighter || tg.flux < 0.25f) 0.01f else 1f
     }
     e.dur0 = e.dur
     for (j in ks.indices) {
@@ -531,13 +673,13 @@ private fun VanillaSim.atkEval(g: Gun, a: Agent, t: Agent, gi: Int, ti: Int, d: 
         e.hasAmmo = true
         val w = ws[k]
         if (w.disabledFor > time || w.hint(WeaponHint.NO_MANUAL_FIRE) || g.volley.cooldownLeft(k) > 3f) continue
-        atkWeapon(g, a, t, k, j, fl, time, i)
+        atkWeapon(g, a, k, j, fl)
     }
-    return atkFinish(g, a, t, gi, time)
+    return atkFinish(g, a, gi, time)
 }
 
 /** AAM.java:1636-1708: alternating groups, the empty-group lockout, the flux to fire, the aim-time penalty, the vote. */
-private fun VanillaSim.atkFinish(g: Gun, a: Agent, t: Agent, gi: Int, time: Float): Boolean {
+private fun VanillaSim.atkFinish(g: Gun, a: Agent, gi: Int, time: Float): Boolean {
     val st = g.atk; val e = st.cur
     val ws = g.shooter.weapons; val ks = st.groups[gi]; val fl = st.gflags[gi]
     val alt = fl and AttackState.G_ALT != 0
@@ -564,17 +706,18 @@ private fun VanillaSim.atkFinish(g: Gun, a: Agent, t: Agent, gi: Int, time: Floa
     if (e.count == 0) return false
     e.speed = if (e.nInf < e.count) e.speedSum / (e.count - e.nInf) else Float.MAX_VALUE
     e.score -= e.aim * 2f
-    if (!atkFluxOk(g, a, t, gi, time)) return false
+    if (!atkFluxOk(g, a, if (e.agent >= 0) agents[e.agent] else null, gi, time)) return false
     return e.score > 0f
 }
 
 /**
  * One weapon of an evaluation (AAM.java:1000-1631): its reach (mount distance, arc + the target's angular size,
  * range + 0.75 x its radius; GUIDED_POOR side mounts 0.9 x range, fired like DO_NOT_AIM), its weight (size, +7
- * IMPORTANT, x2 hardpoint, +1 ballistic, +2 missile) by type against the shield facing us, the holds and rules
- * ([atkHold], [atkRules]), its aim time, and an alternating group's best weapon.
+ * IMPORTANT, x2 hardpoint, +1 ballistic, +2 missile, x0.2 against a fighter) by type against the shield facing us, the
+ * holds and rules ([atkHold], [atkRules]), its aim time, and an alternating group's best weapon. The missile's
+ * speed carries the ship's missile speed bonus (:1170-1176).
  */
-private fun VanillaSim.atkWeapon(g: Gun, a: Agent, t: Agent, k: Int, j: Int, fl: Int, time: Float, i: Int) {
+private fun VanillaSim.atkWeapon(g: Gun, a: Agent, k: Int, j: Int, fl: Int) {
     val st = g.atk; val e = st.cur; val tg = st.tgt
     val w = g.shooter.weapons[k]
     if (w.strike) e.strike = true
@@ -590,7 +733,7 @@ private fun VanillaSim.atkWeapon(g: Gun, a: Agent, t: Agent, k: Int, j: Int, fl:
     val cf = cos(Math.toRadians(a.body.facing.toDouble())).toFloat(); val sf = sin(Math.toRadians(a.body.facing.toDouble())).toFloat()
     val mx = if (fromShip) a.body.x else a.body.x + w.mountX * cf - w.mountY * sf
     val my = if (fromShip) a.body.y else a.body.y + w.mountX * sf + w.mountY * cf
-    var d71 = length(t.body.x - mx, t.body.y - my)
+    var d71 = length(tg.x - mx, tg.y - my)
     if (fromShip) d71 -= a.ship.collisionRadius
     e.dist = d71
     val poor = AttackState.poorSide(w)
@@ -601,7 +744,7 @@ private fun VanillaSim.atkWeapon(g: Gun, a: Agent, t: Agent, k: Int, j: Int, fl:
     if (poor && d71 > tg.r + a.ship.collisionRadius + 400f) { e.noAimLike = alt || allNoAim; rangeK = 0.9f }
     var margin = (2f * tg.r / (2f * Math.PI.toFloat() * max(1f, d71)) * 360f).coerceIn(0f, 180f)
     if (w.arc <= 10f) margin *= 0.5f
-    if (!(e.noAimLike || inArc(a.body.facing + w.slotAngle, w.arc + margin, mx, my, t.body.x, t.body.y))) return
+    if (!(e.noAimLike || inArc(a.body.facing + w.slotAngle, w.arc + margin, mx, my, tg.x, tg.y))) return
     if (d71 > w.range * rangeK + tg.r * 0.75f) return
     e.count++
     var wt = when (w.size) { 1 -> 1f; 2 -> 3f; 3 -> 7f; else -> sizeWeight(w) }
@@ -609,6 +752,7 @@ private fun VanillaSim.atkWeapon(g: Gun, a: Agent, t: Agent, k: Int, j: Int, fl:
     if (w.hardpoint) wt *= 2f
     if (w.weaponClass == WeaponClass.BALLISTIC) wt += 1f
     if (w.missile != null) wt += 2f
+    if (tg.isFighter) wt *= 0.2f
     wt *= when (w.kind) {
         DamageKind.HIGH_EXPLOSIVE -> if (tg.facing) 0.5f else 2f
         DamageKind.KINETIC -> if (tg.facing) 2f else 1f
@@ -617,30 +761,30 @@ private fun VanillaSim.atkWeapon(g: Gun, a: Agent, t: Agent, k: Int, j: Int, fl:
     }
     e.wt = wt
     e.score += wt
-    if (t.phased && tg.flux < 0.97f) e.score -= wt * 2f
+    if (tg.phased && tg.flux < 0.97f) e.score -= wt * 2f
     if (e.uses && w.ammoPerSecond * 100f >= w.maxAmmo && e.ammo <= w.maxAmmo * 0.1f && e.ammo < 5) e.score -= wt
     val info = w.missile
     e.travel = 0f; e.dissGain = 0f
     if (info != null) {
-        e.travel = (d71 - tg.r) / max(1f, info.maxSpeed + tg.closing)
-        if (!tg.down) e.dissGain = (t.def?.dissipation ?: 0f) * e.travel * 0.5f
+        e.travel = (d71 - tg.r) / max(1f, g.shooter.missileSpeed.apply(info.maxSpeed) + tg.closing)
+        if (!tg.down) e.dissGain = tg.diss * e.travel * 0.5f
     }
     e.overkill = info != null && tg.hp * 2f < w.damage
     e.excess = 0f
     if (w.hint(WeaponHint.CONSERVE_FOR_ANTI_ARMOR)) {
-        e.excess = tg.armorNow - when (a.ship.hullClass) {
+        e.excess = tg.armorFace - when (a.ship.hullClass) {
             HullClass.FIGHTER -> 0f; HullClass.FRIGATE -> 75f; HullClass.DESTROYER -> 150f; HullClass.CRUISER -> 200f
             HullClass.CAPITAL -> 300f; else -> 100f
         }
         if (!e.overkill) e.overkill = info != null && w.damage * min(3, e.ammo) >= e.excess
     }
     val seed = tg.seed + 977L * (k + 1)
-    atkHold(g, a, t, k, seed)
-    atkRules(g, a, t, k, seed)
+    atkHold(g, a, k, seed)
+    atkRules(g, a, k, seed)
     // aim time (var8): the turret's turn to the target from where it points now, + a long cooldown
     var off = 0f
     if (!allNoAim) {
-        val bearing = angleOf(t.body.x - mx, t.body.y - my)
+        val bearing = angleOf(tg.x - mx, tg.y - my)
         off = max(0f, abs(shortestRotation(a.body.facing + atkAngle(g, a, k), bearing)) - margin)
     }
     var aim = if (w.turnRate > 0f) off / w.turnRate else if (off > 0f) 3f else 0f
@@ -678,9 +822,9 @@ private fun VanillaSim.atkAngle(g: Gun, a: Agent, k: Int): Float {
  * or venting: only when it lands in time (and a volley that would land late is shortened); (g) heatseekers fire at
  * exposed targets 67 % of the time; STRIKE isn't held against high flux or a shield not facing us.
  */
-private fun VanillaSim.atkHold(g: Gun, a: Agent, t: Agent, k: Int, seed: Long) {
+private fun VanillaSim.atkHold(g: Gun, a: Agent, k: Int, seed: Long) {
     val st = g.atk; val e = st.cur; val tg = st.tgt
-    val ws = g.shooter.weapons; val w = ws[k]; val tdef = t.def!!
+    val ws = g.shooter.weapons; val w = ws[k]
     val missile = w.missile != null
     val dnc = w.hint(WeaponHint.DO_NOT_CONSERVE)
     val antiArmor = w.hint(WeaponHint.CONSERVE_FOR_ANTI_ARMOR)
@@ -688,20 +832,20 @@ private fun VanillaSim.atkHold(g: Gun, a: Agent, t: Agent, k: Int, seed: Long) {
     val limited = missile && e.ammo <= e.conserveAt && !dnc && e.uses
     var shieldDmg = 0f
     val sm = inputs.rules.shieldMult[w.kind.ordinal]
-    for (q in st.groups[st.cur.group]) if (g.volley.ammoLeft(q) != 0) shieldDmg += ws[q].damage * sm
+    for (q in st.groups[e.group]) if (g.volley.ammoLeft(q) != 0) shieldDmg += ws[q].damage * sm
     var hold = limited && nonKin && tg.shielded &&
-        (tg.fluxAvail + e.dissGain) / max(0.01f, tdef.fluxPerDamage) > shieldDmg * 1.25f &&
+        (tg.fluxAvail + e.dissGain) / max(0.01f, tg.fluxPerDamage) > shieldDmg * 1.25f &&
         (tg.near || tg.inFront || (e.dist > 400f + tg.r && (tg.omni || e.dist > 500f + tg.r)))
     if (tg.noDefences && !tg.down) {
         val p = if (antiArmor || dnc) 0f else 0.8f
         if (roll01(seed, 3) < p) hold = true
     }
-    if (antiArmor) {
+    if (antiArmor && !tg.isFighter) {
         val x = (e.excess / max(tg.rating, 1f)).coerceIn(0f, 1f)
         if (roll01(seed, 4) < 0.9f - x * x) { hold = true; e.score -= e.wt * 2f }
     }
-    val bare = 0.05f + a.flux() * 0.15f + (if (t.ship.isModule) 0.25f else 0f)
-    if (limited && !antiArmor && nonKin && t.ord() <= 2 && tg.noDefences && roll01(seed, 5) > bare) hold = true
+    val bare = 0.05f + a.flux() * 0.15f + (if (tg.module) 0.25f else 0f)
+    if (limited && !antiArmor && nonKin && tg.ord <= 2 && tg.noDefences && roll01(seed, 5) > bare) hold = true
     if (tg.phaseShip && tg.flux < 0.9f && limited) hold = true
     if (tg.down && missile) {
         val left = max(1f, tg.defenceless)
@@ -714,8 +858,8 @@ private fun VanillaSim.atkHold(g: Gun, a: Agent, t: Agent, k: Int, seed: Long) {
     if (w.hint(WeaponHint.HEATSEEKER)) {
         // exposed: no shield, venting over 4 s, an omni shield turned to its front, or a front shield under 270
         // degrees or not unfolded (vanilla's activeArc < 45)
-        val exposed = !tg.shielded || (t.venting() && tg.defenceless > 4f) || (tg.omni && tg.front) ||
-            (tdef.shield == ShieldKind.FRONT && (tdef.shieldArc < 270f || t.stepper?.shieldUp != true))
+        val exposed = !tg.shielded || (tg.venting && tg.defenceless > 4f) || (tg.omni && tg.front) ||
+            (tg.frontShield && (tg.shieldArc < 270f || !tg.shieldUp))
         hold = !(roll01(seed, 7) > 0.33f && exposed)
     }
     if (missile && (tg.flux > 0.5f || !tg.facing) && w.strike) hold = false
@@ -726,18 +870,19 @@ private fun VanillaSim.atkHold(g: Gun, a: Agent, t: Agent, k: Int, seed: Long) {
  * The rules after the hold (AAM.java:1347-1578): big target (var100), use it (var101), the STRIKE lateral limit and
  * minimum distance, the frigate reserve and its opportunity, the kinetic hold, USE_LESS_VS_SHIELDS, one shot
  * (STRIKE fire-once, phase targets), the hold / inefficiency / STRIKE score branch, the high-flux bonus and the
- * kinetic shield bonus.
+ * kinetic shield bonus. Fighter targets: only ANTI_FTR weapons make them big or pass the fire branch.
  */
-private fun VanillaSim.atkRules(g: Gun, a: Agent, t: Agent, k: Int, seed: Long) {
+private fun VanillaSim.atkRules(g: Gun, a: Agent, k: Int, seed: Long) {
     val st = g.atk; val e = st.cur; val tg = st.tgt
-    val w = g.shooter.weapons[k]; val tdef = t.def!!
+    val w = g.shooter.weapons[k]
     val missile = w.missile != null
     val dnc = w.hint(WeaponHint.DO_NOT_CONSERVE)
+    val antiFtr = w.hint(WeaponHint.ANTI_FTR)
     val kinetic = w.kind == DamageKind.KINETIC
-    val frigate = t.ship.hullClass == HullClass.FRIGATE
+    val frigate = tg.hullClass == HullClass.FRIGATE
     val limited = missile && e.ammo <= e.conserveAt && !dnc && e.uses
     val wt = e.wt
-    var big = t.ord() >= 3 || tg.panic || t.ship.isModule || (w.vsFrigates && frigate)
+    var big = tg.ord >= 3 || tg.panic || tg.module || (w.vsFrigates && frigate) || (antiFtr && tg.isFighter)
     val hullLevel = (a.stepper?.hull ?: 1f) / max(1f, a.def?.maxHull ?: 1f)
     val defended = (a.def?.shield ?: ShieldKind.NONE) != ShieldKind.NONE || a.ship.isPhaseShip
     val useIt = (e.uses && w.maxAmmo > 0 && useMissilesUp(tg.panic, e.ammo, w.maxAmmo, hullLevel, a.hard(), defended,
@@ -752,16 +897,16 @@ private fun VanillaSim.atkRules(g: Gun, a: Agent, t: Agent, k: Int, seed: Long) 
         val cr = a.ship.cr
         if (cr in 0f..0.2f) big = big || roll01(seed, 11) < 0.05f + (0.2f - cr)
     }
-    var lat = if (w.vsFrigates) 100f else 10f + when (t.ship.hullClass) { HullClass.CRUISER -> 30f; HullClass.CAPITAL -> 20f; else -> 0f }
+    var lat = if (w.vsFrigates) 100f else 10f + when (tg.hullClass) { HullClass.CRUISER -> 30f; HullClass.CAPITAL -> 20f; else -> 0f }
     if (missile) lat = max(tg.r * 0.5f - tg.crossing * e.travel, lat)
     var minD = 125f
     if (w.hint(WeaponHint.GUIDED_POOR) || e.noAimLike) { lat = 10000f; minD = 10000f }
-    if (t.ship.isModule) { lat = 100f; minD = 100f }
-    var reserve = frigate && missile && e.ammo <= 10 && w.ammoPerSecond <= 0f && !dnc && !e.noAimLike && !t.ship.isModule
+    if (tg.module) { lat = 100f; minD = 100f }
+    var reserve = frigate && missile && e.ammo <= 10 && w.ammoPerSecond <= 0f && !dnc && !e.noAimLike && !tg.module
     var hold = e.hold
     if (useIt) { hold = false; reserve = false }
     var kinHold = kinetic && !useIt && limited && (!tg.near61 || (tg.slow64 && !tg.near62) || !tg.near)
-    if (a.ord() < t.ord() && (roll01(seed, 12) < 0.1f + a.flux() * 0.9f || a.flux() - 0.15f > tg.flux)) kinHold = true
+    if (a.ord() < tg.ord && (roll01(seed, 12) < 0.1f + a.flux() * 0.9f || a.flux() - 0.15f > tg.flux)) kinHold = true
     if (dnc || !e.uses) kinHold = false
     var once = false
     if (!kinHold && reserve && roll01(seed, 13) > 0.5f && tg.speed < 150f && tg.crossing < minD &&
@@ -777,10 +922,10 @@ private fun VanillaSim.atkRules(g: Gun, a: Agent, t: Agent, k: Int, seed: Long) 
     if (useIt) { e.once = false; once = false }
     if (e.noAimLike) lat = 10000f
     var inefficient = false
-    if (useIt || !missile || (e.once && frigate && !reserve && !hold) || (!hold && (tg.crossing <= 50f || e.noAimLike))) {
+    if (useIt || !missile || (e.once && frigate && !reserve && !hold) ||
+        (!hold && (tg.crossing <= 50f || e.noAimLike) && (!tg.isFighter || antiFtr))) {
         if (!w.hint(WeaponHint.FIRE_WHEN_INEFFICIENT) && tg.facing &&
-            tdef.fluxPerDamage * tdef.shieldDamageTakenMult * inputs.rules.shieldMult[w.kind.ordinal] <
-                0.5f * (w.fluxCost / max(1f, w.damage)) &&
+            tg.fluxPerDamage * tg.shieldTaken * inputs.rules.shieldMult[w.kind.ordinal] < 0.5f * (w.fluxCost / max(1f, w.damage)) &&
             tg.flux - 0.2f < a.flux() && a.flux() > 0.4f && a.hard() + 0.1f < a.flux()) {
             inefficient = true; e.score -= wt * 2f
         } else if (reserve) e.score -= wt * 2f
@@ -789,12 +934,12 @@ private fun VanillaSim.atkRules(g: Gun, a: Agent, t: Agent, k: Int, seed: Long) 
             else if (e.overkill && roll01(seed, 14) < 0.93f) e.score -= wt
         } else e.score -= wt * 2f
     } else e.score -= wt * 2f
-    if (missile && (big || !w.strike) && !kinetic && !w.hint(WeaponHint.HEATSEEKER) && tg.shielded &&
-        (tg.flux > 0.75f || (tg.down && tg.defenceless > e.travel + 1f)) && ((tg.near61 && !tg.slow64) || tg.near62)) {
+    if (missile && (big || !w.strike) && !kinetic && !w.hint(WeaponHint.HEATSEEKER) && (!tg.isFighter || antiFtr) &&
+        tg.shielded && (tg.flux > 0.75f || (tg.down && tg.defenceless > e.travel + 1f)) && ((tg.near61 && !tg.slow64) || tg.near62)) {
         e.score += wt * 2f
         if (w.hint(WeaponHint.CONSERVE_FOR_ANTI_ARMOR)) e.score += wt * 4f
     }
-    if (kinetic && tg.facing && (big || !w.strike) && missile && !w.hint(WeaponHint.ANTI_FTR) &&
+    if (kinetic && tg.facing && (big || !w.strike) && !tg.isFighter && missile && !antiFtr &&
         ((frigate && !reserve) || !kinHold)) {
         if (!inefficient) e.score += wt * 2f
     } else if (kinetic && !useIt && limited) e.score -= wt
@@ -803,16 +948,17 @@ private fun VanillaSim.atkRules(g: Gun, a: Agent, t: Agent, k: Int, seed: Long) 
 
 /**
  * Vanilla's flux-efficiency vote on a plan (AAM.java:2190-2318): passes for a shieldless or station-module shooter,
- * a target overloaded or venting, or a shield not covering us; else fails when the free flux less the group's shot
- * (energy-using weapons; an alternating group one of them) is under 3 % of the max, and otherwise each weapon votes
- * by size (S 1, M 3, L 7): against when the target's shield takes its damage at less flux than the weapon spends
- * (scaled by own flux: 0.75 + flux + soft - free - the target's fill + personality; no soft flux: 1 - 10 x free;
- * USE_LESS_VS_SHIELDS off a full magazine always against; FIRE_WHEN_INEFFICIENT always for).
+ * a target that is a fighter ([t] null) or overloaded or venting, or a shield not covering us; else fails when the
+ * free flux less the group's shot (energy-using weapons; an alternating group one of them) is under 3 % of the max,
+ * and otherwise each weapon votes by size (S 1, M 3, L 7): against when the target's shield takes its damage at less
+ * flux than the weapon spends (scaled by own flux: 0.75 + flux + soft - free - the target's fill + personality; no
+ * soft flux: 1 - 10 x free; USE_LESS_VS_SHIELDS off a full magazine always against; FIRE_WHEN_INEFFICIENT always for).
  */
-internal fun VanillaSim.atkFluxOk(g: Gun, a: Agent, t: Agent, gi: Int, time: Float): Boolean {
+internal fun VanillaSim.atkFluxOk(g: Gun, a: Agent, t: Agent?, gi: Int, time: Float): Boolean {
     val st = a.stepper ?: return true
     val def = a.def ?: return true
     if (a.ship.isModule || def.shield == ShieldKind.NONE) return true
+    if (t == null) return true
     val tst = t.stepper ?: return true
     val tdef = t.def ?: return true
     if (t.down()) return true
@@ -947,53 +1093,143 @@ internal fun VanillaSim.targetAgents(g: Gun, agentById: Map<String, Agent>): Int
     g.targetAgent ?: IntArray(g.targets.size) { agentById[g.targets[it].target.shipId]?.index ?: -1 }
         .also { g.targetAgent = it }
 
+/** [e] is [a]'s own station: its parent, one of its modules, or a sibling module (vanilla fires through them, OO0O.java:445-466). */
+private fun related(a: Agent, e: Agent): Boolean =
+    e.ship.parentId == a.id || a.ship.parentId == e.id || (a.ship.parentId != null && a.ship.parentId == e.ship.parentId)
+
 /**
- * Vanilla's friendly-fire danger (OO0O.java:411-520, RC7), per target of [g]'s ship [a], from its centre to the
- * target's: an allied non-fighter ship near the line blocks when 1 - its distance to the line / its danger radius
- * > 0.1. Danger radius: 1.1 x its radius (x0.8 with its shield down) + its speed (max of top speed and speed + 20)
- * x (0.75 x the flight time + the longest FF burst), flight = min(3, distance / (closing speed + projectile
- * speed)). Allies past the line's reach, over 100 degrees off it, or behind the target within 20 degrees don't count.
- * Simplified: ship centres for mounts, one projectile speed per ship.
+ * Vanilla's friendly-fire danger (OO0O.java:411-520, RC7) of the line (fx, fy) -> (tx, ty) of [a]'s weapon at a target
+ * centred at (cx, cy), radius [cr], velocity (tvx, tvy), agent index [skip] (-1: a fighter): the most of 1 - an
+ * ally's distance to the line / its danger radius. Danger radius: 1.1 x its radius (x0.8 with its shield down) + its
+ * speed (max of top speed and speed + 20) x (0.75 x flight + [burst]), flight = min(3, line length / (closing speed
+ * + [speed])). Allies farther than [range] + their radius + speed x flight, over 100 degrees off the line, or past
+ * the target within 20 degrees (unless [loose]: a fighter or phased target, with a burst or a projectile) don't count;
+ * nor fighters or the ship's own station.
  */
-internal fun VanillaSim.lineOfFire(g: Gun, a: Agent, agentById: Map<String, Agent>) {
+private fun VanillaSim.ffDanger(a: Agent, skip: Int, fx: Float, fy: Float, tx: Float, ty: Float, cx: Float, cy: Float,
+                                cr: Float, tvx: Float, tvy: Float, loose: Boolean, speed: Float, burst: Float, range: Float): Float {
+    val len = length(tx - fx, ty - fy)
+    val sx = a.body.x - cx; val sy = a.body.y - cy
+    val sl = max(1e-3f, length(sx, sy))
+    val closing = (sx * (tvx - a.body.vx) + sy * (tvy - a.body.vy)) / sl
+    val flight = min(3f, len / max(1e-3f, closing + speed))
+    val past = length(cx - fx, cy - fy) + cr
+    val lineAng = angleOf(tx - fx, ty - fy)
+    val loose2 = loose && (burst >= 1f || speed < 10000f)
+    var worst = 0f
+    for (e in agents) {
+        if (e.owner != a.owner || e === a || e.index == skip || e.ship.isFighter || !alive(e) || related(a, e)) continue
+        val eR = e.ship.collisionRadius
+        val ex = e.body.x - fx; val ey = e.body.y - fy
+        val de = length(ex, ey)
+        val eSpeed = max(e.ship.maxSpeed, e.body.speed + 20f)
+        if (de > range + eR + eSpeed * flight) continue
+        val off = abs(shortestRotation(lineAng, angleOf(ex, ey)))
+        if (off > 100f) continue
+        if (!loose2 && de > past + eR && off < 20f) continue
+        var dangerR = eR * 1.1f
+        if (e.stepper?.shieldUp != true) dangerR *= 0.8f
+        dangerR += flight * eSpeed * 0.75f + burst * eSpeed
+        val d = sqrt(Steer.segmentDist2(e.body.x, e.body.y, fx, fy, tx, ty))
+        if (d < dangerR) worst = max(worst, 1f - d / dangerR)
+    }
+    return worst
+}
+
+/**
+ * Vanilla's hulk check (OO0O.java:527-600, RC7): a ship that died in the sim (vanilla keeps hulks in the way; they
+ * drift where they died) on the line (fx, fy) -> (tx, ty) toward a target at (cx, cy), radius [cr], no farther than
+ * the target + its radius: blocked when the line passes within 0.8 x its radius (a hulk has no shield) and its edge
+ * comes before the target's (less the target's radius), or 1 - distance / that radius > 0.1 with the hulk nearer
+ * than the target. Simplified: radii for the exact bounds. Hulks from before the snapshot aren't captured.
+ */
+private fun VanillaSim.hulkBlocks(a: Agent, skip: Int, fx: Float, fy: Float, tx: Float, ty: Float,
+                                  cx: Float, cy: Float, cr: Float): Boolean {
+    val toT = length(cx - fx, cy - fy)
+    for (e in agents) {
+        if (alive(e) || e === a || e.index == skip || e.ship.isFighter || related(a, e)) continue
+        val eR = e.ship.collisionRadius
+        val de = length(e.body.x - fx, e.body.y - fy)
+        if (de > toT + eR) continue
+        val hr = eR * 0.8f
+        val d = sqrt(Steer.segmentDist2(e.body.x, e.body.y, fx, fy, tx, ty))
+        if (d >= hr) continue
+        if (de - eR < toT - cr - cr) return true
+        if (de <= toT && 1f - d / hr > 0.1f) return true
+    }
+    return false
+}
+
+/**
+ * Autofire's line-of-fire holds (private.java:480-530, RC7), per weapon of [g]'s ship [a] at its current target:
+ * along its barrel (taken as pointing at the target, within its arc) to its range when the target is in reach, else
+ * to the target: a hulk on it ([hulkBlocks]) holds any weapon; an ally danger over 0.1 ([ffDanger]: its own speed and
+ * burst, range + 150 for non-beams) holds a weapon whose shots hit allies. Written to [AttackState.lof], applied each
+ * step by [ffHolds] and read by the attack module's fire step.
+ */
+internal fun VanillaSim.lineOfFire(g: Gun, a: Agent, agentById: Map<String, Agent>, i: Int) {
     val ta = targetAgents(g, agentById)
-    val speed = (a.info?.projectileSpeed ?: 1000f).coerceAtLeast(100f)
-    var burst = 0f
-    for (w in g.shooter.weapons) if (w.friendlyFire && w.missile == null) burst = max(burst, burstTime(w))
-    for (t in g.targets.indices) {
-        g.blocked[t] = false
-        val tk = ta[t]
+    val ff = g.atk.lof
+    val ws = g.shooter.weapons
+    val cf = cos(Math.toRadians(a.body.facing.toDouble())).toFloat(); val sf = sin(Math.toRadians(a.body.facing.toDouble())).toFloat()
+    for (k in ws.indices) {
+        ff[k] = false
+        val w = ws[k]
+        val tk = g.volley.targetOf(k)
         if (tk < 0) continue
-        val tg = agents[tk]
-        val dx = tg.body.x - a.body.x; val dy = tg.body.y - a.body.y
-        val len = length(dx, dy)
-        if (len < 1f) continue
-        val closing = len - length(dx + tg.body.vx - a.body.vx, dy + tg.body.vy - a.body.vy)
-        val flight = min(3f, len / max(1f, closing + speed))
-        val lineAng = angleOf(dx, dy)
-        val reachT = len + tg.ship.collisionRadius
-        for (e in agents) {
-            if (e.owner != a.owner || e === a || e === tg || !alive(e) || e.ship.isFighter) continue
-            val eR = e.ship.collisionRadius
-            val ex = e.body.x - a.body.x; val ey = e.body.y - a.body.y
-            val de = length(ex, ey)
-            val eSpeed = max(e.ship.maxSpeed, e.body.speed + 20f)
-            if (de > len + eR + eSpeed * flight) continue
-            val off = abs(shortestRotation(lineAng, angleOf(ex, ey)))
-            if (off > 100f) continue
-            if (!tg.phased && de > reachT + eR && off < 20f) continue
-            var dangerR = eR * 1.1f
-            if (e.stepper?.shieldUp != true) dangerR *= 0.8f
-            dangerR += flight * eSpeed * 0.75f + burst * eSpeed
-            val d = sqrt(Steer.segmentDist2(e.body.x, e.body.y, a.body.x, a.body.y, tg.body.x, tg.body.y))
-            if (1f - d / dangerR > 0.1f) {
-                g.blocked[t] = true
-                SimDebug.ship?.let { pre -> if (a.id.startsWith(pre)) SimDebug.out("    lof %s -> %s blocked by %s (%s): %.0f su off the line, danger radius %.0f".format(
-                    a.id.take(8), tg.id.take(8), e.id.take(8), e.ship.hullClass, d, dangerR)) }
-                break
-            }
+        val fc = g.targets[tk]
+        if (fc.gone) continue
+        val ag = ta[tk]
+        val tgA = if (ag >= 0) agents[ag] else null
+        val cx = fc.targetTimeline.x[i]; val cy = fc.targetTimeline.y[i]
+        val cr = tgA?.ship?.collisionRadius ?: fc.target.hitRadius
+        val fromShip = w.hint(WeaponHint.RANGE_FROM_SHIP)
+        val mx = if (fromShip) a.body.x else a.body.x + w.mountX * cf - w.mountY * sf
+        val my = if (fromShip) a.body.y else a.body.y + w.mountX * sf + w.mountY * cf
+        val dt = length(cx - mx, cy - my)
+        var tx = cx; var ty = cy
+        if (dt <= w.range + cr && dt > 1f) {
+            // in reach: the barrel's line to its full range
+            val local = shortestRotation(a.body.facing + w.slotAngle, angleOf(cx - mx, cy - my)).coerceIn(-w.arc / 2f, w.arc / 2f)
+            val ang = Math.toRadians((a.body.facing + w.slotAngle + local).toDouble())
+            tx = mx + cos(ang).toFloat() * w.range; ty = my + sin(ang).toFloat() * w.range
+        }
+        if (hulkBlocks(a, ag, mx, my, tx, ty, cx, cy, cr)) { ff[k] = true; continue }
+        if (!w.friendlyFire) continue
+        var range = w.range + (if (isBeam(w)) 0f else 150f)
+        if (fromShip) range += a.ship.collisionRadius
+        val tvx = tgA?.body?.vx ?: 0f; val tvy = tgA?.body?.vy ?: 0f
+        val loose = tgA == null || tgA.phased
+        if (ffDanger(a, ag, mx, my, tx, ty, cx, cy, cr, tvx, tvy, loose, w.speed, burstTime(w), range) > 0.1f) {
+            ff[k] = true
+            SimDebug.ship?.let { pre -> if (a.id.startsWith(pre)) SimDebug.out("    lof %s w%d -> %s blocked".format(
+                a.id.take(8), k, fc.target.shipId.take(8))) }
         }
     }
+}
+
+/**
+ * Applies [lineOfFire]'s holds to [g]'s hold flags each step: a blocked weapon is held; a weapon no other rule
+ * rewrites each step (PD, manual, ammo latches do) is released once its line clears.
+ */
+internal fun ffHolds(g: Gun) {
+    val st = g.atk
+    val fresh = st.fresh ?: BooleanArray(g.shooter.weapons.size).also { f ->
+        for (k in g.pd) f[k] = true
+        for (k in g.manual) f[k] = true
+        for (k in g.regen) f[k] = true
+        st.fresh = f
+    }
+    var touched = false
+    for (k in st.lof.indices) {
+        if (st.lof[k]) { g.hold[k] = true; st.ffHeld[k] = true; touched = true }
+        else if (st.ffHeld[k]) {
+            st.ffHeld[k] = false
+            if (!fresh[k]) g.hold[k] = false
+            touched = true
+        }
+    }
+    if (touched) g.volley.hold = g.hold
 }
 
 /** [SimDebug]: one line per weapon of [a]'s gun [g]: target, autofire, hold, line blocked, forced. */
@@ -1010,7 +1246,7 @@ internal fun VanillaSim.debugGuns(g: Gun, a: Agent, time: Float) {
         val rel = if (t >= 0) g.targetAgent?.getOrNull(t)?.takeIf { it >= 0 }?.let { ti ->
             "%.0f".format(shortestRotation(a.body.facing + w.slotAngle, angleOf(agents[ti].body.x - a.body.x, agents[ti].body.y - a.body.y))) } ?: "?" else "-"
         sb.append("\n      w%d %s %s r%.0f -> %s @%s auto=%s hold=%s blocked=%s force=%s | slot %.0f arc %.0f, target off slot %s, %s".format(k, w.mode, w.kind, w.range, tid, d,
-            g.volley.autofireOn(k), g.hold[k], t >= 0 && g.blocked[t], g.force[k], w.slotAngle, w.arc, rel, g.volley.debugWeapon(k)))
+            g.volley.autofireOn(k), g.hold[k], g.atk.lof[k], g.force[k], w.slotAngle, w.arc, rel, g.volley.debugWeapon(k)))
     }
     SimDebug.out(sb.toString())
 }
