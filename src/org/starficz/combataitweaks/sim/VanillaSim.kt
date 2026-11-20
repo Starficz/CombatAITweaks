@@ -486,6 +486,8 @@ class VanillaSim(
         var dead = false
         val sink = FireControl(fighterDefense(ship, maxHp, id), ship.owner, tl)
         val queue = PriorityQueue(compareBy<Hit> { it.time })
+        /** Each queued projectile's aim point: where the fighter would be when it lands ([fighterDamage]). */
+        val aim = java.util.IdentityHashMap<Hit, FloatArray>()
         var consumed = 0
         var launchedConsumed = 0
         /** Its wing; its place among the wing's flying members (0: the leader). */

@@ -256,7 +256,15 @@ internal fun VanillaSim.buildFighters(): Array<Fighter> {
 internal fun VanillaSim.fighterDamage(fighters: Array<Fighter>, time: Float, stepEnd: Float) {
     for (f in fighters) {
         val s = f.sink
-        for (k in f.consumed until s.hits.size) f.queue += s.hits[k]
+        for (k in f.consumed until s.hits.size) {
+            val h = s.hits[k]
+            // a projectile lands only if the fighter is where it was aimed, as on ships (VanillaSim's landing): it
+            // used to land every one (sim non-PD projectile damage on fighters 1.7-1.8x real; beams matched)
+            val travel = h.time - stepEnd
+            if (h.delivery == Delivery.PROJECTILE && travel > 0f)
+                f.aim[h] = floatArrayOf(f.body.x + f.body.vx * travel, f.body.y + f.body.vy * travel)
+            f.queue += h
+        }
         f.consumed = s.hits.size
         for (k in f.launchedConsumed until s.launched.size) {
             val m = s.launched[k]
@@ -270,11 +278,13 @@ internal fun VanillaSim.fighterDamage(fighters: Array<Fighter>, time: Float, ste
             if (h.time > stepEnd) break
             f.queue.poll()
             // dead, or phased by a recall device (hits pass through)
+            val pt = f.aim.remove(h)
             if (f.dead || f.recallAt >= 0f) continue
+            if (pt != null && length(f.body.x - pt[0], f.body.y - pt[1]) > f.ship.collisionRadius) continue
             val taken = if (h.delivery == Delivery.MISSILE) FIGHTER_MISSILE_TAKEN else FIGHTER_TAKEN[h.kind.ordinal]
             f.hp -= h.damage * taken
             if (f.hp <= 0f) {
-                f.dead = true; s.gone = true; f.queue.clear(); f.returning = false
+                f.dead = true; s.gone = true; f.queue.clear(); f.aim.clear(); f.returning = false
                 val c = f.wing?.carrier ?: continue
                 val cf = carriers[c.index] ?: continue
                 if (cf.legacy && cf.legacyAt < time) cf.legacyAt = time + FIGHTER_REFILL_FIRST
