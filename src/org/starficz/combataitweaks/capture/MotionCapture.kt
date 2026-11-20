@@ -134,7 +134,7 @@ private fun ShipAPI.toSimShip(): SimShip {
         silenceTime = silence,
         hardFluxLevel = hardFluxLevel,
         isPhaseShip = phaseCloak != null,
-        system = system?.let { EngineEffects.learn(this); it.toSystemInfo(this) },
+        system = system?.let { SystemEffects.learn(this); it.toSystemInfo(this) },
         weaponReach = Engagement.weaponReach(weapons),
         engagementRange = Engagement.baseRange(weapons, collisionRadius),
         bestFacingOffset = Engagement.bestFacingOffset(weapons),
@@ -253,6 +253,10 @@ private fun ShipSystemAPI.toSystemInfo(ship: ShipAPI?): SystemInfo? {
         else -> getOnTimeRemaining() + cooldown
     }
     val activeTime = (if (specAPI.isToggle) TOGGLE_ACTIVE_TIME else chargeUpDur + chargeActiveDur).coerceAtLeast(0.1f)
+    val d = SystemSpecs.of(specAPI)
+    val full = ship?.let { SystemEffects.full(it, this, aiType) }
+    val mineAi = if (aiType == "MINE_STRIKE") script as? com.fs.starfarer.api.impl.combat.MineStrikeStatsAIInfoProvider else null
+    val mine = if (aiType == "MINE_STRIKE") SystemEffects.mineOf(id) else null
     return SystemInfo(
         readyIn = max(readyIn, reload),
         activeTime = activeTime,
@@ -286,14 +290,30 @@ private fun ShipSystemAPI.toSystemInfo(ship: ShipAPI?): SystemInfo? {
         },
         fluxPerUse = fluxPerUse, fluxPerSecond = fluxPerSecond,
         aiType = aiType,
-        // the quantum disruptor's reach is its stats' 500 through the system range bonus (AcausalDisruptorStats.getMaxRange)
-        // the entropy amplifier's: 1,500 through it (EntropyAmplifierStats.getMaxRange)
-        range = ship?.let { s -> if (aiType == "ACAUSAL_DISRUPTOR") s.mutableStats.systemRangeBonus.computeEffective(500f)
-            else if (aiType == "ENTROPY_AMPLIFIER") s.mutableStats.systemRangeBonus.computeEffective(1500f)
-            // the mine strike's: MineStrikeStats.getRange, 1,000 through it
-            else if (aiType == "MINE_STRIKE") s.mutableStats.systemRangeBonus.computeEffective(1000f)
-            else runCatching { specAPI.getRange(s.mutableStats) }.getOrNull() } ?: 0f,
-        engineMods = EngineEffects.of(id),
+        // the reach the vanilla AI reads: the AIs' own statics (AcausalDisruptorStats / EntropyAmplifierStats.getMaxRange,
+        // whatever the script), the mine strike's AI info provider (MineStrikeStats.getRange without one), else the spec's
+        range = ship?.let { s -> when (aiType) {
+            "ACAUSAL_DISRUPTOR" -> com.fs.starfarer.api.impl.combat.AcausalDisruptorStats.getMaxRange(s)
+            "ENTROPY_AMPLIFIER" -> com.fs.starfarer.api.impl.combat.EntropyAmplifierStats.getMaxRange(s)
+            "MINE_STRIKE" -> mineAi?.let { p -> runCatching { p.getMineRange(s) }.getOrNull() }
+                ?: com.fs.starfarer.api.impl.combat.MineStrikeStats.getRange(s)
+            else -> runCatching { specAPI.getRange(s.mutableStats) }.getOrNull()
+        } } ?: 0f,
+        engineMods = SystemEffects.engineOf(id),
+        // the system's own numbers (docs/vanilla-ai/system-sources.md): its spec's, its full effect, its mine
+        restrict = d.restrict, randomRange = d.randomRange, weaponTypes = d.weaponTypes, minReload = d.minReload,
+        reloadBaseOnly = d.reloadBaseOnly, script = d.script,
+        hullSpeed = ship?.hullSpec?.engineSpec?.maxSpeed ?: -1f,
+        hullTaken = full?.hullTaken ?: -1f, armorTaken = full?.armorTaken ?: -1f, shieldTaken = full?.shieldTaken ?: -1f,
+        upkeepMult = full?.upkeepMult ?: -1f, timeMult = full?.timeMult ?: -1f, targetMult = full?.targetMult ?: -1f,
+        overload = full?.overload ?: -1f,
+        wpnCount = d.wpnCount, wpnRange = d.wpnRange, wpnFlight = d.wpnFlight, wpnFlameout = d.wpnFlameout,
+        wpnChance = d.wpnChance, wpnEffectRange = d.wpnEffectRange, wpnDamage = d.wpnDamage,
+        mineFuse = mineAi?.let { p -> runCatching { p.fuseTime }.getOrNull() } ?: -1f,
+        mineDamage = mine?.get(0) ?: -1f, mineReach = mine?.get(1) ?: -1f, mineHp = mine?.get(2) ?: -1f,
+        mineRadius = mine?.get(3) ?: -1f,
+        mineLive = if (d.script == com.fs.starfarer.api.impl.combat.MineStrikeStats::class.java.name)
+            com.fs.starfarer.api.impl.combat.MineStrikeStats.LIVE_TIME else -1f,
     )
 }
 
@@ -390,9 +410,17 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
                 var cloakMult = 1f
                 for ((key, mod) in tm.multMods) if (key.contains(c.id, ignoreCase = true) || key.contains("phase", ignoreCase = true)) cloakMult *= mod.value
                 val baseTm = tm.modifiedValue / cloakMult.coerceAtLeast(0.01f)
-                val maxMult = com.fs.starfarer.api.impl.combat.PhaseCloakStats.getMaxTimeMult(ship.mutableStats)
+                // a cloak with its own stats script: its time mult as learned at full effect; PhaseCloakStats' otherwise
+                val pcs = com.fs.starfarer.api.impl.combat.PhaseCloakStats::class.java
+                val learnedTm = if (c.specAPI?.statsScriptClassName != pcs.name) SystemEffects.full(ship, c, "").timeMult else -1f
+                val maxMult = if (learnedTm > 0f) learnedTm else com.fs.starfarer.api.impl.combat.PhaseCloakStats.getMaxTimeMult(ship.mutableStats)
+                // PhaseCloakStats' speed cut (getSpeedMult): MIN_SPEED_MULT at the dynamic flux threshold on its base
+                val fluxSpeed = com.fs.starfarer.api.impl.combat.PhaseCloakStats.FLUX_LEVEL_AFFECTS_SPEED
                 org.starficz.combataitweaks.sim.model.PhaseInfo(c.fluxPerSecond, c.fluxPerUse, c.cooldown, c.cooldownRemaining, ship.isPhased,
-                    baseTimeMult = baseTm, phasedTimeMult = baseTm * maxMult)
+                    baseTimeMult = baseTm, phasedTimeMult = baseTm * maxMult,
+                    minSpeedMult = if (fluxSpeed) com.fs.starfarer.api.impl.combat.PhaseCloakStats.MIN_SPEED_MULT else 1f,
+                    minSpeedFlux = ship.mutableStats.dynamic.getMod(com.fs.starfarer.api.impl.campaign.ids.Stats.PHASE_CLOAK_FLUX_LEVEL_FOR_MIN_SPEED_MOD)
+                        .computeEffective(com.fs.starfarer.api.impl.combat.PhaseCloakStats.BASE_FLUX_LEVEL_FOR_MIN_SPEED))
             },
             // the system's threat hints (the threat evaluator's system threat), the phase AI's brawler tag, civilian
             sysThreatAmount = ship.system?.specAPI?.let { it.threatAmount } ?: 0f,

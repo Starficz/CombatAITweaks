@@ -127,6 +127,13 @@ class PhaseInfo(
      */
     val baseTimeMult: Float = -1f,
     val phasedTimeMult: Float = -1f,
+    /**
+     * PhaseCloakStats' speed cut: the top speed x [minSpeedMult] (MIN_SPEED_MULT) at hard flux [minSpeedFlux] (the
+     * dynamic PHASE_CLOAK_FLUX_LEVEL_FOR_MIN_SPEED_MOD on BASE_FLUX_LEVEL_FOR_MIN_SPEED); 1 when FLUX_LEVEL_AFFECTS_SPEED
+     * is off. -1 unknown (older snapshots: 0.33 at 0.5).
+     */
+    val minSpeedMult: Float = -1f,
+    val minSpeedFlux: Float = -1f,
 )
 
 /** The attack module's range set (decisions.md §3.4), from [VanillaInfo.weapons]. */

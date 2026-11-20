@@ -376,6 +376,8 @@ class SimWeapon(
      * stats; vanilla's fast missile racks AI weighs its missiles by it); -1 unknown (older snapshots: by mount size).
      */
     val op: Float = -1f,
+    /** The weapon spec's max ammo (without the ship's bonuses: forge vats' reloadBaseAmmoAmountOnly); -1 unknown. */
+    val baseAmmo: Int = -1,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else
@@ -499,6 +501,17 @@ class SystemThreat(
     /** Proximity-fuse mines (GuidedProximityFuseAI): trigger range and delay; 0 unknown (the old drift-and-touch rule). */
     val mineTrigger: Float = 0f,
     val mineDelay: Float = 0f,
+    /**
+     * The system's own clock and reach (ship seconds; -1 unknown, older snapshots: vanilla's values for the AI type):
+     * charge-up, active, charge-down, cooldown; the spec's range (getRange: the EMP emitter's arcs); its restrictions
+     * ([SysFlags]).
+     */
+    val inTime: Float = -1f,
+    val activeDur: Float = -1f,
+    val outTime: Float = -1f,
+    val cooldownDur: Float = -1f,
+    val sysRange: Float = -1f,
+    val restrict: Int = -1,
 )
 
 /** The Tempest's / Apex's drone strike (Termination Sequence); older snapshots: by its hints (1,200 at 400). */

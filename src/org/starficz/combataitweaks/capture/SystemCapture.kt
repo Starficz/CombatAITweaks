@@ -187,5 +187,7 @@ internal fun ShipAPI.captureShooterSystem(): ShooterSystem? {
         regenProgress = if (hasCharges) sys.ammoReloadProgress else 0f,
         id = sys.id ?: "",
         chargeUp = sys.chargeUpDur / tm,
+        aiType = sys.specAPI?.let { SystemAiType.of(it) } ?: "",
+        weaponTypes = sys.specAPI?.let { SystemSpecs.of(it).weaponTypes } ?: -1,
     )
 }

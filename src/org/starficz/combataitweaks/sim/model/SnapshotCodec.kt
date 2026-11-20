@@ -135,6 +135,33 @@ object SnapshotCodec {
         w.key("aiType"); w.str(x.aiType)
         w.key("range"); w.num(x.range)
         w.key("engineMods"); x.engineMods.let { n -> if (n == null) w.nul() else { w.floats(n) } }
+        w.key("restrict"); w.int(x.restrict)
+        w.key("randomRange"); w.num(x.randomRange)
+        w.key("weaponTypes"); w.int(x.weaponTypes)
+        w.key("minReload"); w.num(x.minReload)
+        w.key("reloadBaseOnly"); w.bool(x.reloadBaseOnly)
+        w.key("script"); w.str(x.script)
+        w.key("hullSpeed"); w.num(x.hullSpeed)
+        w.key("hullTaken"); w.num(x.hullTaken)
+        w.key("armorTaken"); w.num(x.armorTaken)
+        w.key("shieldTaken"); w.num(x.shieldTaken)
+        w.key("upkeepMult"); w.num(x.upkeepMult)
+        w.key("timeMult"); w.num(x.timeMult)
+        w.key("targetMult"); w.num(x.targetMult)
+        w.key("overload"); w.num(x.overload)
+        w.key("wpnCount"); w.int(x.wpnCount)
+        w.key("wpnRange"); w.num(x.wpnRange)
+        w.key("wpnFlight"); w.num(x.wpnFlight)
+        w.key("wpnFlameout"); w.num(x.wpnFlameout)
+        w.key("wpnChance"); w.num(x.wpnChance)
+        w.key("wpnEffectRange"); w.num(x.wpnEffectRange)
+        w.key("wpnDamage"); w.num(x.wpnDamage)
+        w.key("mineFuse"); w.num(x.mineFuse)
+        w.key("mineDamage"); w.num(x.mineDamage)
+        w.key("mineReach"); w.num(x.mineReach)
+        w.key("mineHp"); w.num(x.mineHp)
+        w.key("mineRadius"); w.num(x.mineRadius)
+        w.key("mineLive"); w.num(x.mineLive)
         w.endObj()
     }
 
@@ -162,6 +189,33 @@ object SnapshotCodec {
         aiType = if (o.has("aiType")) o.s("aiType") else "",
         range = if (o.has("range")) o.f("range") else 0f,
         engineMods = if (o.has("engineMods")) (if (o.isNull("engineMods")) null else o.floats("engineMods")) else null,
+        restrict = if (o.has("restrict")) o.i("restrict") else -1,
+        randomRange = if (o.has("randomRange")) o.f("randomRange") else -1f,
+        weaponTypes = if (o.has("weaponTypes")) o.i("weaponTypes") else -1,
+        minReload = if (o.has("minReload")) o.f("minReload") else -1f,
+        reloadBaseOnly = if (o.has("reloadBaseOnly")) o.b("reloadBaseOnly") else false,
+        script = if (o.has("script")) o.s("script") else "",
+        hullSpeed = if (o.has("hullSpeed")) o.f("hullSpeed") else -1f,
+        hullTaken = if (o.has("hullTaken")) o.f("hullTaken") else -1f,
+        armorTaken = if (o.has("armorTaken")) o.f("armorTaken") else -1f,
+        shieldTaken = if (o.has("shieldTaken")) o.f("shieldTaken") else -1f,
+        upkeepMult = if (o.has("upkeepMult")) o.f("upkeepMult") else -1f,
+        timeMult = if (o.has("timeMult")) o.f("timeMult") else -1f,
+        targetMult = if (o.has("targetMult")) o.f("targetMult") else -1f,
+        overload = if (o.has("overload")) o.f("overload") else -1f,
+        wpnCount = if (o.has("wpnCount")) o.i("wpnCount") else -1,
+        wpnRange = if (o.has("wpnRange")) o.f("wpnRange") else -1f,
+        wpnFlight = if (o.has("wpnFlight")) o.f("wpnFlight") else -1f,
+        wpnFlameout = if (o.has("wpnFlameout")) o.f("wpnFlameout") else -1f,
+        wpnChance = if (o.has("wpnChance")) o.f("wpnChance") else -1f,
+        wpnEffectRange = if (o.has("wpnEffectRange")) o.f("wpnEffectRange") else -1f,
+        wpnDamage = if (o.has("wpnDamage")) o.f("wpnDamage") else -1f,
+        mineFuse = if (o.has("mineFuse")) o.f("mineFuse") else -1f,
+        mineDamage = if (o.has("mineDamage")) o.f("mineDamage") else -1f,
+        mineReach = if (o.has("mineReach")) o.f("mineReach") else -1f,
+        mineHp = if (o.has("mineHp")) o.f("mineHp") else -1f,
+        mineRadius = if (o.has("mineRadius")) o.f("mineRadius") else -1f,
+        mineLive = if (o.has("mineLive")) o.f("mineLive") else -1f,
     )
 
     fun encBackOffTraits(w: JsonW, x: BackOffTraits) {
@@ -335,6 +389,7 @@ object SnapshotCodec {
         w.key("noManualFire"); w.bool(x.noManualFire)
         w.key("missileFf"); w.bool(x.missileFf)
         w.key("op"); w.num(x.op)
+        w.key("baseAmmo"); w.int(x.baseAmmo)
         w.endObj()
     }
 
@@ -405,6 +460,7 @@ object SnapshotCodec {
         noManualFire = if (o.has("noManualFire")) o.b("noManualFire") else false,
         missileFf = if (o.has("missileFf")) o.b("missileFf") else false,
         op = if (o.has("op")) o.f("op") else -1f,
+        baseAmmo = if (o.has("baseAmmo")) o.i("baseAmmo") else -1,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -436,6 +492,8 @@ object SnapshotCodec {
         w.key("regenProgress"); w.num(x.regenProgress)
         w.key("id"); w.str(x.id)
         w.key("chargeUp"); w.num(x.chargeUp)
+        w.key("aiType"); w.str(x.aiType)
+        w.key("weaponTypes"); w.int(x.weaponTypes)
         w.endObj()
     }
 
@@ -451,6 +509,8 @@ object SnapshotCodec {
         regenProgress = if (o.has("regenProgress")) o.f("regenProgress") else 0f,
         id = if (o.has("id")) o.s("id") else "",
         chargeUp = if (o.has("chargeUp")) o.f("chargeUp") else 0f,
+        aiType = if (o.has("aiType")) o.s("aiType") else "",
+        weaponTypes = if (o.has("weaponTypes")) o.i("weaponTypes") else -1,
     )
 
     fun encMissileInfo(w: JsonW, x: MissileInfo) {
@@ -628,6 +688,12 @@ object SnapshotCodec {
         w.key("dudChance"); w.num(x.dudChance)
         w.key("mineTrigger"); w.num(x.mineTrigger)
         w.key("mineDelay"); w.num(x.mineDelay)
+        w.key("inTime"); w.num(x.inTime)
+        w.key("activeDur"); w.num(x.activeDur)
+        w.key("outTime"); w.num(x.outTime)
+        w.key("cooldownDur"); w.num(x.cooldownDur)
+        w.key("sysRange"); w.num(x.sysRange)
+        w.key("restrict"); w.int(x.restrict)
         w.endObj()
     }
 
@@ -653,6 +719,12 @@ object SnapshotCodec {
         dudChance = if (o.has("dudChance")) o.f("dudChance") else 0f,
         mineTrigger = if (o.has("mineTrigger")) o.f("mineTrigger") else 0f,
         mineDelay = if (o.has("mineDelay")) o.f("mineDelay") else 0f,
+        inTime = if (o.has("inTime")) o.f("inTime") else -1f,
+        activeDur = if (o.has("activeDur")) o.f("activeDur") else -1f,
+        outTime = if (o.has("outTime")) o.f("outTime") else -1f,
+        cooldownDur = if (o.has("cooldownDur")) o.f("cooldownDur") else -1f,
+        sysRange = if (o.has("sysRange")) o.f("sysRange") else -1f,
+        restrict = if (o.has("restrict")) o.i("restrict") else -1,
     )
 
     fun encInFlightShot(w: JsonW, x: InFlightShot) {
@@ -1174,6 +1246,8 @@ object SnapshotCodec {
         w.key("phasedNow"); w.bool(x.phasedNow)
         w.key("baseTimeMult"); w.num(x.baseTimeMult)
         w.key("phasedTimeMult"); w.num(x.phasedTimeMult)
+        w.key("minSpeedMult"); w.num(x.minSpeedMult)
+        w.key("minSpeedFlux"); w.num(x.minSpeedFlux)
         w.endObj()
     }
 
@@ -1185,6 +1259,8 @@ object SnapshotCodec {
         phasedNow = o.b("phasedNow"),
         baseTimeMult = if (o.has("baseTimeMult")) o.f("baseTimeMult") else -1f,
         phasedTimeMult = if (o.has("phasedTimeMult")) o.f("phasedTimeMult") else -1f,
+        minSpeedMult = if (o.has("minSpeedMult")) o.f("minSpeedMult") else -1f,
+        minSpeedFlux = if (o.has("minSpeedFlux")) o.f("minSpeedFlux") else -1f,
     )
 
     fun encBayInfo(w: JsonW, x: BayInfo) {

@@ -183,7 +183,7 @@ private fun ShipAPI.toLocal(p: Vector2f): Pair<Float, Float> {
 private fun ShipAPI.toShooter(): SimShooter? {
     if (isHoldFire) return null
     // the system's effect on the weapons (plan §11b): weapons are captured with it off, plus its boost
-    SystemProfiles.learn(this)
+    SystemEffects.learn(this)
     val profile = SystemProfiles.of(this)
     val weapons = allWeapons.mapNotNull { captureWeapon(it, weaponFactors(it, profile)) }
     val system = if (weapons.any { it.boost != null }) captureShooterSystem() else null
@@ -272,6 +272,8 @@ private fun ShipAPI.captureSystemThreat(): SystemThreat? {
     var refit = 10f
     var maxDrones = 0
     if (droneStrike) {
+        // (getMaxRange makes the script's weapon, which droneDamage reads)
+        provider?.let { runCatching { it.getMaxRange(this) } }
         drones = provider?.let { runCatching { it.getDrones(this).size }.getOrNull() } ?: -1
         if (drones < 0) { drones = 0; for (bay in launchBaysCopy) { val w = bay.wing ?: continue; drones += w.wingMembers.size } }
         for (bay in launchBaysCopy) { val w = bay.wing ?: continue; refit = w.spec.refitTime }
@@ -281,7 +283,8 @@ private fun ShipAPI.captureSystemThreat(): SystemThreat? {
         readyIn = max(readyIn, reload) / tm,
         cycle = ((sys.chargeUpDur + sys.chargeActiveDur + sys.chargeDownDur + sys.cooldown) / tm).coerceAtLeast(1f),
         uses = if (hasAmmo) max(sys.ammo, 1) else Int.MAX_VALUE,
-        damage = if (empEmitter) spec.damage else hints.threatDamage,
+        // the drone strike's: its script's own missile weapon (the hint is vanilla's 1,200 for any drone strike)
+        damage = if (empEmitter) spec.damage else if (droneStrike) SystemEffects.droneDamage(sys) ?: hints.threatDamage else hints.threatDamage,
         emp = spec.empDamage.coerceAtLeast(0f),
         kind = (spec.damageType ?: DamageType.ENERGY).toKind(),
         range = provider?.takeIf { droneStrike }?.let { runCatching { it.getMaxRange(this) }.getOrNull() } ?: spec.getThreatRange(mutableStats),
@@ -297,6 +300,10 @@ private fun ShipAPI.captureSystemThreat(): SystemThreat? {
         droneRefit = refit,
         replacementRate = sharedFighterReplacementRate,
         aiType = aiType,
+        // the system's own clock (ship seconds), spec range and restrictions: the EMP emitter's and the drone strike's
+        inTime = sys.chargeUpDur, activeDur = sys.chargeActiveDur, outTime = sys.chargeDownDur, cooldownDur = sys.cooldown,
+        sysRange = runCatching { spec.getRange(mutableStats) }.getOrNull() ?: -1f,
+        restrict = SystemSpecs.of(spec).restrict,
     )
 }
 
@@ -443,6 +450,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         phase = phase, phaseTimeLeft = timeLeft, shotsLeftInBurst = shotsLeft,
         disabledFor = if (w.isDisabled) w.disabledDuration / tm else 0f,
         ammo = if (w.usesAmmo()) w.ammo else -1, maxAmmo = w.maxAmmo, ammoPerSecond = w.ammoPerSecond,
+        baseAmmo = if (w.usesAmmo()) spec.maxAmmo else -1,
         reloadSize = w.ammoTracker?.reloadSize ?: 0f,
         speed = speed, spread = spread,
         // vanilla's conserve test: limited ammo that doesn't regenerate, not DO_NOT_CONSERVE (AttackAIModule.java:1792,
@@ -641,6 +649,8 @@ private fun parseDem(b: JSONObject, script: DEMScript? = null): DemInfo? {
 
 private fun MissileAPI.toInFlight(): InFlightMissile? {
     val spec = spec ?: return null
+    // a mine strike's mine: what its system's script made it (SystemEffects.learnMine)
+    if (isMine) SystemEffects.learnMine(this)
     val ai = unwrappedMissileAI ?: missileAI
     var targetId = ((ai as? GuidedMissileAI)?.target as? ShipAPI)?.id
     var info = runCatching { buildMissileInfo(spec, this) }.getOrNull() ?: return null

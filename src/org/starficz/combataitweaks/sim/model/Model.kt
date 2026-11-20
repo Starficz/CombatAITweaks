@@ -58,7 +58,94 @@ class SystemInfo(
     val range: Float = 0f,
     /** Its learned effect on the engine stats ([flat, percent, mult] x max speed, accel, decel, turn accel, turn rate); null: unknown. */
     val engineMods: FloatArray? = null,
-)
+    // The system's own numbers (docs/vanilla-ai/system-sources.md). -1 / "" / false: unknown (older snapshots), the sim
+    // then falls back to vanilla's values for the AI type.
+    /** The spec's restrictions while its effect is on ([SysFlags] bits); -1 unknown. */
+    val restrict: Int = -1,
+    /** ShipSystemSpecAPI.getRandomRange (the teleporter AI's destination checks). */
+    val randomRange: Float = -1f,
+    /** ShipSystemSpecAPI.getWeaponTypes as [WeaponTypes] bits (reload and weapon-boost systems). */
+    val weaponTypes: Int = -1,
+    /** ShipSystemSpecAPI.getMinFractionToReload, isReloadBaseAmmoAmountOnly (fast missile racks, forge vats). */
+    val minReload: Float = -1f,
+    val reloadBaseOnly: Boolean = false,
+    /** ShipSystemSpecAPI.getStatsScriptClassName ("" none or unknown). */
+    val script: String = "",
+    /** The hull spec's top speed (the burn AIs apply the stats script to fresh hull-spec stats for their dash speed). */
+    val hullSpeed: Float = -1f,
+    /**
+     * The effect at full strength (effect level 1) on its own ship: hull, armor and shield damage taken, shield upkeep
+     * and time mult factors; learned from a ship seen with it fully on, else the stats script's statics.
+     */
+    val hullTaken: Float = -1f,
+    val armorTaken: Float = -1f,
+    val shieldTaken: Float = -1f,
+    val upkeepMult: Float = -1f,
+    val timeMult: Float = -1f,
+    /** Its full effect on others: the entropy amplifier's damage taken on its target, the targeting feed's fighter damage. */
+    val targetMult: Float = -1f,
+    /** The quantum disruptor's overload (base seconds: AcausalDisruptorStats.DISRUPTION_DUR). */
+    val overload: Float = -1f,
+    /**
+     * The system's weapon (spec.getWeaponId: flares, canister flak): shots per use (burst size), its range, the
+     * projectile's flight time and flameout, its behaviorSpec effectChance and effectRange (proximity fuse: range), the
+     * damage per shot.
+     */
+    val wpnCount: Int = -1,
+    val wpnRange: Float = -1f,
+    val wpnFlight: Float = -1f,
+    val wpnFlameout: Float = -1f,
+    val wpnChance: Float = -1f,
+    val wpnEffectRange: Float = -1f,
+    val wpnDamage: Float = -1f,
+    /**
+     * The mine strike's mine: its fuse (MineStrikeStatsAIInfoProvider.getFuseTime), and from the first live mine the
+     * ship laid: damage, explosion range, hitpoints, collision radius, lifetime.
+     */
+    val mineFuse: Float = -1f,
+    val mineDamage: Float = -1f,
+    val mineReach: Float = -1f,
+    val mineHp: Float = -1f,
+    val mineRadius: Float = -1f,
+    val mineLive: Float = -1f,
+) {
+    /** Whether the spec has restriction [bit] ([SysFlags]); [fallback] for older snapshots. */
+    fun flag(bit: Int, fallback: Boolean): Boolean = SysFlags.has(restrict, bit, fallback)
+
+    /** The stats script's simple class name ("" unknown). */
+    val scriptName: String get() = script.substringAfterLast('.')
+}
+
+/**
+ * Bits of [SystemInfo.restrict] and [SystemThreat.restrict]: the system spec's restrictions while its effect is on
+ * (ShipSystemSpecAPI is*Allowed, generatesHardFlux, isAlwaysAccelerate, isVulnerableChargeup / -down).
+ */
+object SysFlags {
+    const val NO_SHIELD = 1
+    const val NO_VENT = 2
+    const val NO_FIRING = 4
+    const val NO_TURN = 8
+    const val NO_STRAFE = 16
+    const val NO_ACCEL = 32
+    const val ALWAYS_ACCEL = 64
+    const val HARD_FLUX = 128
+    const val VULN_IN = 256
+    const val VULN_OUT = 512
+    const val NO_DISSIPATION = 1024
+    const val NO_HARD_DISSIPATION = 2048
+
+    /** [bit] in [restrict]; [fallback] when it is unknown (-1). */
+    fun has(restrict: Int, bit: Int, fallback: Boolean): Boolean = if (restrict < 0) fallback else (restrict and bit) != 0
+}
+
+/** Bits of [SystemInfo.weaponTypes] / [ShooterSystem.weaponTypes]: 1 shl WeaponClass.ordinal, [ANY] for a spec without a list. */
+object WeaponTypes {
+    const val ANY = 256
+
+    /** Whether [types] holds [cls] ([fallback] when unknown: -1). */
+    fun has(types: Int, cls: WeaponClass, fallback: Boolean): Boolean =
+        if (types < 0) fallback else (types and ANY) != 0 || (types and (1 shl cls.ordinal)) != 0
+}
 
 /** Everything the movement model needs about one ship, captured once per batch. Immutable. */
 class SimShip(

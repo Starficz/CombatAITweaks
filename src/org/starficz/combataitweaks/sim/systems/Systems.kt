@@ -61,6 +61,9 @@ class ShooterSystem(
     /** The system's spec id (blank: older snapshots) and its charge-up (engine seconds; 0 unknown). */
     val id: String = "",
     val chargeUp: Float = 0f,
+    /** Vanilla's AI type of the system ("" unknown) and its spec's weapon types (WeaponTypes bits; -1 unknown). */
+    val aiType: String = "",
+    val weaponTypes: Int = -1,
 )
 
 /**
