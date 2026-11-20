@@ -434,6 +434,13 @@ Then the range actually passed to `StrafeTargetManeuverV2` varies by branch [V f
 ## 6. The other maneuvers
 
 ### 6.1 Pursuit — `com.fs.starfarer.combat.ai.movement.maneuvers.oOOO` (`obf/.../maneuvers/_c71.java`) [V]
+
+RC7 (2026-11-19): the class is `maneuvers.super` (`decomp-rc7/.../maneuvers/super.java`). Corrections from RC7: the
+strafe bias is the sign from the target's bearing to the **enemy centroid** (`OO0O.Ò00000(Ship, OoOO)`, the cast picks
+that overload), not the allied side; the "much bigger" back-off needs the target to be a threat in the evaluator
+(`OO0O.java:3185`); "bearing rate > 30" is the target's **closing speed** > 30 (`OO0O.java:400`); the lateral match
+compares the target's relative velocity with our facing ± 90 and weighs it by the target's own speed. Ported in
+`sim/vanilla/Maneuvers.kt` `pursue` / `pursueSlow`.
 Chosen when T is far and `DO_NOT_PURSUE`/`BACK_OFF` are not set, mostly for ships whose guns point forward (if the
 broadside check says "not aligned", Strafe(0.5·r or 0.15·r) is used instead) (`BasicShipAI.java:1364-1386, 1483-1493,
 1525-1535, 1555-1559, 1572-1582`). Sets `PURSUING`. Direct control.

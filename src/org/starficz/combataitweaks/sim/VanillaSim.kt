@@ -257,8 +257,33 @@ class VanillaSim(
         var nextBehave = 0f
         /** Its maneuver is the pursuit (the PURSUING flag): set by the maneuver pick. */
         var pursuing = info?.flags?.contains("PURSUING") == true
-        /** The maneuver is vanilla's pursuit (_c71), not the strafe: set by [pickManeuver]'s far branch. */
+        /** The maneuver is vanilla's pursuit (maneuvers/super.java, RC7), not the strafe: set by [pickManeuver]. */
         var inPursuit = false
+        /**
+         * The pursuit's state ([pursue]): its speed cap (fraction of top speed; 1 none), its slow update's next time,
+         * its hold distance hold0, its strafe bias toward the enemy centroid's far side (0 none) and its retreat flag.
+         */
+        var pursueFrac = 1f
+        var pursueNext = 0f
+        var pursueHold0 = 0f
+        var pursueSide = 0
+        var pursueRetreat = false
+        /** The threat evaluator's threat level (_c57.java, RC7; [threatLevel]) and its next evaluation (every 0.25-0.5 s). */
+        var threat = 0f
+        var threatNext = 0f
+        /** HARASS_MOVE_IN (BasicShipAI.java:1095-1102, RC7): a harassing ship moves in to its guns' range until then. */
+        var harassMoveInUntil = -1f
+        /** The strafe's orbit-side flip latch and its 25 % roll (StrafeTargetManeuverV2.java:430-447, RC7), the approach timer. */
+        var orbitFlipped = false
+        var strafeRoll = false
+        var approachT = 0f
+        /** The orbit update's next time (every 0.2-0.4 s), and the side out of an ally's line of fire (+1: it crosses on the left). */
+        var orbitNext = 0f
+        var allySide = 0
+        /** Damage it landed (raw, all deliveries), and the behaviour module's dealt series (N.java:93, RC7). */
+        var dealtAllSum = 0f
+        var dealtAtSample = 0f
+        val dealtHist = StatHistory(20)
         /** Seconds of each use of its system in this run (the replay's system tally). */
         val sysStarts = ArrayList<Float>()
         // the phase cloak (phaseAi): phased, cooldown left, the can't-afford latch, last toggle, last attack uncloak
@@ -602,6 +627,7 @@ class VanillaSim(
                         a.rawByDel.getOrPut(h.sourceId) { FloatArray(3) }[when (h.delivery) { Delivery.MISSILE -> 1; Delivery.BEAM -> 2; else -> 0 }] += h.damage
                         a.shieldInNow += st.shieldFluxOf(h)
                         a.rawAllSum += h.damage
+                        agentById[h.sourceId]?.let { it.dealtAllSum += h.damage }
                         dealtAllBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += h.damage
                         if (h.delivery != Delivery.BEAM) {
                             a.rawSum += h.damage
