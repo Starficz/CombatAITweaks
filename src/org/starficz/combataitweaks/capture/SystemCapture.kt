@@ -162,6 +162,10 @@ internal fun ShipAPI.captureDefenseSystem(sys: ShipSystemAPI): DefenseSystem {
         effectFrom = if (sys.state == ShipSystemAPI.SystemState.IN) sys.chargeUpDur * (1f - sys.effectLevel) / tm else 0f,
         noDissipation = spec?.isDissipationAllowed == false,
         noHardDissipation = spec?.isHardDissipationAllowed == false,
+        empDamageTakenFactor = spec?.id?.let { id ->
+            val off = stats.empDamageTakenMult.valueWithout(SystemProfiles.effectId(id))
+            if (off > 0f) stats.empDamageTakenMult.modifiedValue / off else null
+        } ?: 1f,
     )
 }
 

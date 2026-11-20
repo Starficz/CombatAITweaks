@@ -589,11 +589,15 @@ class DefenseResolver(
         var dcSince = def.dcSince
         var regenLeft = def.regenLeft
 
-        /** EMP damage taken mult now: Polarized Armor's part follows the hard flux (PolarizedArmorEffectMod.advance). */
+        /**
+         * EMP damage taken mult now: Polarized Armor's part follows the hard flux (PolarizedArmorEffectMod.advance), the
+         * defence system's factor while its effect is on.
+         */
         fun empTaken(): Float {
-            if (def.empFluxCut <= 0f) return def.empTakenMult
+            val base = if (sysEffect()) def.empTakenMult * (cur()?.empDamageTakenFactor ?: 1f) else def.empTakenMult
+            if (def.empFluxCut <= 0f) return base
             val level = if (def.empFixedLevel >= 0f) def.empFixedLevel else hardFlux / def.maxFlux.coerceAtLeast(1f)
-            return def.empTakenMult * (1f - def.empFluxCut * level)
+            return base * (1f - def.empFluxCut * level)
         }
 
         private val nComp = def.compHp.size

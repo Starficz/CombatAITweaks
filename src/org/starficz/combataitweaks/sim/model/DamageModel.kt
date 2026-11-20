@@ -637,6 +637,11 @@ class DefenseSystem(
      */
     val noDissipation: Boolean = false,
     val noHardDissipation: Boolean = false,
+    /**
+     * The system's factor on EMP damage taken (damper fields: their hull and armor mult, DamperFieldStats.apply);
+     * [SimDefense.empTakenMult] is without it since 2026-11-20. 1: none, or older snapshots (whose base had it in).
+     */
+    val empDamageTakenFactor: Float = 1f,
 ) {
     /** This system, ending after [left] engine seconds (turned off now: [left] is its charge-down). */
     fun endingIn(left: Float) = DefenseSystem(left, chargeDown, shieldDamageTakenMult, armorDamageTakenMult,

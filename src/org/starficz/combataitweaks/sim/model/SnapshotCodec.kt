@@ -889,6 +889,7 @@ object SnapshotCodec {
         w.key("effectFrom"); w.num(x.effectFrom)
         w.key("noDissipation"); w.bool(x.noDissipation)
         w.key("noHardDissipation"); w.bool(x.noHardDissipation)
+        w.key("empDamageTakenFactor"); w.num(x.empDamageTakenFactor)
         w.endObj()
     }
 
@@ -907,6 +908,7 @@ object SnapshotCodec {
         effectFrom = if (o.has("effectFrom")) o.f("effectFrom") else 0f,
         noDissipation = if (o.has("noDissipation")) o.b("noDissipation") else false,
         noHardDissipation = if (o.has("noHardDissipation")) o.b("noHardDissipation") else false,
+        empDamageTakenFactor = if (o.has("empDamageTakenFactor")) o.f("empDamageTakenFactor") else 1f,
     )
 
     fun encShipFit(w: JsonW, x: ShipFit) {

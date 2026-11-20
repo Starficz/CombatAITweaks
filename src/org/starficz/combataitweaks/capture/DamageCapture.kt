@@ -840,7 +840,8 @@ private fun ShipAPI.toDefense(withModules: Boolean): SimDefense {
                   else emptyList()
     val dissipation = stats.fluxDissipation.modifiedValue
     // skills and hullmods acting through listeners (top-level ships: modules have no officer)
-    val emp = if (withModules) captureEmpTaken() else EmpTaken(stats.empDamageTakenMult.value(), 0f, -1f)
+    // EMP taken with the system off too (its factor goes in [DefenseSystem.empDamageTakenFactor])
+    val emp = if (withModules) captureEmpTaken(effectId) else EmpTaken(stats.empDamageTakenMult.off(), 0f, -1f)
     val dc = if (withModules) captureDamageControl() else null
     val regen = if (withModules) captureRegen(Global.getCombatEngine()) else null
     val repairMax = stats.maxHullRepairFraction.value().coerceIn(0f, 1f)
@@ -948,16 +949,20 @@ private fun ShipAPI.captureFit(): ShipFit {
 
 private class EmpTaken(val taken: Float, val cut: Float, val fixed: Float)
 
-/** EMP taken without Polarized Armor's live part, and that part (PolarizedArmorEffectMod.advance, RC7). */
-private fun ShipAPI.captureEmpTaken(): EmpTaken {
+/**
+ * EMP taken without Polarized Armor's live part, and that part (PolarizedArmorEffectMod.advance, RC7); without the
+ * defence system on now ([effectId]: damper fields cut EMP taken too, DamperFieldStats.apply), which the defence
+ * capture keeps as [DefenseSystem.empDamageTakenFactor].
+ */
+private fun ShipAPI.captureEmpTaken(effectId: String?): EmpTaken {
     val stat = mutableStats.empDamageTakenMult
     val pa = runCatching { getListeners(PolarizedArmor.PolarizedArmorEffectMod::class.java).firstOrNull() }.getOrNull()
-        ?: return EmpTaken(stat.value(), 0f, -1f)
+        ?: return EmpTaken(if (effectId == null) stat.value() else stat.valueWithout(effectId), 0f, -1f)
     val modId = runCatching { pa.get(name = "id") as? String }.getOrNull()
     val shieldless = shield == null && hullSpec?.isPhase != true &&
         (phaseCloak == null || hullSpec?.hints?.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.PHASE) != true)
     return EmpTaken(
-        if (modId != null) stat.valueWithout(modId) else stat.value(),
+        stat.valueWithout(listOfNotNull(modId, effectId)),
         PolarizedArmor.EMP_BONUS_PERCENT / 100f,
         if (shieldless) PolarizedArmor.NON_SHIELD_FLUX_LEVEL * 0.01f else -1f,
     )
