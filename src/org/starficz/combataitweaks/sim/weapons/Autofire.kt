@@ -84,6 +84,7 @@ class Volley(
     /** Its weapon-boost system (lidar array, accelerated ammo feeder, high energy focus): present, on in the last step, lidar. */
     val hasBoostSystem: Boolean get() = gunnery.hasBoostSystem
     val boostSystemOn: Boolean get() = gunnery.boostSystemOn
+    val boostUses: Int get() = gunnery.boostUses
     val isLidar: Boolean get() = gunnery.isLidar
 
     /** Hulks and untargetable (phased) ships on the field this step (the vanilla sim fills it); null: none. */

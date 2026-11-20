@@ -640,6 +640,8 @@ class Gunnery(
     /** The shooter has a weapon-boost system (its clock), and whether it was on in the last step; lidar or not. */
     val hasBoostSystem: Boolean get() = clock != null
     val boostSystemOn: Boolean get() = systemOn
+    /** Weapon-boost system uses started in this run. */
+    val boostUses: Int get() = clock?.uses ?: 0
     val isLidar: Boolean get() = lidar
 
     /** Weapon [k]'s ammo now (-1: unlimited). */

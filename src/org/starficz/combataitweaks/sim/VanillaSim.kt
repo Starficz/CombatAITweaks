@@ -560,6 +560,8 @@ class VanillaSim(
         /** The drone strike's drones (fractional: the next one rebuilding), at most, its AI's next evaluation. */
         val dsMax = shooter.systemThreat?.takeIf { it.isDroneStrike() }?.let { if (it.maxDrones > 0) it.maxDrones else 2 } ?: 0
         var dsDrones = shooter.systemThreat?.takeIf { it.isDroneStrike() }?.let { if (it.drones >= 0) it.drones.toFloat() else dsMax.toFloat() } ?: 0f
+        /** Weapon-boost system uses already added to the agent's sysStarts. */
+        var boostUsesSeen = 0
         var dsNextEval = 0f
         /** The EMP AI's next evaluation; the emitter's ACTIVE window (its arcs) and its next arc. */
         var empNextEval = 0f
@@ -941,7 +943,13 @@ class VanillaSim(
                 a?.stepper?.let { st -> if (st.weaponsHit) weaponDamage(g, st) }
                 if (a != null) autofireState(g, a, time)
                 g.volley.step(i, g.gate)
-                if (a != null && g.volley.hasBoostSystem) boostFlags(g, a, time, i)
+                if (a != null && g.volley.hasBoostSystem) {
+                    boostFlags(g, a, time, i)
+                    // a weapon-boost system's uses (ammo feeder, high energy focus, lidar) for the replay's system
+                    // table: the clock starts them inside the volley and never recorded them (sim uses read 0)
+                    val u = g.volley.boostUses
+                    if (u > g.boostUsesSeen) { g.boostUsesSeen = u; a.sysStarts += time }
+                }
                 SimDebug.ship?.let { pre -> if (a != null && a.id.startsWith(pre) && i % 10 == 0) debugGuns(g, a, time) }
                 val threat = g.shooter.systemThreat
                 if (threat != null && a != null && threat.isDroneStrike()) {

@@ -85,6 +85,9 @@ class SystemClock(private val sys: ShooterSystem, private val autoUse: Boolean) 
     private var readyAt = sys.readyIn
     private var charges = if (sys.charges == Int.MAX_VALUE) Float.MAX_VALUE else sys.charges + sys.regenProgress
     private var lastTime = 0f
+    /** Uses started in this run ([tryUse]): the replay's system-use count. */
+    var uses = 0
+        private set
 
     fun isOn(time: Float): Boolean = time >= onFrom && time < onUntil
 
@@ -104,6 +107,7 @@ class SystemClock(private val sys: ShooterSystem, private val autoUse: Boolean) 
         regenTo(time)
         if (charges < 1f) return false
         if (charges != Float.MAX_VALUE) charges -= 1f
+        uses++
         val toggle = sys.onTime == Float.MAX_VALUE
         onFrom = time + 0.5f * sys.chargeUp
         onUntil = if (toggle) Float.MAX_VALUE else time + sys.onTime - 0.5f * sys.chargeDown

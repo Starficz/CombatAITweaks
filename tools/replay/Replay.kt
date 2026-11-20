@@ -1022,7 +1022,7 @@ fun main(args: Array<String>) {
                                 if (kotlin.math.abs(h - 10f) < 0.01f && c === cells[hi]) {
                                     // system uses in (0, 10]: the sim's vs the real off -> on switches
                                     val sysId = s.ships.firstOrNull { it.id == id }?.system?.id?.takeIf { it.isNotEmpty() }
-                                        ?: threatIds.getOrPut(s) { s.fullInputs().shooters.associate { sh -> sh.shipId to (sh.systemThreat?.id ?: "") } }[id]
+                                        ?: threatIds.getOrPut(s) { s.fullInputs().shooters.associate { sh -> sh.shipId to (sh.systemThreat?.id ?: sh.system?.id?.takeIf { it.isNotEmpty() } ?: "") } }[id]
                                     if (!sysId.isNullOrEmpty()) {
                                         val recs = real.ships[id]!!
                                         var ru = 0; var prev: Boolean? = null
