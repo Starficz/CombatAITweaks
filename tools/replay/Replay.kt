@@ -103,6 +103,8 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
     var folder = ""
     /** The planner's dealt against the trace ([DealtAudit]). */
     private val dealtAudit = DealtAudit()
+    /** Turning, facing and shield arc misses of the CAT ships in the published plan's sim ([FacingAudit]). */
+    private val facingAudit = FacingAudit()
     // the first sim's trouble (advance all along) against real overloads within 10 s, ships not overloaded at the snapshot
     private var hit = 0; private var miss = 0; private var falseAlarm = 0; private var quiet = 0
     // every search sim of the hold branch ("bis"), per CAT ship not overloaded at the snapshot: an overload predicted
@@ -406,6 +408,7 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
             try { search.planSim(s).results } finally { params.rollSalt = 0 }
         }
         reality?.let { dealtAudit.add(name, s, r, it, search, folder, again) }
+        facingAudit.add(name, s, r) { id -> search.targetOf(id) }
         return r.mapValues { (_, x) ->
             ShipForecast(x.owner, x.timeline.x, x.timeline.y, x.outcome?.flux, x.maxFlux, x.outcome?.hullLost,
                 x.outcome?.armorLost, x.outcome?.overloadStart ?: -1f, x.raw, x.fired, x.landed, x.timeline.facing, x.sysStarts,
