@@ -808,7 +808,9 @@ private fun VanillaSim.atkWeapon(g: Gun, a: Agent, k: Int, j: Int, fl: Int) {
         val bearing = angleOf(tg.x - mx, tg.y - my)
         off = max(0f, abs(shortestRotation(a.body.facing + atkAngle(g, a, k), bearing)) - margin)
     }
-    var aim = if (w.turnRate > 0f) off / w.turnRate else if (off > 0f) 3f else 0f
+    // the turret's current rate (WeaponAPI.getTurnRate: the idle 5x while not cycling, TurretRate)
+    val rate = TurretRate.now(w.turnRate, w.idleTurnRate, g.volley.cycling(k))
+    var aim = if (rate > 0f) off / rate else if (off > 0f) 3f else 0f
     val cd = g.volley.cooldownLeft(k)
     if (cd > 2f) aim += cd
     if (aim > e.aim) e.aim = aim

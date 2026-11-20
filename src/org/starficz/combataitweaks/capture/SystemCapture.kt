@@ -106,6 +106,30 @@ internal fun MutableStat.valueWithout(id: String): Float {
 }
 
 /**
+ * The ship's time mult without its phase cloak's own dilation (PhaseCloakStats.apply: timeMult.modifyMult under the
+ * cloak's stat mod id, "<cloak id> effect", systems/F.java:191-193; x3 at full phase). The capture's one rule for
+ * turning ship seconds (system, overload, vent, weapon-disabled and lockout timers) into engine seconds: the sim runs
+ * the cloak itself and leaves it out of the ship's own time mult ([org.starficz.combataitweaks.sim.model.PhaseInfo.baseTimeMult]),
+ * so a snapshot taken phased used to shorten each of those timers to a third for the whole forecast. The ship's own
+ * temporal shell stays in (the sim's TemporalShell starts from the captured state).
+ */
+internal fun ShipAPI.baseTimeMult(): Float {
+    val stat = mutableStats.timeMult
+    val cloak = phaseCloak?.specAPI?.id?.let { SystemProfiles.effectId(it) }
+    return (if (cloak == null) stat.modifiedValue else stat.valueWithout(cloak)).coerceAtLeast(0.01f)
+}
+
+/** The stat's value with every modifier under any of [ids] left out (MutableStat.recompute's formula). */
+internal fun MutableStat.valueWithout(ids: Collection<String>): Float {
+    if (ids.none { it in flatMods || it in percentMods || it in multMods }) return modifiedValue
+    var flat = 0f; var percent = 0f; var mult = 1f
+    for ((k, m) in flatMods) if (k !in ids) flat += m.value
+    for ((k, m) in percentMods) if (k !in ids) percent += m.value
+    for ((k, m) in multMods) if (k !in ids) mult *= m.value
+    return (baseValue + baseValue * percent / 100f + flat) * mult
+}
+
+/**
  * The system on now whose effect and restrictions the defence capture handles: the right-click system first, then the
  * ship system (a damper can sit in either: `DamperFieldStats.getDamper`). Not a phase cloak: phasing is its own case.
  */
@@ -118,7 +142,7 @@ internal fun ShipAPI.activeDefenseSystem(): ShipSystemAPI? =
  * ([valueWithout] its effect id); no profile is needed, since it reads what the system does now.
  */
 internal fun ShipAPI.captureDefenseSystem(sys: ShipSystemAPI): DefenseSystem {
-    val tm = mutableStats.timeMult.modifiedValue.coerceAtLeast(0.01f)
+    val tm = baseTimeMult()
     val spec = sys.specAPI
     val stats = mutableStats
     val onLeft = sys.getOnTimeRemaining()
@@ -138,6 +162,10 @@ internal fun ShipAPI.captureDefenseSystem(sys: ShipSystemAPI): DefenseSystem {
         effectFrom = if (sys.state == ShipSystemAPI.SystemState.IN) sys.chargeUpDur * (1f - sys.effectLevel) / tm else 0f,
         noDissipation = spec?.isDissipationAllowed == false,
         noHardDissipation = spec?.isHardDissipationAllowed == false,
+        empDamageTakenFactor = spec?.id?.let { id ->
+            val off = stats.empDamageTakenMult.valueWithout(SystemProfiles.effectId(id))
+            if (off > 0f) stats.empDamageTakenMult.modifiedValue / off else null
+        } ?: 1f,
     )
 }
 
@@ -158,7 +186,7 @@ internal fun ShipAPI.upkeepWithout(effectId: String): Float {
  */
 internal fun ShipAPI.captureShooterSystem(): ShooterSystem? {
     val sys = system ?: return null
-    val tm = mutableStats.timeMult.modifiedValue.coerceAtLeast(0.01f)
+    val tm = baseTimeMult()
     val toggle = sys.specAPI?.isToggle == true
     val onLeft = if (sys.effectOn()) sys.getOnTimeRemaining() else 0f
     // systems without ammo report a huge max ammo; anything plausible is a real charge count

@@ -259,7 +259,10 @@ class SimWeapon(
     /** Slot centre angle and arc, ship-local. */
     val slotAngle: Float,
     val arc: Float,
-    /** Degrees per second (ship time). */
+    /**
+     * Degrees per second (ship time) while charging, firing or cooling down ([org.starficz.combataitweaks.sim.weapons.TurretRate]);
+     * older snapshots: the live tracker rate, mostly the idle one.
+     */
     val turnRate: Float,
     /** Current aim, ship-local. */
     val angle: Float,
@@ -326,8 +329,10 @@ class SimWeapon(
     /** Its weapon group's index on the ship (-1: unknown, older snapshots): vanilla's autofire discipline is per group. */
     val group: Int = -1,
     /**
-     * Its shots can hit allies (collision class PROJECTILE_FF / MISSILE_FF, learned from live shots; true when not
-     * seen yet or in older snapshots): vanilla's friendly-fire hold applies to it (gunnery.md §6).
+     * Vanilla's friendly-fire hold applies to it (gunnery.md §6): its projectile collision class isn't one the hold
+     * leaves out ([org.starficz.combataitweaks.sim.weapons.CollisionRules.holdsForAllies], from the weapon's spec;
+     * before 2026-11-20 learned from the first live shot seen, PROJECTILE_FF / MISSILE_FF only); true in older
+     * snapshots.
      */
     val friendlyFire: Boolean = true,
     /**
@@ -369,7 +374,10 @@ class SimWeapon(
     /** DO_NOT_CONSERVE and NO_MANUAL_FIRE hints. */
     val doNotConserve: Boolean = false,
     val noManualFire: Boolean = false,
-    /** Missile weapons: its missiles are MISSILE_FF (can hit allies), as seen on live shots; false unknown. */
+    /**
+     * Missile weapons: its missiles hit allies they meet (MISSILE_FF, HITS_SHIPS_AND_ASTEROIDS...:
+     * [org.starficz.combataitweaks.sim.weapons.CollisionRules.hitsAllies], from the weapon's spec); false unknown.
+     */
     val missileFf: Boolean = false,
     /**
      * Its ordnance point cost on this ship (WeaponSpecAPI.getOrdnancePointCost with the captain's and the variant's
@@ -378,6 +386,8 @@ class SimWeapon(
     val op: Float = -1f,
     /** The weapon spec's max ammo (without the ship's bonuses: forge vats' reloadBaseAmmoAmountOnly); -1 unknown. */
     val baseAmmo: Int = -1,
+    /** Degrees per second while idle (a turret's 5x boost, [org.starficz.combataitweaks.sim.weapons.TurretRate]); 0: [turnRate] (older snapshots). */
+    val idleTurnRate: Float = 0f,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else
@@ -562,7 +572,7 @@ class InFlightMissile(
     /** Where it was spawned (a DEM's trigger angle measures from it); NaN: unknown (older snapshots). */
     val spawnX: Float = Float.NaN,
     val spawnY: Float = Float.NaN,
-    /** MISSILE_FF: it can hit the launching side's ships too. */
+    /** Its collision class hits the launching side's ships too (MISSILE_FF, HITS_SHIPS_AND_ASTEROIDS...). */
     val friendlyFire: Boolean = false,
 )
 
@@ -627,6 +637,11 @@ class DefenseSystem(
      */
     val noDissipation: Boolean = false,
     val noHardDissipation: Boolean = false,
+    /**
+     * The system's factor on EMP damage taken (damper fields: their hull and armor mult, DamperFieldStats.apply);
+     * [SimDefense.empTakenMult] is without it since 2026-11-20. 1: none, or older snapshots (whose base had it in).
+     */
+    val empDamageTakenFactor: Float = 1f,
 ) {
     /** This system, ending after [left] engine seconds (turned off now: [left] is its charge-down). */
     fun endingIn(left: Float) = DefenseSystem(left, chargeDown, shieldDamageTakenMult, armorDamageTakenMult,

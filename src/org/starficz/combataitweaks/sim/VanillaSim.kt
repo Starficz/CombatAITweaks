@@ -671,7 +671,7 @@ class VanillaSim(
             val ws = sh.weapons.filter { it.pd }.map { w ->
                 PdWeapon(w.mountX, w.mountY, w.slotAngle, w.arc, w.turnRate, w.range,
                     if (w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM) PdWeapon.BEAM_SPEED else w.speed,
-                    w.spread, w.sustainedDps, 2f)
+                    w.spread, w.sustainedDps, 2f, idleTurnRate = w.idleTurnRate)
             }
             if (ws.isNotEmpty()) pdOfSide.getOrPut(f.ship.owner) { ArrayList() } += PdFire(PointDefense(ws, f.ship.collisionRadius), f.tl, null, silent = { f.holdFire })
         }

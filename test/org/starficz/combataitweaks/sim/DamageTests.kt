@@ -226,10 +226,11 @@ private fun skillsAndComponents() {
     // a weapon at the cell hits from +x land on (8, 5): a 400 energy hit disables it after the check delay, 10 s repair
     val armed = defense(shield = ShieldKind.NONE, comp = intArrayOf(8, 5))
     val st = DefenseResolver(armed, rules, still(400), FloatArray(400) { Float.NaN }, emptyMap()).Stepper(ShieldPlan.NORMAL)
-    st.bindWeapons(listOf(gun().let { w -> SimWeapon(w.mountX, w.mountY, w.slotAngle, w.arc, w.turnRate, w.angle, w.range,
+    val slotted = listOf(gun().let { w -> SimWeapon(w.mountX, w.mountY, w.slotAngle, w.arc, w.turnRate, w.angle, w.range,
         w.mode, w.damage, w.emp, w.kind, w.softFlux, w.chargeUp, w.burstSize, w.burstDelay, w.burstDuration, w.cooldown,
         w.fluxCost, w.phase, w.phaseTimeLeft, w.shotsLeftInBurst, w.disabledFor, w.ammo, w.maxAmmo, w.ammoPerSecond,
-        w.reloadSize, w.speed, w.spread, w.conservative, w.noAim, w.missile, w.sustainedDps, slotId = "W") }))
+        w.reloadSize, w.speed, w.spread, w.conservative, w.noAim, w.missile, w.sustainedDps, slotId = "W") })
+    st.bindWeapons(slotted)
     val big = hit(1f, 400f, DamageKind.ENERGY)
     var downAt = -1f; var upAt = -1f
     for (i in 0 until 400) {
@@ -241,6 +242,24 @@ private fun skillsAndComponents() {
     check(downAt in 1.4f..1.7f, "components: a weapon at 0 hp is disabled about half a second later") { "$downAt" }
     check(upAt - downAt in 9.8f..10.3f, "components: and repairs over its repair time") { "$downAt -> $upAt" }
     check(st.weaponsHit, "components: the stepper reports weapons hit")
+    // EMP under a defence system with its own EMP factor (a damper: DefenseSystem.empDamageTakenFactor): 1 damage and
+    // 2,000 EMP at the weapon's cell disable it without the system, not under a x0.01 one
+    fun empDisables(sys: DefenseSystem?): Boolean {
+        val es = DefenseResolver(defense(shield = ShieldKind.NONE, comp = intArrayOf(8, 5), system = sys), rules, still(100),
+            FloatArray(100) { Float.NaN }, emptyMap()).Stepper(ShieldPlan.NORMAL)
+        es.bindWeapons(slotted)
+        val h = Hit(1f, 1f, 1f, 2000f, DamageKind.ENERGY, Delivery.PROJECTILE, false, false, 500f, 0f, "E")
+        var down = false
+        for (i in 0 until 60) {
+            es.step(i, { if (i == 20 && h.time >= 0f) h.also { h.time = -1f } else null })
+            if (es.weaponDisabled(0)) down = true
+        }
+        return down
+    }
+    fun empSys(factor: Float) = DefenseSystem(onLeft = 10f, chargeDown = 0f, shieldDamageTakenMult = 1f,
+        armorDamageTakenMult = 1f, hullDamageTakenMult = 1f, upkeep = 0f, empDamageTakenFactor = factor)
+    check(empDisables(null) && empDisables(empSys(1f)), "components: EMP disables a weapon")
+    check(!empDisables(empSys(0.01f)), "components: a defence system's EMP factor counts while it is on")
     // engines: the only engine disabled flames the ship out
     val engine = defense(shield = ShieldKind.NONE, comp = intArrayOf(8, 5), compSlot = "", compContribution = 1f)
     val es = DefenseResolver(engine, rules, still(100), FloatArray(100) { Float.NaN }, emptyMap()).Stepper(ShieldPlan.NORMAL)

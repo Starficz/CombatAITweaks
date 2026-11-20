@@ -27,7 +27,8 @@ internal object AttackLocks {
 
     /**
      * Seconds left on each weapon group's lockout (by the index in the ship's weapon groups, [GROUPS] long, 0: free),
-     * in engine time; empty when the ship's AI isn't vanilla's (other mods' AIs, no AI).
+     * in engine time by [timeMult] (the ship's without its phase cloak's: baseTimeMult); empty when the ship's AI isn't
+     * vanilla's (other mods' AIs, no AI).
      */
     fun of(ship: ShipAPI, timeMult: Float): FloatArray {
         if (broken) return FloatArray(0)
