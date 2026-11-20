@@ -168,6 +168,12 @@ class MissileInfo(
     val radius: Float = 15f,
     /** The spec's missile type (MISSILE, ROCKET, HEATSEEKER, MIRV...): which vanilla missile AI flies it; blank unknown. */
     val aiType: String = "",
+    /** After flameout its collision class isn't NONE (it can still hit), and its dud chance then (Missile.java:242, :466, :604). */
+    val flameoutCollides: Boolean = true,
+    val dudChance: Float = 0f,
+    /** Proximity-fuse mines (GuidedProximityFuseAI): trigger range and delay; 0 unknown (the old drift-and-touch rule). */
+    val mineTrigger: Float = 0f,
+    val mineDelay: Float = 0f,
 )
 
 /** A MIRV's split rules (vanilla MirvAI) and what it splits into. Random ranges are replaced by their midpoints. */
@@ -182,6 +188,11 @@ class MirvInfo(
     val sub: SubmunitionInfo,
     /** Projectile submunitions' max range (MirvAI projectileRange, default 300); 0 unknown (older snapshots). */
     val projectileRange: Float = 0f,
+    /** MirvAI's per-missile rolls: split range + range x rand (splitRange above is the midpoint), spread speed range, spread inaccuracy, early split. */
+    val splitRangeRange: Float = 0f,
+    val spreadSpeedRange: Float = 0f,
+    val spreadInaccuracy: Float = 0f,
+    val canSplitEarly: Boolean = false,
 )
 
 class SubmunitionInfo(
@@ -230,6 +241,8 @@ class DemInfo(
      * ~1.5 s after the split in the game, not after the 5 s minimum delay (n56, agents/missiles56).
      */
     val triggerAngle: Float = 0f,
+    /** Launchers: DEMScript's roll ranges (half-widths) of minDelay, triggerDistance, preferredMin, preferredMax, targetingTime; empty: rolled already. */
+    val rollHalf: FloatArray = FloatArray(0),
 )
 
 enum class DemState { WAIT, TURN_TO_TARGET, SIGNAL, FIRE, DONE }
@@ -322,6 +335,24 @@ class SimWeapon(
     val accBonus: Float = 0f,
     /** Continuous beams: the charge-down (brightness 1 -> 0 after release); 0 unknown (older snapshots: none). */
     val chargeDown: Float = 0f,
+    /** Projectile fade range (fade time x speed; 0 none: beams, fadeless shots); -1 unknown (older snapshots). */
+    val fadeRange: Float = -1f,
+    /** Spread tracker (trackers/J.java): floor, growth per shot, decay per second (recoil stats and hardpoint applied), and now; -1 unknown. */
+    val minSpread: Float = -1f,
+    val spreadBuildup: Float = 0f,
+    val spreadDecay: Float = 0f,
+    val spreadNow: Float = -1f,
+    /** ANTI_FTR hint. */
+    val antiFighter: Boolean = false,
+    /** Burst beams, raw: charge-up, charge-down and burst (the fields above fold the ramps in); 0 unknown. */
+    val rampUp: Float = 0f,
+    val rampDown: Float = 0f,
+    val beamBurst: Float = 0f,
+    /** DO_NOT_CONSERVE and NO_MANUAL_FIRE hints. */
+    val doNotConserve: Boolean = false,
+    val noManualFire: Boolean = false,
+    /** Missile weapons: its missiles are MISSILE_FF (can hit allies), as seen on live shots; false unknown. */
+    val missileFf: Boolean = false,
 )
 
 /** A ship or fighter that can shoot, with its flux budget (plan §5.6). */
@@ -385,6 +416,12 @@ class SystemThreat(
     val replacementRate: Float = 1f,
     /** Vanilla's AI type of the system (its .system aiType), "": unknown. */
     val aiType: String = "",
+    /** After flameout its collision class isn't NONE (it can still hit), and its dud chance then (Missile.java:242, :466, :604). */
+    val flameoutCollides: Boolean = true,
+    val dudChance: Float = 0f,
+    /** Proximity-fuse mines (GuidedProximityFuseAI): trigger range and delay; 0 unknown (the old drift-and-touch rule). */
+    val mineTrigger: Float = 0f,
+    val mineDelay: Float = 0f,
 )
 
 /** The Tempest's / Apex's drone strike (Termination Sequence); older snapshots: by its hints (1,200 at 400). */
@@ -430,6 +467,8 @@ class InFlightMissile(
     /** Where it was spawned (a DEM's trigger angle measures from it); NaN: unknown (older snapshots). */
     val spawnX: Float = Float.NaN,
     val spawnY: Float = Float.NaN,
+    /** MISSILE_FF: it can hit the launching side's ships too. */
+    val friendlyFire: Boolean = false,
 )
 
 const val IN_FLIGHT = "in flight"

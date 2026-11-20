@@ -116,11 +116,15 @@ internal fun VanillaSim.regenHolds(g: Gun, me: Body?, i: Int, agentById: Map<Str
             val d = e?.def
             if (e != null && st != null && d != null && st.shieldUp && !e.ship.isFighter) {
                 val face = if (d.shield == ShieldKind.OMNI && !e.omni[i].isNaN()) e.omni[i] else e.body.facing + d.shieldOffset
-                covers = abs(shortestRotation(face, angleOf(me.x - e.body.x, me.y - e.body.y))) <= d.shieldArc / 2f
+                // from the weapon's slot (private.java:142-150, :572-580), not the ship's centre (v3.5 4c)
+                val c = kotlin.math.cos(me.facing * DEG_TO_RAD); val s = kotlin.math.sin(me.facing * DEG_TO_RAD)
+                val sx = me.x + w.mountX * c - w.mountY * s; val sy = me.y + w.mountX * s + w.mountY * c
+                covers = abs(shortestRotation(face, angleOf(sx - e.body.x, sy - e.body.y))) <= d.shieldArc / 2f
             }
         }
         if (covers) {
-            if (ammo <= 1 || ammo <= 0.75f * w.maxAmmo) g.regenOk[k] = false
+            // the latch at 80 % (private.java:152); shouldFire's own 75 % hold below (:581)
+            if (ammo <= 1 || ammo <= 0.8f * w.maxAmmo) g.regenOk[k] = false
             if (!g.regenOk[k] && ammo >= w.maxAmmo) g.regenOk[k] = true
         } else if (w.lessVsShields) {
             g.regenOk[k] = true
@@ -128,7 +132,7 @@ internal fun VanillaSim.regenHolds(g: Gun, me: Body?, i: Int, agentById: Map<Str
             if (ammo <= 1) g.regenOk[k] = false
             if (!g.regenOk[k] && (ammo >= 0.34f * w.maxAmmo || ammo >= 5 || w.maxAmmo < 12)) g.regenOk[k] = true
         }
-        if (!g.regenOk[k]) g.hold[k] = true
+        if (!g.regenOk[k] || (covers && (ammo <= 1 || ammo <= 0.75f * w.maxAmmo))) g.hold[k] = true
         else if (k !in g.pd && k !in g.manual) g.hold[k] = false
     }
     g.volley.hold = g.hold

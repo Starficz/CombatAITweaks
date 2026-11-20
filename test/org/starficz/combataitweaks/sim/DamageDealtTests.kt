@@ -45,9 +45,10 @@ internal fun damageDealtTests() {
     // burst beam ammo: 40 bursts of 50 + 2 a second (in tens) over 10 s: at most 60 bursts = 3,000
     val bare = raw(false, p())
     check(bare in 2400f..3050f, "burst beam ammo: on, its 40 rounds and their regeneration limit it") { "$bare" }
-    // on a shield that covers it: from full down to 75 %, then a wait for a full magazine (tens every 5 s): ~3 dumps
+    // on a shield that covers it: from full down to 80 % (private.java:152, v3.5 4c; was 75 %), then a wait for a full
+    // magazine (tens every 5 s): two dumps of 8 bursts
     val shielded = raw(true, p())
-    check(shielded in 900f..1700f, "less vs shields: held at 75 % ammo on a shield until full again") { "$shielded" }
+    check(shielded in 700f..1000f, "less vs shields: held at 80 % ammo on a shield until full again") { "$shielded" }
     val noHint = raw(true, p(), lvs = false)
     check(noHint > shielded + 800f, "less vs shields: a weapon without the hint keeps firing on the shield") { "$noHint vs $shielded" }
 

@@ -289,6 +289,18 @@ object SnapshotCodec {
         w.key("lessVsShields"); w.bool(x.lessVsShields)
         w.key("accBonus"); w.num(x.accBonus)
         w.key("chargeDown"); w.num(x.chargeDown)
+        w.key("fadeRange"); w.num(x.fadeRange)
+        w.key("minSpread"); w.num(x.minSpread)
+        w.key("spreadBuildup"); w.num(x.spreadBuildup)
+        w.key("spreadDecay"); w.num(x.spreadDecay)
+        w.key("spreadNow"); w.num(x.spreadNow)
+        w.key("antiFighter"); w.bool(x.antiFighter)
+        w.key("rampUp"); w.num(x.rampUp)
+        w.key("rampDown"); w.num(x.rampDown)
+        w.key("beamBurst"); w.num(x.beamBurst)
+        w.key("doNotConserve"); w.bool(x.doNotConserve)
+        w.key("noManualFire"); w.bool(x.noManualFire)
+        w.key("missileFf"); w.bool(x.missileFf)
         w.endObj()
     }
 
@@ -341,6 +353,18 @@ object SnapshotCodec {
             o.s("mode") == "BURST_BEAM" && o.s("kind") == "FRAGMENTATION" && o.f("ammoPerSecond") > 0f,
         accBonus = if (o.has("accBonus")) o.f("accBonus") else 0f,
         chargeDown = if (o.has("chargeDown")) o.f("chargeDown") else 0f,
+        fadeRange = if (o.has("fadeRange")) o.f("fadeRange") else -1f,
+        minSpread = if (o.has("minSpread")) o.f("minSpread") else -1f,
+        spreadBuildup = if (o.has("spreadBuildup")) o.f("spreadBuildup") else 0f,
+        spreadDecay = if (o.has("spreadDecay")) o.f("spreadDecay") else 0f,
+        spreadNow = if (o.has("spreadNow")) o.f("spreadNow") else -1f,
+        antiFighter = if (o.has("antiFighter")) o.b("antiFighter") else false,
+        rampUp = if (o.has("rampUp")) o.f("rampUp") else 0f,
+        rampDown = if (o.has("rampDown")) o.f("rampDown") else 0f,
+        beamBurst = if (o.has("beamBurst")) o.f("beamBurst") else 0f,
+        doNotConserve = if (o.has("doNotConserve")) o.b("doNotConserve") else false,
+        noManualFire = if (o.has("noManualFire")) o.b("noManualFire") else false,
+        missileFf = if (o.has("missileFf")) o.b("missileFf") else false,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -409,6 +433,10 @@ object SnapshotCodec {
         w.key("hitpoints"); w.num(x.hitpoints)
         w.key("radius"); w.num(x.radius)
         w.key("aiType"); w.str(x.aiType)
+        w.key("flameoutCollides"); w.bool(x.flameoutCollides)
+        w.key("dudChance"); w.num(x.dudChance)
+        w.key("mineTrigger"); w.num(x.mineTrigger)
+        w.key("mineDelay"); w.num(x.mineDelay)
         w.endObj()
     }
 
@@ -431,6 +459,10 @@ object SnapshotCodec {
         hitpoints = if (o.has("hitpoints")) o.f("hitpoints") else 0f,
         radius = if (o.has("radius")) o.f("radius") else 15f,
         aiType = if (o.has("aiType")) o.s("aiType") else "",
+        flameoutCollides = if (o.has("flameoutCollides")) o.b("flameoutCollides") else true,
+        dudChance = if (o.has("dudChance")) o.f("dudChance") else 0f,
+        mineTrigger = if (o.has("mineTrigger")) o.f("mineTrigger") else 0f,
+        mineDelay = if (o.has("mineDelay")) o.f("mineDelay") else 0f,
     )
 
     fun encMirvInfo(w: JsonW, x: MirvInfo) {
@@ -444,6 +476,10 @@ object SnapshotCodec {
         w.key("evenSpread"); w.bool(x.evenSpread)
         w.key("sub"); encSubmunitionInfo(w, x.sub)
         w.key("projectileRange"); w.num(x.projectileRange)
+        w.key("splitRangeRange"); w.num(x.splitRangeRange)
+        w.key("spreadSpeedRange"); w.num(x.spreadSpeedRange)
+        w.key("spreadInaccuracy"); w.num(x.spreadInaccuracy)
+        w.key("canSplitEarly"); w.bool(x.canSplitEarly)
         w.endObj()
     }
 
@@ -457,6 +493,10 @@ object SnapshotCodec {
         evenSpread = o.b("evenSpread"),
         sub = decSubmunitionInfo(o.obj("sub")),
         projectileRange = if (o.has("projectileRange")) o.f("projectileRange") else 0f,
+        splitRangeRange = if (o.has("splitRangeRange")) o.f("splitRangeRange") else 0f,
+        spreadSpeedRange = if (o.has("spreadSpeedRange")) o.f("spreadSpeedRange") else 0f,
+        spreadInaccuracy = if (o.has("spreadInaccuracy")) o.f("spreadInaccuracy") else 0f,
+        canSplitEarly = if (o.has("canSplitEarly")) o.b("canSplitEarly") else false,
     )
 
     fun encSubmunitionInfo(w: JsonW, x: SubmunitionInfo) {
@@ -498,6 +538,7 @@ object SnapshotCodec {
         w.key("payloadRange"); w.num(x.payloadRange)
         w.key("payloadCutWithMissile"); w.bool(x.payloadCutWithMissile)
         w.key("triggerAngle"); w.num(x.triggerAngle)
+        w.key("rollHalf"); w.floats(x.rollHalf)
         w.endObj()
     }
 
@@ -521,6 +562,7 @@ object SnapshotCodec {
         payloadRange = if (o.has("payloadRange")) o.f("payloadRange") else Float.MAX_VALUE,
         payloadCutWithMissile = if (o.has("payloadCutWithMissile")) o.b("payloadCutWithMissile") else true,
         triggerAngle = if (o.has("triggerAngle")) o.f("triggerAngle") else 0f,
+        rollHalf = if (o.has("rollHalf")) o.floats("rollHalf") else FloatArray(0),
     )
 
     fun encSystemThreat(w: JsonW, x: SystemThreat) {
@@ -542,6 +584,10 @@ object SnapshotCodec {
         w.key("droneRefit"); w.num(x.droneRefit)
         w.key("replacementRate"); w.num(x.replacementRate)
         w.key("aiType"); w.str(x.aiType)
+        w.key("flameoutCollides"); w.bool(x.flameoutCollides)
+        w.key("dudChance"); w.num(x.dudChance)
+        w.key("mineTrigger"); w.num(x.mineTrigger)
+        w.key("mineDelay"); w.num(x.mineDelay)
         w.endObj()
     }
 
@@ -563,6 +609,10 @@ object SnapshotCodec {
         droneRefit = if (o.has("droneRefit")) o.f("droneRefit") else 10f,
         replacementRate = if (o.has("replacementRate")) o.f("replacementRate") else 1f,
         aiType = if (o.has("aiType")) o.s("aiType") else "",
+        flameoutCollides = if (o.has("flameoutCollides")) o.b("flameoutCollides") else true,
+        dudChance = if (o.has("dudChance")) o.f("dudChance") else 0f,
+        mineTrigger = if (o.has("mineTrigger")) o.f("mineTrigger") else 0f,
+        mineDelay = if (o.has("mineDelay")) o.f("mineDelay") else 0f,
     )
 
     fun encInFlightShot(w: JsonW, x: InFlightShot) {
@@ -623,6 +673,7 @@ object SnapshotCodec {
         w.key("radius"); w.num(x.radius)
         w.key("spawnX"); w.num(x.spawnX)
         w.key("spawnY"); w.num(x.spawnY)
+        w.key("friendlyFire"); w.bool(x.friendlyFire)
         w.endObj()
     }
 
@@ -649,6 +700,7 @@ object SnapshotCodec {
         radius = o.f("radius"),
         spawnX = if (o.has("spawnX")) o.f("spawnX") else Float.NaN,
         spawnY = if (o.has("spawnY")) o.f("spawnY") else Float.NaN,
+        friendlyFire = if (o.has("friendlyFire")) o.b("friendlyFire") else false,
     )
 
     fun encArmorInfo(w: JsonW, x: ArmorInfo) {

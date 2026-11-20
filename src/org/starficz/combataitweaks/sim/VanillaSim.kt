@@ -408,7 +408,7 @@ class VanillaSim(
          * (DO_NOT_AIM / GUIDED_POOR, missile-fire.md §1 eligible(): n46 seed 6, an Executor's Locusts autofired 12k in
          * 10 s in the sim).
          */
-        val manual = shooter.weapons.indices.filter { k -> shooter.weapons[k].let { w ->
+        var manual = shooter.weapons.indices.filter { k -> shooter.weapons[k].let { w ->
             w.missile != null && (w.strike || w.ammo in 0..20 ||
                 w.aimHint == 1 || (w.aimHint == 2 && w.mode == FireMode.GUIDED_MISSILE && w.ammo > 20)) } }.toIntArray()
         val force = BooleanArray(shooter.weapons.size)
@@ -438,7 +438,8 @@ class VanillaSim(
         var targetAgent: IntArray? = null
         /** Regenerating-ammo weapons and their latches (true: may start firing). */
         val regen = shooter.weapons.indices.filter { k -> shooter.weapons[k].let { w ->
-            w.ammo >= 0 && w.maxAmmo in 1..100000 && w.ammoPerSecond > 0f && (w.lessVsShields || !w.pd) && w.missile == null } }.toIntArray()
+            // missiles too, and not DO_NOT_CONSERVE ones outside the shield rule (private.java:135-181, v3.5 4c)
+            w.ammo >= 0 && w.maxAmmo in 1..100000 && w.ammoPerSecond > 0f && (w.lessVsShields || (!w.pd && !w.doNotConserve)) } }.toIntArray()
         val regenOk = BooleanArray(shooter.weapons.size) { true }
     }
 
@@ -484,6 +485,8 @@ class VanillaSim(
             when { n == 0 -> 1f; n == 1 -> 0.88f; n <= 3 -> 0.6f; else -> 0.4f }
         }
         val guns = ArrayList<Gun>()
+        // hulks and phased ships, refilled each step (autofire's hulk-in-line hold)
+        val hulkSet = HulkSet(agents.size)
         fun gun(id: String, owner: Int, tl: Timeline, def: SimDefense?, gate: FluxGate?) {
             val sh = inputs.shooterById[id] ?: return
             if (sh.weapons.isEmpty() && sh.systemThreat == null) return
@@ -493,9 +496,10 @@ class VanillaSim(
                 def?.let {
                     FireDiscipline(it.hullClass, it.dissipation, it.upkeep, vanilla = true,
                         shieldless = it.shield == ShieldKind.NONE && snap.vanilla[id]?.phase == null)
-                } ?: FireDiscipline(HullClass.OTHER, sh.dissipation, 0f), autoUseSystem = true,
+                } ?: FireDiscipline(HullClass.FIGHTER, sh.dissipation, 0f, fighter = true), autoUseSystem = true,
                 shipRadius = snap.ships.firstOrNull { it.id == id }?.collisionRadius ?: 0f, aimFallback = aimFallback(id))
             val own = if (gate == null) ShooterFlux(sh, spent = FloatArray(steps)) else null
+            v.hulks = hulkSet
             guns += Gun(id, sh, tl, v, targets.withIndex().associate { (k, f) -> f.target.shipId to k }, targets,
                 gate ?: own!!, own)
         }
@@ -686,6 +690,7 @@ class VanillaSim(
         fun fireStep(i: Int, time: Float) {
             // fire on live flux; a damage system on the ship's target when it is in its range and arc
             for (sk in sinkList.indices) sinkList[sk].phasedNow = sinkAgent[sk].phased
+            fillHulks(hulkSet, sinkList, sinkAgent)
             for (gk in guns.indices) {
                 val g = guns[gk]
                 val a = gunAgent[gk]
@@ -739,6 +744,8 @@ class VanillaSim(
                 }
                 // the attack module (one plan: a missile volley or switched-off guns), forced on for the plan it
                 // chooses; missiles the ship AI fires itself are held off autofire otherwise
+                // the missiles the ship AI fires itself: AutofireManagerV2's live group vote (Volley.manualNow)
+                if (a != null && a.info != null) g.volley.manualNow(i)?.let { g.manual = it }
                 val msl = a != null && g.manual.isNotEmpty()
                 val gunsOn = a != null && a.info != null
                 if (a != null && (msl || gunsOn)) {

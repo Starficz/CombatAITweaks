@@ -414,6 +414,19 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         lessVsShields = w.hasAIHint(WeaponAPI.AIHints.USE_LESS_VS_SHIELDS),
         accBonus = spec.autofireAccBonus,
         chargeDown = if (w.isBeam && !w.isBurstBeam) beamSpec?.chargedownTime ?: 0f else 0f,
+        fadeRange = if (w.isBeam) 0f else w.projectileFadeRange,
+        minSpread = spec.minSpread * mutableStats.maxRecoilMult.modifiedValue * (if (w.slot.isHardpoint) 0.5f else 1f),
+        spreadBuildup = spec.spreadBuildup * mutableStats.recoilPerShotMult.modifiedValue *
+            (if (w.size == WeaponAPI.WeaponSize.SMALL) mutableStats.recoilPerShotMultSmallWeaponsOnly.modifiedValue else 1f) *
+            (if (w.slot.isHardpoint) 0.5f else 1f),
+        spreadDecay = spec.spreadDecayRate * mutableStats.recoilDecayMult.modifiedValue,
+        spreadNow = w.currSpread,
+        antiFighter = w.hasAIHint(WeaponAPI.AIHints.ANTI_FTR),
+        rampUp = if (w.isBurstBeam) rampUp else 0f, rampDown = if (w.isBurstBeam) rampDown else 0f,
+        beamBurst = if (w.isBurstBeam) beamSpec?.burstDuration ?: 0f else 0f,
+        doNotConserve = w.hasAIHint(WeaponAPI.AIHints.DO_NOT_CONSERVE),
+        noManualFire = w.hasAIHint(WeaponAPI.AIHints.NO_MANUAL_FIRE),
+        missileFf = missileSpec != null && WeaponCollision.canHitFriends(w.id) == true,
     )
 }
 
@@ -447,10 +460,20 @@ private fun buildMissileInfo(spec: MissileSpecAPI, live: MissileAPI?): MissileIn
         hitpoints = live?.maxHitpoints ?: spec.hullSpec?.hitpoints ?: 0f,
         radius = live?.collisionRadius ?: spec.hullSpec?.collisionRadius?.takeIf { it > 0f } ?: 15f,
         aiType = spec.typeString ?: "",
+        flameoutCollides = spec.afterFlameoutCollisionClass != com.fs.starfarer.api.combat.CollisionClass.NONE,
+        dudChance = spec.dudProbabilityOnFlameout,
+        mineTrigger = behavior?.takeIf { it.optString("behavior") == "PROXIMITY_FUSE" }?.optDouble("range", 0.0)?.toFloat() ?: 0f,
+        mineDelay = behavior?.takeIf { it.optString("behavior") == "PROXIMITY_FUSE" }?.optDouble("delay", 0.0)?.toFloat() ?: 0f,
     )
 }
 
 private val MINE_TYPES = setOf("BOMB", "BOMB_WITH_SLOW", "PHASE_CHARGE", "PHASE_MINE", "NO_AI")
+
+/** Half the width of a DEMScript [min, max] roll (0 for a plain value). */
+private fun JSONObject.half(key: String): Float {
+    val arr = optJSONArray(key) ?: return 0f
+    return if (arr.length() >= 2) ((arr.optDouble(1) - arr.optDouble(0)) / 2.0).toFloat() else 0f
+}
 
 /** DEMScript.getValue: a [min, max] array is rolled per missile; launchers get the midpoint. */
 private fun JSONObject.rolled(key: String, default: Float): Float {
@@ -486,6 +509,10 @@ private fun parseMirv(b: JSONObject): MirvInfo? {
         evenSpread = b.optBoolean("evenSpread", false),
         sub = sub,
         projectileRange = b.optDouble("projectileRange", 300.0).toFloat(),
+        splitRangeRange = b.optDouble("splitRangeRange", 0.0).toFloat(),
+        spreadSpeedRange = b.optDouble("spreadSpeedRange", 0.0).toFloat(),
+        spreadInaccuracy = b.optDouble("spreadInaccuracy", 0.0).toFloat(),
+        canSplitEarly = b.optBoolean("canSplitEarly", false),
     )
 }
 
@@ -529,6 +556,8 @@ private fun parseDem(b: JSONObject, script: DEMScript? = null): DemInfo? {
         payloadRange = payload?.maxRange?.takeIf { it > 0f } ?: Float.MAX_VALUE,
         payloadCutWithMissile = !b.optBoolean("bombPumped", false),
         triggerAngle = if (b.has("triggerAngle")) f("triggerAngle", b.rolled("triggerAngle", 0f)) else 0f,
+        rollHalf = if (script != null) FloatArray(0) else floatArrayOf(b.half("minDelayBeforeTriggering"),
+            b.half("triggerDistance"), b.half("preferredMinFireDistance"), b.half("preferredMaxFireDistance"), b.half("targetingTime")),
     )
 }
 
@@ -555,7 +584,7 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
                 info.maxSpeed, info.acceleration, info.maxTurnRate, info.turnAcceleration, info.launchSpeed,
                 info.maxFlightTime, info.flameoutTime, info.fadeTime, info.armingTime, info.noCollisionWhileFading,
                 info.reduceDamageWhileFading, info.isMine, info.mineRange, info.mirv, rolled, info.hitpoints, info.radius,
-                info.aiType,
+                info.aiType, info.flameoutCollides, info.dudChance, info.mineTrigger, info.mineDelay,
             )
         }
     }
@@ -571,6 +600,7 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
         kind = damageType.toKind(), softFlux = false, info = info, flightTime = flightTime, targetId = targetId,
         demState = demState, demElapsed = demElapsed, hitpoints = hitpoints, radius = collisionRadius,
         spawnX = spawnLocation?.x ?: Float.NaN, spawnY = spawnLocation?.y ?: Float.NaN,
+        friendlyFire = collisionClass == com.fs.starfarer.api.combat.CollisionClass.MISSILE_FF,
     )
 }
 
