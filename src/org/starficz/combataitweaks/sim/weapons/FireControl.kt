@@ -343,11 +343,6 @@ class FireControl(
 }
 
 /**
- * One shooter's weapons stepped through time: turrets tracking, the fire cycle (charge, burst, cooldown, beams),
- * ammo, and the flux each shot costs from a [FluxGate]. Each step every weapon engages the [FireControl] the caller
- * names for it (or none), so one shooter can spread its weapons over several targets ([Volley]).
- */
-/**
  * Vanilla autofire's lead time (OO0O.java:3103-3183, RC7; [Gunnery.leadFor]): the [gap] (centre distance less 0.75 x
  * both radii) over k x ([closing] + shot [speed]) (20 when <= 10), shortened by the closing speed once, capped at 10 s.
  * k ([acc]) = 1 is a true lead. Shared with CAT's facing ([org.starficz.combataitweaks.plan.Facing]).
@@ -359,6 +354,11 @@ fun leadTime(gap: Float, closing: Float, speed: Float, acc: Float): Float {
     return ((gap - closing * acc * t) / denom).coerceIn(0f, 10f)
 }
 
+/**
+ * One shooter's weapons stepped through time: turrets tracking, the fire cycle (charge, burst, cooldown, beams),
+ * ammo, and the flux each shot costs from a [FluxGate]. Each step every weapon engages the [FireControl] the caller
+ * names for it (or none), so one shooter can spread its weapons over several targets ([Volley]).
+ */
 class Gunnery(
     private val shooter: SimShooter,
     private val timeline: Timeline,
