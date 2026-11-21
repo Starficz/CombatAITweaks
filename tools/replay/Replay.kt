@@ -170,8 +170,81 @@ class V3Plan(override val name: String = "v3plan", private val maxSims: Int = 30
         }
     }
 
+    /**
+     * The shield ablations (replay only; [org.starficz.combataitweaks.sim.SimDebug]): REPLAY_NOFORECAST=1, the sim's CAT
+     * shield rule without the planner's forecast; REPLAY_REALFORECAST=1, with the raw that really landed on the ship as
+     * its forecast (REPLAY_FORECASTSHIFT: from that many seconds later, the placebo); REPLAY_REALSHIELD=<shift>, the
+     * trace's own shield state instead of the rule.
+     */
+    /** REPLAY_FORECASTSEQ's published forecasts, per CAT ship: (snapshot time, 0.25 s bins) in time order. */
+    private val forecastSeq: Map<String, List<Pair<Float, FloatArray>>>? by lazy {
+        val f = System.getenv("REPLAY_FORECASTSEQ")?.takeIf { it.isNotBlank() } ?: return@lazy null
+        val m = HashMap<String, ArrayList<Pair<Float, FloatArray>>>()
+        File(f).forEachLine { line ->
+            val o = JsonR(line).parseObj()
+            // the orders keep 4 s of bins (Orders.INCOMING_SECONDS, planner/Planner.kt:81)
+            if (o.has("rb")) m.getOrPut(o.s("id")) { ArrayList() } += o.f("s") to o.floats("rb").copyOf(16)
+        }
+        for (l in m.values) l.sortBy { it.first }
+        m
+    }
+
+    private fun shieldOracles(s: Snapshot) {
+        // REPLAY_REALVENTS=<seconds>: the real vents' starts from the snapshot + that shift (0: real; else the placebo)
+        org.starficz.combataitweaks.sim.SimDebug.realVents = System.getenv("REPLAY_REALVENTS")?.toFloatOrNull()?.let { shift ->
+            reality?.let { r ->
+                s.cat.associateWith { id ->
+                    val out = BooleanArray(s.params.steps)
+                    val l = r.ships[id] ?: emptyList()
+                    for (k in 1 until l.size) if (l[k].vent && !l[k - 1].vent) {
+                        val i = ((l[k].t - 0.125f - s.time - shift) / DT).toInt()
+                        if (i in out.indices) out[i] = true
+                    }
+                    out
+                }
+            }
+        }
+        org.starficz.combataitweaks.sim.SimDebug.seqForecast = forecastSeq?.let { seq ->
+            { id: String, t: Float, window: Float ->
+                seq[id]?.let { l ->
+                    // the newest published plan by then (this snapshot's own first), as the frame AI reads the orders
+                    val now = s.time + t
+                    // REPLAY_FORECASTSEQ_OWN=1: this snapshot's own plan only (the control: no later re-plans)
+                    val p = if (System.getenv("REPLAY_FORECASTSEQ_OWN") == "1") l.firstOrNull { abs(it.first - s.time) < 1e-3f }
+                        else l.lastOrNull { it.first <= now + 1e-3f }
+                    if (p == null || now - p.first > Tuning.maxOrderAge) false
+                    else CatShield.binsAny(p.second, now - p.first, window, CatShield.INCOMING_BIN)
+                }
+            }
+        }
+        org.starficz.combataitweaks.sim.SimDebug.noForecast = System.getenv("REPLAY_NOFORECAST") == "1"
+        org.starficz.combataitweaks.sim.SimDebug.shieldWhy = System.getenv("REPLAY_SHIELDWHY") == "1"
+        org.starficz.combataitweaks.sim.SimDebug.strayShots = System.getenv("REPLAY_STRAYSHOTS") == "1"
+        org.starficz.combataitweaks.sim.SimDebug.forecastCap = System.getenv("REPLAY_FORECASTCAP")?.toFloatOrNull() ?: 0f
+        org.starficz.combataitweaks.sim.SimDebug.realForecast = if (System.getenv("REPLAY_REALFORECAST") != "1") null else reality?.let { r ->
+            s.cat.associateWith { id ->
+                val raw = FloatArray(s.params.steps)
+                for (h in r.hitAll[id] ?: emptyList()) {
+                    // REPLAY_FORECASTSHIFT: the placebo, the real raw that many seconds later
+                    val k = ((h.t - s.time - (System.getenv("REPLAY_FORECASTSHIFT")?.toFloatOrNull() ?: 0f)) / DT).toInt()
+                    if (k in raw.indices) raw[k] += h.raw
+                }
+                for (k in 1 until raw.size) raw[k] += raw[k - 1]
+                raw
+            }
+        }
+        // REPLAY_REALSHIELD=<seconds>: from the snapshot + that shift (0: the real schedule; another: the placebo, a
+        // real schedule out of step with the fire)
+        System.getenv("REPLAY_REALSHIELD")?.toFloatOrNull()?.let { shift ->
+            val r = reality
+            org.starficz.combataitweaks.sim.SimDebug.realShield =
+                if (r == null) null else s.cat.mapNotNull { id -> r.shieldPath(id, s.time + shift, s.params.steps)?.let { id to it } }.toMap()
+        }
+    }
+
     private fun runSearch(s: Snapshot): Map<String, ShipForecast> {
         if (s.vanilla.isEmpty() || s.cat.isEmpty()) return emptyMap()
+        shieldOracles(s)
         val search = org.starficz.combataitweaks.plan.Search(params, useMargin, pool)
         val byIdS = s.ships.associateBy { it.id }
         val allyIds = search.clusters(s, byIdS)
@@ -696,7 +769,9 @@ class Reality(folder: File) {
     class Rec(val t: Float, val x: Float, val y: Float, val facing: Float, val flux: Float, val maxFlux: Float, val ovl: Boolean,
               val vent: Boolean, val owner: Int, val st: String?, val fighter: Boolean, val sys: Boolean = false,
               /** Hull points (the dealt audit's deaths). */
-              val hp: Float = 0f)
+              val hp: Float = 0f,
+              /** Shield on (ShieldAPI.isOn). */
+              val sh: Boolean = false)
 
     val ships = HashMap<String, ArrayList<Rec>>()
     /** Per shooter: (time, projectile damage fired over the second before) per fire record. */
@@ -722,7 +797,7 @@ class Reality(folder: File) {
                     ships.getOrPut(o.s("id")) { ArrayList() } += Rec(o.f("t"), o.f("x"), o.f("y"), o.fOr("f", 0f), o.fOr("flux", 0f),
                         o.fOr("maxFlux", 1f), o.has("ovl") && o.b("ovl"), o.has("vent") && o.b("vent"), o.i("own"),
                         if (o.has("st")) o.sOrNull("st") else null, o.has("ftr") && o.map["ftr"] == true, o.has("sys") && o.map["sys"] == true,
-                        o.fOr("hp", 0f))
+                        o.fOr("hp", 0f), o.has("sh") && o.map["sh"] == true)
                 }
                 line.startsWith("{\"k\":\"dmg\"") -> runCatching {
                     val o = JsonR(line).parseObj()
@@ -774,6 +849,23 @@ class Reality(folder: File) {
             tl.facing[i] = a.facing
         }
         return tl
+    }
+
+    /**
+     * [id]'s real shield per sim step from [t0] (the last record at or before each step; records 0.25 s apart), for
+     * the shield oracle (REPLAY_REALSHIELD); null without records covering the window.
+     */
+    fun shieldPath(id: String, t0: Float, steps: Int): BooleanArray? {
+        val l = ships[id] ?: return null
+        if (l.isEmpty() || l.last().t < t0 + steps * DT || l.first().t > t0) return null
+        val out = BooleanArray(steps)
+        var k = 0
+        for (i in 0 until steps) {
+            val t = t0 + i * DT
+            while (k + 1 < l.size && l[k + 1].t <= t) k++
+            out[i] = l[k].sh
+        }
+        return out
     }
 
     /** Hull and armor [id] lost in (t0, t1]. */

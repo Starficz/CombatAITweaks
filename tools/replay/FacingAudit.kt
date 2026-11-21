@@ -48,10 +48,28 @@ class FacingAudit {
             val cls = s.ships.firstOrNull { it.id == id }?.hullClass?.name ?: "?"
             val raw = x.rawAll?.lastOrNull() ?: 0f
             out.println(("{\"m\":\"%s\",\"s\":%.2f,\"id\":\"%s\",\"cls\":\"%s\",\"raw\":%.0f,\"tg\":\"%s\",\"turn\":%.2f,\"rev\":%.3f,\"off\":%.1f," +
-                "\"up\":%.0f,\"miss\":%.0f,\"missU\":%.0f,\"onT\":%.0f,\"dealt\":%.0f,\"fired\":%.0f,\"hl\":%.0f,\"al\":%.0f}").format(
+                "\"up\":%.0f,\"miss\":%.0f,\"missU\":%.0f,\"onT\":%.0f,\"dealt\":%.0f,\"fired\":%.0f,\"hl\":%.0f,\"al\":%.0f," +
+                "\"rz\":[%s],\"ups\":%.2f,\"ru\":[%s],\"mu\":[%s],\"ep\":[%s],\"why\":[%s],\"rb\":[%s]}").format(
                 model, s.time, id, cls, raw, tgt ?: "", turned / secs, rev / secs, if (offN > 0) off / offN else -1f, o.rawShieldUp,
-                o.rawArcMiss, o.rawArcMissUnfold, onT, dealt, fired, o.hullLost[n - 1], o.armorHpLost[n - 1]))
+                o.rawArcMiss, o.rawArcMissUnfold, onT, dealt, fired, o.hullLost[n - 1], o.armorHpLost[n - 1],
+                o.raises.joinToString(","), o.upSteps * DT, o.rawUnfold.joinToString(",") { "%.0f".format(it) },
+                o.missUnfold.joinToString(",") { "%.0f".format(it) }, o.upEpisodes.joinToString(","), o.upWhy.joinToString(","), bins(x.rawAll)))
         }
         out.flush()
+    }
+
+    /** The published orders' incoming bins (Planner.publish: raw per 0.25 s from the cumulative raw), comma-joined. */
+    private fun bins(raw: FloatArray?): String {
+        if (raw == null) return ""
+        val per = (0.25f / DT + 0.5f).toInt()
+        val sb = StringBuilder()
+        var k = 0
+        while ((k + 1) * per - 1 < raw.size) {
+            val end = (k + 1) * per - 1; val start = k * per - 1
+            if (k > 0) sb.append(',')
+            sb.append("%.0f".format(raw[end] - (if (start >= 0) raw[start] else 0f)))
+            k++
+        }
+        return sb.toString()
     }
 }
