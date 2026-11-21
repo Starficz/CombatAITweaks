@@ -74,6 +74,24 @@ class DefenseOutcome(val steps: Int, detail: Boolean = true) {
     var rawArcMiss = 0f
     /** Of [rawArcMiss], what came from inside the full arc (the shield still unfolding). */
     var rawArcMissUnfold = 0f
+    /**
+     * The shield-raise audit (diagnostic, the facing audit's REPLAY_FACINGDUMP): raises in the run by kind
+     * ([RAISE_PRE] nothing landed in the second before, [RAISE_REACTIVE] something did, [RAISE_VENT] within 0.25 s of
+     * a vent, [RAISE_OVERLOAD] of an overload, [RAISE_INITIAL] the snapshot's own shield still unfolding), steps with
+     * the shield up, and the
+     * raw landing during each raise's unfold (raise to raise + unfold time, while up), all of it and what missed.
+     */
+    val raises = IntArray(5)
+    var upSteps = 0
+    val rawUnfold = FloatArray(5)
+    val missUnfold = FloatArray(5)
+    /**
+     * Up episodes that started and ended in the run, by length in 0.5 s bins (the last bin 6 s and over); and the CAT
+     * shield rule's reason per step ([org.starficz.combataitweaks.sim.SimDebug.shieldWhy] runs only: down by a bleed,
+     * held, forecast, beam, queued hit, missile, snapshot shot, nothing: down).
+     */
+    val upEpisodes = IntArray(13)
+    val upWhy = IntArray(8)
     /** A vent within the run (a scheduled one, [DefenseResolver.resolve]'s ventAt): when it started and ended, or -1. */
     var ventStart = -1f
     var ventEnd = -1f
@@ -90,6 +108,11 @@ class DefenseOutcome(val steps: Int, detail: Boolean = true) {
 
     companion object {
         const val SHIELD_HIT_HORIZON = 3f
+        const val RAISE_PRE = 0
+        const val RAISE_REACTIVE = 1
+        const val RAISE_VENT = 2
+        const val RAISE_INITIAL = 3
+        const val RAISE_OVERLOAD = 4
     }
 }
 
@@ -252,6 +275,7 @@ class DefenseResolver(
             }
             if (ownFire != null) ownFire(i, state)
             state.advance(DT * tm)
+            state.auditStep(out)
             if (scheduledVent) {
                 if (state.venting && out.ventStart < 0f) out.ventStart = stepEnd - DT
                 if (ventingBefore && !state.venting && out.ventEnd < 0f) out.ventEnd = stepEnd
@@ -308,8 +332,10 @@ class DefenseResolver(
         if (!hit.conservative) {
             state.potentialFlux += shieldFlux
         }
+        val covers = state.shieldCovers(bearing, 0f)
+        state.auditHit(hit, covers, out)
 
-        if (state.shieldCovers(bearing, 0f)) {
+        if (covers) {
             val times = out.shieldHitTimes
             if (!forceUnheld && (times.size == 0 || times[times.size - 1] <= DefenseOutcome.SHIELD_HIT_HORIZON)) {
                 times += hit.time
@@ -445,6 +471,44 @@ class DefenseResolver(
             if (ventBlocked()) { ventPending = true; pendingHold = hold; return }
             ventPending = false
             venting = true
+        }
+
+        // the shield-raise audit ([DefenseOutcome.raises]): ship time of the last raise and its kind, the last hit,
+        // the last vent or overload; diagnostic only
+        var raiseAt = if (unfold in 0.0001f..0.9999f && def.unfoldTime > 0f) -unfold * def.unfoldTime else -1e9f
+        var raiseKind = DefenseOutcome.RAISE_INITIAL
+        var lastHitAt = -1e9f
+        var lastVentAt = if (def.isVenting) 0f else -1e9f
+        var lastOverloadAt = if (def.overloadLeft > 0f) 0f else -1e9f
+        var upBefore = unfold > 0f
+        var upFrom = -1f
+
+        fun auditHit(hit: Hit, covers: Boolean, out: DefenseOutcome) {
+            if (shieldUpNow() && time - raiseAt < def.unfoldTime) {
+                out.rawUnfold[raiseKind] += hit.damage
+                if (!covers) out.missUnfold[raiseKind] += hit.damage
+            }
+            lastHitAt = time
+        }
+
+        fun auditStep(out: DefenseOutcome) {
+            if (venting) lastVentAt = time
+            if (overloadLeft > 0f) lastOverloadAt = time
+            val up = shieldUpNow()
+            if (up) out.upSteps++
+            if (up && !upBefore) {
+                raiseAt = time
+                raiseKind = when {
+                    time - lastOverloadAt <= 0.25f -> DefenseOutcome.RAISE_OVERLOAD
+                    time - lastVentAt <= 0.25f -> DefenseOutcome.RAISE_VENT
+                    time - lastHitAt <= 1f -> DefenseOutcome.RAISE_REACTIVE
+                    else -> DefenseOutcome.RAISE_PRE
+                }
+                out.raises[raiseKind]++
+                upFrom = time
+            }
+            if (!up && upBefore && upFrom >= 0f) out.upEpisodes[min(12, ((time - upFrom) / 0.5f).toInt())]++
+            upBefore = up
         }
 
         /** The ship's AI holds the shield down (the vanilla sim's shield AI); false in every other run. */

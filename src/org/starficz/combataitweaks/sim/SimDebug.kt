@@ -12,4 +12,38 @@ object SimDebug {
     @JvmField val firedByWeapon = java.util.IdentityHashMap<SimWeapon, FloatArray>()
     /** Where the lines go. */
     @JvmField var out: (String) -> Unit = { println(it) }
+    /**
+     * The detached runner's shield oracle (REPLAY_REALSHIELD): per CAT ship id, its shield wanted up per sim step (the
+     * trace's own shield state from the snapshot on); the sim's CAT shield rule follows it instead of deciding. Null in
+     * the game and in every other run.
+     */
+    @Volatile @JvmField var realShield: Map<String, BooleanArray>? = null
+    /** The runner's ablation REPLAY_NOFORECAST=1: the sim's CAT shield rule ignores the planner's forecast (seen fire only). */
+    @Volatile @JvmField var noForecast = false
+    /** The runner's REPLAY_SHIELDWHY=1: the sim's CAT shield rule tallies its reason per step ([DefenseOutcome.upWhy]). */
+    @Volatile @JvmField var shieldWhy = false
+    /** The runner's ablation REPLAY_FORECASTCAP=<s>: the sim's CAT shield rule reads the forecast at most that far ahead (0: off). */
+    @Volatile @JvmField var forecastCap = 0f
+    /**
+     * The runner's ablation REPLAY_STRAYSHOTS=1: the sim's CAT shield rule also sees hostile projectiles queued for its
+     * allies whose path (shooter to the ally) passes within its radius + pad, as the frame AI's FrameAI.threatened sees
+     * every hostile projectile near its path whatever it was fired at.
+     */
+    @Volatile @JvmField var strayShots = false
+    /** The runner's ablation REPLAY_REALVENTS=<shift>: per CAT ship id, the steps its real vents started (the sim vents then too). */
+    @Volatile @JvmField var realVents: Map<String, BooleanArray>? = null
+    /**
+     * The runner's ablation REPLAY_REALFORECAST=1: per CAT ship id, the raw that really landed on it from the snapshot
+     * on (cumulative per sim step, as [VanillaSim.Result.rawAll]); the sim's CAT shield rule reads it as its predicted
+     * fire instead of the planner's forecast (which in a replay is the sim's own run of the same snapshot).
+     */
+    @Volatile @JvmField var realForecast: Map<String, FloatArray>? = null
+    /**
+     * The runner's ablation REPLAY_FORECASTSEQ=<fdump of an earlier run>: the forecast the frame AI would hold at each
+     * moment, (ship id, seconds from the snapshot, window) -> fire predicted in the window, or null (no data: the
+     * planner's forecast as usual). The runner answers from the published plans of this snapshot and the later ones,
+     * each from its own snapshot time on (the game re-plans from the real state, so a later plan's forecast needn't
+     * match this run's fire).
+     */
+    @Volatile @JvmField var seqForecast: ((String, Float, Float) -> Boolean?)? = null
 }

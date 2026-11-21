@@ -982,12 +982,44 @@ internal fun VanillaSim.catShield(a: Agent, time: Float, incoming: PriorityQueue
     val st = a.stepper ?: return
     val def = a.def ?: return
     if (def.shield == ShieldKind.NONE) return
+    org.starficz.combataitweaks.sim.SimDebug.realVents?.get(a.id)?.let { v ->
+        val k = (time / DT).toInt()
+        if (k in v.indices && v[k]) st.vent()
+    }
     if (a.down() || a.mobShieldHeld) return
+    org.starficz.combataitweaks.sim.SimDebug.realShield?.get(a.id)?.let { real ->
+        val k = (time / DT).toInt()
+        if (k in real.indices) { st.shieldDown = !real[k]; return }
+    }
     val on = !st.shieldDown
     val up = !CatShield.bleeding(time, bleed) && (CatShield.held(on, time - a.catRaisedAt) ||
         catThreat(a, time, CatShield.window(def.unfoldTime), incoming, shots, shotInfo))
     if (up && !on) a.catRaisedAt = time
     st.shieldDown = !up
+    if (org.starficz.combataitweaks.sim.SimDebug.shieldWhy) catWhy(a, time, bleed, on, incoming, shots, shotInfo)
+}
+
+/** The diagnostic tally of [catShield]'s reason this step ([DefenseOutcome.upWhy]; SimDebug.shieldWhy runs only). */
+private fun VanillaSim.catWhy(a: Agent, time: Float, bleed: Float, on: Boolean, incoming: PriorityQueue<Hit>?,
+                              shots: List<FloatArray>, shotInfo: List<InFlightShot>) {
+    val st = a.stepper ?: return
+    val window = CatShield.window(a.def!!.unfoldTime)
+    val b = a.body
+    val r = a.ship.collisionRadius + Tuning.threatPad
+    val head = incoming?.peek()
+    val why = when {
+        CatShield.bleeding(time, bleed) -> 0
+        CatShield.held(on, time - a.catRaisedAt) -> 1
+        catPolicy.incoming(a.id)?.fireIn(time, window) == true -> 2
+        time - a.beamAt <= org.starficz.combataitweaks.sim.weapons.FireControl.BEAM_TICK + DT -> 3
+        head != null && head.time < time + window -> 4
+        catMissileSims.indices.any { k -> catMissileOwner[k] == a.owner && catMissileSims[k].anyNear(b.x, b.y, window, r) } -> 5
+        shots.indices.any { k -> val info = shotInfo[k]; val sh = shots[k]
+            info.owner != a.owner && info.owner in 0..1 && time + DT > info.delay &&
+                CatShield.shotPasses(sh[0] - b.x, sh[1] - b.y, info.vx - b.vx, info.vy - b.vy, window, r) } -> 6
+        else -> 7
+    }
+    st.out.upWhy[why]++
 }
 
 /**
@@ -1044,7 +1076,12 @@ private fun VanillaSim.catInRange(a: Agent): Boolean {
  */
 private fun VanillaSim.catThreat(a: Agent, time: Float, window: Float, incoming: PriorityQueue<Hit>?,
                                  shots: List<FloatArray>, shotInfo: List<InFlightShot>): Boolean {
-    if (catPolicy.incoming(a.id)?.fireIn(time, window) == true) return true
+    val sq = org.starficz.combataitweaks.sim.SimDebug.seqForecast?.invoke(a.id, time, window)
+    val rf = org.starficz.combataitweaks.sim.SimDebug.realForecast?.get(a.id)
+    if (sq != null) { if (sq) return true }
+    else if (rf != null) { if (CatShield.Forecast(rf, 0f).fireIn(time, window) == true) return true }
+    else if (!org.starficz.combataitweaks.sim.SimDebug.noForecast && catPolicy.incoming(a.id)?.fireIn(time,
+            org.starficz.combataitweaks.sim.SimDebug.forecastCap.let { c -> if (c > 0f) min(window, c) else window }) == true) return true
     return catSeenFire(a, time, window, incoming, shots, shotInfo)
 }
 
@@ -1058,6 +1095,7 @@ private fun VanillaSim.catSeenFire(a: Agent, time: Float, window: Float, incomin
     val head = incoming?.peek()
     if (head != null && head.time < time + window) return true
     val r = a.ship.collisionRadius + Tuning.threatPad
+    if (org.starficz.combataitweaks.sim.SimDebug.strayShots && strayShot(a, time, window, r)) return true
     val ms = catMissileSims
     val mo = catMissileOwner
     for (k in ms.indices) if (mo[k] == a.owner && ms[k].anyNear(a.body.x, a.body.y, window, r)) return true
@@ -1067,6 +1105,25 @@ private fun VanillaSim.catSeenFire(a: Agent, time: Float, window: Float, incomin
         if (info.owner == a.owner || info.owner !in 0..1 || time + DT <= info.delay) continue
         val sh = shots[k]
         if (CatShield.shotPasses(sh[0] - b.x, sh[1] - b.y, info.vx - b.vx, info.vy - b.vy, window, r)) return true
+    }
+    return false
+}
+
+/** [org.starficz.combataitweaks.sim.SimDebug.strayShots]: a projectile queued for an ally passing within [r] of [a]. */
+private fun VanillaSim.strayShot(a: Agent, time: Float, window: Float, r: Float): Boolean {
+    val ax = a.body.x; val ay = a.body.y
+    for (e in agents) {
+        if (e === a || e.owner != a.owner || e.ship.isFighter || !alive(e)) continue
+        val q = incomingOf(e) ?: continue
+        for (h in q) {
+            if (h.delivery != Delivery.PROJECTILE || h.time <= time || h.time > time + window) continue
+            val dx = e.body.x - h.fromX; val dy = e.body.y - h.fromY
+            val l2 = dx * dx + dy * dy
+            if (l2 < 1f) continue
+            val t = (((ax - h.fromX) * dx + (ay - h.fromY) * dy) / l2).coerceIn(0f, 1f)
+            val qx = h.fromX + dx * t - ax; val qy = h.fromY + dy * t - ay
+            if (qx * qx + qy * qy <= r * r) return true
+        }
     }
     return false
 }
