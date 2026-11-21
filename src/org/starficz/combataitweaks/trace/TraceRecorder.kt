@@ -211,8 +211,13 @@ class TraceRecorder private constructor() {
             for ((f, c) in FLAG_CODES) if (flags.hasFlag(f)) sb.append(c)
             if (sb.isNotEmpty()) l.str("fl", sb.toString())
         }
-        // v3: the control audit (frames the shield was wanted on / found otherwise)
-        V3Ships.of(s)?.let { l.str("v3", it.audit.trace() + " " + it.traceMove + if (it.traceVent.isEmpty()) "" else " " + it.traceVent) }
+        // v3: the control audit (frames the shield was wanted on / found otherwise); S<letters>: the shield rule's toggles
+        // since the last record (FrameAI.traceShield)
+        V3Ships.of(s)?.let {
+            val sh = it.takeTraceShield()
+            l.str("v3", it.audit.trace() + " " + it.traceMove + (if (it.traceVent.isEmpty()) "" else " " + it.traceVent) +
+                if (sh.isEmpty()) "" else " S$sh")
+        }
         // test-only fields from outside the mod (the smoke check mod's vanilla-AI probes): never set in play
         extraShipFields?.let { f -> runCatching { f.apply(s) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { l.raw("va", it) } }
         emit(l.end())

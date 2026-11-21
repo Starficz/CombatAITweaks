@@ -74,6 +74,9 @@ class V3ShipAI(ship: ShipAPI, config: ShipAIConfig, val frame: FrameAI) : BasicS
  * v3's frame AI (docs/v3-design.md §9), run by [V3ShipAI] after vanilla's AI each frame: the shield, the ship's
  * movement (the shared steering) and venting, by the planner's newest orders.
  */
+/** [FrameAI.threatKind]: no fire seen. */
+private const val NO_THREAT = '-'
+
 class FrameAI(val ship: ShipAPI) {
     val audit = ControlAudit()
     private val out = FloatArray(3)
@@ -132,6 +135,17 @@ class FrameAI(val ship: ShipAPI) {
      */
     var traceVent: String = ""
         private set
+
+    /**
+     * For the trace: the shield rule's toggles since the last ship record ([shields]), one letter each, the record
+     * clears it ([takeTraceShield]): a raise by `p` predicted fire, `s` a shot passing, `b` a beam on it, `m` a hostile
+     * missile near, `f` a hostile flare near; `d` a drop. Measurement only (the shield agent, 2026-11-20: real CAT
+     * shields cycle ~2.7x the sim's; this says what raises them).
+     */
+    private val traceShield = StringBuilder()
+
+    /** The shield toggles since the last call ([traceShield]), then cleared. */
+    fun takeTraceShield(): String = traceShield.toString().also { traceShield.setLength(0) }
 
     /**
      * M3 (docs/v3-design.md §8, §9.3): v3 owns venting. Vanilla's vent command is always dropped; the ship vents only
@@ -238,20 +252,26 @@ class FrameAI(val ship: ShipAPI) {
         return false
     }
 
-    private fun threatened(engine: CombatEngineAPI, window: Float): Boolean {
+    private fun threatened(engine: CombatEngineAPI, window: Float): Boolean = threatKind(engine, window) != NO_THREAT
+
+    /**
+     * The fire [threatened] sees, by kind (the trace's letters, [traceShield]): `b` a hostile beam on the ship, `m` a
+     * hostile missile near (`f` a flare), `s` a shot passing within its radius + [Tuning.threatPad]; [NO_THREAT] none.
+     */
+    private fun threatKind(engine: CombatEngineAPI, window: Float): Char {
         val sx = ship.location.x; val sy = ship.location.y
         val r = ship.collisionRadius + Tuning.threatPad
-        for (b in engine.beams) if (b.damageTarget === ship && (b.source?.owner ?: ship.owner) != ship.owner) return true
+        for (b in engine.beams) if (b.damageTarget === ship && (b.source?.owner ?: ship.owner) != ship.owner) return 'b'
         for (p in engine.projectiles) {
             if (p.owner == ship.owner || p.owner !in 0..1 || p.isFading || p.didDamage() || p.isExpired) continue
             val dx = p.location.x - sx; val dy = p.location.y - sy
             if (p is com.fs.starfarer.api.combat.MissileAPI) {
-                if (CatShield.missileNear(dx, dy, p.maxSpeed, window, r)) return true
+                if (CatShield.missileNear(dx, dy, p.maxSpeed, window, r)) return if (p.isFlare) 'f' else 'm'
                 continue
             }
-            if (CatShield.shotPasses(dx, dy, p.velocity.x - ship.velocity.x, p.velocity.y - ship.velocity.y, window, r)) return true
+            if (CatShield.shotPasses(dx, dy, p.velocity.x - ship.velocity.x, p.velocity.y - ship.velocity.y, window, r)) return 's'
         }
-        return false
+        return NO_THREAT
     }
 
     /**
@@ -347,11 +367,14 @@ class FrameAI(val ship: ShipAPI) {
         val now = engine.getTotalElapsedTime(false)
         val window = CatShield.window(shield.unfoldTime)
         val bleed = bleeding(engine, now)
-        val up = !bleed && (CatShield.held(shield.isOn, now - raisedAt) || threatened(engine, window) ||
-            predictedFire(engine, window))
+        // the same tests in the same order as before; the kind of fire only names the raise for the trace
+        var why = NO_THREAT
+        val up = !bleed && (CatShield.held(shield.isOn, now - raisedAt) ||
+            threatKind(engine, window).also { why = it } != NO_THREAT ||
+            predictedFire(engine, window).also { if (it) why = 'p' })
         if (bleed) traceVent += "B"
-        if (up && shield.isOff) { shield.toggleOn(); raisedAt = now }
-        else if (!up && shield.isOn) shield.toggleOff()
+        if (up && shield.isOff) { shield.toggleOn(); raisedAt = now; traceShield.append(why) }
+        else if (!up && shield.isOn) { shield.toggleOff(); traceShield.append('d') }
         audit.wantShield = up
     }
 
