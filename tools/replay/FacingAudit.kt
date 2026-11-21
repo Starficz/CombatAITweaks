@@ -48,9 +48,9 @@ class FacingAudit {
             val cls = s.ships.firstOrNull { it.id == id }?.hullClass?.name ?: "?"
             val raw = x.rawAll?.lastOrNull() ?: 0f
             out.println(("{\"m\":\"%s\",\"s\":%.2f,\"id\":\"%s\",\"cls\":\"%s\",\"raw\":%.0f,\"tg\":\"%s\",\"turn\":%.2f,\"rev\":%.3f,\"off\":%.1f," +
-                "\"up\":%.0f,\"miss\":%.0f,\"onT\":%.0f,\"dealt\":%.0f,\"fired\":%.0f,\"hl\":%.0f,\"al\":%.0f}").format(
+                "\"up\":%.0f,\"miss\":%.0f,\"missU\":%.0f,\"onT\":%.0f,\"dealt\":%.0f,\"fired\":%.0f,\"hl\":%.0f,\"al\":%.0f}").format(
                 model, s.time, id, cls, raw, tgt ?: "", turned / secs, rev / secs, if (offN > 0) off / offN else -1f, o.rawShieldUp,
-                o.rawArcMiss, onT, dealt, fired, o.hullLost[n - 1], o.armorHpLost[n - 1]))
+                o.rawArcMiss, o.rawArcMissUnfold, onT, dealt, fired, o.hullLost[n - 1], o.armorHpLost[n - 1]))
         }
         out.flush()
     }
