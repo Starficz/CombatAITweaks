@@ -286,7 +286,9 @@ class FrameAI(val ship: ShipAPI) {
         pursuitFlags(Steer.pursuing(!retreat, dist, view.view.reach[self], tgt.collisionRadius))
         traceMove = (if (retreat) "R" else "A") + " " + (if (retreatIn >= NEVER) "inf" else "%.1f".format(retreatIn)) +
             " " + "@%s r%.0f d%.0f v%.0f,%.0f".format(tgt.id.take(8), range, dist, out[0], out[1]) +
-            " " + (orders.search[ship.id] ?: "")
+            " " + (orders.search[ship.id] ?: "") +
+            // CAT's facing this frame (catFacing): the heading it turns to; absent while vanilla has the facing
+            if (facing.heading.isNaN()) "" else " h%.0f".format(facing.heading)
     }
 
     /** CAT pursued last frame ([pursuitFlags]). */
