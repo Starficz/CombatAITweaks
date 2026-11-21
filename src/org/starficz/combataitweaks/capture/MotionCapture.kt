@@ -377,6 +377,7 @@ private fun ShipAPI.captureWeaponInfo(): List<WeaponInfo> {
  * Main thread.
  */
 fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.sim.model.VanillaInfo> {
+    val aitOn = AitCapture.isEnabled()
     val out = HashMap<String, org.starficz.combataitweaks.sim.model.VanillaInfo>()
     val flagNames = AIFlags.values()
     for (ship in ships) {
@@ -470,6 +471,9 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             pullBackFighters = if (ship.launchBaysCopy.isEmpty()) null else ship.isPullBackFighters,
             carrierTarget = ai?.aiFlags?.takeIf { it.hasFlag(AIFlags.CARRIER_FIGHTER_TARGET) }
                 ?.let { (it.getCustom(AIFlags.CARRIER_FIGHTER_TARGET) as? ShipAPI)?.id },
+            aitShipAi = if (aitOn) AitCapture.shipAiKind(ship) else "",
+            aitHef = aitOn && AitCapture.isAitHef(ship),
+            aitHullmods = if (aitOn) AitCapture.aitHullmods(ship) else emptyList(),
         )
     }
     return out

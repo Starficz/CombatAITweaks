@@ -550,13 +550,14 @@ object V3Ships {
     fun of(ship: ShipAPI): FrameAI? = ship.customData[MARK] as? FrameAI
 
     /**
-     * Gives [ship] v3's AI once, on its first frame: a fresh [V3ShipAI] with the config of the AI the game gave it
-     * (personality and the rest), so vanilla's part behaves as it would have.
+     * Gives [ship] v3's AI when it isn't already running [V3ShipAI]: on its first frame, or again if the game
+     * re-picked its ship AI. Keeps a fresh [V3ShipAI] with the config of the AI the game gave it (personality and
+     * the rest), so vanilla's part behaves as it would have.
      */
     fun install(engine: CombatEngineAPI, ship: ShipAPI) {
-        if (of(ship) != null || engine.playerShip === ship) return
+        if (ship.shipAI is V3ShipAI || engine.playerShip === ship) return
         val current = ship.shipAI ?: return
-        val frame = FrameAI(ship)
+        val frame = of(ship) ?: FrameAI(ship)
         // a copy of the game's config without vanilla's turn to spread damage over undamaged armor (shield down /
         // venting): CAT sets the facing while it steers, and the sim never models that turn for CAT ships; this also
         // keeps it out of the frames vanilla flies the ship (no orders, stale orders, no target). The user, 2026-11-19.

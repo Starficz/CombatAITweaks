@@ -109,7 +109,13 @@ class TraceRecorder private constructor() {
     fun advance(engine: CombatEngineAPI) {
         val now = engine.getTotalElapsedTime(false)
         if (buffer.isEmpty() && part == 0) {
-            emit(line.begin("meta", now).num("dt", DT, 2).str("tag", tag).end())
+            val m = line.begin("meta", now).num("dt", DT, 2).str("tag", tag)
+            if (AitCapture.isEnabled()) {
+                m.bool("ait", true)
+                val cfg = AitCapture.readSettings()
+                if (cfg.isNotEmpty()) m.str("aitCfg", cfg.entries.joinToString(" ") { "${it.key}=${it.value}" })
+            }
+            emit(m.end())
         }
         val catShips = engine.ships.filter {
             it.customData.containsKey(V3Ships.MARK) && it.isAlive && !it.isHulk
@@ -220,6 +226,7 @@ class TraceRecorder private constructor() {
         }
         // test-only fields from outside the mod (the smoke check mod's vanilla-AI probes): never set in play
         extraShipFields?.let { f -> runCatching { f.apply(s) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { l.raw("va", it) } }
+        if (AitCapture.isEnabled()) l.str("ait", AitCapture.shipSummary(s, V3Ships.of(s) != null))
         emit(l.end())
     }
 

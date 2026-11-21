@@ -316,7 +316,7 @@ internal fun VanillaSim.escortMove(a: Agent, time: Float) {
     }
     a.backingOff = false
     mobility(a, time, dp > 1500f)
-    val face = threat?.let { leadBearing(a, it) } ?: escortFacing(e)
+    val face = aitOverrideFacing(a, e, threat?.let { leadBearing(a, it) } ?: escortFacing(e))
     applyAndTurn(a, cmd, face, dt, time, threat?.let { bearingRate(a, it) } ?: 0f)
 }
 

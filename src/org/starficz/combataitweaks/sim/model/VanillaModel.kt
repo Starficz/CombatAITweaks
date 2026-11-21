@@ -80,6 +80,12 @@ class VanillaInfo(
     val pullBackFighters: Boolean? = null,
     /** Its carrier module's fighter target (AIFlags.CARRIER_FIGHTER_TARGET); null: none, or older snapshots. */
     val carrierTarget: String? = null,
+    /** AI Tweaks ship AI on this ship: "ext" (ExtendedShipAI), "custom" (CustomShipAI), or "" (vanilla / CAT). */
+    val aitShipAi: String = "",
+    /** Ship system AI script is AI Tweaks' HighEnergyFocus. */
+    val aitHef: Boolean = false,
+    /** Installed `aitweaks_*` hullmods on this ship. */
+    val aitHullmods: List<String> = emptyList(),
 )
 
 /**

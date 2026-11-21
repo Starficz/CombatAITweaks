@@ -449,7 +449,7 @@ internal fun VanillaSim.pursue(a: Agent, time: Float) {
             else cmd.left = true
         }
     }
-    applyAndTurn(a, cmd, heading, dt, time, bearingRate(a, t))
+    applyAndTurn(a, cmd, aitOverrideFacing(a, t, heading), dt, time, bearingRate(a, t))
 }
 
 /** The pursuit's slow update (maneuvers/super.java:131-197, RC7): hold0, the strafe bias and the retreat flag. */
@@ -849,6 +849,7 @@ private fun VanillaSim.strafeMove(a: Agent, t: Agent, time: Float, d: Float, hol
         val s = shortestRotation(a.escapeCentre + 180f, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))
         if ((a.broadside < -5f && s > 0f) || (a.broadside > 5f && s < 0f)) desiredFacing = a.escapeCentre + 180f
     }
+    desiredFacing = aitOverrideFacing(a, t, desiredFacing)
     val bearing = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
     val rate = bearingRate(a, t)
     // one command per sim, cleared each use (nothing keeps it past applyAndTurn; perf: one allocation per strafe step)

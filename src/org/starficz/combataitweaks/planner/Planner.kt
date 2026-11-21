@@ -2,6 +2,7 @@ package org.starficz.combataitweaks.planner
 
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.combat.CombatEngineAPI
+import org.starficz.combataitweaks.capture.AitCapture
 import org.starficz.combataitweaks.capture.captureDamage
 import org.starficz.combataitweaks.capture.captureMissingDefenses
 import org.starficz.combataitweaks.capture.captureMotion
@@ -223,12 +224,14 @@ class Planner private constructor() {
         val vanilla = engine.captureVanilla()
         val hulks = engine.captureHulks()
         val avoid0 = engine.captureAvoid(0); val avoid1 = engine.captureAvoid(1)
+        val aitSettings = AitCapture.readSettings()
         // traced games keep a snapshot every few seconds for the offline runner (under the game's tuning), and the
         // last few in memory, for the ones whose search confirms a branch switch ([switchSnaps])
         TraceRecorder.get(engine)?.let { rec ->
             val traced = Snapshot(now, motion.ships, SimParams(steps), motion.targetingRadius, motion.ownTargetRadius,
                 damage, cat, extraDefenses = extra, extraPointDefense = extraPd, settings = Tuning.describe(), vanilla = vanilla,
-                mapHalfW = engine.mapWidth / 2f, mapHalfH = engine.mapHeight / 2f, obstacles = hulks, avoid0 = avoid0, avoid1 = avoid1)
+                mapHalfW = engine.mapWidth / 2f, mapHalfH = engine.mapHeight / 2f, obstacles = hulks, avoid0 = avoid0, avoid1 = avoid1,
+                aitSettings = aitSettings)
             if (rec.snapshotDue(now)) rec.recordSnapshot(traced)
             else {
                 recent[now] = traced
@@ -238,7 +241,8 @@ class Planner private constructor() {
         // no settings: a sim in the game runs under the live tuning (a non-empty one would reset it)
         return Snapshot(now, motion.ships, SimParams(steps), motion.targetingRadius, motion.ownTargetRadius, damage,
             cat, extraDefenses = extra, extraPointDefense = extraPd, vanilla = vanilla,
-            mapHalfW = engine.mapWidth / 2f, mapHalfH = engine.mapHeight / 2f, obstacles = hulks, avoid0 = avoid0, avoid1 = avoid1)
+            mapHalfW = engine.mapWidth / 2f, mapHalfH = engine.mapHeight / 2f, obstacles = hulks, avoid0 = avoid0, avoid1 = avoid1,
+            aitSettings = aitSettings)
     }
 
     private fun ensureThread() {

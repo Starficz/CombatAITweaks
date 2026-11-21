@@ -37,8 +37,26 @@ class Volley(
     aimFallback: Float = 0f,
     /** [targets]' positions per step, flat (shared by every volley on the same targets list; perf only). */
     private val pass: TargetPass = TargetPass(targets),
+    /** When true, weapons with [SimWeapon.aitAutofire] use AI Tweaks' `SelectTarget` logic. */
+    private val aitTargets: Boolean = false,
+    /** When true, weapons with [SimWeapon.aitAutofire] use AI Tweaks' ballistic lead, hit-range and flux hold. */
+    aitLead: Boolean = false,
+    /** Whether the shooter has a shield (AI Tweaks' `holdFireIfOverfluxed`). */
+    hasShield: Boolean = false,
+    /** When true, weapons with [SimWeapon.aitAutofire] use AI Tweaks' `AttackRules`. */
+    private val aitDamageRules: Boolean = false,
+    private val aitNeedlerFix: Boolean = true,
+    private val aitStrictLessVsShields: Boolean = true,
+    private val aitFinisherBeams: Boolean = false,
+    aitHef: Boolean = false,
+    aitStagger: Boolean = false,
+    staggerThreshold: Float = 4.5f,
 ) {
-    private val gunnery = Gunnery(shooter, timeline, autoUseSystem, shipRadius, aimFallback)
+    private val gunnery = Gunnery(
+        shooter, timeline, autoUseSystem, shipRadius, aimFallback,
+        aitLead, hasShield, aitDamageRules, aitNeedlerFix, aitStrictLessVsShields, aitFinisherBeams, aitHef,
+        aitStagger, staggerThreshold,
+    )
     /** The shooter's time mult this step (a phase ship's changes as it cloaks). */
     var timeMult: Float
         get() = gunnery.timeMult
@@ -205,13 +223,17 @@ class Volley(
      */
     private fun retarget(i: Int, all: Boolean) {
         var due = all
-        if (!due) for (k in weapons.indices) if (i >= nextPick[k]) { due = true; break }
+        if (!due) for (k in weapons.indices) {
+            if (i >= nextPick[k] || (aitTargets && weapons[k].aitAutofire && (current[k] < 0 || targets[current[k]].gone))) {
+                due = true; break
+            }
+        }
         if (!due) return
         val sx = timeline.x[i]; val sy = timeline.y[i]; val sf = timeline.facing[i]
         mountCos = kotlin.math.cos(sf * DEG_TO_RAD); mountSin = kotlin.math.sin(sf * DEG_TO_RAD)
         // nothing within any weapon's reach: every pick comes out empty (exact cull: the search's own range test)
         var anyNear = false
-        val reach = shooter.maxRange + 200f
+        val reach = if (aitTargets) shooter.maxRange * 1.5f + 400f else shooter.maxRange + 200f
         pass.at(i)
         val px = pass.x; val py = pass.y; val ph = pass.hit
         for (t in targets.indices) {
@@ -221,12 +243,25 @@ class Volley(
         }
         val aim = aimAt
         for (k in weapons.indices) {
-            if (!all && i < nextPick[k]) continue
-            if (anyNear) pick(k, i, sx, sy, sf, aim) else current[k] = -1
+            val ait = aitTargets && weapons[k].aitAutofire
+            val curInvalid = ait && (current[k] < 0 || targets[current[k]].gone || targets[current[k]].phasedNow ||
+                !aitCanEngage(k, current[k], i, sx, sy, sf, 1.5f * aitEngRange(k)))
+            if (ait) {
+                if (!all && i < nextPick[k] && !curInvalid) continue
+            } else if (!all && i < nextPick[k]) continue
             val h = (seed * 31 + k) * 1103515245 + i * 12345
             val r = ((h ushr 8) and 0xFFFF) / 65535f
-            val secs = if (current[k] >= 0) (0.5f + 0.5f * r) * pickMult[k] else 0.05f + 0.05f * r
-            nextPick[k] = i + max(1, kotlin.math.round(secs / DT).toInt())
+            if (ait && !all && !curInvalid && gunnery.inSequence(k)) {
+                nextPick[k] = i + max(1, kotlin.math.round((0.25f + 0.25f * r) / DT).toInt())
+                continue
+            }
+            if (anyNear) pick(k, i, sx, sy, sf, aim) else current[k] = -1
+            if (ait) {
+                nextPick[k] = i + max(1, kotlin.math.round((0.25f + 0.25f * r) / DT).toInt())
+            } else {
+                val secs = if (current[k] >= 0) (0.5f + 0.5f * r) * pickMult[k] else 0.05f + 0.05f * r
+                nextPick[k] = i + max(1, kotlin.math.round(secs / DT).toInt())
+            }
         }
     }
 
@@ -322,10 +357,24 @@ class Volley(
     /** The missiles the ship AI fires itself now (in groups ineligible for autofire); null before the first vote. */
     fun manualNow(i: Int): IntArray? {
         if (discipline?.vanillaRule == true) eligibility(i)
+        else if (discipline?.aitGroups == true && manualSet == null) aitManualSet()
         return manualSet
     }
 
+    private fun aitManualSet() {
+        val groups = discipline!!.groupsFor(weapons)
+        val off = BooleanArray(weapons.size)
+        var n = 0
+        for (gi in groups.indices) if (!FireDiscipline.aitShouldAutofire(weapons, groups[gi])) {
+            for (k in groups[gi]) if (weapons[k].missile != null) { off[k] = true; n++ }
+        }
+        val out = IntArray(n); var j = 0
+        for (k in weapons.indices) if (off[k]) out[j++] = k
+        manualSet = out
+    }
+
     private fun pickTarget(k: Int, i: Int, sx: Float, sy: Float, sf: Float, aim: IntArray?) {
+        if (aitTargets && weapons[k].aitAutofire) { aitPickTarget(k, i, sx, sy, sf, aim); return }
         // the attack module's plan target when it sets one (AAM.java:308), else the ship's target
         val pri = if (priority == -2) shipTarget else priority
         val ov = aim?.get(k) ?: -1
@@ -395,7 +444,7 @@ class Volley(
         val dist = sqrt(cdx * cdx + cdy * cdy)
         if (dist > gunnery.range(k) + r) return -1f
         gunnery.prepareSink(t, i, sx, sy)
-        gunnery.leadFor(k, w)
+        gunnery.leadFor(k, w, mx, my)
         val dx = gunnery.leadX - mx; val dy = gunnery.leadY - my
         val local = shortestRotation(sf, angleOf(dx, dy))
         if (!w.noAim) {
@@ -404,6 +453,166 @@ class Volley(
             if (off > w.arc / 2f + 0.875f * r / d * RAD_TO_DEG) return -1f
         }
         return local + 360f
+    }
+
+    private fun aitEngRange(k: Int): Float = gunnery.range(k) + max(0f, weapons[k].fadeRange) * 0.33f
+
+    private fun aitIsAntiArmor(w: SimWeapon): Boolean =
+        w.lessVsShields || w.weaponId == "voidblaster" ||
+            (aitFinisherBeams && (w.weaponId == "tachyonlance" || w.weaponId == "hil" ||
+                w.weaponId == "phasebeam" || w.weaponId == "riftlance"))
+
+    private fun aitIsAntiFighter(w: SimWeapon): Boolean = w.antiFighter || w.weaponId == "irautolance"
+
+    private fun aitBypassesShields(k: Int, ti: Int, i: Int, sx: Float, sy: Float): Boolean {
+        val t = targets[ti]
+        if (t.target.hullClass == HullClass.FIGHTER) return false
+        val w = weapons[k]
+        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
+        val my = sy + w.mountX * mountSin + w.mountY * mountCos
+        gunnery.prepareSink(t, i, sx, sy)
+        gunnery.leadFor(k, w, mx, my)
+        return !t.shieldCoversAt(mx - gunnery.leadX, my - gunnery.leadY, i)
+    }
+
+    /** AI Tweaks `WeaponHandle.canEngage` + `canTrack` + `obstacleList.isOccluded` (`SelectTarget.kt`). */
+    private fun aitCanEngage(k: Int, ti: Int, i: Int, sx: Float, sy: Float, sf: Float, maxRange: Float): Boolean {
+        val t = targets[ti]
+        if (t.gone || t.phasedNow) return false
+        val w = weapons[k]
+        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
+        val my = sy + w.mountX * mountSin + w.mountY * mountCos
+        val tx = t.targetTimeline.x[i]; val ty = t.targetTimeline.y[i]
+        val cdx = tx - mx; val cdy = ty - my
+        val distNow = sqrt(cdx * cdx + cdy * cdy)
+        if (distNow > maxRange) return false
+        if (w.noAim || (w.hardpoint && ti == shipTarget)) return true
+        gunnery.prepareSink(t, i, sx, sy)
+        gunnery.leadFor(k, w, mx, my)
+        val dx = gunnery.leadX - mx; val dy = gunnery.leadY - my
+        val d = max(1f, sqrt(dx * dx + dy * dy))
+        val cr = t.target.collisionRadius
+        if (max(0f, d - cr) > maxRange) return false
+        val local = shortestRotation(sf, angleOf(dx, dy))
+        val off = abs(shortestRotation(w.slotAngle, local))
+        val halfArc = if (d <= cr) 180f else asin((cr / d).coerceIn(0f, 1f)) * RAD_TO_DEG
+        if (off > w.arc / 2f + halfArc) return false
+        if (!w.hardpoint && ti != shipTarget) {
+            if (blocked != null && blocked!![ti] && w.friendlyFire) return false
+            val p2 = max(1f, cdx * cdx + cdy * cdy)
+            val angVel = abs(cdx * gunnery.relVy() - cdy * gunnery.relVx()) / p2 * RAD_TO_DEG
+            val fireTurn = if (w.idleTurnRate > w.turnRate * 1.5f) w.turnRate else w.turnRate / 5f
+            if (angVel > max(1f, fireTurn)) return false
+        }
+        return true
+    }
+
+    /** AI Tweaks `SelectTarget.evaluateTarget`: intercept distance + barrel angle offset. */
+    private fun aitEval(k: Int, ti: Int, i: Int, sx: Float, sy: Float, sf: Float, engRange: Float): Float {
+        val w = weapons[k]
+        val t = targets[ti]
+        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
+        val my = sy + w.mountX * mountSin + w.mountY * mountCos
+        gunnery.prepareSink(t, i, sx, sy)
+        gunnery.leadFor(k, w, mx, my)
+        val dx = gunnery.leadX - mx; val dy = gunnery.leadY - my
+        val dist = max(1f, sqrt(dx * dx + dy * dy))
+        val tx = t.targetTimeline.x[i] - mx; val ty = t.targetTimeline.y[i] - my
+        val local = shortestRotation(sf, angleOf(tx, ty))
+        val angleRad = abs(shortestRotation(gunnery.angle(k), local)) * DEG_TO_RAD
+        val angleWeight = if (dist <= engRange) 0.75f else 0.25f
+        return angleRad * angleWeight + dist / max(1f, engRange) + (if (dist > engRange) 1e4f else 0f)
+    }
+
+    private fun aitClosestHitInRange(k: Int, ti: Int, i: Int, sx: Float, sy: Float, engRange: Float): Boolean {
+        val w = weapons[k]
+        val t = targets[ti]
+        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
+        val my = sy + w.mountX * mountSin + w.mountY * mountCos
+        gunnery.prepareSink(t, i, sx, sy)
+        gunnery.leadFor(k, w, mx, my)
+        val dx = gunnery.leadX - mx; val dy = gunnery.leadY - my
+        return max(0f, sqrt(dx * dx + dy * dy) - t.target.collisionRadius) <= engRange
+    }
+
+    private fun aitSelectTier(
+        k: Int, i: Int, sx: Float, sy: Float, sf: Float, engRange: Float,
+        allowShips: Boolean, allowFighters: Boolean, bypassShieldsOnly: Boolean = false,
+    ): Int {
+        fun ok(ti: Int): Boolean {
+            val isFtr = targets[ti].target.hullClass == HullClass.FIGHTER
+            if (if (isFtr) !allowFighters else !allowShips) return false
+            if (bypassShieldsOnly && (isFtr || !aitBypassesShields(k, ti, i, sx, sy))) return false
+            return true
+        }
+        if (shipTarget >= 0 && ok(shipTarget) && aitCanEngage(k, shipTarget, i, sx, sy, sf, engRange)) return shipTarget
+        val cur = current[k]
+        if (cur >= 0 && ok(cur) && aitCanEngage(k, cur, i, sx, sy, sf, engRange)) return cur
+        val w = weapons[k]
+        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
+        val my = sy + w.mountX * mountSin + w.mountY * mountCos
+        val searchRange = 1.5f * engRange
+        val px = pass.x; val py = pass.y
+        var best = -1
+        var bestEval = Float.MAX_VALUE
+        for (ti in targets.indices) {
+            if (!ok(ti)) continue
+            val cdx = px[ti] - mx; val cdy = py[ti] - my
+            if (cdx * cdx + cdy * cdy > searchRange * searchRange) continue
+            if (!aitCanEngage(k, ti, i, sx, sy, sf, searchRange)) continue
+            val ev = aitEval(k, ti, i, sx, sy, sf, engRange)
+            if (ev < bestEval) { bestEval = ev; best = ti }
+        }
+        return best
+    }
+
+    private fun aitSelectShip(
+        k: Int, i: Int, sx: Float, sy: Float, sf: Float, engRange: Float,
+        allowShips: Boolean, allowFighters: Boolean,
+    ): Int {
+        val w = weapons[k]
+        val prioAntiArmor = allowShips && !w.hardpoint && w.kind != DamageKind.FRAGMENTATION && aitIsAntiArmor(w)
+        if (!prioAntiArmor) return aitSelectTier(k, i, sx, sy, sf, engRange, allowShips, allowFighters)
+        val p = aitSelectTier(k, i, sx, sy, sf, engRange, allowShips = true, allowFighters = false, bypassShieldsOnly = true)
+        if (p >= 0 && aitClosestHitInRange(k, p, i, sx, sy, engRange)) return p
+        val f = aitSelectTier(k, i, sx, sy, sf, engRange, allowShips, allowFighters)
+        if (f >= 0 && aitClosestHitInRange(k, f, i, sx, sy, engRange)) return f
+        return if (p >= 0) p else f
+    }
+
+    /** AI Tweaks `SelectTarget`: attackTarget first, tiered ships/fighters (`combineSelectors`), anti-armor shield-bypass priority. */
+    private fun aitPickTarget(k: Int, i: Int, sx: Float, sy: Float, sf: Float, aim: IntArray?) {
+        val engRange = aitEngRange(k)
+        val ov = aim?.get(k) ?: -1
+        if (ov >= 0 && aitCanEngage(k, ov, i, sx, sy, sf, 1.5f * engRange)) { current[k] = ov; return }
+        val w = weapons[k]
+        val p: Int
+        val f: Int
+        when {
+            w.pd -> {
+                p = aitSelectShip(k, i, sx, sy, sf, engRange, allowShips = false, allowFighters = true)
+                f = aitSelectShip(k, i, sx, sy, sf, engRange, allowShips = true, allowFighters = false)
+            }
+            w.hint(WeaponHint.PD_ALSO) || aitIsAntiFighter(w) -> {
+                p = aitSelectShip(k, i, sx, sy, sf, engRange, allowShips = true, allowFighters = true)
+                f = -1
+            }
+            w.strike || (aitFinisherBeams && (w.weaponId == "tachyonlance" || w.weaponId == "hil" ||
+                w.weaponId == "phasebeam" || w.weaponId == "riftlance")) -> {
+                p = aitSelectShip(k, i, sx, sy, sf, engRange, allowShips = true, allowFighters = false)
+                f = -1
+            }
+            else -> {
+                p = aitSelectShip(k, i, sx, sy, sf, engRange, allowShips = true, allowFighters = false)
+                f = aitSelectShip(k, i, sx, sy, sf, engRange, allowShips = false, allowFighters = true)
+            }
+        }
+        current[k] = when {
+            p >= 0 && aitClosestHitInRange(k, p, i, sx, sy, engRange) -> p
+            f >= 0 && aitClosestHitInRange(k, f, i, sx, sy, engRange) -> f
+            p >= 0 -> p
+            else -> f
+        }
     }
 
     companion object {
@@ -517,9 +726,11 @@ class FireDiscipline(
     private val shieldless: Boolean = false,
     /** Fighters and drones: their own manager (attack/_c59.java, ooOO, RC7: AttackAIModule.java:85-88). */
     val fighter: Boolean = false,
+    /** AI Tweaks `ExtendedShipAI` autofire manager (`AutofireManager.shouldAutofire`, v2.2.11). */
+    val aitGroups: Boolean = false,
 ) {
     /** The vanilla ship rule (AutofireManagerV2) applies. */
-    val vanillaRule: Boolean get() = !fighter
+    val vanillaRule: Boolean get() = !fighter && !aitGroups
     // the flux level at the last [SLOPE_SAMPLES] decisions (every 0.5 s: 5 s), for the slope
     private val history = FloatArray(SLOPE_SAMPLES)
     private var samples = 0
@@ -561,7 +772,17 @@ class FireDiscipline(
     fun toggle(weapons: List<SimWeapon>, gate: FluxGate, target: HullClass?, enabled: BooleanArray, noFlux: Boolean = false,
                inBurst: BooleanArray? = null, ineligible: BooleanArray? = null) {
         if (fighter) { toggleFighter(weapons, gate, target, enabled, noFlux, inBurst); return }
+        if (aitGroups) { toggleAit(weapons, enabled); return }
         toggleVanilla(weapons, gate, target, enabled, noFlux, inBurst, ineligible)
+    }
+
+    /**
+     * AI Tweaks' `AutofireManager` (AutofireManager.kt:52-80, v2.2.11): every group is autofired regardless of flux,
+     * except limited-ammo missile groups that are not PD and not `NO_MANUAL_FIRE` (`DO_NOT_CONSERVE` stays on).
+     */
+    private fun toggleAit(weapons: List<SimWeapon>, enabled: BooleanArray) {
+        val groups = groupsFor(weapons)
+        for (gi in groups.indices) set(groups[gi], enabled, aitShouldAutofire(weapons, groups[gi]))
     }
 
     /**
@@ -700,7 +921,7 @@ class FireDiscipline(
      * group's flux/s sums its weapons' derived flux/s; a PD weapon's is the mean of its in-burst and sustained flux/s
      * (AttackAIModule.java:1814-1816, RC7).
      */
-    private fun groupsFor(weapons: List<SimWeapon>): List<IntArray> {
+    internal fun groupsFor(weapons: List<SimWeapon>): List<IntArray> {
         if (groupsOf === weapons) return groups
         val byGroup = java.util.TreeMap<Int, MutableList<Int>>()
         val single = ArrayList<IntArray>()
@@ -725,6 +946,18 @@ class FireDiscipline(
         const val BASE_THRESHOLD = 0.2f
         const val SIZE_STEP = 0.07f
         const val SLOWER_TARGET = 0.25f
+
+        /** AI Tweaks `AutofireManager.shouldAutofire` (v2.2.11): true unless group has a conserved missile. */
+        fun aitShouldAutofire(weapons: List<SimWeapon>, members: IntArray): Boolean {
+            var limitedMissile = false
+            for (k in members) {
+                val w = weapons[k]
+                if (w.pd || w.noManualFire) return true
+                val missile = w.missile != null || w.weaponClass == org.starficz.combataitweaks.sim.systems.WeaponClass.MISSILE
+                if (missile && !w.doNotConserve) limitedMissile = true
+            }
+            return !limitedMissile
+        }
 
         /** Sustained flux per second of firing (ship time). */
         fun perSecond(w: SimWeapon): Float = when (w.mode) {

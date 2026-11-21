@@ -42,6 +42,8 @@ class Snapshot(
      */
     val avoid0: List<String> = emptyList(),
     val avoid1: List<String> = emptyList(),
+    /** AI Tweaks LunaLib settings when `aitweaks` is enabled; empty when disabled or older snapshots. */
+    val aitSettings: Map<String, String> = emptyMap(),
 ) {
     /** [inputs] with every ship's defences and point defense ([extraDefenses]). */
     fun fullInputs(): DamageInputs = DamageInputs(inputs.shooters, inputs.shots, inputs.missiles,
@@ -73,6 +75,11 @@ class Snapshot(
         if (obstacles.isNotEmpty()) { w.key("obstacles").beginArr(); for (o in obstacles) SnapshotCodec.encObstacle(w, o); w.endArr() }
         if (avoid0.isNotEmpty()) { w.key("avoid0").beginArr(); for (id in avoid0) w.str(id); w.endArr() }
         if (avoid1.isNotEmpty()) { w.key("avoid1").beginArr(); for (id in avoid1) w.str(id); w.endArr() }
+        if (aitSettings.isNotEmpty()) {
+            w.key("aitSettings").beginObj()
+            for ((k, v) in aitSettings) w.key(k).str(v)
+            w.endObj()
+        }
         w.endObj()
         return w.toString()
     }
@@ -121,6 +128,7 @@ class Snapshot(
                 obstacles = if (o.has("obstacles")) o.objs("obstacles").map { SnapshotCodec.decObstacle(it) } else emptyList(),
                 avoid0 = if (o.has("avoid0")) o.arr("avoid0").map { it as String } else emptyList(),
                 avoid1 = if (o.has("avoid1")) o.arr("avoid1").map { it as String } else emptyList(),
+                aitSettings = if (o.has("aitSettings")) o.obj("aitSettings").map.mapValues { (_, v) -> v as String } else emptyMap(),
             )
         }
     }

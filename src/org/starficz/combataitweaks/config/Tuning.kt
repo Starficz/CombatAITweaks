@@ -254,6 +254,68 @@ object Tuning {
      * re-pick 3 s 628, 6 s 622, and 6 s also had the lower plan dealt and enemy hull errors.
      */
     val shadowRepick by knob("shadowRepick", 6f, 0.5f, 20f, Group.CALIBRATION)
+    /**
+     * AI Tweaks compatibility: when a ship runs AI Tweaks' `ExtendedShipAI` (`aitShipAi == "ext"`, not CAT), its
+     * [org.starficz.combataitweaks.sim.weapons.Autofire] group manager turns every weapon group onto autofire regardless
+     * of flux, except limited-ammo missile groups without `DO_NOT_CONSERVE` (`AutofireManager.shouldAutofire`, v2.2.11).
+     */
+    val aitGroups by knob("aitGroups", 1f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * AI Tweaks compatibility: when a ship runs AI Tweaks' `ExtendedShipAI` (`aitShipAi == "ext"`, not CAT), its
+     * strafe, pursuit and escort maneuvers use [org.starficz.combataitweaks.sim.vanilla.AitFacing] to pick the
+     * DPS-optimal weapon-group attack heading (`ExtendedShipAI.controlFacing`, v2.2.11).
+     */
+    val aitFacing by knob("aitFacing", 1f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * AI Tweaks compatibility: when a weapon runs AI Tweaks' `AutofireAI` (`SimWeapon.aitAutofire`) and AI Tweaks is
+     * active (`aitweaks_use_vanilla_ai != "true"`), its autofire target selection follows `SelectTarget` (`shipTarget`
+     * priority, hardpoint off-arc tolerance on `shipTarget`, angle+distance scoring within 1.5x engagement range, no
+     * strike frigate skip, 0.25-0.5s retarget interval) rather than vanilla's `pickTarget`.
+     */
+    val aitTargets by knob("aitTargets", 1f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * AI Tweaks compatibility: when a weapon runs AI Tweaks' `AutofireAI` (`SimWeapon.aitAutofire`) and AI Tweaks is
+     * active (`aitweaks_use_vanilla_ai != "true"`), uses AI Tweaks' exact quadratic intercept (`Projectile.intercept`
+     * / `Beam.intercept`), ray hit/range test (`AnalyzeHit`, `isHitInRange`: fade range only unshielded non-conserving),
+     * first-volley stabilization (`stabilizeOnTarget`), and `0.93` flux hold (`holdFireIfOverfluxed`).
+     */
+    val aitLead by knob("aitLead", 1f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * AI Tweaks compatibility: when a weapon runs AI Tweaks' `AutofireAI` (`SimWeapon.aitAutofire`) and AI Tweaks is
+     * active (`aitweaks_use_vanilla_ai != "true"`), applies AI Tweaks' `AttackRules` (`avoidPhased`, `conservePDAmmo`,
+     * anti-shield needler fix on `lightneedler`/`heavyneedler`/ammo kinetics, strict `USE_LESS_VS_SHIELDS` +
+     * `voidblaster` + Finisher Beam Protocol beams, without vanilla's 34%/80% ammo regen latches).
+     */
+    val aitDamageRules by knob("aitDamageRules", 1f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * AI Tweaks compatibility: when a ship runs AI Tweaks' `HighEnergyFocus` system AI (`VanillaInfo.aitHef`) and
+     * AI Tweaks is active (`aitweaks_use_vanilla_ai != "true"`), uses `HighEnergyFocus.shouldTriggerHEF` (peak energy
+     * DPS threshold weighted by weapon size & damage type vs shields, active-fire check, last-charge reservation)
+     * instead of vanilla's closing-range / flux-0.9 weapon-boost AI.
+     */
+    val aitHef by knob("aitHef", 1f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * AI Tweaks compatibility: when a non-phase ship's projectile weapons run AI Tweaks' `AutofireAI`
+     * (`SimWeapon.aitAutofire`) and AI Tweaks is active (`aitweaks_use_vanilla_ai != "true"`), synchronizes weapons of
+     * the same `weaponId` into staggered firing mode when their cycle duration is at most
+     * `aitweaks_staggered_fire_threshold` (default 4.5s; `SyncFire.kt`, v2.2.11).
+     */
+    val aitStagger by knob("aitStagger", 1f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * AI Tweaks compatibility: when a weapon runs AI Tweaks' `AutofireAI` (`SimWeapon.aitAutofire`) and AI Tweaks is
+     * active (`aitweaks_use_vanilla_ai != "true"`), uses AI Tweaks' friendly-fire check (`AnalyzeAllyHit.kt`,
+     * `avoidFriendlyFire`, `allowPDFriendlyFire`: plain beams shoot out through allied shields when
+     * `aitweaks_allow_beams_through_shields` is enabled, PD fragmentation/beams ignore allies behind fighter targets,
+     * and projectiles check burst-swept ally shield arcs).
+     */
+    val aitFf by knob("aitFf", 1f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * AI Tweaks compatibility: when a ship's PD weapons run AI Tweaks' `AutofireAI` and AI Tweaks is active
+     * (`aitweaks_use_vanilla_ai != "true"`), uses AI Tweaks' missile PD targeting (`SelectTarget.selectMissile`,
+     * `AutofireAI.kt:144-200, 415`: immediate retarget when a missile is destroyed, best angle+distance missile score
+     * instead of random selection, and `+0.75 * fadeRange` missile engagement fringe).
+     */
+    val aitPd by knob("aitPd", 1f, 0f, 1f, Group.CALIBRATION)
 
     // ---------------------------------------------------------------- Target rules
 

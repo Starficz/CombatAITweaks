@@ -508,6 +508,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         doNotConserve = w.hasAIHint(WeaponAPI.AIHints.DO_NOT_CONSERVE),
         noManualFire = w.hasAIHint(WeaponAPI.AIHints.NO_MANUAL_FIRE),
         missileFf = missileSpec != null && CollisionRules.hitsAllies(collisionClass),
+        aitAutofire = AitCapture.isEnabled() && AitCapture.isAitAutofire(this, w),
     )
 }
 
@@ -556,6 +557,7 @@ private fun weaponHints(w: WeaponAPI, alternating: Boolean): Int {
     bit(WeaponAPI.AIHints.BOMB, WeaponHint.BOMB)
     bit(WeaponAPI.AIHints.RANGE_FROM_SHIP_RADIUS, WeaponHint.RANGE_FROM_SHIP)
     bit(WeaponAPI.AIHints.RANGE_FROM_TARGETING_OVAL, WeaponHint.RANGE_FROM_SHIP)
+    bit(WeaponAPI.AIHints.PD_ALSO, WeaponHint.PD_ALSO)
     return bits
 }
 

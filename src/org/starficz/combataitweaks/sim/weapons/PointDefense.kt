@@ -6,6 +6,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.math.tan
+import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.model.*
 
@@ -90,9 +91,13 @@ class PdFire(
     private val noFlux: (() -> Boolean)? = null,
     /** Seed for the weapons' random picks (stable per ship). */
     private val seed: Int = 0,
+    /** AI Tweaks PD missile targeting & `+0.75 * fadeRange` fringe (`AutofireAI.kt:144-200, 415`). */
+    private val aitPd: Boolean = false,
+    private val fadeOf: FloatArray? = null,
 ) {
     private val steps = timeline.steps
     private val n = pd.weapons.size
+    private val maxFade = if (aitPd && fadeOf != null) (fadeOf.maxOfOrNull { max(0f, it) * 0.75f } ?: 0f) else 0f
     /**
      * Weapon k is busy at step i (with an earlier missile of this run): taken[k * steps + i] != 0. Made when the first
      * missile comes within reach.
@@ -223,7 +228,7 @@ class PdFire(
         resolveBefore(i)
         if (i >= offFrom && i < offUntil) return
         val sx = timeline.x[i]; val sy = timeline.y[i]
-        val r = reach + t.missileRadius
+        val r = reach + maxFade + t.missileRadius
         val cdx = x - sx; val cdy = y - sy
         // (perf) out of reach before the silence callback (both only return)
         if (cdx * cdx + cdy * cdy > r * r) return
@@ -238,7 +243,8 @@ class PdFire(
             val mx = sx + w.mountX * c - w.mountY * s
             val my = sy + w.mountX * s + w.mountY * c
             val dx = x - mx; val dy = y - my
-            val wr = w.range + t.missileRadius
+            val extra = if (aitPd && fadeOf != null) max(0f, fadeOf[k]) * 0.75f else 0f
+            val wr = w.range + extra + t.missileRadius
             if (dx * dx + dy * dy > wr * wr) continue
             if (w.arc < 360f && abs(shortestRotation(facing + w.slotAngle, angleOf(dx, dy))) > w.arc / 2f + 7.5f) continue
             if (cCount == cK.size) {
@@ -267,9 +273,23 @@ class PdFire(
             // this weapon's candidates: whether its current missile is one, and how many there are
             var count = 0; var curAt = -1
             for (q in 0 until cCount) if (cK[q] == k) { if (cTrack[q] === cur[k]) curAt = q; count++ }
-            if (count == 0) { if (cur[k] != null && s >= nextPick[k]) { cur[k] = null; onTarget[k] = 0f }; continue }
+            if (count == 0) { if (cur[k] != null && (aitPd || s >= nextPick[k])) { cur[k] = null; onTarget[k] = 0f }; continue }
             var at = curAt
-            if (s >= nextPick[k] || cur[k] == null) {
+            if (aitPd) {
+                if (at < 0) {
+                    var bestEval = Float.MAX_VALUE
+                    val engR = max(1f, pd.weapons[k].range + (if (fadeOf != null) max(0f, fadeOf[k]) * 0.33f else 0f))
+                    for (q in 0 until cCount) if (cK[q] == k) {
+                        val o = q * STRIDE
+                        val dx = cData[o] - cData[o + 6]; val dy = cData[o + 1] - cData[o + 7]
+                        val dist = sqrt(dx * dx + dy * dy)
+                        val local = shortestRotation(cData[o + 8], angleOf(dx, dy))
+                        val angRad = abs(shortestRotation(turret[k], local)) * DEG_TO_RAD
+                        val ev = angRad * (if (dist <= engR) 0.75f else 0.25f) + dist / engR
+                        if (ev < bestEval) { bestEval = ev; at = q }
+                    }
+                }
+            } else if (s >= nextPick[k] || cur[k] == null) {
                 val h = (seed * 31 + k) * 1103515245 + s * 12345
                 val r = ((h ushr 8) and 0xFFFF) / 65536f
                 if (at < 0 || !wasAimed[k]) {
@@ -405,8 +425,14 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense): PdFire
         if (p.fluxPerSecond > 0f) p.fluxPerSecond else twinOf(p).let { k -> if (k >= 0) FireDiscipline.perSecond(ws[k]) else 0f }
     }
     val g = gunOf[a.id]
+    val aitActive = Tuning.aitPd != 0f && snap.aitSettings["aitweaks_use_vanilla_ai"] != "true" &&
+        (a.info?.aitShipAi == "ext" || ws.any { it.aitAutofire })
+    val fadeOf = if (!aitActive) null else FloatArray(pd.weapons.size) { q ->
+        twinOf(pd.weapons[q]).let { k -> if (k >= 0) max(0f, ws[k].fadeRange) else 0f }
+    }
     val fire = PdFire(pd, a.tl, null, silent = { !alive(a) || a.down() || a.phased }, stepwise = true,
-        gate = a.stepper?.gate, fluxOf = fluxOf, noFlux = g?.let { gg -> { gg.volley.noFlux } }, seed = a.id.hashCode())
+        gate = a.stepper?.gate, fluxOf = fluxOf, noFlux = g?.let { gg -> { gg.volley.noFlux } }, seed = a.id.hashCode(),
+        aitPd = aitActive, fadeOf = fadeOf)
     if (g != null) {
         val twin = IntArray(ws.size) { -1 }
         for (q in pd.weapons.indices) { val k = twinOf(pd.weapons[q]); if (k >= 0) twin[k] = q }

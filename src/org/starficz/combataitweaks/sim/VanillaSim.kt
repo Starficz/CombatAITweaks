@@ -346,6 +346,8 @@ class VanillaSim(
         /** [broadsideOffset]'s sweep, scored once (it reads only fixed per-run data). */
         internal var broadsideScan: FloatArray? = null
         var broadsideNext = 0f
+        /** AI Tweaks `WeaponGroups.findGroups` cache ([aitAttackFacing]). */
+        internal var aitGroupsCache: List<AitWeaponGroup>? = null
         /** The strafe's crowd flag (StrafeTargetManeuverV2.java:418-452): crowded, back away through the escape gap. */
         var crowded = false
         /** A front shield's facing shift toward the biggest other threat (StrafeTargetManeuverV2.java:647-660). */
@@ -607,7 +609,10 @@ class VanillaSim(
 
         // fire: a sink per ship with defences, each shooter's volley over the hostile ones
         val sinkOf = LinkedHashMap<String, FireControl>()
-        for (a in agents) if (a.def != null) sinkOf[a.id] = FireControl(a.def, a.owner, a.tl).also { s -> shieldViewFor(a)?.let { s.shield = it } }
+        for (a in agents) if (a.def != null) sinkOf[a.id] = FireControl(a.def, a.owner, a.tl).also { s ->
+            shieldViewFor(a)?.let { s.shield = it }
+            s.targetGate = a.stepper?.gate
+        }
         // the fire audit: what each shooter fired (projectiles, missiles) and what of it landed, per step
         val firedBy = HashMap<String, FloatArray>()
         val landedBy = HashMap<String, FloatArray>()
@@ -648,13 +653,26 @@ class VanillaSim(
             val targets = hostileTo(owner)
             if (targets.isEmpty()) return
             val pass = targetPass.getOrPut(targets) { TargetPass(targets) }
+            val aitActive = snap.aitSettings["aitweaks_use_vanilla_ai"] != "true"
+            val aitShip = aitActive && snap.vanilla[id]?.aitShipAi == "ext"
+            val finisher = snap.vanilla[id]?.aitHullmods?.contains("aitweaks_finisher_beam_protocol") == true
             val v = Volley(sh, tl, targets, -1,
                 def?.let {
                     FireDiscipline(it.hullClass, it.dissipation, it.upkeep,
-                        shieldless = it.shield == ShieldKind.NONE && snap.vanilla[id]?.phase == null)
+                        shieldless = it.shield == ShieldKind.NONE && snap.vanilla[id]?.phase == null,
+                        aitGroups = Tuning.aitGroups != 0f && aitShip)
                 } ?: FireDiscipline(HullClass.FIGHTER, sh.dissipation, 0f, fighter = true), autoUseSystem = true,
                 shipRadius = snap.ships.firstOrNull { it.id == id }?.collisionRadius ?: 0f, aimFallback = aimFallback(id),
-                pass = pass)
+                pass = pass, aitTargets = Tuning.aitTargets != 0f && aitActive,
+                aitLead = Tuning.aitLead != 0f && aitActive,
+                hasShield = def != null && def.shield != ShieldKind.NONE,
+                aitDamageRules = Tuning.aitDamageRules != 0f && aitActive,
+                aitNeedlerFix = snap.aitSettings["aitweaks_enable_needler_fix"] != "false",
+                aitStrictLessVsShields = snap.aitSettings["aitweaks_strict_use_less_vs_shields"] != "false",
+                aitFinisherBeams = finisher,
+                aitHef = Tuning.aitHef != 0f && aitActive && snap.vanilla[id]?.aitHef == true,
+                aitStagger = Tuning.aitStagger != 0f && aitActive && snap.vanilla[id]?.phase == null,
+                staggerThreshold = snap.aitSettings["aitweaks_staggered_fire_threshold"]?.toFloatOrNull() ?: 4.5f)
             val own = if (gate == null) ShooterFlux(sh, spent = FloatArray(steps)) else null
             v.hulks = hulkSet
             guns += Gun(id, sh, tl, v, targets.withIndex().associate { (k, f) -> f.target.shipId to k }, targets,

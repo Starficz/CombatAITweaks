@@ -1,6 +1,7 @@
 package org.starficz.combataitweaks.sim.vanilla
 
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
@@ -8,6 +9,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.plan.Steer
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
@@ -1093,8 +1095,10 @@ internal fun VanillaSim.regenHolds(g: Gun, me: Body?, i: Int, agentById: Map<Str
     val ws = g.shooter.weapons
     val ta = targetAgents(g, agentById)
     val cf = cos(Math.toRadians(me.facing.toDouble())).toFloat(); val sf = sin(Math.toRadians(me.facing.toDouble())).toFloat()
+    val skipAit = Tuning.aitDamageRules != 0f && snap.aitSettings["aitweaks_use_vanilla_ai"] != "true"
     for (k in g.regen) {
         val w = ws[k]
+        if (skipAit && w.aitAutofire) continue
         val ammo = g.volley.ammoLeft(k)
         var covers = false
         if (w.lessVsShields) {
@@ -1200,6 +1204,195 @@ internal fun VanillaSim.hulkBlocks(a: Agent, skip: Int, fx: Float, fy: Float, tx
 }
 
 /**
+ * AI Tweaks' friendly-fire check (`AnalyzeAllyHit.kt`, `avoidFriendlyFire`, `allowPDFriendlyFire`, v2.2.11):
+ * - Plain beams with [allowBeamsThroughShields] check exact ray-shield (from outside only) and ray-hull collision;
+ * - PD fragmentation or plain beam firing at a fighter/missile ignores allies farther than the target;
+ * - Other weapons check whether the weapon's sweep over its burst overlaps any ally's burst-swept shield/hull arc + spread.
+ */
+internal fun VanillaSim.aitAllyBlocks(
+    a: Agent, skip: Int, w: SimWeapon, worldAng: Float, mx: Float, my: Float,
+    cx: Float, cy: Float, cr: Float, dt: Float, tvx: Float, tvy: Float,
+    isPdTarget: Boolean, allowBeamsThroughShields: Boolean,
+): Boolean {
+    val isBeam = w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM
+    val plainBeam = w.mode == FireMode.BEAM && w.ammo < 0 && w.cooldown <= 5f
+    val allowPdFf = w.pd && isPdTarget && (w.kind == DamageKind.FRAGMENTATION || plainBeam)
+    val engRange = w.range + max(0f, w.fadeRange) * 0.33f
+    val rawAcc = inputs.shooterById[a.id]?.aimAccuracy ?: 0f
+    val acc = max(1f, (if (rawAcc > 0f) rawAcc else 1.5f) - w.accBonus)
+    val spd = if (isBeam) 1e7f else max(1f, w.speed * acc)
+    val expectedRange = run {
+        if (isBeam) max(0f, dt - cr)
+        else {
+            val rvx = (tvx - a.body.vx) / spd; val rvy = (tvy - a.body.vy) / spd
+            val px = cx - mx; val py = cy - my
+            if (px * px + py * py <= cr * cr) 0f
+            else {
+                val qa = rvx * rvx + rvy * rvy - 1f
+                val qb = 2f * (px * rvx + py * rvy - cr)
+                val qc = px * px + py * py - cr * cr
+                val disc = qb * qb - 4f * qa * qc
+                if (abs(qa) < 1e-6f) (if (abs(qb) > 1e-6f) max(0f, -qc / qb) else max(0f, dt - cr))
+                else if (disc < 0f) Float.POSITIVE_INFINITY
+                else {
+                    val sd = sqrt(disc)
+                    val x1 = (-qb + sd) / (2f * qa); val x2 = (-qb - sd) / (2f * qa)
+                    when {
+                        x1 < 0f && x2 < 0f -> Float.POSITIVE_INFINITY
+                        x2 < 0f -> x1
+                        x1 < 0f -> x2
+                        else -> min(x1, x2)
+                    }
+                }
+            }
+        }
+    }
+    val ux = cos(worldAng * DEG_TO_RAD); val uy = sin(worldAng * DEG_TO_RAD)
+    val burstEnd = if (w.mode == FireMode.BEAM) 0f
+        else if (w.mode == FireMode.BURST_BEAM) w.burstDuration + w.rampUp + w.rampDown
+        else w.chargeUp + burstTime(w)
+
+    fun solveFlight(px: Float, py: Float, vx: Float, vy: Float): Float {
+        if (isBeam) return 0f
+        val rvx = vx / spd; val rvy = vy / spd
+        val qa = rvx * rvx + rvy * rvy - 1f
+        val qb = 2f * (px * rvx + py * rvy)
+        val qc = px * px + py * py
+        if (abs(qa) < 1e-6f) return if (abs(qb) > 1e-6f && -qc / qb >= 0f) -qc / qb else 1e7f
+        val disc = qb * qb - 4f * qa * qc
+        if (disc < 0f) return 1e7f
+        val sd = sqrt(disc)
+        val x1 = (-qb + sd) / (2f * qa); val x2 = (-qb - sd) / (2f * qa)
+        return when {
+            x1 < 0f && x2 < 0f -> 1e7f
+            x2 < 0f -> x1
+            x1 < 0f -> x2
+            else -> min(x1, x2)
+        }
+    }
+
+    val tEndAng = run {
+        val rvx = tvx - a.body.vx; val rvy = tvy - a.body.vy
+        val px = cx - mx + rvx * burstEnd; val py = cy - my + rvy * burstEnd
+        val fd = solveFlight(px, py, rvx, rvy)
+        angleOf(px + rvx * (fd / spd), py + rvy * (fd / spd))
+    }
+    val dEnemy = shortestRotation(worldAng, tEndAng)
+    val enemyMid = normalizeAngle(worldAng + dEnemy * 0.5f)
+    val enemyHalf = abs(dEnemy) * 0.5f
+
+    for (e in agents) {
+        if (e.owner != a.owner || e === a || e.index == skip || e.ship.isFighter || !alive(e) || related(a, e)) continue
+        if (plainBeam && allowBeamsThroughShields) {
+            val px = mx - e.body.x; val py = my - e.body.y
+            var hitDist = Float.NaN
+            val ed = e.def
+            if (ed != null && ed.shield != ShieldKind.NONE && e.stepper?.shieldUp == true) {
+                val sr = ed.hitRadius
+                if (px * px + py * py > sr * sr) {
+                    val b = 2f * (px * ux + py * uy)
+                    val c = px * px + py * py - sr * sr
+                    val disc = b * b - 4f * c
+                    if (disc >= 0f) {
+                        val sd = (-b - sqrt(disc)) * 0.5f
+                        if (sd >= 0f) {
+                            val face = if (ed.shield == ShieldKind.OMNI && !e.omniNow.isNaN()) e.omniNow
+                                else e.body.facing + ed.shieldOffset
+                            if (abs(shortestRotation(face, angleOf(px + ux * sd, py + uy * sd))) <= ed.shieldArc * 0.5f) {
+                                hitDist = sd
+                            }
+                        }
+                    }
+                }
+            }
+            if (hitDist.isNaN()) {
+                val hr = e.ship.collisionRadius * 0.85f
+                val b = 2f * (px * ux + py * uy)
+                val c = px * px + py * py - hr * hr
+                val disc = b * b - 4f * c
+                if (disc >= 0f) {
+                    val hd = (-b - sqrt(disc)) * 0.5f
+                    if (hd >= 0f) hitDist = hd
+                }
+            }
+            if (!hitDist.isNaN() && hitDist <= engRange && (hitDist < expectedRange || !allowPdFf)) return true
+            continue
+        }
+        val allyR = if (e.def != null && e.def.shield != ShieldKind.NONE) e.def.hitRadius else e.ship.collisionRadius
+        val ex = e.body.x - mx; val ey = e.body.y - my
+        val evx = e.body.vx - a.body.vx; val evy = e.body.vy - a.body.vy
+        val allyRange = run {
+            if (isBeam) max(0f, length(ex, ey) - allyR)
+            else if (ex * ex + ey * ey <= allyR * allyR) 0f
+            else {
+                val rvx = evx / spd; val rvy = evy / spd
+                val qa = rvx * rvx + rvy * rvy - 1f
+                val qb = 2f * (ex * rvx + ey * rvy - allyR)
+                val qc = ex * ex + ey * ey - allyR * allyR
+                val disc = qb * qb - 4f * qa * qc
+                if (abs(qa) < 1e-6f) (if (abs(qb) > 1e-6f) max(0f, -qc / qb) else max(0f, length(ex, ey) - allyR))
+                else if (disc < 0f) Float.POSITIVE_INFINITY
+                else {
+                    val sd = sqrt(disc)
+                    val x1 = (-qb + sd) / (2f * qa); val x2 = (-qb - sd) / (2f * qa)
+                    when {
+                        x1 < 0f && x2 < 0f -> Float.POSITIVE_INFINITY
+                        x2 < 0f -> x1
+                        x1 < 0f -> x2
+                        else -> min(x1, x2)
+                    }
+                }
+            }
+        }
+        if (allyRange > engRange) continue
+        if (allyRange >= expectedRange && allowPdFf) continue
+
+        fun interceptArc(px: Float, py: Float): Pair<Float, Float> {
+            val d = length(px, py)
+            if (d <= allyR) return Pair(0f, 180f)
+            if (isBeam) {
+                val h = atan(allyR / sqrt(d * d - allyR * allyR)) * RAD_TO_DEG
+                return Pair(angleOf(px, py), h)
+            }
+            val r2 = allyR * allyR
+            val hx = d - r2 / d
+            val rad = d * d - hx * hx - r2
+            val hy = if (rad > 0f) sqrt(rad) else 0f
+            val c = px / d; val s = py / d
+            val t1x = hx * c - hy * s; val t1y = hx * s + hy * c
+            val t2x = hx * c + hy * s; val t2y = hx * s - hy * c
+            val fd1 = solveFlight(t1x, t1y, evx, evy)
+            val fd2 = solveFlight(t2x, t2y, evx, evy)
+            val ang1 = angleOf(t1x + evx * (fd1 / spd), t1y + evy * (fd1 / spd))
+            val ang2 = angleOf(t2x + evx * (fd2 / spd), t2y + evy * (fd2 / spd))
+            val diff = shortestRotation(ang1, ang2)
+            return Pair(normalizeAngle(ang1 + diff * 0.5f), abs(diff) * 0.5f)
+        }
+
+        val (m0, h0) = interceptArc(ex, ey)
+        val (m1, h1) = interceptArc(ex + evx * burstEnd, ey + evy * burstEnd)
+        val dAlly = shortestRotation(m0, m1)
+        val offLen = abs(dAlly)
+        val unionAngle = offLen + h0 + h1
+        val allyMid: Float
+        val allyHalf: Float
+        when {
+            unionAngle >= 360f -> { allyMid = m0; allyHalf = 180f }
+            offLen + h0 <= h1 -> { allyMid = m1; allyHalf = h1 }
+            offLen + h1 <= h0 -> { allyMid = m0; allyHalf = h0 }
+            else -> {
+                val sgn = if (dAlly >= 0f) 1f else -1f
+                allyMid = normalizeAngle(m0 + (dAlly + (h1 - h0) * sgn) * 0.5f)
+                allyHalf = unionAngle * 0.5f
+            }
+        }
+        val totalAllyHalf = min(180f, allyHalf + (w.spread + 2f) * 0.5f)
+        if (abs(shortestRotation(allyMid, enemyMid)) <= totalAllyHalf + enemyHalf) return true
+    }
+    return false
+}
+
+/**
  * Autofire's line-of-fire holds (private.java:480-530, RC7), per weapon of [g]'s ship [a] at its current target:
  * along its barrel (its live angle, [Volley.angle]) to its range when the target is in reach, else to the target: a hulk on it ([hulkBlocks]) holds any weapon; an ally danger over 0.1 ([ffDanger]: its own speed and
  * burst, range + 150 for non-beams) holds a weapon whose shots hit allies. Written to [AttackState.lof], applied each
@@ -1233,11 +1426,19 @@ internal fun VanillaSim.lineOfFire(g: Gun, a: Agent, agentById: Map<String, Agen
         }
         if (hulkBlocks(a, ag, mx, my, tx, ty, cx, cy, cr)) { ff[k] = true; continue }
         if (!w.friendlyFire) continue
-        var range = w.range + (if (isBeam(w)) 0f else 150f)
-        if (fromShip) range += a.ship.collisionRadius
         val tvx = tgA?.body?.vx ?: 0f; val tvy = tgA?.body?.vy ?: 0f
-        val loose = tgA == null || tgA.phased
-        if (ffDanger(a, ag, mx, my, tx, ty, cx, cy, cr, tvx, tvy, loose, w.speed, burstTime(w), range) > 0.1f) {
+        val useAitFf = Tuning.aitFf != 0f && w.aitAutofire && snap.aitSettings["aitweaks_use_vanilla_ai"] != "true"
+        val blocked = if (useAitFf) {
+            aitAllyBlocks(a, ag, w, a.body.facing + g.volley.angle(k), mx, my, cx, cy, cr, dt, tvx, tvy,
+                fc.target.hullClass == HullClass.FIGHTER,
+                snap.aitSettings["aitweaks_allow_beams_through_shields"] != "false")
+        } else {
+            var range = w.range + (if (isBeam(w)) 0f else 150f)
+            if (fromShip) range += a.ship.collisionRadius
+            val loose = tgA == null || tgA.phased
+            ffDanger(a, ag, mx, my, tx, ty, cx, cy, cr, tvx, tvy, loose, w.speed, burstTime(w), range) > 0.1f
+        }
+        if (blocked) {
             ff[k] = true
             SimDebug.ship?.let { pre -> if (a.id.startsWith(pre)) SimDebug.out("    lof %s w%d -> %s blocked".format(
                 a.id.take(8), k, fc.target.shipId.take(8))) }

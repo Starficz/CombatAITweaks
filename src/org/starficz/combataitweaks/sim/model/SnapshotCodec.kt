@@ -394,6 +394,7 @@ object SnapshotCodec {
         w.key("op"); w.num(x.op)
         w.key("baseAmmo"); w.int(x.baseAmmo)
         w.key("idleTurnRate"); w.num(x.idleTurnRate)
+        w.key("aitAutofire"); w.bool(x.aitAutofire)
         w.endObj()
     }
 
@@ -467,6 +468,7 @@ object SnapshotCodec {
         op = if (o.has("op")) o.f("op") else -1f,
         baseAmmo = if (o.has("baseAmmo")) o.i("baseAmmo") else -1,
         idleTurnRate = if (o.has("idleTurnRate")) o.f("idleTurnRate") else 0f,
+        aitAutofire = if (o.has("aitAutofire")) o.b("aitAutofire") else false,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -1169,6 +1171,9 @@ object SnapshotCodec {
         w.key("bays"); run { w.beginArr(); for (e in x.bays) { encBayInfo(w, e) }; w.endArr() }
         w.key("pullBackFighters"); x.pullBackFighters.let { n -> if (n == null) w.nul() else { w.bool(n) } }
         w.key("carrierTarget"); x.carrierTarget.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("aitShipAi"); w.str(x.aitShipAi)
+        w.key("aitHef"); w.bool(x.aitHef)
+        w.key("aitHullmods"); run { w.beginArr(); for (e in x.aitHullmods) { w.str(e) }; w.endArr() }
         w.endObj()
     }
 
@@ -1211,6 +1216,9 @@ object SnapshotCodec {
         bays = if (o.has("bays")) o.objs("bays").map { decBayInfo(it) } else emptyList(),
         pullBackFighters = if (o.has("pullBackFighters")) (if (o.isNull("pullBackFighters")) null else o.b("pullBackFighters")) else null,
         carrierTarget = if (o.has("carrierTarget")) (if (o.isNull("carrierTarget")) null else o.s("carrierTarget")) else null,
+        aitShipAi = if (o.has("aitShipAi")) o.s("aitShipAi") else "",
+        aitHef = if (o.has("aitHef")) o.b("aitHef") else false,
+        aitHullmods = if (o.has("aitHullmods")) o.arr("aitHullmods").map { it as String } else emptyList(),
     )
 
     fun encWeaponInfo(w: JsonW, x: WeaponInfo) {

@@ -393,6 +393,8 @@ class SimWeapon(
     val baseAmmo: Int = -1,
     /** Degrees per second while idle (a turret's 5x boost, [org.starficz.combataitweaks.sim.weapons.TurretRate]); 0: [turnRate] (older snapshots). */
     val idleTurnRate: Float = 0f,
+    /** Weapon autofire plugin is AI Tweaks' `AutofireAI`. */
+    val aitAutofire: Boolean = false,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else
@@ -427,6 +429,7 @@ object WeaponHint {
     const val RANGE_FROM_SHIP = 1 shl 16
     /** Its weapon group fires alternating (WeaponGroupType.ALTERNATING), not linked. */
     const val ALTERNATING = 1 shl 17
+    const val PD_ALSO = 1 shl 18
 }
 
 /** A ship or fighter that can shoot, with its flux budget (plan §5.6). */
