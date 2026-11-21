@@ -517,7 +517,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
  * WeaponAPI.getTurnRate(), which reads the tracker's current value (the idle 5x most of the time). A live rate that is
  * neither (nor 0: disabled) is a script's setTurnRateOverride, which wins over both.
  */
-private fun ShipAPI.turretRates(w: WeaponAPI): Pair<Float, Float> {
+internal fun ShipAPI.turretRates(w: WeaponAPI): Pair<Float, Float> {
     val bonus = if (w.isBeam) mutableStats.beamWeaponTurnRateBonus else mutableStats.weaponTurnRateBonus
     val rate = bonus.computeEffective(w.spec.turnRate)
     val slot = w.slot

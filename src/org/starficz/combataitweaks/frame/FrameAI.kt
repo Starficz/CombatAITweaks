@@ -106,7 +106,11 @@ class FrameAI(val ship: ShipAPI) {
     fun beforeVanilla() {
         audit.check(ship)
         traceMove = "-"
+        facing.release()
     }
+
+    /** CAT's facing ([Tuning.catFacing]): the turn while it advances on its target. */
+    val facing = FacingControl(ship)
 
     fun afterVanilla() {
         if (!ship.isAlive || ship.isHulk) return
@@ -274,6 +278,8 @@ class FrameAI(val ship: ShipAPI) {
         Steer.velocity(view.view, self, mode, t, range, ship.maxSpeed, out)
         ship.shipTarget = view.ships[t]
         Drive.toward(ship, out[0], out[1])
+        // the facing: CAT's while it advances with catFacing on, else vanilla's
+        if (Tuning.catFacing != 0f && !retreat) facing.turn(now, view.ships[t], view)
         // the steering's inputs and output, for the trace: target, its hold range and distance, the desired velocity
         val tgt = view.ships[t]
         val dist = kotlin.math.hypot(tgt.location.x - ship.location.x, tgt.location.y - ship.location.y)
@@ -370,6 +376,10 @@ class FrameView private constructor() {
 
     fun index(id: String): Int? = byId[id]
 
+    /** Ship [k]'s non-PD sustained dps (refreshed with the field's inputs): the fire it puts out ([FacingControl]). */
+    fun dpsOf(k: Int): Float = if (k < dps.size) dps[k] else 0f
+    private var dps = FloatArray(0)
+
     fun closestEnemy(self: Int): Int {
         var best = -1
         var bestD = Float.MAX_VALUE
@@ -400,11 +410,12 @@ class FrameView private constructor() {
             view.retreating[k] = V3Ships.of(s)?.retreatingNow
                 ?: (s.aiFlags?.hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.BACKING_OFF) == true)
         }
+        if (dps.size < ships.size) dps = FloatArray(maxOf(ships.size, 2 * dps.size))
         // the retreat field (Steer, RetreatField): gun reach + radius, size, closing within the buffer (kept a second),
         // cover (holding the line: not retreating, venting, overloaded or leaving the battle), hull, death explosion
         for (k in ships.indices) {
             val s = ships[k]
-            val c = fieldCache.getOrPut(s.id) { FloatArray(3) { -1f } }
+            val c = fieldCache.getOrPut(s.id) { FloatArray(4) { -1f } }
             if (c[2] < 0f || now - c[2] >= Tuning.fieldRefresh) {
                 var reach = 0f
                 for (w in s.allWeapons) {
@@ -417,7 +428,15 @@ class FrameView private constructor() {
                     s.system?.let { org.starficz.combataitweaks.capture.mobilityInfo(it) },
                     org.starficz.combataitweaks.config.Tuning.retreatBufferSeconds)
                 c[2] = now
+                var d = 0f
+                for (w in s.allWeapons) {
+                    if (w.isDecorative || w.slot.isDecorative || w.hasAIHint(com.fs.starfarer.api.combat.WeaponAPI.AIHints.PD) ||
+                        w.hasAIHint(com.fs.starfarer.api.combat.WeaponAPI.AIHints.PD_ONLY)) continue
+                    d += w.derivedStats?.sustainedDps ?: 0f
+                }
+                c[3] = d
             }
+            dps[k] = c[3]
             val cover = !view.retreating[k] && !s.fluxTracker.isVenting && !s.fluxTracker.isOverloaded && !s.isRetreating
             view.field(k, c[0], org.starficz.combataitweaks.sim.motion.RetreatField.weight(hullClassOf(s)), c[1], cover,
                 s.hullLevel, s.shipExplosionRadius)
@@ -483,8 +502,9 @@ object Drive {
         cmd(ship, c, org.starficz.combataitweaks.plan.Thrust.LEFT, ShipCommand.STRAFE_LEFT)
         cmd(ship, c, org.starficz.combataitweaks.plan.Thrust.RIGHT, ShipCommand.STRAFE_RIGHT)
         cmd(ship, c, org.starficz.combataitweaks.plan.Thrust.DECELERATE, ShipCommand.DECELERATE)
-        // facing stays vanilla's: vanilla turns front shields and broadsides to the threats, and the thrust above is
-        // worked out from whatever the facing is (n37: v3's own facing at the target doubled arc misses)
+        // the facing is vanilla's unless CAT's facing is on ([FacingControl], Tuning.catFacing): the thrust above is
+        // worked out from whatever the facing is (n37: v3's own facing at the target, then without the shield's or
+        // the weapons' say, doubled arc misses)
     }
 
     private val tmp = FloatArray(2)

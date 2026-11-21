@@ -69,6 +69,11 @@ class DefenseOutcome(val steps: Int, detail: Boolean = true) {
     /** First overload: start time and duration (-1 = none). */
     var overloadStart = -1f
     var overloadDuration = 0f
+    /** Raw damage that landed while its shield was up, and of that what missed the shield (outside the arc). */
+    var rawShieldUp = 0f
+    var rawArcMiss = 0f
+    /** Of [rawArcMiss], what came from inside the full arc (the shield still unfolding). */
+    var rawArcMissUnfold = 0f
     /** A vent within the run (a scheduled one, [DefenseResolver.resolve]'s ventAt): when it started and ended, or -1. */
     var ventStart = -1f
     var ventEnd = -1f
@@ -313,12 +318,18 @@ class DefenseResolver(
                 held += hit
                 return
             }
+            out.rawShieldUp += hit.damage
             // the shooter's damage to shields (Ship.java:4552-4557) and its dealt listeners
             val src = sources?.get(hit.sourceId)
             val amount = if (src == null) shieldFlux else shieldFlux * src.toShields * src.dealt(hit, px, py, defense.hitRadius)
             state.takeOnShield(hit, amount, hit.time)
             if (amount > 0f) out.shieldBy.getOrPut(hit.sourceId) { FloatArray(1) }[0] += amount
             return
+        }
+        // raised but missed: outside the arc (or not unfolded that far yet); the facing study's measure
+        if (state.shieldUpNow()) {
+            out.rawShieldUp += hit.damage; out.rawArcMiss += hit.damage
+            if (abs(shortestRotation(state.shieldFacing, bearing)) <= defense.shieldArc / 2f) out.rawArcMissUnfold += hit.damage
         }
         val src = sources?.get(hit.sourceId)
         val dealt = src?.dealt(hit, px, py, defense.hitRadius) ?: 1f

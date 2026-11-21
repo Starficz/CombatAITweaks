@@ -246,6 +246,14 @@ object Tuning {
     val overloadLookback by knob("overloadLookback", 2f, 0.5f, 5f, Group.CALIBRATION)
     /** An overload this early (seconds) reads its exposure from the run's first this many seconds instead. */
     val overloadMinLookback by knob("overloadMinLookback", 0.5f, 0.1f, 2f, Group.CALIBRATION)
+    /**
+     * The sim's CAT ships re-pick vanilla's own target ([org.starficz.combataitweaks.sim.vanilla.ShadowTarget]: what
+     * vanilla faces while it has the facing) every this many seconds, with the sim's vanilla target pick. Vanilla re-picks
+     * at each maneuver's end (2-8 s) and the strafe's slow update. Real CAT ships' vanilla target switched 0.064 times
+     * per ship-second, median hold 6.5 s (base5 traces); base5 replays (enemy deaths sim / real 439): CAT's target 655,
+     * re-pick 3 s 628, 6 s 622, and 6 s also had the lower plan dealt and enemy hull errors.
+     */
+    val shadowRepick by knob("shadowRepick", 6f, 0.5f, 20f, Group.CALIBRATION)
 
     // ---------------------------------------------------------------- Target rules
 
@@ -383,6 +391,21 @@ object Tuning {
      * of 2026-11-20 (6-seed traced runs, FP killed / lost: on 561/500 3W 2L 1D; off 730/281 5W 1L).
      */
     val catTargetOverride by knob("catTargetOverride", 0f, 0f, 1f, Group.STEER)
+    /**
+     * A/B switch: 1 has CAT own the facing of advancing ships ([org.starficz.combataitweaks.plan.Facing]: weapons on
+     * the plan target, front shields on the incoming fire, a turning cost, hysteresis; the frame AI gives the turn
+     * commands, the sim's CAT ships turn the same); 0 (default until a game A/B) leaves it to vanilla, which faces its
+     * own target (the sim mirrors that: [org.starficz.combataitweaks.sim.vanilla.ShadowTarget]).
+     */
+    val catFacing by knob("catFacing", 0f, 0f, 1f, Group.STEER)
+    /** The facing's look-ahead (s): a heading is worth its weapons' and shield's value over this, less the turn there. */
+    val facingWindow by knob("facingWindow", 4f, 0.5f, 20f, Group.STEER)
+    /** The facing's weight of incoming dps outside a front shield, against the dps its weapons put on the target. */
+    val facingShield by knob("facingShield", 1f, 0f, 5f, Group.STEER)
+    /** The facing keeps its last heading unless another scores this x its total dps better (hysteresis). */
+    val facingStick by knob("facingStick", 0.05f, 0f, 1f, Group.STEER)
+    /** The facing's candidate headings around the target's bearing are this many degrees apart. */
+    val facingStep by knob("facingStep", 10f, 1f, 45f, Group.STEER)
     /** The advance's lead looks at most this many seconds ahead ([steerLead]). */
     val steerLeadCap by knob("steerLeadCap", 2f, 0f, 10f, Group.STEER)
     /** The advance's lead: the closing speed counts at least this (su/s), so a target running as fast stays capped. */
