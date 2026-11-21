@@ -83,6 +83,9 @@ class TargetScene(val n: Int) {
     val effHp = FloatArray(n)
     /** As a shooter: weapon reach (su), sustained dps of its non-PD weapons, top speed. */
     val reach = FloatArray(n); val dps = FloatArray(n); val speed = FloatArray(n)
+    /** Main DPS gun engagement range (su; 0 when unarmed / PD-only) and combat-ship flag (false for pure carriers / civilians). */
+    val engage = FloatArray(n)
+    val combat = BooleanArray(n) { true }
     /** CAT ships flown by the rules: their dps counts toward [TargetRule.FOCUS]'s shared score. */
     val cat = BooleanArray(n)
     /** [TargetRule.FOCUS]'s shared score per enemy ([prepare]); +inf when no CAT ship reaches it. */
@@ -113,10 +116,57 @@ class TargetScene(val n: Int) {
         effHp[e] / max(1f, dps[s]) + max(0f, gap(s, e) - reach[s]) / max(50f, speed[s])
 
     /**
-     * [TargetRule.SAFE]'s reach: [s] gets [e] within its weapon reach after [Tuning.safeReachTime] s of closing at its top
+     * [TargetRule.SAFE]'s reach: [s] gets [e] within its weapon reach after [time] s of closing at its top
      * speed (floor 50 su/s).
      */
-    fun safeReach(s: Int, e: Int): Boolean = gap(s, e) - reach[s] <= max(50f, speed[s]) * Tuning.safeReachTime
+    fun safeReach(s: Int, e: Int, time: Float = Tuning.safeReachTime): Boolean =
+        gap(s, e) - reach[s] <= max(50f, speed[s]) * time
+
+    /**
+     * Whether [a] can actively flank [c]: a combat ship (not a pure carrier / civilian; battlecarriers included) with
+     * weapons, within [Tuning.safeFlankRange] x its main DPS engagement range (edge-to-edge, ignoring fighter wings
+     * and long-range missile launchers).
+     */
+    fun flankReach(a: Int, c: Int): Boolean =
+        combat[a] && engage[a] > 0f && gap(a, c) - radius[a] <= engage[a] * Tuning.safeFlankRange
+
+    /**
+     * How unflanked enemy [c] is for [s] (0..1): 1 when no other live ally is within [flankReach] of [c] (or only on the
+     * same bearing from [c] as [s], 0 deg), fading continuously with the widest angle at [c] to such an ally down to 0
+     * at 180 deg (an ally on the opposite side of [c]).
+     */
+    fun unflanked(s: Int, c: Int): Float {
+        if (c < 0) return 1f
+        val tx = x[c]; val ty = y[c]
+        val ds = hypot(x[s] - tx, y[s] - ty)
+        if (ds < 1f) return 1f
+        val ux = (x[s] - tx) / ds; val uy = (y[s] - ty) / ds
+        var minCos = 1f
+        for (a in 0 until n) {
+            if (a == s || !alive[a] || owner[a] != owner[s] || !flankReach(a, c)) continue
+            val da = hypot(x[a] - tx, y[a] - ty)
+            if (da < 1f) continue
+            val cos = (((x[a] - tx) * ux + (y[a] - ty) * uy) / da).coerceIn(-1f, 1f)
+            if (cos < minCos) minCos = cos
+        }
+        return 1f - (kotlin.math.acos(minCos.toDouble()) / Math.PI).toFloat()
+    }
+
+    /**
+     * [TargetRule.SAFE]'s closing-time cap (seconds) for [s]: [Tuning.safeReachTime] plus [Tuning.safeUnflankedTime] x
+     * [unflanked] on [s]'s [current] target (or its closest live enemy when [current] isn't one).
+     */
+    fun safeReachTime(s: Int, current: Int, skip: Int = -1): Float {
+        var c = if (current >= 0 && current != skip && hostile(s, current)) current else -1
+        if (c < 0) {
+            var bestG = Float.MAX_VALUE
+            for (e in 0 until n) if (e != skip && hostile(s, e)) {
+                val g = gap(s, e)
+                if (g < bestG) { bestG = g; c = e }
+            }
+        }
+        return Tuning.safeReachTime + if (c >= 0) Tuning.safeUnflankedTime * unflanked(s, c) else 0f
+    }
 
     /**
      * [TargetRule.SAFE]'s danger of [e] for [s]: the summed dps of the other live enemies whose weapons could reach [s]
@@ -168,11 +218,14 @@ class TargetScene(val n: Int) {
      */
     fun pick(rule: TargetRule, s: Int, current: Int, skip: Int = -1): Int {
         if (rule == TargetRule.CLOSEST) return -1
+        val safeTime = if (rule == TargetRule.SAFE) safeReachTime(s, current, skip) else 0f
+        val safeMax = Tuning.safeReachTime + Tuning.safeUnflankedTime
         var best = -1
         var bestScore = 0f
         var bestGap = 0f
         for (e in 0 until n) {
-            if (e == skip || !hostile(s, e) || !(if (rule == TargetRule.SAFE) safeReach(s, e) else inReach(s, e))) continue
+            val ok = if (rule == TargetRule.SAFE) safeReach(s, e, if (e == current) max(safeTime, safeMax) else safeTime) else inReach(s, e)
+            if (e == skip || !hostile(s, e) || !ok) continue
             val g = gap(s, e)
             // a higher-is-better score for every rule
             val score = when (rule) {

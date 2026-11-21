@@ -143,10 +143,31 @@ class Planner private constructor() {
     private val traceLines = java.util.concurrent.ConcurrentLinkedQueue<String>()
     /** Snapshot times whose verification confirmed a branch switch (planner thread -> main thread). */
     private val switchSnaps = java.util.concurrent.ConcurrentLinkedQueue<Float>()
+    /** CAT ships already given a low-CR retreat order this battle (so a player cancellation is respected). */
+    private val crRetreated = HashSet<String>()
     /** Main thread: the last captured snapshots (traced games), by time; and the last switch snapshot recorded. */
     private val recent = java.util.LinkedHashMap<Float, Snapshot>()
     private var lastSwitchRecorded = -99f
     private var snapshots = 0
+
+    /**
+     * Issues a free fighting retreat order once per CAT ship whose CR drops below
+     * min([Tuning.crRetreatMax], [Tuning.crRetreatShare] x starting CR).
+     */
+    private fun checkCrRetreat(engine: CombatEngineAPI) {
+        if (Tuning.crRetreatMax <= 0f) return
+        for (s in engine.ships) {
+            if (!s.isAlive || s.isHulk || s.isFighter || s.isRetreating || s.isStation || s.isStationModule) continue
+            if (V3Ships.of(s) == null || s.id in crRetreated) continue
+            if (engine.isUIAutopilotOn && engine.playerShip === s) continue
+            if (!s.losesCRDuringCombat() || !Tuning.crRetreat(s.currentCR, s.crAtDeployment)) continue
+            val fm = engine.getFleetManager(s.owner) ?: continue
+            val member = fm.getDeployedFleetMember(s) ?: continue
+            val tasks = fm.getTaskManager(s.isAlly) ?: continue
+            tasks.orderRetreat(member, false, false)
+            if (s.isRetreating) crRetreated += s.id
+        }
+    }
 
     /**
      * The sims' workers (Tuning.workers - 1; the planner thread runs one sim itself): null with 1. Idle workers time
@@ -166,8 +187,9 @@ class Planner private constructor() {
     /** Main thread, every unpaused frame. */
     fun advance(engine: CombatEngineAPI) {
         val now = engine.getTotalElapsedTime(false)
+        checkCrRetreat(engine)
         val ids = HashSet<String>()
-        for (s in engine.ships) if (s.isAlive && !s.isHulk && V3Ships.of(s) != null) ids += s.id
+        for (s in engine.ships) if (s.isAlive && !s.isHulk && !s.isRetreating && V3Ships.of(s) != null) ids += s.id
         if (ids.isEmpty()) return
         ensureThread()
 

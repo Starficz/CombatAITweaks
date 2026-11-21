@@ -95,6 +95,8 @@ class DefenseOutcome(val steps: Int, detail: Boolean = true) {
     /** A vent within the run (a scheduled one, [DefenseResolver.resolve]'s ventAt): when it started and ended, or -1. */
     var ventStart = -1f
     var ventEnd = -1f
+    /** When a pre-existing vent at t = 0 ended, or -1 if none or still venting at horizon. */
+    var initVentEnd = -1f
     /** First time hull (not armor) took damage, or -1. */
     var firstHullDamage = -1f
     /**
@@ -148,6 +150,7 @@ class DefenseResolver(
         private val ventAt: Float = NEVER,
         /** The scheduled vent ([ventAt]) is skipped when the flux is under this share of the max then (nothing to vent). */
         private val ventMinFlux: Float = 0f,
+        private val ventNow: Boolean = false,
     ) {
         val out = DefenseOutcome(timeline.steps, detail)
         private val state = State(defense, rules, scratch,
@@ -155,6 +158,10 @@ class DefenseResolver(
         private val modules = defense.modules.map { State(it, rules, scratch, spreadHits = spreadHits) }
         private val held = ArrayList<Hit>()
         private var scheduledVent = false
+        private var startedScheduledVent = false
+        private var inInitVent = defense.isVenting
+        private var triggeredVentNow = false
+        private var startedVentNow = false
         /** The ship's time mult this step (a phase ship's changes as it cloaks; [VanillaSim] sets it). */
         var tm = defense.timeMult
 
@@ -237,7 +244,12 @@ class DefenseResolver(
         val shieldIdle: Boolean get() = !state.shieldUpNow() && state.time >= state.outUntil
 
         /** Starts a vent now (the vanilla sim's vent decision): the shield comes back once the flux has drained. */
-        fun vent() { if (!state.venting && state.overloadLeft <= 0f) state.startVent(hold = false) }
+        fun vent(record: Boolean = false) {
+            if (!state.venting && state.overloadLeft <= 0f) {
+                if (record && out.ventStart < 0f) startedScheduledVent = true
+                state.startVent(hold = false)
+            }
+        }
 
         /** The ship switches [system] on now for [engineSeconds] (a damper used during the run). */
         fun useSystem(system: DefenseSystem, engineSeconds: Float) {
@@ -263,9 +275,19 @@ class DefenseResolver(
             state.risePeak = -1f
             // a vent the system held back starts as soon as the system ends
             if (state.ventPending && !state.ventBlocked()) state.startVent(state.pendingHold)
+            if (ventNow && !triggeredVentNow) {
+                triggeredVentNow = true
+                if (!state.venting && state.overloadLeft <= 0f && state.flux >= ventMinFlux * defense.maxFlux) {
+                    startedVentNow = true
+                    state.startVent(hold = false)
+                }
+            }
             if (!scheduledVent && stepEnd > ventAt) {
                 scheduledVent = true
-                if (!state.venting && state.overloadLeft <= 0f && state.flux >= ventMinFlux * defense.maxFlux) state.startVent(hold = false)
+                if (!state.venting && state.overloadLeft <= 0f && state.flux >= ventMinFlux * defense.maxFlux) {
+                    startedScheduledVent = true
+                    state.startVent(hold = false)
+                }
             }
             val ventingBefore = state.venting
             val wasUp = state.shieldUpNow()
@@ -276,9 +298,13 @@ class DefenseResolver(
             if (ownFire != null) ownFire(i, state)
             state.advance(DT * tm)
             state.auditStep(out)
-            if (scheduledVent) {
+            if (inInitVent && !state.venting) {
+                inInitVent = false
+                out.initVentEnd = stepEnd
+            }
+            if (startedVentNow || startedScheduledVent) {
                 if (state.venting && out.ventStart < 0f) out.ventStart = stepEnd - DT
-                if (ventingBefore && !state.venting && out.ventEnd < 0f) out.ventEnd = stepEnd
+                if (ventingBefore && !state.venting && out.ventStart >= 0f && out.ventEnd < 0f) out.ventEnd = stepEnd
             }
             out.flux[i] = state.flux
             out.hardFlux[i] = state.hardFlux

@@ -108,13 +108,15 @@ enum class SafeVerdict(val kept: Boolean) {
  * pressuring a shield.
  */
 fun safeVerdict(shipOk: Boolean, alliesOk: Boolean, base: Double, cand: Double, baseTrade: Double, candTrade: Double,
-                scale: Float): SafeVerdict {
+                scale: Float, divertedIdle: Boolean = false): SafeVerdict {
     if (!shipOk || !alliesOk) return SafeVerdict.TROUBLE
     val band = tieBand(scale)
     if (cand < base - band) return SafeVerdict.WORSE
     if (cand > base + band) return SafeVerdict.KEPT
     val win = if (Tuning.fluxTieBreak != 0f) candTrade > baseTrade + Tuning.tieTradeMin else cand > base
-    return if (win) SafeVerdict.KEPT_TIED else SafeVerdict.TIED_LOST
+    // an idle ship (out of every enemy's gun reach) whose safe rule switches to a different target may still be in
+    // transit during safeAdvance, so a trouble-free tie within the net-value band breaks the stalemate
+    return if (win || divertedIdle) SafeVerdict.KEPT_TIED else SafeVerdict.TIED_LOST
 }
 /**
  * Each CAT ship's plan search over successive snapshots (docs/v3-design.md §14 "Three branches"). The decision is
@@ -408,7 +410,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
                 decideBest()
                 // a sim with every ship on its chosen branch: the overkill diversion's doomed targets read the last
                 if (dev[j].isEmpty()) lastPlanSim = r
-                onSim(Step(sims, pl.tries, pl.vents, r, troubles, assign[j], HashMap(chosen), rule = pl.rules,
+                onSim(Step(sims, pl.tries, pl.traceVents(), r, troubles, assign[j], HashMap(chosen), rule = pl.rules,
                     rules = HashMap(rules), deviators = dev[j]))
             }
             if (snap.cat.all { id -> options[id]!!.all { done(id, it) } }) break
@@ -621,13 +623,17 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
                        /** Ships diverted off a doomed enemy -> that enemy ([CatPolicy.avoid]). */
                        val avoid: Map<String, String> = emptyMap(),
                        /** Each ship's hold forecast for the later re-plans' vent test ([CatPolicy.holdForecast]). */
-                       val hold: Map<String, CatShield.Forecast> = emptyMap()) {
+                       val hold: Map<String, CatShield.Forecast> = emptyMap(),
+                       /** Ships on [Branch.VENT] starting a t = 0 vent independently of any later post-retreat vent. */
+                       val ventNow: Set<String> = emptySet()) {
         /** Seconds CAT ships retreat before their tries ([CatPolicy] retreatLead): the flown plan's sims only. */
         var lead = 0f
         /** The sims get the later re-plans ([ReplanDrops], [CatPolicy.replan]). */
         var replan = false
-        fun policy(vents: Map<String, Float> = this.vents) =
-            CatPolicy(tries, vents, bleed, rules, previous, incoming, lead, avoid, replan, if (replan) hold else emptyMap())
+        fun policy(vents: Map<String, Float> = this.vents, ventNow: Set<String> = this.ventNow) =
+            CatPolicy(tries, vents, bleed, rules, previous, incoming, lead, avoid, replan,
+                if (replan) hold else emptyMap(), ventNow)
+        fun traceVents(): Map<String, Float> = if (ventNow.isEmpty()) vents else vents + ventNow.associateWith { 0f }
     }
 
     /**
@@ -659,12 +665,12 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             // the later re-plans' vent test reads the hold sim, as [ventTest] does
             (if (b == Branch.HOLD) incoming[id] else shieldForecast(snap, id, Branch.HOLD))?.let { hold[id] = it }
         }
-        val vents = HashMap(ventTimes(snap, tries, byId, branch))
-        for (id in snap.cat) if (branch[id] == Branch.VENT) vents[id] = 0f
-        // a ship that can't vent (Safety Overrides) gets no sim vent: its retreat isn't ended by one
         val defs = snap.inputs.defenses
+        val vents = HashMap(ventTimes(snap, tries, byId, branch))
+        // a ship that can't vent (Safety Overrides) gets no sim vent: its retreat isn't ended by one
         vents.keys.removeAll { defs[it]?.canVent == false }
-        return Plan(tries, vents, bleed, HashMap(rule), prevTargets, incoming, HashMap(avoids), hold)
+        val ventNow = snap.cat.filterTo(HashSet()) { branch[it] == Branch.VENT && defs[it]?.canVent != false }
+        return Plan(tries, vents, bleed, HashMap(rule), prevTargets, incoming, HashMap(avoids), hold, ventNow)
     }
 
     /**
@@ -776,7 +782,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     /** The trace's step for a safe retarget or overkill diversion test sim ([verify]). */
     private fun extraStep(sim: Int, pl: Plan, j: Judged, kind: String, cands: Set<String>, ok: Set<String>,
                           flown: Map<String, Branch>) =
-        Step(sim, pl.tries, pl.vents, j.r, kind = kind, cands = cands, ok = ok, chosen = HashMap(chosen), branch = flown,
+        Step(sim, pl.tries, pl.traceVents(), j.r, kind = kind, cands = cands, ok = ok, chosen = HashMap(chosen), branch = flown,
             rule = pl.rules, rules = HashMap(rules))
 
     /**
@@ -916,8 +922,11 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             if (c in excluded) { bump("skipped"); continue }
             val shipOk = (jS.tr[id] ?: -1f) < 0f
             val alliesOk = vMembers[c]!!.none { m -> m != id && (jS.tr[m] ?: -1f) >= 0f && (j0.tr[m] ?: -1f) < 0f }
+            val tS = jS.r[id]?.targets?.getOrNull(0)
+            val t0 = j0.r[id]?.targets?.getOrNull(0)
+            val divertedIdle = id in safeIdle && tS != null && tS != t0
             val v = safeVerdict(shipOk, alliesOk, clusterNet(j0.r, c), clusterNet(jS.r, c), clusterTrade(j0.r, c),
-                clusterTrade(jS.r, c), clusterScale(j0.r, c))
+                clusterTrade(jS.r, c), clusterScale(j0.r, c), divertedIdle)
             bump(v.name)
             // when the moved ship's trouble came (whole seconds), or an ally's
             val tr = jS.tr[id] ?: -1f
@@ -1223,23 +1232,22 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         }
         if (cands.isEmpty()) return null
         val pl = publishedPlan(snap, byId)
-        val vents = HashMap(pl.vents)
-        for (id in cands) vents[id] = 0f
-        val r = VanillaSim(snap, params, catPolicy = pl.policy(vents)).run()
+        val r = VanillaSim(snap, params, catPolicy = pl.policy(ventNow = pl.ventNow + cands)).run()
         val ok = cands.filterTo(HashSet()) { Judge.ventSafe(it, r, Tuning.ventArmor, 1f) }
+        val vents = pl.traceVents() + cands.associateWith { 0f }
         return Triple(Step(sim, pl.tries, vents, r, kind = "vent", chosen = chosen(), cands = cands, ok = ok), cands, ok)
     }
 
     /** The published plan's own sim on [snap]: what the plan predicts, for scoring it offline. */
     fun planSim(snap: Snapshot): Step {
         val pl = publishedPlan(snap, snap.ships.associateBy { it.id })
-        return Step(0, pl.tries, pl.vents, VanillaSim(snap, params, catPolicy = pl.policy()).run())
+        return Step(0, pl.tries, pl.traceVents(), VanillaSim(snap, params, catPolicy = pl.policy()).run())
     }
 
     /**
      * Each retreating ship's sim vent (docs/v3-design.md §5): the first quiet gap after its retreat try in the last
-     * sim of its branch ([branch]; hold when absent or no record), moved over to this snapshot. Vent-branch ships are
-     * left out (they vent at t = 0).
+     * sim of its branch ([branch]; hold when absent or no record), moved over to this snapshot. Vent-branch ships start
+     * past t = 0 so their t = 0 vent doesn't suppress a later post-retreat vent.
      */
     fun ventTimes(snap: Snapshot, tries: Map<String, Float>, byId: Map<String, SimShip>,
                   branch: Map<String, Branch> = emptyMap()): Map<String, Float> {
@@ -1247,11 +1255,11 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         for ((id, r) in tries) {
             if (r >= NEVER) continue
             val b = branch[id] ?: Branch.HOLD
-            if (b == Branch.VENT) continue
             val src = if (lastBy[b]!![id] != null) b else Branch.HOLD
             val last = lastBy[src]!![id] ?: continue
             val offset = snap.time - lastByTime[src]!![id]!!
-            val gap = Judge.ventGap(id, last, byId, r + offset)
+            val from = maxOf(r, if (b == Branch.VENT) DT else 0f) + offset
+            val gap = Judge.ventGap(id, last, byId, from)
             if (gap >= NEVER) continue
             out[id] = maxOf(r, gap - offset, 0f)
         }

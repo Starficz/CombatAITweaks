@@ -354,6 +354,19 @@ object Tuning {
      */
     val safeReachTime by knob("safeReachTime", 5f, 0.5f, 20f, Group.TARGET)
     /**
+     * The safe rule's extra reach (seconds) added to [safeReachTime] when the ship's current target isn't being flanked
+     * by any ally, fading continuously with the widest angle at the target to an ally in [flankReach] of it (full at
+     * 0 deg / no ally, 0 at 180 deg opposite; [org.starficz.combataitweaks.plan.TargetScene.unflanked]).
+     */
+    val safeUnflankedTime by knob("safeUnflankedTime", 20f, 0f, 30f, Group.TARGET)
+    /**
+     * Main DPS range multiplier for an ally to count as flanking the current target
+     * ([org.starficz.combataitweaks.plan.TargetScene.flankReach]): only combat ships (excluding pure carriers and
+     * civilians, keeping battlecarriers) within this multiple of their main DPS engagement range (edge-to-edge) shrink
+     * [safeUnflankedTime].
+     */
+    val safeFlankRange by knob("safeFlankRange", 1.2f, 0.5f, 2.5f, Group.TARGET)
+    /**
      * The safe rule's weight of danger: a target's kill time is scaled by 1 + this x the other enemies' dps reaching
      * the ship there over its own dps ([org.starficz.combataitweaks.plan.TargetScene.safety]).
      */
@@ -513,6 +526,17 @@ object Tuning {
     val retreatBufferSeconds by knob("retreatBufferSeconds", 5f, 0f, 15f, Group.RETREAT)
     /** Below this hull level a retreating ship keeps its death explosion's radius from its allies. */
     val retreatSpaceBelowHull by knob("retreatSpaceBelowHull", 0.35f, 0f, 1f, Group.RETREAT)
+    /**
+     * Auto-retreat CAT ships when their CR drops below min([crRetreatMax], [crRetreatShare] x starting CR) (0: off).
+     * Issues a free fighting retreat order once per ship per battle so the player can still cancel it.
+     */
+    val crRetreatMax by knob("crRetreatMax", 0.40f, 0f, 1f, Group.RETREAT, exposed = true)
+    /** Fraction of deployment CR (`crAtDeployment`) for CAT's low-CR retreat threshold ([crRetreatMax]). */
+    val crRetreatShare by knob("crRetreatShare", 0.50f, 0f, 1f, Group.RETREAT)
+
+    /** Whether a ship at [currentCR] (deployed at [startingCR]) is below the low-CR retreat threshold. */
+    fun crRetreat(currentCR: Float, startingCR: Float): Boolean =
+        crRetreatMax > 0f && startingCR > 0f && currentCR < minOf(crRetreatMax, crRetreatShare * startingCR)
 
     // ---------------------------------------------------------------- Shields and the bleed branches
 

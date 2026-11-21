@@ -93,7 +93,7 @@ class FrameAI(val ship: ShipAPI) {
      * fresh orders, the player flies it, or the target is gone (vanilla keeps its own).
      */
     fun catTarget(): ShipAPI? {
-        if (!ship.isAlive || ship.isHulk) return null
+        if (!ship.isAlive || ship.isHulk || ship.isRetreating) return null
         val engine = com.fs.starfarer.api.Global.getCombatEngine() ?: return null
         if (engine.isUIAutopilotOn && engine.playerShip === ship) return null
         val orders = Planner.existing(engine)?.orders() ?: return null
@@ -117,6 +117,7 @@ class FrameAI(val ship: ShipAPI) {
 
     fun afterVanilla() {
         if (!ship.isAlive || ship.isHulk) return
+        if (ship.isRetreating) { retreatingNow = true; return }
         val engine = com.fs.starfarer.api.Global.getCombatEngine() ?: return
         // isUIAutopilotOn is true while the PLAYER flies (vanilla returns !autopilot): leave the player's ship alone
         if (engine.isUIAutopilotOn && engine.playerShip === ship) return

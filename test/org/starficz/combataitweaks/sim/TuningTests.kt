@@ -40,6 +40,11 @@ internal fun tuningTests() {
         // retired switches in old snapshots change nothing and are reported
         val bad = Tuning.apply("v3ClusterSearch=0 ai=3 horizon=8")
         check(bad == listOf("v3ClusterSearch=0", "ai=3") && Tuning.horizon == 8f, "tuning: unknown keys are reported, known ones set") { "$bad" }
+        Tuning.reset()
+        check(Tuning.crRetreat(0.39f, 1.0f) && !Tuning.crRetreat(0.41f, 1.0f), "tuning: crRetreat caps at 40%")
+        check(Tuning.crRetreat(0.34f, 0.70f) && !Tuning.crRetreat(0.36f, 0.70f), "tuning: crRetreat uses half starting CR at 70%")
+        check(Tuning.crRetreat(0.14f, 0.30f) && !Tuning.crRetreat(0.16f, 0.30f), "tuning: crRetreat uses half starting CR at 30%")
+        check(!Tuning.crRetreat(0f, 0f), "tuning: crRetreat false when starting CR is 0")
     } finally {
         Tuning.reset()
     }

@@ -8,6 +8,7 @@ import kotlin.math.min
 import kotlin.math.sin
 import org.starficz.combataitweaks.config.*
 import org.starficz.combataitweaks.plan.CatShield
+import org.starficz.combataitweaks.plan.Judge
 import org.starficz.combataitweaks.plan.ReplanDrops
 import org.starficz.combataitweaks.plan.SteerMode
 import org.starficz.combataitweaks.sim.*
@@ -1059,6 +1060,47 @@ private fun VanillaSim.catInRange(a: Agent): Boolean {
         if (e.owner == a.owner || e.owner !in 0..1 || e.ship.isFighter || e.ship.isModule || !alive(e)) continue
         val reach = a.ship.weaponReach + e.ship.collisionRadius
         val dx = e.body.x - b.x; val dy = e.body.y - b.y
+        if (dx * dx + dy * dy <= reach * reach) return true
+    }
+    return false
+}
+
+/**
+ * Simulates further safe vents for a CAT ship [a] that already vented once (or was venting at t = 0) when flux builds
+ * back to [Tuning.noFlux] and no seen fire or closing enemy can hit it over [window].
+ */
+internal fun VanillaSim.catFurtherVent(a: Agent, time: Float, retreating: Boolean,
+                                       incoming: PriorityQueue<Hit>?, shots: List<FloatArray>,
+                                       shotInfo: List<InFlightShot>) {
+    val st = a.stepper ?: return
+    val def = a.def ?: return
+    if (!alive(a) || a.down() || !def.canVent) return
+    if (a.vents.isEmpty() && !def.isVenting) return
+    if (st.flux < Tuning.noFlux * st.maxFlux) return
+    val length = st.flux / max(1f, def.ventRate)
+    val window = length + def.unfoldTime
+    if (Judge.tooShort(length) && catInRange(a)) return
+    if (catSeenFire(a, time, window + Tuning.vetoMargin, incoming, shots, shotInfo)) return
+    if (catInEnemyReach(a, window)) return
+    st.vent(record = retreating)
+}
+
+/** Whether any live hostile ship or active fighter can close to gun reach of [a] before [window] s elapses. */
+private fun VanillaSim.catInEnemyReach(a: Agent, window: Float): Boolean {
+    val b = a.body
+    for (e in agents) {
+        if (e.owner == a.owner || e.owner !in 0..1 || e.ship.isModule || !alive(e)) continue
+        val downLeft = max(e.overloadLeft(), e.stepper?.ventLeft ?: 0f)
+        if (downLeft >= window) continue
+        val reach = e.ship.gunReach + a.ship.collisionRadius + e.lim.maxSpeed * window
+        val dx = e.body.x - b.x; val dy = e.body.y - b.y
+        if (dx * dx + dy * dy <= reach * reach) return true
+    }
+    for (f in fighterList) {
+        if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1 || f.returning || f.docked || f.landAt >= 0f ||
+            f.gun == null) continue
+        val reach = f.optRange + a.ship.collisionRadius + f.ship.maxSpeed * window
+        val dx = f.body.x - b.x; val dy = f.body.y - b.y
         if (dx * dx + dy * dy <= reach * reach) return true
     }
     return false

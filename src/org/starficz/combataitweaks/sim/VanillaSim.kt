@@ -176,7 +176,8 @@ class VanillaSim(
                 .Stepper(ShieldPlan.NORMAL, id in snap.cat,
                     if (id in snap.cat) catPolicy.ventAt(id) else NEVER,
                     // the game vents a CAT ship only from Tuning.noFlux (the vent test's gate)
-                    Tuning.noFlux)
+                    Tuning.noFlux,
+                    ventNow = id in snap.cat && catPolicy.ventsNow(id))
                 // its weapons' health (damage disables them: weaponDamage); its live flux for its own hits' mods
                 .also { st -> shooter?.let { sh -> st.bindWeapons(sh.weapons); sourceMods?.get(id)?.gate = st.gate } }
         }
@@ -601,7 +602,7 @@ class VanillaSim(
         if (snap.settings.isNotEmpty()) Tuning.apply(snap.settings)
         SimDebug.firedByWeapon.clear()
         if (SimDebug.ship != null) SimDebug.out("  sim: CAT vents now " +
-            snap.cat.filter { catPolicy.ventAt(it) <= 0f }.joinToString(",") { it.take(8) } + "; retreat " +
+            snap.cat.filter { catPolicy.ventsNow(it) || catPolicy.ventAt(it) <= 0f }.joinToString(",") { it.take(8) } + "; retreat " +
             snap.cat.joinToString(" ") { "${it.take(4)}@${catPolicy.retreatAt(it).let { r -> if (r >= NEVER) "-" else "%.1f".format(r) }}" })
         val fighters = buildFighters()
         val agentById = agents.associateBy { it.id }
@@ -804,8 +805,8 @@ class VanillaSim(
         // CAT ships' bleeds by agent index (until when the shield is held down, from t = 0; the policy looked up once;
         // the later re-plans renew it, [catReplan])
         val catBleed = FloatArray(agents.size) { if (agents[it].cat) catPolicy.bleed(agents[it].id) else 0f }
-        // steps between the later re-plans' decision points (0: none; ReplanDrops)
-        val replanEvery = if (catPolicy.replan && snap.cat.isNotEmpty()) ReplanDrops.every() else 0
+        // steps between re-plan checks (0: none; ReplanDrops)
+        val checkEvery = if (snap.cat.isNotEmpty()) ReplanDrops.every() else 0
         catMissileSims = missileSims
         catMissileOwner = IntArray(missileSims.size) { missileOwner[it] ?: -1 }
 
@@ -1120,10 +1121,13 @@ class VanillaSim(
                 if (run.noShield) { st.shieldDown = true; a.mobShieldHeld = true }
                 else if (a.mobShieldHeld) a.mobShieldHeld = false
             }
-            // CAT ships: a later plan's vent or renewed bleed at a re-plan point (ReplanDrops), then the frame AI's
-            // shield rule (up under threat, else down) and their bleed (frame AI: the same)
-            if (replanEvery > 0 && ReplanDrops.isReplan(i, replanEvery))
-                for (a in agents) if (a.cat) catReplan(a, time, catBleed, queueOf[a.index], shots, shotInfo)
+            // CAT ships: a later plan's vent or renewed bleed at a re-plan point (ReplanDrops), a safe further vent
+            // when a ship already vented or is retreating out of reach, then the frame AI's shield rule and bleed
+            if (checkEvery > 0 && ReplanDrops.isReplan(i, checkEvery)) {
+                if (catPolicy.replan) for (a in agents) if (a.cat) catReplan(a, time, catBleed, queueOf[a.index], shots, shotInfo)
+                for (a in agents) if (steer.steers(a)) catFurtherVent(a, time, steer.mode(a, time) == SteerMode.RETREAT,
+                    queueOf[a.index], shots, shotInfo)
+            }
             for (a in agents) if (a.cat) catShield(a, time, queueOf[a.index], catBleed[a.index], shots, shotInfo)
         }
         /** Hits land, defences advance. */
@@ -1292,7 +1296,7 @@ class VanillaSim(
     }
 
     internal inner class CatSteering(val policy: CatPolicy, val catPaths: Map<String, Timeline>?) {
-        /** When its sim vent ended (-1: not yet); it advances again once its shield is back up. */
+        /** When its post-retreat vent ended (-1: not yet); it advances again once its shield is back up. */
         val ventOver = FloatArray(agents.size) { -1f }
         val wasVenting = BooleanArray(agents.size)
         val vented = BooleanArray(agents.size)
@@ -1368,6 +1372,8 @@ class VanillaSim(
                 sc.effHp[k] = TargetScene.effectiveHp(hull, armorLeft, sc.shielded[k], sc.down[k], a.fluxAvailable(),
                     (d?.fluxPerDamage ?: 1f) * (d?.shieldDamageTakenMult ?: 1f))
                 sc.reach[k] = a.ship.weaponReach; sc.dps[k] = dps!![k]; sc.speed[k] = a.lim.maxSpeed
+                sc.engage[k] = if (a.ship.weaponReach > 0f) a.ship.engagementRange else 0f
+                sc.combat[k] = a.info?.nonCombat != true
                 sc.cat[k] = steers(a)
             }
             sc.prepare()
@@ -1412,7 +1418,7 @@ class VanillaSim(
             }
         }
 
-        /** Retreating from its retreat time until its vent is over and the shield is back up, else advancing. */
+        /** Retreating from its retreat time until its post-retreat vent is over and the shield is back up, else advancing. */
         fun mode(a: Agent, time: Float): SteerMode {
             if (time < retreatAtOf[a.index]) return SteerMode.ADVANCE
             val over = ventOver[a.index]
@@ -1422,14 +1428,16 @@ class VanillaSim(
         fun move(a: Agent, i: Int, time: Float) {
             if (!alive(a)) { Motion.step(a.body, a.lim, 0f, 0f, true, DT); return }
             val venting = a.venting()
-            if (retreatFlux[a.index] < 0f && time >= retreatAtOf[a.index]) retreatFlux[a.index] = a.flux()
+            val pastRetreat = time >= retreatAtOf[a.index]
+            if (retreatFlux[a.index] < 0f && pastRetreat) retreatFlux[a.index] = if (venting) 1f else a.flux()
             // a retreat begun without flux isn't about flux: no vent ends it (the frame AI keeps it retreating)
             val fluxless = retreatFlux[a.index] >= 0f && retreatFlux[a.index] < Tuning.noFlux
-            if (wasVenting[a.index] && !venting && ventOver[a.index] < 0f && !fluxless) ventOver[a.index] = time
-            if (venting) vented[a.index] = true
+            if (pastRetreat && wasVenting[a.index] && !venting && ventOver[a.index] < 0f && !fluxless) ventOver[a.index] = time
+            if (pastRetreat && venting) vented[a.index] = true
             wasVenting[a.index] = venting
             // no vent started a couple of steps after its time (nothing to vent): it's over
-            if (!vented[a.index] && ventOver[a.index] < 0f && time >= ventAtOf[a.index] + 2f * DT && !fluxless) ventOver[a.index] = time
+            if (pastRetreat && !vented[a.index] && ventOver[a.index] < 0f && ventAtOf[a.index] >= retreatAtOf[a.index] &&
+                time >= ventAtOf[a.index] + 2f * DT && !fluxless) ventOver[a.index] = time
             if (steerNow) {
                 val self = viewIdx[a.index]
                 val t = target[a.index]

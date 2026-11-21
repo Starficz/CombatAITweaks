@@ -56,26 +56,33 @@ object Judge {
         val o = me.outcome ?: return -1f
         val def = me.defense ?: return -1f
         val steps = o.steps
-        val end = if (o.ventStart >= 0f) o.ventStart else steps * DT
-        if (def.shield != ShieldKind.NONE) {
+        val end = if (o.ventStart >= 0f && ventSafe(id, r, Tuning.ventArmor, 1f)) o.ventStart else steps * DT
+        val vf = if (def.isVenting) {
+            val ventUntil = if (o.initVentEnd >= 0f) o.initVentEnd + def.unfoldTime else steps * DT
+            ventFire(me, o, 0f, min(ventUntil, end))
+        } else -1f
+        val main = if (def.shield != ShieldKind.NONE) {
             // already overloaded at the snapshot: in trouble now (the sim only records new overloads; n43 seed 5
             // Eagle read trouble-free while overloaded and advanced). Every try fails, so the ship retreats until the
             // overload ends and a later snapshot re-tests it.
-            if (def.overloadLeft > 0f) return 0f
-            val ovl = if (o.overloadStart >= 0f && o.overloadStart < end) o.overloadStart else -1f
-            // the event margin: within one mistimed volley of the cap counts as trouble ([Margin])
-            val near = margin?.troubleTime(id, r, end) ?: -1f
-            return when { ovl < 0f -> near; near < 0f -> ovl; else -> min(ovl, near) }
-        }
-        return tradeTrouble(me, def.worth, steps, end, tradeRatio, tradeSlack)
+            if (def.overloadLeft > 0f) 0f
+            else {
+                val ovl = if (o.overloadStart >= 0f && o.overloadStart < end) o.overloadStart else -1f
+                // the event margin: within one mistimed volley of the cap counts as trouble ([Margin])
+                val near = margin?.troubleTime(id, r, end) ?: -1f
+                when { ovl < 0f -> near; near < 0f -> ovl; else -> min(ovl, near) }
+            }
+        } else tradeTrouble(me, def.worth, steps, end, tradeRatio, tradeSlack)
+        return when { vf < 0f -> main; main < 0f -> vf; else -> min(vf, main) }
     }
 
     /**
-     * The vent-now branch's trouble ([Search]): [id] vented at t = 0 in [r], judged on what follows the vent.
-     * - shielded: its first overload, or (with [margin]) its first time within one event of the cap, from the vent's
-     *   end plus the shield's raise time to the horizon's end; -1 when the vent runs past the horizon. A vent that
-     *   never started (a system held it) is judged as [trouble].
-     * - shieldless: the trade rule over the whole horizon (the vent costs it its fire).
+     * The vent-now branch's trouble ([Search]): [id] vented at t = 0 in [r], judged on what follows the vent (plus
+     * any incoming fire landing while venting or unfolding its shield afterward).
+     * - shielded: incoming fire during `[ventStart, ventEnd + unfoldTime]`, else its first overload or (with [margin])
+     *   first margin event from the vent's end plus the shield's raise time to the horizon's end. A vent that never
+     *   started (a system held it) is judged as [trouble].
+     * - shieldless: incoming fire during the vent, or the trade rule over the whole horizon (the vent costs it its fire).
      */
     fun ventTrouble(id: String, r: Map<String, VanillaSim.Result>, tradeRatio: Float, tradeSlack: Float,
                     margin: Margin? = null): Float = withDeath(id, r, ventTroubleCore(id, r, tradeRatio, tradeSlack, margin))
@@ -86,14 +93,38 @@ object Judge {
         val o = me.outcome ?: return -1f
         val def = me.defense ?: return -1f
         val horizon = o.steps * DT
-        if (def.shield == ShieldKind.NONE) return tradeTrouble(me, def.worth, o.steps, horizon, tradeRatio, tradeSlack)
-        if (o.ventStart < 0f) return trouble(id, r, tradeRatio, tradeSlack, margin)
-        if (o.ventEnd < 0f) return -1f
-        val from = o.ventEnd + def.unfoldTime
-        if (from >= horizon) return -1f
-        val ovl = if (o.overloadStart >= from) o.overloadStart else -1f
-        val near = margin?.troubleTime(id, r, horizon, from) ?: -1f
-        return when { ovl < 0f -> near; near < 0f -> ovl; else -> min(ovl, near) }
+        if (o.ventStart < 0f) {
+            return if (def.shield == ShieldKind.NONE) tradeTrouble(me, def.worth, o.steps, horizon, tradeRatio, tradeSlack)
+            else trouble(id, r, tradeRatio, tradeSlack, margin)
+        }
+        val ventUntil = if (o.ventEnd >= 0f) o.ventEnd + def.unfoldTime else horizon
+        val vf = ventFire(me, o, o.ventStart, ventUntil)
+        val main = if (def.shield == ShieldKind.NONE) {
+            tradeTrouble(me, def.worth, o.steps, horizon, tradeRatio, tradeSlack)
+        } else if (o.ventEnd < 0f || ventUntil >= horizon) {
+            -1f
+        } else {
+            val ovl = if (o.overloadStart >= ventUntil) o.overloadStart else -1f
+            val near = margin?.troubleTime(id, r, horizon, ventUntil) ?: -1f
+            when { ovl < 0f -> near; near < 0f -> ovl; else -> min(ovl, near) }
+        }
+        return when { vf < 0f -> main; main < 0f -> vf; else -> min(vf, main) }
+    }
+
+    /** First step time in `[from, to]` where incoming raw damage ([VanillaSim.Result.rawAll]) lands; -1 if none. */
+    private fun ventFire(me: VanillaSim.Result, o: org.starficz.combataitweaks.sim.damage.DefenseOutcome,
+                         from: Float, to: Float): Float {
+        val raw = me.rawAll ?: return -1f
+        if (raw.isEmpty()) return -1f
+        val i0 = max(0, (from / DT).toInt())
+        val before = if (i0 > 0) raw[min(i0 - 1, raw.size - 1)] else 0f
+        val limit = min(o.steps * DT, to)
+        for (i in i0 until min(o.steps, raw.size)) {
+            val t = (i + 1) * DT
+            if (t > limit) break
+            if (raw[i] > before) return t
+        }
+        return -1f
     }
 
     /**
@@ -154,12 +185,21 @@ object Judge {
         val steps = o.steps
         val first = max(0, (from / DT).toInt())
         val rate = max(1f, def.ventRate)
+        var sawFlux = false
         for (i in first until steps) {
+            val t = i * DT
+            val inInit = def.isVenting && (o.initVentEnd < 0f || t < o.initVentEnd)
+            val inSched = o.ventStart >= 0f && t > o.ventStart && (o.ventEnd < 0f || t < o.ventEnd)
+            if (inInit || inSched) continue
             val flux = o.flux[i]
-            if (flux < Tuning.noFlux * def.maxFlux) return i * DT
+            if (flux < Tuning.noFlux * def.maxFlux) {
+                if (sawFlux) return t
+                continue
+            }
+            sawFlux = true
             val length = flux / rate
             if (tooShort(length) && inRange(me, ship, r, ships, i)) continue
-            if (quiet(windowRaw(raw, i, length + def.unfoldTime))) return i * DT
+            if (quiet(windowRaw(raw, i, length + def.unfoldTime))) return t
         }
         return NEVER
     }

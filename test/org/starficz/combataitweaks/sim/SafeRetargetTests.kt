@@ -61,6 +61,55 @@ internal fun safeRetargetTests() {
     for (k in 1..5) sc.x[k] = 9000f + k
     check(sc.pick(TargetRule.SAFE, 0, -1) == -1, "safe rule: none in reach falls back to closest")
 
+    // continuous flanking travel-time cap: shooter 0 at (0, 0), current target 1 at (1000, 0) (35,000 HP capital),
+    // alternative enemy 2 at (-2200, 0) (10.3 s closing: past base 5 s safeReachTime, inside 25 s unflanked cap).
+    // Ally 3 moves around enemy 1 at radius 750 (gap - r = 650 <= 600 * 1.2 = 720, inside flankReach):
+    // 0 deg (same side as 0) -> 90 deg (15 s cap) -> 180 deg (opposite, 5 s cap).
+    val fl = TargetScene(4)
+    fun putFl(k: Int, x: Float, y: Float, owner: Int, effHp: Float, reach: Float = 600f, engage: Float = reach, combat: Boolean = true) {
+        fl.x[k] = x; fl.y[k] = y; fl.radius[k] = 50f; fl.owner[k] = owner; fl.alive[k] = true; fl.hullLevel[k] = 1f
+        fl.effHp[k] = effHp; fl.reach[k] = reach; fl.engage[k] = engage; fl.combat[k] = combat
+        fl.dps[k] = 100f; fl.speed[k] = 150f; fl.shielded[k] = true
+    }
+    putFl(0, 0f, 0f, 0, 3000f); fl.cat[0] = true
+    putFl(1, 1000f, 0f, 1, 35000f)
+    putFl(2, -2200f, 0f, 1, 2500f)
+    putFl(3, 250f, 0f, 0, 3000f); fl.alive[3] = false
+    // no ally on target 1: unflanked = 1, reach time = 25 s, diverts to enemy 2 (10.3 s away)
+    near(fl.unflanked(0, 1), 1f, 1e-3f, "safe flank: alone on the target is fully unflanked")
+    near(fl.safeReachTime(0, 1), Tuning.safeReachTime + Tuning.safeUnflankedTime, 1e-3f, "safe flank: full extra reach when unflanked")
+    check(fl.pick(TargetRule.SAFE, 0, 1) == 2, "safe flank: unflanked target raises the cap and diverts to the 10 s target")
+    // ally 3 on the same bearing from 1 as 0 (0 deg): still unflanked = 1
+    fl.alive[3] = true; fl.x[3] = 250f; fl.y[3] = 0f
+    near(fl.unflanked(0, 1), 1f, 1e-3f, "safe flank: an ally on the same side (0 deg) doesn't flank")
+    check(fl.pick(TargetRule.SAFE, 0, 1) == 2, "safe flank: side-by-side allies still divert off the wall")
+    // ally 3 at 90 deg around target 1 (north of 1): unflanked = 0.5, reach time = 15 s (still reaches 10.3 s target)
+    fl.x[3] = 1000f; fl.y[3] = 750f
+    near(fl.unflanked(0, 1), 0.5f, 1e-2f, "safe flank: an ally at 90 deg around the target halves the extra reach")
+    near(fl.safeReachTime(0, 1), Tuning.safeReachTime + 0.5f * Tuning.safeUnflankedTime, 0.1f, "safe flank: continuous reach time at 90 deg")
+    check(fl.pick(TargetRule.SAFE, 0, 1) == 2, "safe flank: 90 deg reach (15 s) still reaches the 10.3 s target")
+    // ally 3 on the far side of target 1 (180 deg, east of 1): unflanked = 0, reach time = 5 s -> keeps supporting the flank on 1
+    fl.x[3] = 1750f; fl.y[3] = 0f
+    near(fl.unflanked(0, 1), 0f, 1e-3f, "safe flank: an ally on the opposite side (180 deg) fully flanks")
+    near(fl.safeReachTime(0, 1), Tuning.safeReachTime, 1e-3f, "safe flank: opposite-side flank keeps the base reach cap")
+    check(fl.pick(TargetRule.SAFE, 0, 1) == 1, "safe flank: when flanking the target, the ship stays to support instead of chasing a 10 s target")
+    // ally at 180 deg outside safeFlankRange x engage (gap - r = 800 > 720), even with long-range missiles inside safeReach, doesn't flank
+    fl.x[3] = 1900f; fl.y[3] = 0f; fl.reach[3] = 2000f
+    near(fl.unflanked(0, 1), 1f, 1e-3f, "safe flank: an ally beyond main dps range (even in missile safeReach) doesn't flank")
+    check(fl.pick(TargetRule.SAFE, 0, 1) == 2, "safe flank: distant missile ally lets the ship divert off the wall")
+    // pure carrier close at 180 deg doesn't count as flanking
+    fl.x[3] = 1750f; fl.y[3] = 0f; fl.reach[3] = 600f; fl.engage[3] = 600f; fl.combat[3] = false
+    near(fl.unflanked(0, 1), 1f, 1e-3f, "safe flank: a pure carrier close to the target doesn't flank")
+    check(fl.pick(TargetRule.SAFE, 0, 1) == 2, "safe flank: pure carrier on far side still lets the ship divert")
+    // battlecarrier (combat = true) counts when within main dps range, not when beyond it
+    fl.combat[3] = true
+    near(fl.unflanked(0, 1), 0f, 1e-3f, "safe flank: a battlecarrier close to its main dps range flanks")
+    check(fl.pick(TargetRule.SAFE, 0, 1) == 1, "safe flank: battlecarrier in main dps range keeps support")
+    fl.x[3] = 2200f
+    near(fl.unflanked(0, 1), 1f, 1e-3f, "safe flank: a battlecarrier beyond its main dps range doesn't flank")
+    fl.x[3] = 5000f; fl.y[3] = 0f
+    near(fl.unflanked(0, 1), 1f, 1e-3f, "safe flank: a distant ally outside flankReach of the target doesn't flank it")
+
     // the verdict (scale 1,000: the tie band is 75)
     check(safeVerdict(false, true, 0.0, 500.0, 0.0, 500.0, 1000f) == SafeVerdict.TROUBLE, "safe verdict: the ship in trouble rejects")
     check(safeVerdict(true, false, 0.0, 500.0, 0.0, 500.0, 1000f) == SafeVerdict.TROUBLE, "safe verdict: new trouble for an ally rejects")
@@ -68,6 +117,8 @@ internal fun safeRetargetTests() {
     check(safeVerdict(true, true, 0.0, 200.0, 0.0, -100.0, 1000f) == SafeVerdict.KEPT, "safe verdict: better than the band keeps")
     check(safeVerdict(true, true, 0.0, -30.0, 0.0, 300.0, 1000f) == SafeVerdict.KEPT_TIED, "safe verdict: tied, pressure beats idling")
     check(safeVerdict(true, true, 0.0, 30.0, 0.0, 10.0, 1000f) == SafeVerdict.TIED_LOST, "safe verdict: tied, no better trade: the plan stays")
+    check(safeVerdict(true, true, 0.0, 0.0, 0.0, 0.0, 1000f, divertedIdle = true) == SafeVerdict.KEPT_TIED,
+        "safe verdict: an idle ship diverting to a different target in transit keeps the tie")
     Tuning.set("fluxTieBreak", 0f)
     check(safeVerdict(true, true, 0.0, 30.0, 0.0, 10.0, 1000f) == SafeVerdict.KEPT_TIED &&
         safeVerdict(true, true, 0.0, -30.0, 0.0, 300.0, 1000f) == SafeVerdict.TIED_LOST,

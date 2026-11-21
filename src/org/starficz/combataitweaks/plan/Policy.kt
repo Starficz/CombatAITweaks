@@ -59,6 +59,8 @@ class CatPolicy(
      * hold sim (else its last sim of any branch), as Search.ventTest reads it. Absent: no re-plan vents for it.
      */
     private val holdForecast: Map<String, CatShield.Forecast> = emptyMap(),
+    /** Ships starting on the vent-now branch (vent at t = 0 independently of any later post-retreat [ventAt]). */
+    private val ventNow: Set<String> = emptySet(),
 ) {
     fun retreatAt(id: String): Float = (retreatAt[id] ?: NEVER).let { if (it >= NEVER) it else it - retreatLead }
     fun ventAt(id: String): Float = ventAt[id] ?: NEVER
@@ -68,4 +70,5 @@ class CatPolicy(
     fun incoming(id: String): CatShield.Forecast? = incoming[id]
     fun avoid(id: String): String? = avoid[id]
     fun holdForecast(id: String): CatShield.Forecast? = holdForecast[id]
+    fun ventsNow(id: String): Boolean = id in ventNow
 }
