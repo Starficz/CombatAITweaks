@@ -287,6 +287,8 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
      * in the plan's sim ([divertPicks]).
      */
     private val avoid = HashMap<String, String>()
+    /** Walled target skipped by a ship currently flying [TargetRule.SAFE] after a kept safe retarget. */
+    private val safeAvoid = HashMap<String, String>()
     /** This snapshot's last search sim with every ship on its chosen branch: the doomed targets' evidence ([divertPicks]). */
     private var lastPlanSim: Map<String, VanillaSim.Result>? = null
     /**
@@ -315,6 +317,10 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         // diversions carried while both ships are on the field (verify drops them once the enemy isn't doomed)
         val present = snap.ships.mapTo(HashSet()) { it.id }
         avoid.entries.removeIf { (id, e) -> id !in snap.cat || e !in present }
+        val own = snap.ships.firstOrNull { it.id in snap.cat }?.owner
+        val enemies = if (own != null) snap.ships.count { !it.isFighter && !it.isModule && it.owner != own && it.owner in 0..1 } else 0
+        if (enemies < 2) safeAvoid.clear()
+        else safeAvoid.entries.removeIf { (id, e) -> id !in snap.cat || e !in present || rules[id] != TargetRule.SAFE }
         lastPlanSim = null
         for ((id, p) in lastPublished) if (retreatingBy(p, dt)) retreating += id
         val inputs = snap.fullInputs()
@@ -666,11 +672,12 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             (if (b == Branch.HOLD) incoming[id] else shieldForecast(snap, id, Branch.HOLD))?.let { hold[id] = it }
         }
         val defs = snap.inputs.defenses
+        val mergedAvoids = safeAvoid.filter { (k, _) -> rule[k] == TargetRule.SAFE } + avoids
         val vents = HashMap(ventTimes(snap, tries, byId, branch))
         // a ship that can't vent (Safety Overrides) gets no sim vent: its retreat isn't ended by one
         vents.keys.removeAll { defs[it]?.canVent == false }
         val ventNow = snap.cat.filterTo(HashSet()) { branch[it] == Branch.VENT && defs[it]?.canVent != false }
-        return Plan(tries, vents, bleed, HashMap(rule), prevTargets, incoming, HashMap(avoids), hold, ventNow)
+        return Plan(tries, vents, bleed, HashMap(rule), prevTargets, incoming, HashMap(mergedAvoids), hold, ventNow)
     }
 
     /**
@@ -723,9 +730,8 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             for (mv in m.values) sw.putAll(mv)
             publishedPlan(snap, byId, ruleSwitch = sw)
         }
-        // the safe retarget test: one candidate per cluster on the safe rule, advancing
-        val safeTest = if (safe.isEmpty()) null
-            else publishedPlan(snap, byId, ruleSwitch = safe.values.associateWith { TargetRule.SAFE }, advance = safe.values.toSet())
+        // the safe retarget test: one candidate per cluster on the safe rule, advancing (skipping its walled target if another exists)
+        val safeTest = safePlan(snap, byId, safe)
         // the overkill diversion test: one trailer per cluster on the safe rule, skipping its doomed target
         val divertTest = if (divert.isEmpty()) null else publishedPlan(snap, byId,
             ruleSwitch = divert.values.associate { it.first to TargetRule.SAFE }, avoidSwitch = divert.values.associate { it })
@@ -749,10 +755,11 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         finalCheck(marked, base, j0.r)
         // the branch switches each pack's sim confirms
         val oks = packs.mapIndexed { k, p -> switchesKept(p, j0, packJ[k]) }
-        val switchedClusters = oks.flatten().mapNotNullTo(HashSet()) { cluster[it] }
+        val switchedShips = oks.flatten().toHashSet()
+        val switchedClusters = switchedShips.mapNotNullTo(HashSet()) { cluster[it] }
         for (id in snap.cat) if (id !in target0) j0.r[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
         // one change a cluster: a branch switch first, then a safe retarget, then a rule move
-        val safeOk = if (jS == null) emptySet() else keepSafe(snap, safe, jS, j0, switchedClusters)
+        val safeOk = if (jS == null) emptySet() else keepSafe(snap, safe, jS, j0, switchedShips, safeTest!!.avoid)
         val safeClusters = safeOk.mapNotNullTo(HashSet()) { cluster[it] }
         val divertOk = if (jD == null) emptySet() else keepDivert(divert, jD, j0, switchedClusters + safeClusters)
         val ruleOk = keepRuleMoves(moves, ruleJ, j0, switchedClusters + safeClusters + divertOk.mapNotNull { cluster[it] })
@@ -908,25 +915,52 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         }
     }
 
+    /** Walled target to exclude per safe-retarget candidate when another live enemy is within max safe reach. */
+    private fun safeAvoidFor(snap: Snapshot, byId: Map<String, SimShip>, safe: Map<Int, String>): Map<String, String> {
+        val out = HashMap<String, String>()
+        val maxTime = Tuning.safeReachTime + Tuning.safeUnflankedTime
+        for (id in safe.values) {
+            val me = byId[id] ?: continue
+            val cur = target0[id] ?: prevTargets[id] ?: continue
+            val maxClose = maxOf(50f, me.maxSpeed) * maxTime
+            val other = snap.ships.any { e ->
+                !e.isFighter && !e.isModule && e.owner != me.owner && e.owner in 0..1 && e.id != cur &&
+                    hypot(e.x - me.x, e.y - me.y) - e.collisionRadius - me.weaponReach <= maxClose
+            }
+            if (other) out[id] = cur
+        }
+        return out
+    }
+
+    /** The safe-retarget verification plan, keeping [verify] under the method-size cap. */
+    private fun safePlan(snap: Snapshot, byId: Map<String, SimShip>, safe: Map<Int, String>): Plan? =
+        if (safe.isEmpty()) null else publishedPlan(snap, byId, ruleSwitch = safe.values.associateWith { TargetRule.SAFE },
+            advance = safe.values.toSet(), avoidSwitch = safeAvoidFor(snap, byId, safe))
+
+    private fun localScope(id: String, r0: Map<String, VanillaSim.Result>): List<String> =
+        ((coupled[id] ?: emptySet()) + id).filter { it in r0 }
+
+    private fun scopeNet(r: Map<String, VanillaSim.Result>, ids: List<String>) = ids.sumOf { Judge.net(it, r).toDouble() }
+    private fun scopeScale(r: Map<String, VanillaSim.Result>, ids: List<String>) = ids.sumOf { Judge.netScale(it, r).toDouble() }.toFloat()
+    private fun scopeTrade(r: Map<String, VanillaSim.Result>, ids: List<String>) = ids.sumOf { Judge.fluxTrade(it, r).toDouble() }
+
     /**
-     * The safe retarget test's verdicts ([safeVerdict]) on its sim [jS] against the plan's own [j0], per cluster not in
-     * [excluded] (a branch switch kept there). A kept ship ([safe]: cluster -> ship) flies [TargetRule.SAFE] from now:
-     * its t = 0 target is the test's, its retreat brackets restart with the test as their first evidence (its retreat
-     * time [safeTry] out of trouble: the next snapshot searches retreat times against the new target), its last sim
-     * of its branch is the test's, and it isn't held retreating ([retreating], [released]: [resumeHeld] would publish
-     * "now" for a ship that was retreating, so the frame AI would never advance it). Returns the kept ships.
+     * The safe retarget test's verdicts ([safeVerdict]) on its sim [jS] against the plan's own [j0], scoped to each
+     * candidate's locally coupled allies so noise or switches on faraway flanks don't veto a clean retarget.
      */
-    private fun keepSafe(snap: Snapshot, safe: Map<Int, String>, jS: Judged, j0: Judged, excluded: Set<Int>): Set<String> {
+    private fun keepSafe(snap: Snapshot, safe: Map<Int, String>, jS: Judged, j0: Judged,
+                         switchedShips: Set<String>, safeAvoided: Map<String, String>): Set<String> {
         val ok = HashSet<String>()
-        for ((c, id) in safe) {
-            if (c in excluded) { bump("skipped"); continue }
+        for ((_, id) in safe) {
+            val scope = localScope(id, j0.r)
+            if (scope.any { it in switchedShips }) { bump("skipped"); continue }
             val shipOk = (jS.tr[id] ?: -1f) < 0f
-            val alliesOk = vMembers[c]!!.none { m -> m != id && (jS.tr[m] ?: -1f) >= 0f && (j0.tr[m] ?: -1f) < 0f }
+            val alliesOk = scope.none { m -> m != id && (jS.tr[m] ?: -1f) >= 0f && (j0.tr[m] ?: -1f) < 0f }
             val tS = jS.r[id]?.targets?.getOrNull(0)
             val t0 = j0.r[id]?.targets?.getOrNull(0)
             val divertedIdle = id in safeIdle && tS != null && tS != t0
-            val v = safeVerdict(shipOk, alliesOk, clusterNet(j0.r, c), clusterNet(jS.r, c), clusterTrade(j0.r, c),
-                clusterTrade(jS.r, c), clusterScale(j0.r, c), divertedIdle)
+            val v = safeVerdict(shipOk, alliesOk, scopeNet(j0.r, scope), scopeNet(jS.r, scope),
+                scopeTrade(j0.r, scope), scopeTrade(jS.r, scope), scopeScale(j0.r, scope), divertedIdle)
             bump(v.name)
             // when the moved ship's trouble came (whole seconds), or an ally's
             val tr = jS.tr[id] ?: -1f
@@ -935,7 +969,9 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             ok += id
             if (id in safeIdle) bump("keptIdle")
             rules[id] = TargetRule.SAFE
-            jS.r[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
+            val av = safeAvoided[id]
+            if (av != null && tS != av) safeAvoid[id] = av else safeAvoid.remove(id)
+            tS?.let { target0[id] = it }
             for (b in Branch.entries) all[b]!!.computeIfPresent(id) { _, _ -> Bracket(Tuning.evidence) }
             flown(id)?.update(safeTry(), -1f)
             val b = chosenOf(id)
@@ -1032,7 +1068,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             for ((c, mv) in m) {
                 if (c in excluded) continue
                 val was = clusterNet(j0.r, c); val now = clusterNet(j.r, c); val sc = clusterScale(j0.r, c)
-                val netOk = ruleAccepted(was, now, sc, mv.values.all { it == TargetRule.CLOSEST })
+                val netOk = ruleAccepted(was, now, sc, mv.values.all { it == TargetRule.CLOSEST } && mv.keys.none { ruleOf(it) == TargetRule.SAFE })
                 val tw = clusterTrade(j0.r, c); val tn = clusterTrade(j.r, c)
                 val tie = fluxTie(was, now, tw, tn, sc, clusterFree(j0, c) && clusterFree(j, c))
                 if (tie != null && tie != netOk) { tieRule++; if (tie) tieRuleKept++ }
@@ -1048,6 +1084,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             val r = ruleJ[k].r
             for ((id, rule) in moves[k][c]!!) {
                 if (rule == TargetRule.CLOSEST) rules.remove(id) else rules[id] = rule
+                if (rule != TargetRule.SAFE) safeAvoid.remove(id)
                 // its t = 0 target under the new rule (the others' don't depend on it)
                 r[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
                 ruleOk[k] += id
@@ -1120,7 +1157,9 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
      */
     internal fun ruleMoves(ids: List<String>): List<Map<String, TargetRule>> {
         val out = ArrayList<Map<String, TargetRule>>()
-        fun all(rule: TargetRule) = ids.filter { ruleOf(it) != rule }.takeIf { it.size >= 2 }?.associateWith { rule }
+        fun all(rule: TargetRule) = ids.filter {
+            ruleOf(it) != rule && !(rule == TargetRule.CLOSEST && ruleOf(it) == TargetRule.SAFE)
+        }.takeIf { it.size >= 2 }?.associateWith { rule }
         all(TargetRule.FOCUS)?.let { out += it }
         // not to the safe rule: only the safe retarget test gives it, with the ship advancing ([keepSafe])
         for (id in ids) for (rule in TargetRule.entries) if (rule != ruleOf(id) && rule != TargetRule.SAFE) out += mapOf(id to rule)

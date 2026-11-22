@@ -1384,11 +1384,11 @@ class VanillaSim(
             val sc = scene
             val rule = rules[a.index]
             val skip = avoidIdx[a.index]
-            if (sc == null || rule == TargetRule.CLOSEST) return closestEnemy(a, skip)
+            if (sc == null || rule == TargetRule.CLOSEST) return closestEnemy(a, skip).let { if (it >= 0) it else closestEnemy(a, -1) }
             // the previous snapshot's target at t = 0, so the live ship keeps it unless another is clearly better
             val cur = if (i == 0) policy.previous(a.id)?.let { id -> agents.indexOfFirst { it.id == id } } ?: -1 else target[a.index]
             val t = sc.pick(rule, a.index, cur, skip)
-            return if (t >= 0) t else closestEnemy(a, skip)
+            return if (t >= 0) t else closestEnemy(a, skip).let { if (it >= 0) it else closestEnemy(a, -1) }
         }
 
         fun beginStep(i: Int, time: Float) {
@@ -1401,8 +1401,10 @@ class VanillaSim(
             view.clear()
             view.halfW = snap.mapHalfW; view.halfH = snap.mapHalfH
             for (a in agents) {
-                viewIdx[a.index] = if (alive(a)) view.add(a.body.x, a.body.y, a.body.vx, a.body.vy,
+                val vk = if (alive(a)) view.add(a.body.x, a.body.y, a.body.vx, a.body.vy,
                     a.ship.collisionRadius, a.owner) else -1
+                if (vk >= 0) view.facing[vk] = a.body.facing
+                viewIdx[a.index] = vk
             }
             for (a in agents) {
                 val v = viewIdx[a.index]

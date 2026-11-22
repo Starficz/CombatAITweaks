@@ -426,7 +426,9 @@ class FrameView private constructor() {
         view.halfW = engine.mapWidth / 2f; view.halfH = engine.mapHeight / 2f
         for (s in engine.ships) {
             if (s.isFighter || s.isHulk || !s.isAlive || s.isShuttlePod || ships.size >= 256) continue
-            byId[s.id] = view.add(s.location.x, s.location.y, s.velocity.x, s.velocity.y, s.collisionRadius, s.owner)
+            val k = view.add(s.location.x, s.location.y, s.velocity.x, s.velocity.y, s.collisionRadius, s.owner)
+            view.facing[k] = s.facing
+            byId[s.id] = k
             ships += s
         }
         for (k in ships.indices) view.target[k] = ships[k].shipTarget?.let { byId[it.id] } ?: -1

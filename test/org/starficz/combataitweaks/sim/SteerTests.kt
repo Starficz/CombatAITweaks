@@ -163,8 +163,10 @@ internal fun steerTests() {
         near(out[2], 0f, 1f, "steer field: a retreat faces the enemy")
         v.x[me] = -1500f   // reach 650 + radius 50 + closing 300 = 1,000: beyond the buffer
         check(Steer.beyondBuffer(v, me), "steer field: 1,500 out is beyond the buffer")
+        Tuning.set("retreatFlank", 0f)
         Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
-        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer field: beyond the buffer it holds") { "v=(${out[0]}, ${out[1]})" }
+        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer field: beyond the buffer it holds (retreatFlank=0)") { "v=(${out[0]}, ${out[1]})" }
+        Tuning.reset()
     }
 
     // retreating toward allies (Tuning.retreatToAllies): no pull within the comfort distance, a pull beyond it; a lone
@@ -184,14 +186,16 @@ internal fun steerTests() {
         check(Steer.beyondBuffer(v, me), "steer field: the lone ship is beyond the enemy's buffer")
         Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
         check(out[1] > 100f, "steer field: a lone ship beyond the buffer heads for its allies, not holding") { "v=(${out[0]}, ${out[1]})" }
-        v.y[ally] = 1500f   // an ally within the comfort distance: it holds as before
+        v.y[ally] = 1500f   // an ally within the comfort distance: holds with retreatFlank=0
+        Tuning.set("retreatFlank", 0f)
         Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
-        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer field: near an ally, beyond the buffer, it still holds") { "v=(${out[0]}, ${out[1]})" }
+        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer field: near an ally, beyond the buffer, it holds (retreatFlank=0)") { "v=(${out[0]}, ${out[1]})" }
+        Tuning.set("retreatFlank", 1f)
         // inside the enemy's reach with the allies far beyond the enemy: it still leaves the reach first
         v.x[me] = -500f; v.x[ally] = 6000f; v.y[ally] = 0f
         Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
         check(out[0] < -100f, "steer field: the ally pull doesn't drag a retreat through the enemy's reach") { "v=(${out[0]}, ${out[1]})" }
-        Tuning.set("retreatToAllies", 0f)
+        Tuning.set("retreatToAllies", 0f); Tuning.set("retreatFlank", 0f)
         v.x[me] = -1500f; v.x[ally] = -1500f; v.y[ally] = 6000f
         Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
         check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer field: switched off, the lone ship holds as before") { "v=(${out[0]}, ${out[1]})" }
@@ -260,8 +264,10 @@ internal fun steerTests() {
         v.field(me, 650f, 3f, 300f, false, 1f, 0f)
         v.field(e, 650f, 2f, 300f, true, 1f, 0f)
         check(Steer.beyondBuffer(v, me), "steer edge: the setup is beyond the buffer")
+        Tuning.set("retreatFlank", 0f)
         Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
-        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer edge: map size unknown: it holds") { "v=(${out[0]}, ${out[1]})" }
+        check(abs(out[0]) < 1f && abs(out[1]) < 1f, "steer edge: map size unknown: it holds (retreatFlank=0)") { "v=(${out[0]}, ${out[1]})" }
+        Tuning.reset()
         v.halfW = 5000f; v.halfH = 5000f   // 1,300 from the east edge: inside the ramp
         check(Steer.edgePit(v, me, 3700f, 0f) > 0f, "steer edge: 1,300 from the edge is in the pit's ramp")
         Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
@@ -294,6 +300,7 @@ internal fun steerTests() {
 
     near(Steer.segmentDist2(5f, 3f, 0f, 0f, 10f, 0f), 9f, 1e-3f, "steer: segment distance, middle")
     near(Steer.segmentDist2(-4f, 3f, 0f, 0f, 10f, 0f), 25f, 1e-3f, "steer: segment distance, past an end")
+    steerFlankStrafeTests()
 }
 
 /** The advance's lead (Steer.leadTime, Tuning.steerLead): the ring centred where a crossing target will be. */
@@ -379,4 +386,134 @@ private fun steerInterpTests() {
 }
 
 private fun near2(a: Float, b: Float) = abs(a - b) < 1e-3f || (a.isNaN() && b.isNaN())
+
+/** Full-speed ring strafing, ~1k ally push-out/pull-in flanking, comfort deadband, and forced-slowdown flip. */
+private fun steerFlankStrafeTests() {
+    val out = FloatArray(3)
+    fun spd() = sqrt(out[0] * out[0] + out[1] * out[1])
+
+    // 1. Full-speed utilization on the ring, on a moving target, and on a tight ring (maxSpeed * steerLook > range)
+    run {
+        val v = SteerView(8)
+        val me = v.add(2300f, 0f, 0f, 0f, 50f, 0)
+        val t = v.add(3000f, 0f, 0f, 0f, 50f, 1)
+        v.target[me] = t
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(spd() >= 142f, "steer strafe: full maxSpeed on stationary ring") { "spd=${spd()}" }
+
+        // moving target
+        v.vy[t] = 100f
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(spd() >= 142f, "steer strafe: full maxSpeed chasing moving ring") { "spd=${spd()}" }
+
+        // tight ring (range=250, maxSpeed*steerLook=375 > 250)
+        v.x[me] = 2750f; v.vx[t] = 0f; v.vy[t] = 0f
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 250f, 250f, out)
+        check(spd() >= 237f, "steer strafe: full maxSpeed even on tight ring") { "spd=${spd()}" }
+    }
+
+    // 2. Close ally (< 800 su) overrides existing momentum (vt > strafeKeep) and strafes OUT
+    run {
+        val v = SteerView(8)
+        val me = v.add(2300f, 0f, 0f, 60f, 50f, 0) // moving +y (CCW toward ally)
+        val t = v.add(3000f, 0f, 0f, 0f, 50f, 1)
+        v.add(2350f, 500f, 0f, 0f, 50f, 0)         // close ally on +y side (~502 su < 800)
+        v.target[me] = t
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(out[1] < -60f, "steer flank: close ally overrides momentum to fan OUT") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    // 3. Far ally (> 1200 su) overrides existing momentum (vt > strafeKeep) and strafes IN
+    run {
+        val v = SteerView(8)
+        val me = v.add(2300f, 0f, 0f, 60f, 50f, 0) // moving +y (away from ally at -y)
+        val t = v.add(3000f, 0f, 0f, 0f, 50f, 1)
+        v.add(2350f, -1500f, 0f, 0f, 50f, 0)       // far ally on -y side (~1501 su > 1200)
+        v.target[me] = t
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(out[1] < -60f, "steer flank: far ally overrides momentum to pull IN") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    // 4. Inside comfort band (800..1200 su), strafeKeep preserves current direction without dithering
+    run {
+        val v = SteerView(8)
+        val me = v.add(2300f, 0f, 0f, 60f, 50f, 0)
+        val t = v.add(3000f, 0f, 0f, 0f, 50f, 1)
+        v.add(2350f, 1000f, 0f, 0f, 50f, 0)        // ally at ~1001 su (inside 800..1200 band)
+        v.target[me] = t
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(out[1] > 60f, "steer flank: inside comfort band keeps current strafe direction") { "v=(${out[0]}, ${out[1]})" }
+    }
+
+    // 5. Blocked side forcing slowdown (even without collision penalty) flips to open side for full speed
+    run {
+        val v = SteerView(8)
+        val me = v.add(2300f, 0f, 0f, -80f, 50f, 0)
+        val t = v.add(3000f, 0f, 0f, 0f, 50f, 1)
+        v.add(2300f, -200f, 0f, 0f, 60f, SteerView.OBSTACLE) // obstacle blocking -y strafe path -> forces slow or off-goal
+        v.target[me] = t
+        Steer.velocity(v, me, SteerMode.ADVANCE, t, 700f, 150f, out)
+        check(out[1] > 60f && spd() >= 130f, "steer flank: blocked side flips to open full-speed side") {
+            "v=(${out[0]}, ${out[1]}), spd=${spd()}"
+        }
+    }
+
+    // 6. Safe retreat-flanking: orbits at full speed outside beyondBuffer instead of parking at v = 0,0,
+    // turns away from the enemy's facing, flips away from another enemy's gun buffer / map edge, and respects ~1k ally spacing
+    run {
+        // Enemy facing South (-90 deg) at (0, 1500), safeBuf = 650 + 50 + 300 = 1000
+        // Ship A slightly East of nose at (300, 0) (dist 1530 >= 1000): CCW (+1) sweeps East & North away from nose
+        val v = SteerView(8)
+        val me = v.add(300f, 0f, 0f, 0f, 50f, 0)
+        val e = v.add(0f, 1500f, 0f, 0f, 50f, 1)
+        v.facing[e] = -90f
+        v.retreating[me] = true
+        v.field(me, 650f, 2f, 300f, false, 1f, 0f)
+        v.field(e, 650f, 3f, 300f, true, 1f, 0f)
+        Steer.velocity(v, me, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(spd() >= 140f && out[0] > 80f, "retreat flank: East of South-facing nose flanks CCW (+x)") { "v=(${out[0]}, ${out[1]})" }
+
+        // Ship B slightly West of nose at (-300, 0): CW (-1) sweeps West & North away from nose
+        val vW = SteerView(8)
+        val meW = vW.add(-300f, 0f, 0f, 0f, 50f, 0)
+        val eW = vW.add(0f, 1500f, 0f, 0f, 50f, 1)
+        vW.facing[eW] = -90f
+        vW.retreating[meW] = true
+        vW.field(meW, 650f, 2f, 300f, false, 1f, 0f)
+        vW.field(eW, 650f, 3f, 300f, true, 1f, 0f)
+        Steer.velocity(vW, meW, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(spd() >= 140f && out[0] < -80f, "retreat flank: West of South-facing nose flanks CW (-x)") { "v=(${out[0]}, ${out[1]})" }
+
+        // Preferred CCW (+x) blocked by a second enemy's gun buffer -> flips to CW (-x)
+        val vFlip = SteerView(8)
+        val meF = vFlip.add(200f, 0f, 0f, 0f, 50f, 0)
+        val e1 = vFlip.add(0f, 1500f, 0f, 0f, 50f, 1)
+        val e2 = vFlip.add(1050f, 100f, 0f, 0f, 50f, 1) // gun buffer 1000 reaches down to x=50 along +x
+        vFlip.facing[e1] = -90f; vFlip.facing[e2] = 180f
+        vFlip.retreating[meF] = true
+        vFlip.field(meF, 650f, 2f, 300f, false, 1f, 0f)
+        vFlip.field(e1, 650f, 3f, 300f, true, 1f, 0f)
+        vFlip.field(e2, 650f, 3f, 300f, true, 1f, 0f)
+        Steer.velocity(vFlip, meF, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(out[0] < -80f && spd() >= 130f, "retreat flank: flips away from second enemy's buffer on preferred side") { "v=(${out[0]}, ${out[1]})" }
+
+        // Ally spacing in retreatFlankSide: close ally (< 800) fans OUT; far ally (> 1200) pulls IN
+        val vAl = SteerView(8)
+        val meA = vAl.add(300f, 0f, 0f, 0f, 50f, 0)
+        val eA = vAl.add(0f, 1500f, 0f, 0f, 50f, 1)
+        val ally = vAl.add(600f, 0f, 0f, 0f, 50f, 0) // close ally at +300 in +x -> fans OUT to -x
+        vAl.facing[eA] = -90f
+        vAl.retreating[meA] = true
+        vAl.field(meA, 650f, 2f, 300f, false, 1f, 0f)
+        vAl.field(eA, 650f, 3f, 300f, true, 1f, 0f)
+        vAl.field(ally, 650f, 2f, 300f, true, 1f, 0f)
+        Steer.velocity(vAl, meA, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(out[0] < -80f, "retreat flank: close ally (< 800) fans OUT to opposite flank") { "v=(${out[0]}, ${out[1]})" }
+
+        // Far ally (> 1200) to West (-1100, 0) pulls East-facing ship IN toward -x
+        vAl.x[ally] = -1100f // 1400 su away (> 1200, inside 2000 allyPull comfort)
+        Steer.velocity(vAl, meA, SteerMode.RETREAT, -1, 0f, 150f, out)
+        check(out[0] < -80f, "retreat flank: far ally (> 1200) pulls IN toward allies") { "v=(${out[0]}, ${out[1]})" }
+    }
+}
 

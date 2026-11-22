@@ -125,11 +125,19 @@ internal fun safeRetargetTests() {
         "safe verdict: tie-break off, net value decides inside the band")
     Tuning.set("fluxTieBreak", 1f)
 
-    // the rule moves never give the safe rule
-    check(Search(useMargin = false).ruleMoves(listOf("A", "B")).none { m -> TargetRule.SAFE in m.values },
+    // the rule moves never give the safe rule, and exclude SAFE ships from joint reset to CLOSEST
+    val rmSearch = Search(useMargin = false)
+    check(rmSearch.ruleMoves(listOf("A", "B")).none { m -> TargetRule.SAFE in m.values },
         "safe rule: not one of the rule moves")
+    rmSearch.setRule("A", TargetRule.SAFE)
+    rmSearch.setRule("B", TargetRule.FOCUS)
+    rmSearch.setRule("C", TargetRule.FOCUS)
+    val movesWithSafe = rmSearch.ruleMoves(listOf("A", "B", "C"))
+    check(movesWithSafe.none { m -> m["A"] == TargetRule.CLOSEST && m.size > 1 },
+        "safe rule: ruleMoves excludes SAFE ships from joint CLOSEST snapback") { "$movesWithSafe" }
 
     safeSearchTest()
+    safeSearchAvoidWalledAndLocalScopeTests()
 }
 
 /**
@@ -172,4 +180,47 @@ private fun safeSearchTest() {
     check(p1 >= Tuning.retreatBuffer, "safe search: published advancing once kept (the held retreat released)") { "published $p1 ${on.describe("P")}" }
     check((on.safeStats["KEPT_TIED"] ?: 0) + (on.safeStats["KEPT"] ?: 0) >= 1 && (on.safeStats["candsIdle"] ?: 0) >= 1,
         "safe search: counted, an idle candidate kept") { "${on.safeStats}" }
+}
+
+/**
+ * Verifies the two Persean League trace fixes:
+ * 1) `safeTest` skips the walled current enemy even if its isolated `TargetScene.safety` score is lower than alternatives.
+ * 2) `keepSafe` scores locally (`coupled[id]`), so an uncoupled noisy/troubled ally in the same 3000-su mega-cluster
+ *    cannot veto a clean safe retarget.
+ */
+private fun safeSearchAvoidWalledAndLocalScopeTests() {
+    // E1 is closer and has lower safety cost than E2 (E1 has 500 effHp vs E2 2000 effHp, no extra escorts around E1),
+    // yet E1 is deadly to P (300/shot vs P's 100/shot). When P retreats from E1, safeTest must exclude E1 so SAFE picks E2.
+    val ships = listOf(
+        ship("P", 0, x = 0f, y = 0f, facing = 0f, gunReach = 700f),
+        ship("E1", 1, x = 765f, y = 0f, facing = 180f, maxSpeed = 0f),
+        ship("E2", 1, x = -900f, y = 0f, facing = 0f, maxSpeed = 0f),
+        // Uncoupled far ally Z2 (2400 su north, inside clusterRange=3000) fighting E3 (3200 su north) -> loses/takes trouble
+        ship("Z2", 0, x = 0f, y = 2400f, facing = 90f, gunReach = 700f),
+        ship("E3", 1, x = 0f, y = 3165f, facing = -90f, maxSpeed = 0f),
+    )
+    val defs = mapOf(
+        "P" to safeDefense("P", 0, false, 1000f, 100000f),
+        "E1" to safeDefense("E1", 1, true, 500f, 500f),
+        "E2" to safeDefense("E2", 1, true, 2000f, 3000f),
+        "Z2" to safeDefense("Z2", 0, false, 1000f, 100000f),
+        "E3" to safeDefense("E3", 1, true, 100000f, 100000f),
+    )
+    val shooters = listOf(
+        SimShooter("P", 0, 0f, 0f, 100000f, 0f, 1f, 0f, FloatArray(6) { 1f }, listOf(safeGun(100f, 10f))),
+        SimShooter("E1", 1, 0f, 0f, 100000f, 0f, 1f, 0f, FloatArray(6) { 1f }, listOf(safeGun(300f, 0f))),
+        SimShooter("Z2", 0, 0f, 0f, 100000f, 0f, 1f, 0f, FloatArray(6) { 1f }, listOf(safeGun(50f, 10f))),
+        SimShooter("E3", 1, 0f, 0f, 100000f, 0f, 1f, 0f, FloatArray(6) { 1f }, listOf(safeGun(300f, 0f))),
+    )
+    fun snap(t: Float) = Snapshot(t, ships, SimParams(200), emptyMap(), emptyMap(),
+        DamageInputs(shooters, emptyList(), emptyList(), defs), setOf("P", "Z2"))
+    val s = Search(useMargin = false)
+    s.run(snap(0f), 24); s.verify(snap(0f), 100)
+    s.run(snap(0.1f), 24); s.verify(snap(0.1f), 100)
+    check(s.ruleOf("P") == TargetRule.SAFE && s.targetOf("P") == "E2",
+        "safe avoid + local scope: skips walled E1 despite lower safety cost and ignores uncoupled Z2") {
+        "rule=${s.ruleOf("P")} target=${s.targetOf("P")} stats=${s.safeStats}"
+    }
+    check(s.published()["P"]!! >= Tuning.retreatBuffer,
+        "safe avoid + local scope: P is released to advance on E2") { "${s.describe("P")}" }
 }

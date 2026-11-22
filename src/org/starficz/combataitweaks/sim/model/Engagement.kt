@@ -1,8 +1,11 @@
 package org.starficz.combataitweaks.sim.model
 
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
+import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.sim.*
 
 enum class WeaponSize { SMALL, MEDIUM, LARGE }
@@ -30,6 +33,10 @@ class WeaponInfo(
     val dps: Float,
     /** A beam (no fade: vanilla's fire test cuts 0.4 x the target's radius off its range when over 300). */
     val beam: Boolean = false,
+    /** Mount position along the ship's port-starboard axis (ship-local y). */
+    val slotSide: Float = 0f,
+    /** PD_ALSO AI hint: dual-role anti-ship weapons (heavymg, devastator, etc.) still count as main weapons. */
+    val pdAlso: Boolean = false,
 )
 
 /**
@@ -133,39 +140,44 @@ object Engagement {
         return if (gunRange < Float.MAX_VALUE) gunRange else if (primaryRange < Float.MAX_VALUE) primaryRange else 2000f
     }
 
+    private fun isPurePd(w: WeaponInfo) = (w.pd || w.pdOnly) && !w.pdAlso
+
+    private fun coversAngle(w: WeaponInfo, targetAngle: Float): Boolean {
+        val half = max(w.arc / 2f, if (w.isHardpoint) 5f else 0f)
+        return abs(shortestRotation(w.slotAngle, targetAngle)) <= half
+    }
+
     /**
-     * Where the group [baseRange] picks really fires, centre to centre before the target's radius: the shortest of its
-     * weapons' range + mount offset along the facing; [1] is 1 when any of them is a beam over 300 range. Vanilla's
-     * fire test (P.java:618-632) is dist(mount, target) <= range + effR, range - 0.4 effR for a fade-less weapon:
-     * CAT's hold (engagement range + both radii - press-in) sat past it, so a CAT Executor held at 1,940 from its
-     * target and its beams never fired (n51 seed 6). (0, 0) without such a group.
+     * Where all usable non-PD weapons (guns plus SRMs/torpedoes up to [srmMaxRange], excluding MRMs/LRMs unless a ship
+     * has no guns or SRMs) that bear at [bestFacingOffset] really fire, centre to centre before the target's radius:
+     * the shortest of their range + mount offset projected along the attack facing; [1] is 1 when a beam over 300
+     * sets the effective limit. (0, 0) without any usable non-PD weapon.
      */
-    fun fireRange(weapons: List<WeaponInfo>, collisionRadius: Float): FloatArray {
-        var bestScore = 0f; var primary = -1; var primaryRange = Float.MAX_VALUE
-        var bestGunScore = 0f; var gun = -1; var gunRange = Float.MAX_VALUE
-        val groups = weapons.filter { it.usable && it.group >= 0 }.groupBy { it.group }
-        for ((g, group) in groups) {
-            var score = 0f; var range = 10000f; var missilesOnly = true
-            for (w in group) {
-                var weight = weight(w)
-                if (w.kind == WeaponKind.MISSILE && w.lowAmmoMissile) weight -= weight * 2f
-                score += weight
-                if (w.kind != WeaponKind.MISSILE) missilesOnly = false
-                range = min(range, groupRangeOf(w, collisionRadius))
+    fun fireRange(weapons: List<WeaponInfo>, collisionRadius: Float, srmMaxRange: Float = Tuning.srmMaxRange): FloatArray {
+        val nonPd = weapons.filter { it.usable && !isPurePd(it) }
+        if (nonPd.isEmpty()) return floatArrayOf(0f, 0f)
+        val targetAngle = -bestFacingOffset(weapons)
+        val rad = Math.toRadians(targetAngle.toDouble())
+        val cx = cos(rad).toFloat()
+        val cy = sin(rad).toFloat()
+        val gunsAndSrms = nonPd.filter { it.kind != WeaponKind.MISSILE || it.range <= srmMaxRange }
+        val pool = gunsAndSrms.filter { coversAngle(it, targetAngle) }.ifEmpty {
+            gunsAndSrms.ifEmpty {
+                nonPd.filter { coversAngle(it, targetAngle) }.ifEmpty { nonPd }
             }
-            if (score > bestScore || (score == bestScore && range < primaryRange)) { bestScore = score; primary = g; primaryRange = range }
-            if (!missilesOnly && score > bestGunScore) { bestGunScore = score; gun = g; gunRange = range }
         }
-        val pick = if (gun >= 0 && (primary < 0 || gunRange < primaryRange)) gun else primary
-        val members = groups[pick] ?: return floatArrayOf(0f, 0f)
-        var reach = Float.MAX_VALUE; var beam = false
-        for (w in members) {
-            if (w.kind == WeaponKind.MISSILE) continue
-            reach = min(reach, w.range + w.slotForward)
-            if (w.beam && w.range > 300f) beam = true
+        var projMin = Float.MAX_VALUE
+        var beamMin = Float.MAX_VALUE
+        for (w in pool) {
+            val reach = w.range + w.slotForward * cx + w.slotSide * cy
+            if (w.beam && w.range > 300f) beamMin = min(beamMin, reach) else projMin = min(projMin, reach)
         }
-        if (reach == Float.MAX_VALUE) return floatArrayOf(0f, 0f)
-        return floatArrayOf(reach, if (beam) 1f else 0f)
+        if (beamMin == Float.MAX_VALUE && projMin == Float.MAX_VALUE) return floatArrayOf(0f, 0f)
+        return if (beamMin < Float.MAX_VALUE && (projMin == Float.MAX_VALUE || beamMin - 40f <= projMin)) {
+            floatArrayOf(beamMin, 1f)
+        } else {
+            floatArrayOf(projMin, 0f)
+        }
     }
 
     /** Longest range of a non-missile weapon that can fire at ships; [weaponReach] when it has only missiles. */

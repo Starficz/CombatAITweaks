@@ -110,6 +110,8 @@ private fun ShipAPI.toSimShip(): SimShip {
     wing?.sourceShip?.takeIf { isFighter && it.isPullBackFighters }?.let { topSpeed = max(topSpeed, it.maxSpeed + 20f) }
     val cruise = if (isEngineBoostActive) topSpeed - mutableStats.zeroFluxSpeedBoost.modifiedValue else topSpeed
 
+    val fire = Engagement.fireRange(weapons, collisionRadius)
+
     return SimShip(
         id = id,
         owner = owner,
@@ -134,8 +136,8 @@ private fun ShipAPI.toSimShip(): SimShip {
         timeMult = mutableStats.timeMult.modifiedValue,
         cruiseSpeed = cruise.coerceAtLeast(0f),
         engineClean = true,
-        fireRange = Engagement.fireRange(weapons, collisionRadius).let { if (it[0] > 0f) it[0] else -1f },
-        fireBeam = Engagement.fireRange(weapons, collisionRadius)[1] > 0f,
+        fireRange = if (fire[0] > 0f) fire[0] else -1f,
+        fireBeam = fire[1] > 0f,
         hitpoints = hitpoints,
         silenceTime = silence,
         hardFluxLevel = hardFluxLevel,
@@ -345,6 +347,7 @@ private fun ShipAPI.captureWeaponInfo(): List<WeaponInfo> {
             if (w.type == WeaponAPI.WeaponType.LAUNCH_BAY) continue
             val hasAmmo = !w.usesAmmo() || w.ammo > 0
             val burst = w.spec.burstSize.coerceAtLeast(1)
+            val local = (w.location - location).rotate(-facing)
             result += WeaponInfo(
                 group = groupIndex,
                 size = when (w.size) {
@@ -357,7 +360,7 @@ private fun ShipAPI.captureWeaponInfo(): List<WeaponInfo> {
                 slotAngle = w.slot.angle,
                 arc = w.arc,
                 range = w.range,
-                slotForward = (w.location - location).rotate(-facing).x,
+                slotForward = local.x,
                 usable = hasAmmo && !w.hasAIHint(WeaponAPI.AIHints.NO_MANUAL_FIRE),
                 lowAmmoMissile = kind == WeaponKind.MISSILE && w.usesAmmo() && w.ammo <= burst * 5 &&
                     !w.hasAIHint(WeaponAPI.AIHints.DO_NOT_CONSERVE),
@@ -365,6 +368,8 @@ private fun ShipAPI.captureWeaponInfo(): List<WeaponInfo> {
                 pdOnly = w.hasAIHint(WeaponAPI.AIHints.PD_ONLY),
                 dps = w.derivedStats.dps,
                 beam = w.isBeam,
+                slotSide = local.y,
+                pdAlso = w.hasAIHint(WeaponAPI.AIHints.PD_ALSO),
             )
         }
     }

@@ -23,8 +23,8 @@ object Pursuit {
     fun approachDistance(ship: SimShip, targetRadius: Float): Float {
         val radii = ship.collisionRadius + targetRadius
         val hold = ship.engagementRange + radii - PRESS_IN
-        // no farther than where its main group really fires (vanilla's fire test), less a margin for drift
-        val fires = if (ship.fireRange > 0f) ship.fireRange + targetRadius * (if (ship.fireBeam) 0.6f else 1f) - HOLD_MARGIN
+        // no farther than where its shortest non-PD weapons really fire (even vs unshielded ~0.6r hulls), less a margin for drift
+        val fires = if (ship.fireRange > 0f) ship.fireRange + targetRadius * (if (ship.fireBeam) 0.4f else 0.6f) - HOLD_MARGIN
             else Float.MAX_VALUE
         return max(200f + radii, min(hold, fires))
     }

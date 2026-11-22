@@ -438,9 +438,15 @@ object Tuning {
     val edgeSlope by knob("edgeSlope", 0.25f, 0f, 2f, Group.STEER)
     /**
      * Strafing on the ring: the share of top speed the goal runs ahead along it (the user, n61: still ships are easy
-     * to hit).
+     * to hit; 2026-11-21: spend full top speed whenever unobstructed).
      */
-    val strafeFrac by knob("strafeFrac", 0.6f, 0f, 1f, Group.STEER)
+    val strafeFrac by knob("strafeFrac", 1f, 0f, 1f, Group.STEER)
+    /**
+     * Maximum weapon range (su) for a usable non-PD missile weapon to count as an SRM / torpedo when computing
+     * CAT's advance hold range ([org.starficz.combataitweaks.sim.model.Engagement.fireRange]); longer-range missiles
+     * (MRMs / LRMs) don't pull the ship closer unless it has no guns or SRMs.
+     */
+    val srmMaxRange by knob("srmMaxRange", 1600f, 500f, 4000f, Group.STEER)
     /** Strafing fades in from this far off the ring (centre distance minus the range, either way) ... */
     val strafeBand by knob("strafeBand", 600f, 0f, 3000f, Group.STEER)
     /** ... to full within this of it (su). */
@@ -485,10 +491,12 @@ object Tuning {
     val steerLeadCap by knob("steerLeadCap", 2f, 0f, 10f, Group.STEER)
     /** The advance's lead: the closing speed counts at least this (su/s), so a target running as fast stays capped. */
     val steerLeadMinClosing by knob("steerLeadMinClosing", 50f, 1f, 500f, Group.STEER)
-    /** Relative sideways speed (su/s) above which the ship keeps strafing the way it already goes. */
+    /** Relative sideways speed (su/s) above which the ship keeps strafing the way it already goes inside the ally comfort band. */
     val strafeKeep by knob("strafeKeep", 20f, 0f, 200f, Group.STEER)
-    /** Allies within this of the target count when picking a strafe side (the side away from them). */
-    val strafeAllies by knob("strafeAllies", 2500f, 0f, 6000f, Group.STEER)
+    /** Desired separation (su) from allies while strafing around a target (~1k). */
+    val strafeAllySpace by knob("strafeAllySpace", 1000f, 0f, 4000f, Group.STEER)
+    /** Half-width (su) of the hysteresis band around [strafeAllySpace]: closer strafes out, farther strafes in. */
+    val strafeAllyBand by knob("strafeAllyBand", 200f, 0f, 1000f, Group.STEER)
     /** Enemies within this centre distance push a retreat (without the retreat field). */
     val threatRange by knob("threatRange", 4000f, 1000f, 10000f, Group.STEER)
     /** Extra distance at which allies still matter for lines of fire (a line runs out to the target). */
@@ -515,6 +523,12 @@ object Tuning {
      * as before (no pull toward friends; it parked wherever it cleared the enemy's reach).
      */
     val retreatToAllies by knob("retreatToAllies", 1f, 0f, 1f, Group.RETREAT)
+    /**
+     * A/B switch: 1 (default, 2026-11-21) has a retreating ship that is safely beyond every enemy's reach + closing
+     * buffer (and outside map edges and ally pull) orbit/flank at full top speed along the safe perimeter around its
+     * target / nearest enemy instead of parking still; 0: holds still once safe.
+     */
+    val retreatFlank by knob("retreatFlank", 1f, 0f, 1f, Group.RETREAT)
     /** The pull toward allies starts this far (su) from the nearest ally ship ([retreatToAllies]). */
     val retreatAllyComfort by knob("retreatAllyComfort", 2000f, 500f, 6000f, Group.RETREAT)
     /** The pull's strength per 1,000 su beyond [retreatAllyComfort], in the field's units (a frigate's pit is 1 deep). */

@@ -74,11 +74,19 @@ private fun mapEdgeTests() {
         // the distances to the two nearest edges, summed (the corner-cheese test, CombatEngine.isInCorner)
         return (4000f - kotlin.math.abs(tl.x[k])) + (4000f - kotlin.math.abs(tl.y[k]))
     }
-    val free = endCorner(0f)
-    val edged = endCorner(4000f)
-    check(free <= 2000f + 1f, "map edge: setup, without the map nothing takes it out of the corner") { "$free" }
-    check(edged > free + 500f && edged >= 2f * 1750f - Tuning.edgeMargin, "map edge: with it the sim's CAT ship keeps out of the corner pit") {
-        "$edged vs $free" }
+    try {
+        Tuning.set("retreatFlank", 0f)
+        val free = endCorner(0f)
+        val edged = endCorner(4000f)
+        check(free <= 2000f + 1f, "map edge: setup, without the map nothing takes it out of the corner") { "$free" }
+        check(edged > free + 500f && edged >= 2f * 1750f - Tuning.edgeMargin, "map edge: with it the sim's CAT ship keeps out of the corner pit") {
+            "$edged vs $free" }
+    } finally {
+        Tuning.reset()
+    }
+    val edgedFlank = endCorner(4000f)
+    check(edgedFlank >= 2f * 1750f - Tuning.edgeMargin, "map edge: with retreatFlank on, the sim's CAT ship still keeps out of the corner pit") {
+        "$edgedFlank" }
 }
 
 /** Ships without a vent rate (Safety Overrides) never vent: no vent branch, no sim vent, the engine's no-op. */

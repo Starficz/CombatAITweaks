@@ -1237,6 +1237,8 @@ object SnapshotCodec {
         w.key("pdOnly"); w.bool(x.pdOnly)
         w.key("dps"); w.num(x.dps)
         w.key("beam"); w.bool(x.beam)
+        w.key("slotSide"); w.num(x.slotSide)
+        w.key("pdAlso"); w.bool(x.pdAlso)
         w.endObj()
     }
 
@@ -1255,6 +1257,8 @@ object SnapshotCodec {
         pdOnly = o.b("pdOnly"),
         dps = o.f("dps"),
         beam = if (o.has("beam")) o.b("beam") else false,
+        slotSide = if (o.has("slotSide")) o.f("slotSide") else 0f,
+        pdAlso = if (o.has("pdAlso")) o.b("pdAlso") else false,
     )
 
     fun encPhaseInfo(w: JsonW, x: PhaseInfo) {

@@ -71,10 +71,65 @@ internal fun statHistoryTests() {
     near(run.unapply(on).maxSpeed, 100f, 1e-3f, "systems: a capture with it on is undone exactly")
     near(run.activeSpeed(100f), 400f, 1e-3f, "systems: the dash speed from the learned effect")
 
-    // the main group's real fire reach (vanilla's fire test): range + mount offset; beams flagged for the 0.4 r cut
-    fun wi(group: Int, range: Float, fwd: Float, beam: Boolean, kind: WeaponKind = WeaponKind.ENERGY) = WeaponInfo(group, WeaponSize.LARGE, kind,
-        true, 0f, 10f, range, fwd, true, false, false, false, 500f, beam)
+    // CAT fire reach: all usable non-PD weapons (guns + SRMs/torps, excluding MRMs/LRMs when guns/SRMs exist) at attack facing
+    fun wi(group: Int, range: Float, fwd: Float, beam: Boolean, kind: WeaponKind = WeaponKind.ENERGY,
+           slotAngle: Float = 0f, arc: Float = 10f, side: Float = 0f, pd: Boolean = false, pdOnly: Boolean = false,
+           pdAlso: Boolean = false, usable: Boolean = true, dps: Float = 500f) = WeaponInfo(
+        group, WeaponSize.LARGE, kind, true, slotAngle, arc, range, fwd, usable, false, pd, pdOnly, dps, beam, side, pdAlso)
+
     val fr = Engagement.fireRange(listOf(wi(0, 1733f, 61f, true), wi(0, 1733f, 97f, true), wi(1, 800f, 0f, false, WeaponKind.BALLISTIC)), 200f)
-    near(fr[0], 1794f, 1e-3f, "fire reach: the main group's shortest range + its mount offset")
-    check(fr[1] == 1f, "fire reach: a beam group is flagged")
+    near(fr[0], 800f, 1e-3f, "fire reach: shortest non-PD gun across all groups sets fireRange")
+    check(fr[1] == 0f, "fire reach: shorter non-beam projectile gun clears beam flag")
+
+    // pure PD excluded, PD_ALSO included
+    val frPd = Engagement.fireRange(listOf(
+        wi(0, 900f, 20f, false, WeaponKind.BALLISTIC),
+        wi(1, 300f, 0f, false, WeaponKind.BALLISTIC, pd = true),
+        wi(1, 500f, 0f, false, WeaponKind.BALLISTIC, pdOnly = true),
+    ), 100f)
+    near(frPd[0], 920f, 1e-3f, "fire reach: pure PD weapons do not pull hold range in")
+    val frPdAlso = Engagement.fireRange(listOf(
+        wi(0, 900f, 20f, false, WeaponKind.BALLISTIC),
+        wi(1, 450f, 10f, false, WeaponKind.BALLISTIC, pd = true, pdAlso = true),
+    ), 100f)
+    near(frPdAlso[0], 460f, 1e-3f, "fire reach: PD_ALSO weapons count as main weapons")
+
+    // SRMs/torps count while usable, MRMs/LRMs ignored unless only MRMs/LRMs exist
+    val frSrm = Engagement.fireRange(listOf(
+        wi(0, 1400f, 0f, false, WeaponKind.ENERGY),
+        wi(1, 1200f, 10f, false, WeaponKind.MISSILE),
+        wi(2, 2500f, 0f, false, WeaponKind.MISSILE),
+    ), 100f)
+    near(frSrm[0], 1210f, 1e-3f, "fire reach: usable SRM/torpedo pulls range in")
+    val frEmptySrm = Engagement.fireRange(listOf(
+        wi(0, 1400f, 0f, false, WeaponKind.ENERGY),
+        wi(1, 1200f, 10f, false, WeaponKind.MISSILE, usable = false),
+        wi(2, 2500f, 0f, false, WeaponKind.MISSILE),
+    ), 100f)
+    near(frEmptySrm[0], 1400f, 1e-3f, "fire reach: empty SRM and MRM/LRM are ignored in favor of guns")
+    val frOnlyLrm = Engagement.fireRange(listOf(
+        wi(0, 2500f, 20f, false, WeaponKind.MISSILE),
+        wi(1, 4000f, 0f, false, WeaponKind.MISSILE),
+    ), 100f)
+    near(frOnlyLrm[0], 2520f, 1e-3f, "fire reach: falls back to MRMs/LRMs when ship has no guns or SRMs")
+
+    // broadside projection & off-arc rear turret exclusion; beam flag kept when beam drives hold
+    val frBroad = Engagement.fireRange(listOf(
+        wi(0, 1000f, 0f, false, WeaponKind.BALLISTIC, slotAngle = -90f, arc = 180f, side = -100f, dps = 1000f),
+        wi(1, 500f, -80f, false, WeaponKind.ENERGY, slotAngle = 90f, arc = 60f, side = 80f, dps = 100f),
+    ), 150f)
+    near(frBroad[0], 1100f, 1e-2f, "fire reach: broadside projects slotSide along attack facing and skips off-arc guns")
+    val frBeam = Engagement.fireRange(listOf(wi(0, 1733f, 61f, true), wi(0, 1733f, 97f, true)), 200f)
+    near(frBeam[0], 1794f, 1e-3f, "fire reach: beam-limited ship uses shortest beam reach")
+    check(frBeam[1] == 1f, "fire reach: beam-limited ship sets beam flag")
+
+    // Pursuit.approachDistance uses 0.6 / 0.4 target radius factors
+    fun ss(eng: Float, frVal: Float, fb: Boolean) = SimShip(
+        "s", 0, HullClass.CRUISER, 150f, 0f, 0f, 0f, 0f, 0f, 0f,
+        100f, 50f, 50f, 20f, 30f, 1f, 100f, 0f, 0f, false, null,
+        eng, eng, 0f, null, null, null, 0f, null, 0f, 0f, 0f,
+        fireRange = frVal, fireBeam = fb,
+    )
+    near(Pursuit.approachDistance(ss(1200f, 800f, false), 100f), 810f, 1e-3f, "pursuit: projectile hold uses 0.6x target radius - margin")
+    near(Pursuit.approachDistance(ss(1800f, 1000f, true), 100f), 990f, 1e-3f, "pursuit: beam hold uses 0.4x target radius - margin")
 }

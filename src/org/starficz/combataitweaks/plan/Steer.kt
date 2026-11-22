@@ -24,6 +24,8 @@ class SteerView(capacity: Int) {
     val vx = FloatArray(capacity)
     val vy = FloatArray(capacity)
     val r = FloatArray(capacity)
+    /** Each ship's facing in degrees (NaN: unknown), used by retreat-flanking to orbit away from an enemy's front arc. */
+    val facing = FloatArray(capacity) { Float.NaN }
     val owner = IntArray(capacity)
     /** Each ship's current target index, or -1: its line of fire, which allies keep out of. */
     val target = IntArray(capacity)
@@ -102,6 +104,7 @@ class SteerView(capacity: Int) {
     fun add(x: Float, y: Float, vx: Float, vy: Float, r: Float, owner: Int, target: Int = -1): Int {
         val k = n++
         this.x[k] = x; this.y[k] = y; this.vx[k] = vx; this.vy[k] = vy; this.r[k] = r
+        this.facing[k] = Float.NaN
         this.owner[k] = owner; this.target[k] = target; this.retreating[k] = false
         this.reach[k] = 0f; this.weight[k] = 0f; this.closing[k] = 0f; this.cover[k] = false
         this.hullLevel[k] = 1f; this.explosion[k] = 0f
@@ -174,19 +177,33 @@ object Steer {
         var field = false
         // strafing ([strafeGoal]): the side (+1 counter-clockwise, -1 clockwise; 0 none), its weight and the radial
         var strafe = 0f; var strafeW = 0f; var sdx = 0f; var sdy = 0f
+        var retreatSafe = false; var flankTarget = -1; var flankRange = 0f
         val goal = FloatArray(2)
         if (mode == SteerMode.RETREAT && v.hasField && anyEnemy(v, self)) {
-            // the retreat field: hold once beyond the buffer, else climb it (the goal point isn't used); face the nearest enemy
-            var nearest = Float.MAX_VALUE
+            // the retreat field: climb it when inside an enemy's reach/buffer, map edge pit, or ally pull; face the nearest enemy
+            var nearest = Float.MAX_VALUE; var nearE = -1
             for (j in 0 until v.n) {
                 if (v.owner[j] == v.owner[self] || v.owner[j] !in 0..1) continue
                 val dx = v.x[j] - sx; val dy = v.y[j] - sy
                 val d2 = dx * dx + dy * dy
-                if (d2 < nearest) { nearest = d2; faceX = v.x[j]; faceY = v.y[j] }
+                if (d2 < nearest) { nearest = d2; nearE = j; faceX = v.x[j]; faceY = v.y[j] }
             }
-            // beyond every enemy's reach it holds, unless it is far from every ally: then it keeps climbing the field
-            // (whose pull toward allies, [allyPull], takes it home) instead of parking alone
-            if (!beyondBuffer(v, self) || edgePit(v, self, sx, sy) > 0f || allyPull(v, self, sx, sy) > 0f) field = true
+            if (!beyondBuffer(v, self) || edgePit(v, self, sx, sy) > 0f || allyPull(v, self, sx, sy) > 0f) {
+                field = true
+            } else if (Tuning.retreatFlank != 0f) {
+                flankTarget = if (target >= 0 && v.owner[target] != v.owner[self] && v.owner[target] in 0..1) target else nearE
+                if (flankTarget >= 0) {
+                    var dx = sx - v.x[flankTarget]; var dy = sy - v.y[flankTarget]
+                    val d = sqrt(dx * dx + dy * dy)
+                    if (d > 1f) { dx /= d; dy /= d } else { dx = 1f; dy = 0f }
+                    val safeBuf = v.reach[flankTarget] + v.r[self] + v.closing[flankTarget]
+                    flankRange = max(d, safeBuf + Tuning.steerMargin)
+                    strafe = retreatFlankSide(v, self, flankTarget, dx, dy)
+                    strafeGoal(v, self, flankTarget, dx, dy, flankRange, strafe, maxSpeed, goal)
+                    gx = goal[0]; gy = goal[1]
+                    strafeW = 1f; sdx = dx; sdy = dy; retreatSafe = true
+                }
+            }
         } else if (mode == SteerMode.ADVANCE && target >= 0) {
             val tx = v.x[target]; val ty = v.y[target]
             var dx = sx - tx; var dy = sy - ty
@@ -203,10 +220,14 @@ object Steer {
                 gx = cx + lx * range; gy = cy + ly * range
             }
             faceX = tx; faceY = ty
-            val w = strafeWeight(d, range)
+            val tLook = Tuning.steerLook
+            val len = Tuning.strafeFrac * maxSpeed * tLook
+            val rdx = sx - (tx + v.vx[target] * tLook); val rdy = sy - (ty + v.vy[target] * tLook)
+            val rd = sqrt(rdx * rdx + rdy * rdy)
+            val w = max(strafeWeight(d, range), if (len > 0f && abs(rd - range) < len) 1f else 0f)
             if (w > 0f) {
                 strafe = strafeSide(v, self, target, dx, dy)
-                strafeGoal(v, target, dx, dy, range, w * strafe, maxSpeed, goal)
+                strafeGoal(v, self, target, dx, dy, range, w * strafe, maxSpeed, goal)
                 gx = goal[0]; gy = goal[1]
                 strafeW = w; sdx = dx; sdy = dy
             }
@@ -229,13 +250,22 @@ object Steer {
         }
 
         val pick = FloatArray(4)
-        best(v, self, gx, gy, field, maxSpeed, pick)
-        // strafing into a collision, a line of fire or a lane: try the other way round the ring
-        if (strafe != 0f && pick[2] < -sqrt(sq(gx - v.x[self] - pick[0] * Tuning.steerLook) + sq(gy - v.y[self] - pick[1] * Tuning.steerLook)) - 1f) {
-            val alt = FloatArray(4)
-            strafeGoal(v, target, sdx, sdy, range, -strafeW * strafe, maxSpeed, goal)
-            best(v, self, goal[0], goal[1], field, maxSpeed, alt)
-            if (alt[2] > pick[2]) { alt.copyInto(pick); gx = goal[0]; gy = goal[1] }
+        best(v, self, gx, gy, field, maxSpeed, pick, retreatSafe)
+        // strafing into a collision, line of fire, lane, safety pit, or forced slow-down: try the other way round the ring
+        if (strafe != 0f) {
+            val tLook = Tuning.steerLook
+            val gdNow = sqrt(sq(gx - v.x[self]) + sq(gy - v.y[self]))
+            val pSpd = sqrt(pick[0] * pick[0] + pick[1] * pick[1])
+            val blocked = pick[2] < -sqrt(sq(gx - v.x[self] - pick[0] * tLook) + sq(gy - v.y[self] - pick[1] * tLook)) - 1f ||
+                (gdNow >= 0.95f * maxSpeed * tLook && pSpd < 0.85f * maxSpeed)
+            if (blocked) {
+                val alt = FloatArray(4)
+                val stTarget = if (retreatSafe) flankTarget else target
+                val stRange = if (retreatSafe) flankRange else range
+                strafeGoal(v, self, stTarget, sdx, sdy, stRange, -strafeW * strafe, maxSpeed, goal)
+                best(v, self, goal[0], goal[1], field, maxSpeed, alt, retreatSafe)
+                if (alt[2] > pick[2]) { alt.copyInto(pick); gx = goal[0]; gy = goal[1] }
+            }
         }
         var bvx = pick[0]; var bvy = pick[1]
         val stillScore = pick[3]
@@ -258,7 +288,8 @@ object Steer {
      * within a quarter of the top speed of its own; the refined velocity is scored once and kept if it scores at least
      * as well (the score isn't smooth everywhere: collision cones, lines of fire, the edge pit). 0: the best sample.
      */
-    private fun best(v: SteerView, self: Int, gx: Float, gy: Float, field: Boolean, maxSpeed: Float, out: FloatArray) {
+    private fun best(v: SteerView, self: Int, gx: Float, gy: Float, field: Boolean, maxSpeed: Float, out: FloatArray,
+                     retreatSafe: Boolean = false) {
         var bestScore = -Float.MAX_VALUE
         var bc = 0
         var bvx = 0f; var bvy = 0f
@@ -271,7 +302,7 @@ object Steer {
                 val sp = if (c <= HEADINGS) maxSpeed else maxSpeed * 0.5f
                 cvx = COS[h] * sp; cvy = SIN[h] * sp
             }
-            val s = scorePrepared(v, self, cvx, cvy, gx, gy, field)
+            val s = scorePrepared(v, self, cvx, cvy, gx, gy, field, retreatSafe)
             sc[c] = s
             if (s > bestScore) { bestScore = s; bc = c; bvx = cvx; bvy = cvy }
         }
@@ -292,7 +323,7 @@ object Steer {
             if (dh != 0f || x != x0) {
                 val ang = 2.0 * Math.PI * (h + dh) / HEADINGS
                 val ivx = cos(ang).toFloat() * maxSpeed * x; val ivy = sin(ang).toFloat() * maxSpeed * x
-                val s = scorePrepared(v, self, ivx, ivy, gx, gy, field)
+                val s = scorePrepared(v, self, ivx, ivy, gx, gy, field, retreatSafe)
                 if (s >= bestScore) { bestScore = s; bvx = ivx; bvy = ivy }
             }
         }
@@ -321,45 +352,154 @@ object Steer {
 
     /**
      * The way ship [self] strafes round [target] (+1 counter-clockwise, -1 clockwise), [dx], [dy] the unit vector from
-     * the target to it: the way it already goes sideways (relative to the target) when faster than [Tuning.strafeKeep], so it
-     * doesn't dither; else away from its allies near the target (spreading the line and opening angles), else +1.
-     * From positions and velocities only, so the sim and the live ship pick the same side.
+     * the target to it: when allies are closer than [Tuning.strafeAllySpace] - [Tuning.strafeAllyBand] it strafes OUT
+     * away from them (overriding [Tuning.strafeKeep]); when the nearest active ally is farther than
+     * [Tuning.strafeAllySpace] + [Tuning.strafeAllyBand] it strafes IN toward it so the fight doesn't split; in the
+     * comfort band it keeps its current tangential velocity when over [Tuning.strafeKeep] without dithering.
      */
     fun strafeSide(v: SteerView, self: Int, target: Int, dx: Float, dy: Float): Float {
-        // tangent, counter-clockwise: (-dy, dx)
+        val sx = v.x[self]; val sy = v.y[self]; val own = v.owner[self]
+        val near = max(0f, Tuning.strafeAllySpace - Tuning.strafeAllyBand)
+        val far = Tuning.strafeAllySpace + Tuning.strafeAllyBand
+        val near2 = near * near
+        // unit CCW tangent around target: (-dy, dx)
+        var closeSide = 0f
+        var nearHoldIdx = -1; var nearHoldD2 = Float.MAX_VALUE
+        var nearAnyIdx = -1; var nearAnyD2 = Float.MAX_VALUE
+        for (a in 0 until v.n) {
+            if (a == self || v.owner[a] != own) continue
+            val ax = v.x[a] - sx; val ay = v.y[a] - sy
+            val d2 = ax * ax + ay * ay
+            if (d2 < nearAnyD2) { nearAnyD2 = d2; nearAnyIdx = a }
+            if (!v.retreating[a] && d2 < nearHoldD2) { nearHoldD2 = d2; nearHoldIdx = a }
+            if (d2 < near2 && d2 >= 1f) {
+                val d = sqrt(d2)
+                val tang = ax * -dy + ay * dx
+                closeSide += (tang / d) * (1f - d / near)
+            }
+        }
+        // too close to allies: fan out
+        if (abs(closeSide) > 0.05f) return if (closeSide > 0f) -1f else 1f
+        val nearIdx = if (nearHoldIdx >= 0) nearHoldIdx else nearAnyIdx
+        val nearD = if (nearHoldIdx >= 0) sqrt(nearHoldD2) else if (nearAnyIdx >= 0) sqrt(nearAnyD2) else 0f
+        // too far from allies: pull in so we don't split the fight
+        if (nearIdx >= 0 && nearD > far) {
+            val tang = (v.x[nearIdx] - sx) * -dy + (v.y[nearIdx] - sy) * dx
+            if (abs(tang) > 0.1f * nearD) return if (tang > 0f) 1f else -1f
+        }
+        // comfort band / lone / radial tie: keep momentum, else bias toward ~strafeAllySpace
         val vt = (v.vx[self] - v.vx[target]) * -dy + (v.vy[self] - v.vy[target]) * dx
         if (abs(vt) > Tuning.strafeKeep) return if (vt > 0f) 1f else -1f
-        var side = 0f
-        for (a in 0 until v.n) {
-            if (a == self || v.owner[a] != v.owner[self]) continue
-            val ax = v.x[a] - v.x[target]; val ay = v.y[a] - v.y[target]
-            val ad2 = ax * ax + ay * ay
-            if (ad2 > Tuning.strafeAllies * Tuning.strafeAllies || ad2 < 1f) continue
-            // which side of our radial the ally is on (cross product), nearer allies more
-            side += (dx * ay - dy * ax) / ad2
+        if (nearIdx >= 0) {
+            val tang = (v.x[nearIdx] - sx) * -dy + (v.y[nearIdx] - sy) * dx
+            if (abs(tang) > 0.1f * nearD) {
+                return if (nearD < Tuning.strafeAllySpace) { if (tang > 0f) -1f else 1f } else { if (tang > 0f) 1f else -1f }
+            }
         }
-        return if (side > 0f) -1f else 1f
+        return 1f
     }
 
     /**
-     * The strafing goal into [out]: the ring point (radial [dx], [dy] at [range] from [target]) turned along the ring by
-     * [Tuning.strafeFrac] x [maxSpeed] x [Tuning.steerLook] of arc times [side] (signed weight), plus the target's own motion over the
-     * look-ahead (the ring moves with it).
+     * The strafing goal into [out]: advances along the future [range] ring around where [target] will be at
+     * [Tuning.steerLook] so a ship on or near the ring reaches the goal at full [Tuning.strafeFrac] x [maxSpeed] instead
+     * of decelerating on arrival; extends tangentially on tight rings (clamped at 60 deg so chords never cut inside).
      */
-    fun strafeGoal(v: SteerView, target: Int, dx: Float, dy: Float, range: Float, side: Float, maxSpeed: Float,
+    fun strafeGoal(v: SteerView, self: Int, target: Int, dx: Float, dy: Float, range: Float, side: Float, maxSpeed: Float,
                    out: FloatArray) {
-        val a = side * Tuning.strafeFrac * maxSpeed * Tuning.steerLook / max(range, 100f)
-        val c = cos(a); val s = sin(a)
-        val rx = dx * c - dy * s; val ry = dx * s + dy * c
+        val tLook = Tuning.steerLook
+        val len = Tuning.strafeFrac * maxSpeed * tLook
         val w = abs(side)
-        out[0] = v.x[target] + rx * range + v.vx[target] * Tuning.steerLook * w
-        out[1] = v.y[target] + ry * range + v.vy[target] * Tuning.steerLook * w
+        val sgn = if (side >= 0f) 1f else -1f
+        val tcx = v.x[target] + v.vx[target] * tLook
+        val tcy = v.y[target] + v.vy[target] * tLook
+        val rx0 = v.x[self] - tcx; val ry0 = v.y[self] - tcy
+        val rd = sqrt(rx0 * rx0 + ry0 * ry0)
+        val ux = if (rd > 1f) rx0 / rd else dx
+        val uy = if (rd > 1f) ry0 / rd else dy
+        val aFull = if (rd > 1f && range > 1f && abs(rd - range) < len) {
+            val cosTheta = ((rd * rd + range * range - len * len) / (2f * rd * range)).coerceIn(0.5f, 1f)
+            kotlin.math.acos(cosTheta.toDouble()).toFloat()
+        } else 0f
+        val aBand = w * len / max(range, 100f)
+        val a = sgn * min(1.0471976f, max(aFull, aBand))
+        val c = cos(a); val s = sin(a)
+        val prx = ux * c - uy * s; val pry = ux * s + uy * c
+        val px = tcx + prx * range; val py = tcy + pry * range
+        val ex = px - v.x[self]; val ey = py - v.y[self]
+        val ed2 = ex * ex + ey * ey
+        if (ed2 < len * len) {
+            val ptx = -sgn * pry; val pty = sgn * prx
+            val b = ex * ptx + ey * pty
+            val k = -b + sqrt(max(0f, b * b + len * len - ed2))
+            out[0] = px + ptx * k; out[1] = py + pty * k
+        } else {
+            out[0] = px; out[1] = py
+        }
+    }
+
+    /**
+     * Which way a safe-perimeter retreating ship ([self]) flanks around [target] (+1 CCW, -1 CW), [dx], [dy] the unit
+     * vector from [target] to [self]: keeps ~1k ally spacing (fan out from close allies, pull in toward distant ones),
+     * otherwise turns away from [target]'s frontal arc toward its rear, keeps momentum, and avoids other enemies.
+     */
+    fun retreatFlankSide(v: SteerView, self: Int, target: Int, dx: Float, dy: Float): Float {
+        val sx = v.x[self]; val sy = v.y[self]; val own = v.owner[self]
+        val near = max(0f, Tuning.strafeAllySpace - Tuning.strafeAllyBand)
+        val far = Tuning.strafeAllySpace + Tuning.strafeAllyBand
+        val near2 = near * near
+        var closeSide = 0f
+        var nearHoldIdx = -1; var nearHoldD2 = Float.MAX_VALUE
+        var nearAnyIdx = -1; var nearAnyD2 = Float.MAX_VALUE
+        for (a in 0 until v.n) {
+            if (a == self || v.owner[a] != own) continue
+            val ax = v.x[a] - sx; val ay = v.y[a] - sy
+            val d2 = ax * ax + ay * ay
+            if (d2 < nearAnyD2) { nearAnyD2 = d2; nearAnyIdx = a }
+            if (!v.retreating[a] && d2 < nearHoldD2) { nearHoldD2 = d2; nearHoldIdx = a }
+            if (d2 < near2 && d2 >= 1f) {
+                val d = sqrt(d2)
+                val tang = ax * -dy + ay * dx
+                closeSide += (tang / d) * (1f - d / near)
+            }
+        }
+        if (abs(closeSide) > 0.05f) return if (closeSide > 0f) -1f else 1f
+        val nearIdx = if (nearHoldIdx >= 0) nearHoldIdx else nearAnyIdx
+        val nearD = if (nearHoldIdx >= 0) sqrt(nearHoldD2) else if (nearAnyIdx >= 0) sqrt(nearAnyD2) else 0f
+        if (nearIdx >= 0 && nearD > far) {
+            val tang = (v.x[nearIdx] - sx) * -dy + (v.y[nearIdx] - sy) * dx
+            if (abs(tang) > 0.1f * nearD) return if (tang > 0f) 1f else -1f
+        }
+        val tf = v.facing[target]
+        if (!tf.isNaN()) {
+            val rad = Math.toRadians(tf.toDouble())
+            val fx = cos(rad).toFloat(); val fy = sin(rad).toFloat()
+            if (dx * fx + dy * fy > -0.5f) {
+                val cross = fx * dy - fy * dx
+                if (abs(cross) > 0.1f) return if (cross > 0f) 1f else -1f
+            }
+        }
+        val vt = (v.vx[self] - v.vx[target]) * -dy + (v.vy[self] - v.vy[target]) * dx
+        if (abs(vt) > Tuning.strafeKeep) return if (vt > 0f) 1f else -1f
+        var enemySide = 0f
+        val thr2 = Tuning.threatRange * Tuning.threatRange
+        for (e in 0 until v.n) {
+            if (e == target || v.owner[e] == own || v.owner[e] !in 0..1) continue
+            val ex = v.x[e] - sx; val ey = v.y[e] - sy
+            val d2 = ex * ex + ey * ey
+            if (d2 > thr2 || d2 < 1f) continue
+            val d = sqrt(d2)
+            val tang = ex * -dy + ey * dx
+            enemySide += (tang / d) * (1f - d / Tuning.threatRange)
+        }
+        if (abs(enemySide) > 0.05f) return if (enemySide > 0f) -1f else 1f
+        return 1f
     }
 
     /** One candidate's score (higher is better); [field]: the retreat field's value at its end, not the goal distance. */
-    fun score(v: SteerView, self: Int, cvx: Float, cvy: Float, gx: Float, gy: Float, field: Boolean = false): Float {
+    fun score(v: SteerView, self: Int, cvx: Float, cvy: Float, gx: Float, gy: Float, field: Boolean = false,
+              retreatSafe: Boolean = false): Float {
         prepare(v, self, sqrt(cvx * cvx + cvy * cvy))
-        return scorePrepared(v, self, cvx, cvy, gx, gy, field)
+        return scorePrepared(v, self, cvx, cvy, gx, gy, field, retreatSafe)
     }
 
     /**
@@ -435,7 +575,8 @@ object Steer {
     }
 
     /** [score] on [prepare]'s scratch for [self] (same terms, in the same order). */
-    private fun scorePrepared(v: SteerView, self: Int, cvx: Float, cvy: Float, gx: Float, gy: Float, field: Boolean): Float {
+    private fun scorePrepared(v: SteerView, self: Int, cvx: Float, cvy: Float, gx: Float, gy: Float, field: Boolean,
+                              retreatSafe: Boolean = false): Float {
         val sx = v.x[self]; val sy = v.y[self]
         var collideAt = Float.MAX_VALUE
         var lines = 0
@@ -481,8 +622,12 @@ object Steer {
             if (v.pLineA[j] && segmentDist2(v.pLineAQx[j], v.pLineAQy[j], px, py, v.pTx, v.pTy) < v.pLineAThr[j]) lines++
             if (v.pLineB[j] && segmentDist2(px, py, v.pLineBAx[j], v.pLineBAy[j], v.pLineBTx[j], v.pLineBTy[j]) < v.pOwnThr) lines++
         }
-        val goal = if (field) Tuning.fieldScale * fieldValue(v, self, sx + cvx * Tuning.steerLook, sy + cvy * Tuning.steerLook)
-            else { val ex = sx + cvx * Tuning.steerLook - gx; val ey = sy + cvy * Tuning.steerLook - gy; -sqrt(ex * ex + ey * ey) }
+        val endX = sx + cvx * Tuning.steerLook; val endY = sy + cvy * Tuning.steerLook
+        val goal = if (field) Tuning.fieldScale * fieldValue(v, self, endX, endY)
+            else {
+                val ex = endX - gx; val ey = endY - gy
+                -sqrt(ex * ex + ey * ey) - (if (retreatSafe) Tuning.fieldScale * retreatPenalty(v, self, endX, endY) else 0f)
+            }
         var s = goal - Tuning.lineCost * lines - Tuning.retreatPathCost * blocks - Tuning.laneCost * lanes
         if (collideAt < Float.MAX_VALUE) s -= COLLIDE_COST * (Tuning.steerLook + 0.5f - collideAt)
         return s
@@ -527,6 +672,30 @@ object Steer {
             s += we * 1e-4f * min(d, 4000f)
         }
         return s - Tuning.edgePit * edgePit(v, self, px, py) - allyPull(v, self, px, py)
+    }
+
+    /**
+     * Safety cost (>= 0) at (px, py) for a retreat-flanking ship already outside [beyondBuffer]: penalises entering
+     * any unshadowed enemy's gun reach or closing buffer, a map-edge pit, or drifting past [allyPull] so flanking never
+     * steps back into danger.
+     */
+    fun retreatPenalty(v: SteerView, self: Int, px: Float, py: Float): Float {
+        val own = v.owner[self]
+        var pen = 0f
+        for (e in 0 until v.n) {
+            val we = v.weight[e]
+            if (we <= 0f || v.owner[e] == own || v.owner[e] !in 0..1) continue
+            val dx = px - v.x[e]; val dy = py - v.y[e]
+            val d = sqrt(dx * dx + dy * dy)
+            val r = v.reach[e] + v.r[self] + RetreatField.MARGIN
+            val safe = max(r, v.reach[e] + v.r[self] + v.closing[e])
+            if (d < safe) {
+                val sh = shadow(v, self, e, px, py, d)
+                pen += if (d < r) we * (1f + (r - d) / max(r, 1f)) * (1f - sh)
+                    else 0.5f * we * (safe - d) / max(safe - r, 1f) * (1f - sh)
+            }
+        }
+        return pen + Tuning.edgePit * edgePit(v, self, px, py) + allyPull(v, self, px, py)
     }
 
     /**
