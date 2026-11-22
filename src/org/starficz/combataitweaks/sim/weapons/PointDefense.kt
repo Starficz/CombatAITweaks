@@ -109,6 +109,12 @@ class PdFire(
 
     /** Farthest any PD weapon reaches from the ship's centre (range + mount offset): missiles beyond it are skipped. */
     private val reach = pd.weapons.maxOfOrNull { it.range + sqrt(it.mountX * it.mountX + it.mountY * it.mountY) } ?: 0f
+    internal val maxReach: Float = reach + maxFade
+    internal val isStepwise: Boolean get() = stepwise
+    internal fun timelineX(i: Int): Float = timeline.x[i]
+    internal fun timelineY(i: Int): Float = timeline.y[i]
+    internal fun isSilentAt(i: Int): Boolean = (i >= offFrom && i < offUntil) || silent?.invoke() == true
+    internal fun resolveBeforeStep(i: Int) = resolveBefore(i)
 
     inner class Track(private var hp: Float, private val radius: Float) {
         // made when the missile first comes within reach: most missiles of most branches never do
@@ -116,12 +122,19 @@ class PdFire(
         private var firing = EMPTY
         private var pending = EMPTY
         private var near = false
-        private val out = FloatArray(1)
+        @JvmField internal var defIndex: Int = -1
+        @JvmField internal var lastStep: Int = -1
 
         /** The damage this ship's PD lands on the missile in step [i] (fleet-wide PD sums it over the defenders). */
         fun landingAt(i: Int): Float {
             if (stepwise) resolveBefore(i)
             return if (pending.isEmpty()) 0f else pending[i]
+        }
+
+        internal fun landingRaw(i: Int): Float = if (pending.isEmpty()) 0f else pending[i]
+
+        internal fun clearIfNear() {
+            if (near) { java.util.Arrays.fill(inRange, 0f); java.util.Arrays.fill(firing, 0f); near = false }
         }
 
         /** Adds [d] to the damage landing on it at step [land] (the step-wise resolution). */
@@ -233,18 +246,26 @@ class PdFire(
         // (perf) out of reach before the silence callback (both only return)
         if (cdx * cdx + cdy * cdy > r * r) return
         if (silent?.invoke() == true) return
+        registerChecked(t, i, x, y, vx, vy, ax, ay, sx, sy)
+    }
+
+    /** Fast path called by [PdFleet] once step, silence, and outer reach radius have already been checked. */
+    internal fun registerChecked(
+        t: Track, i: Int, x: Float, y: Float, vx: Float, vy: Float, ax: Float, ay: Float, sx: Float, sy: Float,
+    ) {
         candStep = i
         val facing = timeline.facing[i]
         // the ship's facing at step i is fixed: its cos and sin once per step, not per missile
         if (regStep != i) { regCos = kotlin.math.cos(facing * DEG_TO_RAD); regSin = kotlin.math.sin(facing * DEG_TO_RAD); regStep = i }
         val c = regCos; val s = regSin
+        val mr = t.missileRadius
         for (k in 0 until n) {
             val w = pd.weapons[k]
             val mx = sx + w.mountX * c - w.mountY * s
             val my = sy + w.mountX * s + w.mountY * c
             val dx = x - mx; val dy = y - my
             val extra = if (aitPd && fadeOf != null) max(0f, fadeOf[k]) * 0.75f else 0f
-            val wr = w.range + extra + t.missileRadius
+            val wr = w.range + extra + mr
             if (dx * dx + dy * dy > wr * wr) continue
             if (w.arc < 360f && abs(shortestRotation(facing + w.slotAngle, angleOf(dx, dy))) > w.arc / 2f + 7.5f) continue
             if (cCount == cK.size) {

@@ -46,8 +46,26 @@ class Snapshot(
     val aitSettings: Map<String, String> = emptyMap(),
 ) {
     /** [inputs] with every ship's defences and point defense ([extraDefenses]). */
-    fun fullInputs(): DamageInputs = DamageInputs(inputs.shooters, inputs.shots, inputs.missiles,
-        inputs.defenses + extraDefenses, inputs.rules, inputs.pointDefense + extraPointDefense)
+    @delegate:Transient
+    private val fullInputsCache: DamageInputs by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        DamageInputs(inputs.shooters, inputs.shots, inputs.missiles,
+            inputs.defenses + extraDefenses, inputs.rules, inputs.pointDefense + extraPointDefense)
+    }
+
+    fun fullInputs(): DamageInputs = fullInputsCache
+
+    /** Per-ship [VanillaRanges] (pure function of `vanilla[id]` and collision radius), built once per snapshot. */
+    @delegate:Transient
+    internal val vanillaRangesCache: Map<String, VanillaRanges> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (vanilla.isEmpty()) emptyMap()
+        else HashMap<String, VanillaRanges>(vanilla.size * 2).also { out ->
+            for (s in ships) vanilla[s.id]?.let { out[s.id] = VanillaRanges(it, s.collisionRadius) }
+        }
+    }
+
+    /** Per-ship AI Tweaks weapon groups ([org.starficz.combataitweaks.sim.vanilla.findAitGroups]), shared across sims. */
+    @Transient
+    internal val aitGroupsByShip = java.util.concurrent.ConcurrentHashMap<String, List<org.starficz.combataitweaks.sim.vanilla.AitWeaponGroup>>()
 
     fun encode(): String {
         val w = JsonW()

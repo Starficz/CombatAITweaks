@@ -122,7 +122,7 @@ class VanillaSim(
         val info = snap.vanilla[id]
         val def = inputs.defenses[id]
         val shooter = inputs.shooterById[id]
-        val ranges = info?.let { VanillaRanges(it, ship.collisionRadius) }
+        val ranges = snap.vanillaRangesCache[id] ?: info?.let { VanillaRanges(it, ship.collisionRadius) }
         val body = Body(ship)
         /**
          * Engine limits without a system, this step: with or without the zero-flux boost ([boostTick]); [lim] is this
@@ -707,9 +707,13 @@ class VanillaSim(
             }
             if (ws.isNotEmpty()) pdOfSide.getOrPut(f.ship.owner) { ArrayList() } += PdFire(PointDefense(ws, f.ship.collisionRadius), f.tl, null, silent = { f.holdFire })
         }
-        for (a in agents) if (a.def != null) missiles[a.id] = MissileSim(a.def, a.owner, a.tl, pd = inputs.pointDefense[a.id],
-            fleetPd = pdOfSide[a.owner] ?: emptyList())
-            .also { it.audit = audit }
+        val pdFleetBySide = arrayOf(pdOfSide[0]?.let { PdFleet(it) }, pdOfSide[1]?.let { PdFleet(it) })
+        for (a in agents) if (a.def != null) {
+            val fleet = if (a.owner in 0..1) pdFleetBySide[a.owner] else null
+            missiles[a.id] = MissileSim(a.def, a.owner, a.tl, pd = inputs.pointDefense[a.id],
+                fleetPd = if (fleet == null) pdOfSide[a.owner] ?: emptyList() else null)
+                .also { it.pdFleet = fleet; it.audit = audit }
+        }
         for (m in inputs.missiles) missiles[m.targetId ?: continue]?.launch(m)
         // projectiles already in flight at the snapshot: position, velocity and time left
         val shots = inputs.shots.map { floatArrayOf(it.x, it.y, it.timeLeft) }.toMutableList()
@@ -729,8 +733,13 @@ class VanillaSim(
         val launchedConsumed = IntArray(sinkIds.size)
         val missileConsumed = IntArray(sinkIds.size)
         val queueOf = Array(agents.size) { queues[agents[it].id] }
+        val sinkAt = Array(agents.size) { sinkOf[agents[it].id] }
+        val shipBlockerGrid = SpatialGrid(512f, agents.size)
+        val fighterBlockerGrid = SpatialGrid(512f, fighters.size.coerceAtLeast(8))
         // missiles run into other hostile ships on the way (engine collisions; v3.5 4c): those ships take the hit
-        missileBlockers(sinkOf) { k, h -> queueOf[k]?.add(h) }.let { blk -> for (ms in missiles.values) ms.blockers = blk }
+        missileBlockers(sinkAt, shipBlockerGrid, fighterBlockerGrid) { k, h -> queueOf[k]?.add(h) }.let { blk ->
+            for (ms in missiles.values) ms.blockers = blk
+        }
         // missiles whose target died re-acquire the nearest hostile ship (MissileAI.acquireAndPrepare)
         val missileRepick = nearestMissileSim(missiles)
         // each gun's ship; the missile sims in the map's order with their target's owner (the PD hold)
@@ -1019,6 +1028,9 @@ class VanillaSim(
         }
         /** Shots in flight, each sink's new hits and missiles, fighters' damage. */
         fun hitStep(i: Int, time: Float, stepEnd: Float) {
+            pdFleetBySide[0]?.prepare(i)
+            pdFleetBySide[1]?.prepare(i)
+            fillBlockerGrids(sinkAt, shipBlockerGrid, fighterBlockerGrid)
             // shots in flight: one step along their path, onto the first hostile ship whose hit circle they cross
             var si = 0
             // the ships a shot can hit this step (defences, alive), packed once per step: nothing in the shot loop

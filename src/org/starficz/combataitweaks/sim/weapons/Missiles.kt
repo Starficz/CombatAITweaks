@@ -51,6 +51,8 @@ class MissileSim(
      */
     private val fleetPd: List<PdFire>? = null,
 ) {
+    /** Per-side spatial index for fleet PD; set by `VanillaSim` to avoid per-missile track allocations. */
+    internal var pdFleet: PdFleet? = null
     private val pdFire = pd?.takeIf { it.weapons.isNotEmpty() }?.let {
         if (pdOff == null) PdFire(it, timeline, pool)
         else PdFire(it, timeline, pool, (pdOff.first / DT).toInt(),
@@ -90,8 +92,9 @@ class MissileSim(
         var dem = m.demState
         var demElapsed = m.demElapsed
         var pvx = m.vx; var pvy = m.vy
-        /** The PD tracking it (one per defending ship), and its hitpoints left. */
+        /** The PD tracking it (one per defending ship), lazily tracked via [pdFleet] or eagerly via [fleetPd]. */
         var tracks: Array<PdFire.Track>? = null
+        var activeTracks: ArrayList<PdFire.Track>? = null
         var hp = m.hitpoints
         /** Step-wise flights: the next step to fly. */
         var next = 0
@@ -156,8 +159,9 @@ class MissileSim(
         for (i in 0 until steps) if (stepFlight(f, i, queue, subShots)) return
     }
 
-    /** The PD trackers for missile [m]: every defender's (fleet-wide) or the target's own; null when none. */
+    /** The PD trackers for missile [m]: every defender's (fleet-wide) or the target's own; null when none or [pdFleet] handles it. */
     private fun tracksFor(m: InFlightMissile): Array<PdFire.Track>? {
+        if (pdFleet != null) return null
         val list = fleetPd?.mapNotNull { it.track(m.hitpoints, m.radius) } ?: listOfNotNull(pdFire?.track(m.hitpoints, m.radius))
         return if (list.isEmpty()) null else list.toTypedArray()
     }
@@ -168,12 +172,24 @@ class MissileSim(
         val info = m.info
         val lifespan = info.maxFlightTime + info.flameoutTime
         val tracks = f.tracks
+        val pf = pdFleet
         if (f.flight < 0f) { f.flight += DT; return false }
         // destroyed by a hostile missile it ran into ([missileClash])
         if (f.clashed) { intercepted++; audit?.missileEnd(m, FireAudit.Fate.BLOCKED); return true }
         // a triggered DEM flies on until its sequence ends (DEMScript sets its flight time to 10000)
         if (f.flight >= lifespan && f.dem == DemState.WAIT) { audit?.missileEnd(m, FireAudit.Fate.EXPIRED); return true }
-        if (tracks != null) {
+        if (pf != null) {
+            val act = f.activeTracks
+            if (act != null) {
+                pf.beforeStep(i)
+                var d = 0f
+                for (q in 0 until act.size) d += act[q].landingRaw(i)
+                if (d > 0f) {
+                    f.hp -= d
+                    if (f.hp <= 0f) { intercepted++; audit?.missileEnd(m, FireAudit.Fate.PD); return true }
+                }
+            }
+        } else if (tracks != null) {
             var d = 0f
             for (t in tracks) d += t.landingAt(i)
             if (d > 0f) {
@@ -213,7 +229,12 @@ class MissileSim(
             }
         }
         if (done) return true
-        if (tracks != null) {
+        if (pf != null) {
+            if (m.hitpoints > 0f) {
+                val ax = (f.vx - f.pvx) / DT; val ay = (f.vy - f.pvy) / DT
+                f.activeTracks = pf.engage(f.activeTracks, i, f.x, f.y, f.vx, f.vy, ax, ay, m.hitpoints, m.radius)
+            }
+        } else if (tracks != null) {
             val ax = (f.vx - f.pvx) / DT; val ay = (f.vy - f.pvy) / DT
             for (t in tracks) t.engage(i, f.x, f.y, f.vx, f.vy, ax, ay)
         }
@@ -442,8 +463,35 @@ class MissileSim(
 
     internal fun hasLive(): Boolean = live.isNotEmpty()
 
+    private var liveMinX = 0f
+    private var liveMaxX = 0f
+    private var liveMinY = 0f
+    private var liveMaxY = 0f
+    private var liveMaxRad = 0f
+    private var liveBoundsValid = false
+
+    internal fun updateLiveBounds() {
+        var minX = Float.POSITIVE_INFINITY; var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY; var maxY = Float.NEGATIVE_INFINITY
+        var maxR = 0f; var any = false
+        for (k in live.indices) {
+            val f = live[k]
+            if (f.flight < 0f || f.clashed || f.m.info.isMine) continue
+            any = true
+            if (f.x < minX) minX = f.x; if (f.x > maxX) maxX = f.x
+            if (f.y < minY) minY = f.y; if (f.y > maxY) maxY = f.y
+            if (f.m.radius > maxR) maxR = f.m.radius
+        }
+        liveBoundsValid = any
+        liveMinX = minX; liveMaxX = maxX; liveMinY = minY; liveMaxY = maxY; liveMaxRad = maxR
+    }
+
     /** [missileClash] between this sim's live missiles and [o]'s (hostile to them). */
     internal fun clashWith(o: MissileSim) {
+        if (!liveBoundsValid || !o.liveBoundsValid) return
+        val pad = liveMaxRad + o.liveMaxRad
+        if (liveMaxX + pad < o.liveMinX || o.liveMaxX + pad < liveMinX ||
+            liveMaxY + pad < o.liveMinY || o.liveMaxY + pad < liveMinY) return
         for (p in live.indices) {
             val f = live[p]
             if (f.flight < 0f || f.clashed || f.m.info.isMine) continue
@@ -966,6 +1014,26 @@ class MissileSim(
     }
 }
 
+internal fun VanillaSim.fillBlockerGrids(
+    sinks: Array<FireControl?>,
+    shipGrid: SpatialGrid,
+    fighterGrid: SpatialGrid,
+) {
+    shipGrid.clear()
+    for (a in agents) {
+        if (a.owner !in 0..1 || a.phased || !alive(a)) continue
+        val s = sinks[a.index] ?: continue
+        shipGrid.add(a.index, a.body.x, a.body.y, s.target.hitRadius + 11f)
+    }
+    fighterGrid.clear()
+    val fs = fighterList
+    for (q in fs.indices) {
+        val fi = fs[q]
+        if (fi.dead || fi.ship.owner !in 0..1) continue
+        fighterGrid.add(q, fi.body.x, fi.body.y, fi.ship.collisionRadius + 1f)
+    }
+}
+
 /**
  * The vanilla sim's [MissileBlockers]: a missile's step against every live, unphased ship hostile to it other than its
  * target (vanilla's engine collides a missile with the first ship in its path); within the ship's autofire effective
@@ -973,42 +1041,48 @@ class MissileSim(
  * handed to [deliver] with its agent index; MISSILE_FF missiles also hit their own side's ships (not the launcher), and
  * hostile fighters take it within their collision radius (their hit queue). Flares aren't in the sim (no flare model).
  */
-internal fun VanillaSim.missileBlockers(sinks: Map<String, FireControl>, deliver: (Int, Hit) -> Unit): MissileBlockers {
-    val sinkAt = Array(agents.size) { sinks[agents[it].id] }
+internal fun VanillaSim.missileBlockers(
+    sinkAt: Array<FireControl?>,
+    shipGrid: SpatialGrid,
+    fighterGrid: SpatialGrid,
+    deliver: (Int, Hit) -> Unit,
+): MissileBlockers {
     return MissileBlockers { m, x0, y0, x1, y1, time, i ->
         val dx = x1 - x0; val dy = y1 - y0
         val len2 = dx * dx + dy * dy
-        // (perf) a ship or fighter farther than the step's length + its radius + 1 from its start can't come within
-        // that radius of it: skipped before the exact test (which rejects it too), and before the id comparisons
         val len = sqrt(len2)
+        val minX = min(x0, x1); val maxX = max(x0, x1)
+        val minY = min(y0, y1); val maxY = max(y0, y1)
         var hitK = -1; var best = 2f
-        for (a in agents) {
-            if (a.owner !in 0..1) continue
-            val s = sinkAt[a.index] ?: continue
-            val ax = a.body.x - x0; val ay = a.body.y - y0
-            val pre = len + s.target.hitRadius + 11f
-            if (ax * ax + ay * ay > pre * pre) continue
+        shipGrid.forEachNear(minX, minY, maxX, maxY, 0f) { sl ->
+            val a = agents[shipGrid.id[sl]]
+            val s = sinkAt[a.index]!!
+            val ax = shipGrid.x[sl] - x0; val ay = shipGrid.y[sl] - y0
+            val pre = len + shipGrid.r[sl]
+            if (ax * ax + ay * ay > pre * pre) return@forEachNear
             // MISSILE_FF also hits its own side (A.java:74-79: MISSILE_FF vs SHIP any owner), never its launcher
-            if ((a.owner == m.owner && (!m.friendlyFire || a.id == m.sourceId)) || a.id == m.targetId || a.phased || !alive(a)) continue
+            if ((a.owner == m.owner && (!m.friendlyFire || a.id == m.sourceId)) || a.id == m.targetId) return@forEachNear
             val t = if (len2 <= 1e-6f) 0f else ((ax * dx + ay * dy) / len2).coerceIn(0f, 1f)
+            if (t > best || (t == best && hitK in 0..a.index)) return@forEachNear
             val qx = ax - dx * t; val qy = ay - dy * t
             val q2 = qx * qx + qy * qy
             val rMax = s.target.hitRadius + 10f
-            if (q2 > rMax * rMax || t >= best) continue
+            if (q2 > rMax * rMax) return@forEachNear
             val r = s.effRadius(x0, y0, i)
             if (q2 <= r * r) { best = t; hitK = a.index }
         }
         // hostile fighters in the path (MISSILE_* vs FIGHTER, hostile only): within their collision radius
         var hitF = -1
         val fs = fighterList
-        for (q in fs.indices) {
+        fighterGrid.forEachNear(minX, minY, maxX, maxY, 0f) { sl ->
+            val q = fighterGrid.id[sl]
             val fi = fs[q]
-            if (fi.dead || fi.ship.owner == m.owner || fi.ship.owner !in 0..1) continue
-            val ax = fi.body.x - x0; val ay = fi.body.y - y0
-            val pre = len + fi.ship.collisionRadius + 1f
-            if (ax * ax + ay * ay > pre * pre) continue
+            if (fi.ship.owner == m.owner) return@forEachNear
+            val ax = fighterGrid.x[sl] - x0; val ay = fighterGrid.y[sl] - y0
+            val pre = len + fighterGrid.r[sl]
+            if (ax * ax + ay * ay > pre * pre) return@forEachNear
             val t = if (len2 <= 1e-6f) 0f else ((ax * dx + ay * dy) / len2).coerceIn(0f, 1f)
-            if (t >= best) continue
+            if (t > best || (t == best && (hitF < 0 || q >= hitF))) return@forEachNear
             val qx = ax - dx * t; val qy = ay - dy * t
             val r = fi.ship.collisionRadius
             if (qx * qx + qy * qy <= r * r) { best = t; hitF = q }
@@ -1030,6 +1104,7 @@ internal fun VanillaSim.missileBlockers(sinks: Map<String, FireControl>, deliver
  * on its hitpoints and is lost when they run out.
  */
 internal fun missileClash(sims: Array<MissileSim>) {
+    for (a in sims.indices) if (sims[a].hasLive()) sims[a].updateLiveBounds()
     for (a in sims.indices) {
         if (!sims[a].hasLive()) continue
         for (b in a + 1 until sims.size) {

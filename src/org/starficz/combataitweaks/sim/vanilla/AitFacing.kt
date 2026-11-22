@@ -21,9 +21,35 @@ internal class AitWeaponGroup(
     val weapons: List<SimWeapon>,
     val defaultFacing: Float,
     val maxRange: Float,
+    val peakDps: FloatArray = FloatArray(weapons.size) { effectivePeakDps(weapons[it]) },
 )
 
-private class AitDpsArc(val facing: Float, val angle: Float, val dps: Float)
+private class AitFacingScratch {
+    var arcFacing = FloatArray(32)
+    var arcAngle = FloatArray(32)
+    var arcHalfMinus = FloatArray(32)
+    var arcDps = FloatArray(32)
+    var boundFacing = FloatArray(64)
+    var boundSrc = IntArray(64)
+    var iFacing = 0f
+    var iAngle = 0f
+
+    fun ensureArcs(nArcs: Int) {
+        if (arcFacing.size < nArcs) {
+            arcFacing = FloatArray(nArcs)
+            arcAngle = FloatArray(nArcs)
+            arcHalfMinus = FloatArray(nArcs)
+            arcDps = FloatArray(nArcs)
+        }
+        val nBounds = nArcs * 2
+        if (boundFacing.size < nBounds) {
+            boundFacing = FloatArray(nBounds)
+            boundSrc = IntArray(nBounds)
+        }
+    }
+}
+
+private val aitFacingScratch = ThreadLocal.withInitial { AitFacingScratch() }
 
 /** Overrides vanilla's [current] facing with AI Tweaks' `ExtendedShipAI.controlFacing` when enabled for [a]. */
 internal fun VanillaSim.aitOverrideFacing(a: Agent, t: Agent, current: Float): Float {
@@ -38,7 +64,7 @@ internal fun VanillaSim.aitOverrideFacing(a: Agent, t: Agent, current: Float): F
  * `weaponGroup.maxRange * 1.75f * 1.75f` (matching `ExtendedShipAI.controlFacing` v2.2.11).
  */
 internal fun VanillaSim.aitAttackFacing(a: Agent, t: Agent): Float {
-    val groups = a.aitGroupsCache ?: findAitGroups(a).also { a.aitGroupsCache = it }
+    val groups = a.aitGroupsCache ?: snap.aitGroupsByShip.computeIfAbsent(a.id) { findAitGroups(a) }.also { a.aitGroupsCache = it }
     val dx = t.body.x - a.body.x
     val dy = t.body.y - a.body.y
     val directBearing = angleOf(dx, dy)
@@ -131,33 +157,78 @@ internal fun computeAitGroupFacing(
 ): Float {
     val direct = angleOf(tx - sx, ty - sy)
     val defaultFacing = normalizeAngle(direct - group.defaultFacing)
-    if (group.weapons.isEmpty()) return defaultFacing
+    val nw = group.weapons.size
+    if (nw == 0) return defaultFacing
 
+    val sc = aitFacingScratch.get()
+    val nArcs = nw * 2 + 1
+    sc.ensureArcs(nArcs)
+    val aFacing = sc.arcFacing; val aAngle = sc.arcAngle; val aHalfMinus = sc.arcHalfMinus; val aDps = sc.arcDps
     val cosF = cos(defaultFacing * DEG_TO_RAD)
     val sinF = sin(defaultFacing * DEG_TO_RAD)
     val r = targetRadius * 0.7f
-    val arcs = ArrayList<AitDpsArc>(group.weapons.size * 2 + 1)
+    val peaks = group.peakDps
 
-    for (w in group.weapons) {
+    var ai = 0
+    for (wi in 0 until nw) {
+        val w = group.weapons[wi]
         val mx = sx + w.mountX * cosF - w.mountY * sinF
         val my = sy + w.mountX * sinF + w.mountY * cosF
-        val (iFacing, iAngle) = interceptArc(mx, my, svx, svy, tx, ty, tvx, tvy, r, w, accBase)
+        interceptArc(mx, my, svx, svy, tx, ty, tvx, tvy, r, w, accBase, sc)
         val wArcFacing = normalizeAngle(defaultFacing + w.slotAngle)
-        val offsetFacing = normalizeAngle(iFacing - wArcFacing)
-        arcs += AitDpsArc(offsetFacing, min(360f, abs(w.arc)), 1f)
-        arcs += AitDpsArc(offsetFacing, min(360f, iAngle + min(360f, abs(w.arc))), effectivePeakDps(w))
+        val offsetFacing = normalizeAngle(sc.iFacing - wArcFacing)
+        val wArc = min(360f, abs(w.arc))
+        aFacing[ai] = offsetFacing; aAngle[ai] = wArc; aHalfMinus[ai] = wArc * 0.5f - 0.1f; aDps[ai] = 1f; ai++
+        val ang2 = min(360f, sc.iAngle + wArc)
+        aFacing[ai] = offsetFacing; aAngle[ai] = ang2; aHalfMinus[ai] = ang2 * 0.5f - 0.1f; aDps[ai] = peaks[wi]; ai++
     }
-    arcs += AitDpsArc(180f, 200f, -1e9f)
+    val lastArc = ai
+    aFacing[ai] = 180f; aAngle[ai] = 200f; aHalfMinus[ai] = 99.9f; aDps[ai] = -1e9f
+
+    val nBounds = nArcs * 2
+    val bFacing = sc.boundFacing; val bSrc = sc.boundSrc
+    var bi = 0
+    for (a in 0 until nArcs) {
+        val h = aAngle[a] * 0.5f
+        bFacing[bi] = normalizeAngle(aFacing[a] - h); bSrc[bi] = a; bi++
+        bFacing[bi] = normalizeAngle(aFacing[a] + h); bSrc[bi] = -1; bi++
+    }
+    // Stable insertion sort preserves exact TimSort tie order with zero boxing
+    for (p in 1 until nBounds) {
+        val kf = bFacing[p]; val ks = bSrc[p]
+        var q = p - 1
+        while (q >= 0 && bFacing[q] > kf) {
+            bFacing[q + 1] = bFacing[q]; bSrc[q + 1] = bSrc[q]; q--
+        }
+        bFacing[q + 1] = kf; bSrc[q + 1] = ks
+    }
 
     var bestDps = -Float.MAX_VALUE
     var bestOffset = 0f
-    for (sub in splitAitArcs(arcs)) {
-        if (sub.dps <= 0f) continue
-        val half = max(0f, sub.angle - 2.5f) * 0.5f
-        val worldFacing = normalizeAngle(defaultFacing + sub.facing)
-        val offset = arcDistanceTo(worldFacing, half, defaultFacing)
-        if (sub.dps > bestDps || (sub.dps == bestDps && abs(offset) < abs(bestOffset))) {
-            bestDps = sub.dps
+    for (i in 0 until nBounds) {
+        val nextIdx = if (i + 1 < nBounds) i + 1 else 0
+        var angle = bFacing[nextIdx] - bFacing[i]
+        if (i + 1 >= nBounds) angle += 360f
+        val facing = normalizeAngle(bFacing[i] + angle * 0.5f)
+        val half = angle * 0.5f
+        val sSrc = bSrc[i]
+        var dSent = facing - 180f
+        if (dSent < 0f) dSent = -dSent
+        if (dSent > 180f) dSent = 360f - dSent
+        if (sSrc == lastArc || dSent <= 99.9f + half) continue
+        var dps = 0f
+        for (a in 0 until lastArc) {
+            var d = facing - aFacing[a]
+            if (d < 0f) d = -d
+            if (d > 180f) d = 360f - d
+            if (a == sSrc || d <= aHalfMinus[a] + half) dps += aDps[a]
+        }
+        if (dps <= 0f) continue
+        val subHalf = max(0f, angle - 2.5f) * 0.5f
+        val worldFacing = normalizeAngle(defaultFacing + facing)
+        val offset = arcDistanceTo(worldFacing, subHalf, defaultFacing)
+        if (dps > bestDps || (dps == bestDps && abs(offset) < abs(bestOffset))) {
+            bestDps = dps
             bestOffset = offset
         }
     }
@@ -167,19 +238,24 @@ internal fun computeAitGroupFacing(
 private fun interceptArc(
     mx: Float, my: Float, svx: Float, svy: Float,
     tx: Float, ty: Float, tvx: Float, tvy: Float, r: Float, w: SimWeapon, accBase: Float,
-): Pair<Float, Float> {
+    sc: AitFacingScratch,
+) {
     val px = tx - mx; val py = ty - my
     if (w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM) {
         val d2 = px * px + py * py
         val ang = if (r * r >= d2) 360f else 2f * atan(r / sqrt(d2 - r * r)) * RAD_TO_DEG
-        return angleOf(px, py) to ang
+        sc.iFacing = angleOf(px, py); sc.iAngle = ang
+        return
     }
     val acc = (accBase - w.accBonus).coerceAtLeast(1f)
     val speed = max(1f, w.speed * acc)
     val rvx = (tvx - svx) / speed
     val rvy = (tvy - svy) / speed
     val d = sqrt(px * px + py * py)
-    if (d <= r || r <= 0f) return angleOf(px, py) to 360f
+    if (d <= r || r <= 0f) {
+        sc.iFacing = angleOf(px, py); sc.iAngle = 360f
+        return
+    }
 
     // Points of tangency to circle (px, py) with radius r from origin
     val r2 = r * r
@@ -190,7 +266,7 @@ private fun interceptArc(
     val a1 = projectileInterceptAngle(hx * ux - hy * uy, hx * uy + hy * ux, rvx, rvy)
     val a2 = projectileInterceptAngle(hx * ux + hy * uy, hx * uy - hy * ux, rvx, rvy)
     val span = shortestRotation(a1, a2)
-    return normalizeAngle(a1 + span * 0.5f) to abs(span)
+    sc.iFacing = normalizeAngle(a1 + span * 0.5f); sc.iAngle = abs(span)
 }
 
 private fun projectileInterceptAngle(px: Float, py: Float, rvx: Float, rvy: Float): Float {
@@ -219,34 +295,6 @@ private fun projectileInterceptAngle(px: Float, py: Float, rvx: Float, rvy: Floa
     }
     if (t.isNaN()) t = 1e7f
     return angleOf(px + rvx * t, py + rvy * t)
-}
-
-private fun splitAitArcs(arcs: List<AitDpsArc>): List<AitDpsArc> {
-    class Lim(val facing: Float, val source: AitDpsArc?)
-    val bounds = ArrayList<Lim>(arcs.size * 2)
-    for (arc in arcs) {
-        val h = arc.angle * 0.5f
-        bounds += Lim(normalizeAngle(arc.facing - h), arc)
-        bounds += Lim(normalizeAngle(arc.facing + h), null)
-    }
-    bounds.sortBy { it.facing }
-    val out = ArrayList<AitDpsArc>(bounds.size)
-    for (i in bounds.indices) {
-        val start = bounds[i]
-        val end = bounds[(i + 1) % bounds.size]
-        var angle = end.facing - start.facing
-        if (i + 1 >= bounds.size) angle += 360f
-        val facing = normalizeAngle(start.facing + angle * 0.5f)
-        val half = angle * 0.5f
-        var dps = 0f
-        for (a in arcs) {
-            if (a === start.source || abs(shortestRotation(a.facing, facing)) <= a.angle * 0.5f + half - 0.1f) {
-                dps += a.dps
-            }
-        }
-        out += AitDpsArc(facing, angle, dps)
-    }
-    return out
 }
 
 private fun arcDistanceTo(arcFacing: Float, halfAngle: Float, dir: Float): Float {

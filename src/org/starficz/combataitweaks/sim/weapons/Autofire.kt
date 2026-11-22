@@ -212,6 +212,20 @@ class Volley(
     private var fightersOnly = false
     private var mountCos = 1f
     private var mountSin = 0f
+    private val isFighter = BooleanArray(targets.size) { targets[it].target.hullClass == HullClass.FIGHTER }
+    private val allTargets = IntArray(targets.size) { it }
+    private val shipTargets: IntArray
+    private val fighterTargets: IntArray
+    init {
+        var nShip = 0
+        for (t in targets.indices) if (!isFighter[t]) nShip++
+        val ships = IntArray(nShip)
+        val ftrs = IntArray(targets.size - nShip)
+        var si = 0; var fi = 0
+        for (t in targets.indices) if (isFighter[t]) ftrs[fi++] = t else ships[si++] = t
+        shipTargets = ships
+        fighterTargets = ftrs
+    }
 
     /**
      * Vanilla's autofire target choice per weapon (private.java:112-129, 188-216, 235-358, RC7), each weapon on its own
@@ -231,7 +245,7 @@ class Volley(
         if (!due) return
         val sx = timeline.x[i]; val sy = timeline.y[i]; val sf = timeline.facing[i]
         mountCos = kotlin.math.cos(sf * DEG_TO_RAD); mountSin = kotlin.math.sin(sf * DEG_TO_RAD)
-        // nothing within any weapon's reach: every pick comes out empty (exact cull: the search's own range test)
+        // nothing within any weapon's reach: every pick comes out empty (exact cull: early break)
         var anyNear = false
         val reach = if (aitTargets) shooter.maxRange * 1.5f + 400f else shooter.maxRange + 200f
         pass.at(i)
@@ -402,7 +416,9 @@ class Volley(
         val my = sy + w.mountX * mountSin + w.mountY * mountCos
         val rng = gunnery.range(k)
         val px = pass.x; val py = pass.y; val ph = pass.hit
-        for (t in targets.indices) {
+        val list = if (fightersOnly) fighterTargets else allTargets
+        for (li in list.indices) {
+            val t = list[li]
             val cdx = px[t] - mx; val cdy = py[t] - my
             val far = rng + ph[t] + 10f
             if (cdx * cdx + cdy * cdy > far * far) continue
@@ -508,13 +524,17 @@ class Volley(
     }
 
     /** AI Tweaks `SelectTarget.evaluateTarget`: intercept distance + barrel angle offset. */
-    private fun aitEval(k: Int, ti: Int, i: Int, sx: Float, sy: Float, sf: Float, engRange: Float): Float {
+    private fun aitEval(
+        k: Int, ti: Int, i: Int, sx: Float, sy: Float, sf: Float, engRange: Float, leadReady: Boolean = false,
+    ): Float {
         val w = weapons[k]
         val t = targets[ti]
         val mx = sx + w.mountX * mountCos - w.mountY * mountSin
         val my = sy + w.mountX * mountSin + w.mountY * mountCos
-        gunnery.prepareSink(t, i, sx, sy)
-        gunnery.leadFor(k, w, mx, my)
+        if (!leadReady) {
+            gunnery.prepareSink(t, i, sx, sy)
+            gunnery.leadFor(k, w, mx, my)
+        }
         val dx = gunnery.leadX - mx; val dy = gunnery.leadY - my
         val dist = max(1f, sqrt(dx * dx + dy * dy))
         val tx = t.targetTimeline.x[i] - mx; val ty = t.targetTimeline.y[i] - my
@@ -539,28 +559,36 @@ class Volley(
         k: Int, i: Int, sx: Float, sy: Float, sf: Float, engRange: Float,
         allowShips: Boolean, allowFighters: Boolean, bypassShieldsOnly: Boolean = false,
     ): Int {
-        fun ok(ti: Int): Boolean {
-            val isFtr = targets[ti].target.hullClass == HullClass.FIGHTER
-            if (if (isFtr) !allowFighters else !allowShips) return false
-            if (bypassShieldsOnly && (isFtr || !aitBypassesShields(k, ti, i, sx, sy))) return false
-            return true
+        if (!allowShips && !allowFighters) return -1
+        if (shipTarget >= 0 && (if (isFighter[shipTarget]) allowFighters else allowShips) &&
+            aitCanEngage(k, shipTarget, i, sx, sy, sf, engRange) &&
+            (!bypassShieldsOnly || (!isFighter[shipTarget] && aitBypassesShields(k, shipTarget, i, sx, sy)))) {
+            return shipTarget
         }
-        if (shipTarget >= 0 && ok(shipTarget) && aitCanEngage(k, shipTarget, i, sx, sy, sf, engRange)) return shipTarget
         val cur = current[k]
-        if (cur >= 0 && ok(cur) && aitCanEngage(k, cur, i, sx, sy, sf, engRange)) return cur
+        if (cur >= 0 && (if (isFighter[cur]) allowFighters else allowShips) &&
+            aitCanEngage(k, cur, i, sx, sy, sf, engRange) &&
+            (!bypassShieldsOnly || (!isFighter[cur] && aitBypassesShields(k, cur, i, sx, sy)))) {
+            return cur
+        }
+        val arr = if (allowShips && allowFighters) allTargets else if (allowShips) shipTargets else fighterTargets
+        if (arr.isEmpty()) return -1
         val w = weapons[k]
         val mx = sx + w.mountX * mountCos - w.mountY * mountSin
         val my = sy + w.mountX * mountSin + w.mountY * mountCos
         val searchRange = 1.5f * engRange
+        val searchRange2 = searchRange * searchRange
         val px = pass.x; val py = pass.y
         var best = -1
         var bestEval = Float.MAX_VALUE
-        for (ti in targets.indices) {
-            if (!ok(ti)) continue
+        for (ni in arr.indices) {
+            val ti = arr[ni]
             val cdx = px[ti] - mx; val cdy = py[ti] - my
-            if (cdx * cdx + cdy * cdy > searchRange * searchRange) continue
+            if (cdx * cdx + cdy * cdy > searchRange2) continue
             if (!aitCanEngage(k, ti, i, sx, sy, sf, searchRange)) continue
-            val ev = aitEval(k, ti, i, sx, sy, sf, engRange)
+            if (bypassShieldsOnly && (isFighter[ti] || !aitBypassesShields(k, ti, i, sx, sy))) continue
+            val leadReady = bypassShieldsOnly || !(w.noAim || (w.hardpoint && ti == shipTarget))
+            val ev = aitEval(k, ti, i, sx, sy, sf, engRange, leadReady)
             if (ev < bestEval) { bestEval = ev; best = ti }
         }
         return best
@@ -591,6 +619,7 @@ class Volley(
         when {
             w.pd -> {
                 p = aitSelectShip(k, i, sx, sy, sf, engRange, allowShips = false, allowFighters = true)
+                if (p >= 0 && aitClosestHitInRange(k, p, i, sx, sy, engRange)) { current[k] = p; return }
                 f = aitSelectShip(k, i, sx, sy, sf, engRange, allowShips = true, allowFighters = false)
             }
             w.hint(WeaponHint.PD_ALSO) || aitIsAntiFighter(w) -> {
@@ -604,11 +633,11 @@ class Volley(
             }
             else -> {
                 p = aitSelectShip(k, i, sx, sy, sf, engRange, allowShips = true, allowFighters = false)
+                if (p >= 0 && aitClosestHitInRange(k, p, i, sx, sy, engRange)) { current[k] = p; return }
                 f = aitSelectShip(k, i, sx, sy, sf, engRange, allowShips = false, allowFighters = true)
             }
         }
         current[k] = when {
-            p >= 0 && aitClosestHitInRange(k, p, i, sx, sy, engRange) -> p
             f >= 0 && aitClosestHitInRange(k, f, i, sx, sy, engRange) -> f
             p >= 0 -> p
             else -> f
