@@ -2,6 +2,7 @@ package org.starficz.combataitweaks.sim
 
 // Pure: no game API, compiled into the unit tests and the detached runner.
 
+import org.starficz.combataitweaks.plan.CatMobilityInput
 import org.starficz.combataitweaks.plan.CatPolicy
 import org.starficz.combataitweaks.plan.Judge
 import org.starficz.combataitweaks.plan.RETARGET_STEPS
@@ -1306,6 +1307,9 @@ class VanillaSim(
         val desired = Array(agents.size) { FloatArray(3) }
         val has = BooleanArray(agents.size)
         val out = FloatArray(3)
+        private val lastRange = FloatArray(agents.size)
+        private val mobIn = CatMobilityInput()
+        private val sysOrderFired = BooleanArray(agents.size)
         var steerNow = false
 
         fun steers(a: Agent) = a.cat && catPaths?.get(a.id) == null
@@ -1445,6 +1449,7 @@ class VanillaSim(
                 val t = target[a.index]
                 val mode = mode(a, time)
                 val range = if (t >= 0) Pursuit.approachDistance(a.ship, agents[t].ship.collisionRadius) else 0f
+                lastRange[a.index] = range
                 Steer.velocity(view, self, mode, if (t >= 0) viewIdx[t] else -1, range, a.lim.maxSpeed, out)
                 out.copyInto(desired[a.index])
                 has[a.index] = true
@@ -1466,28 +1471,40 @@ class VanillaSim(
             // CAT's facing (the frame AI's: [CatFacingSim]) turns the body instead when on; vanilla's system AIs still
             // read their own maneuver's facing ([face])
             val body = if (catFaces(a, time)) facing!!.heading(a, agents[target[a.index]], steerNow) else Float.NaN
-            // its displacer: vanilla's system AI runs under V3ShipAI too (CAT's retreat isn't the game's: isRetreating()
-            // stays false); the heading vanilla's system AI reads is its own maneuver's: the shadow's, as for the jets
+            val tIdx = target[a.index]
+            val selfV = viewIdx[a.index]
+            val tgtV = if (tIdx >= 0) viewIdx[tIdx] else -1
+            val catMobMode = SystemTuning.catMobility
+            var turnForBurn = Float.NaN
             a.disp?.let { ds ->
-                val hx = if (sh != null) shx else d[0]; val hy = if (sh != null) shy else d[1]
-                displacerAI(a, ds, time, if (hx * hx + hy * hy > 1f) angleOf(hx, hy) else Float.NaN, false, target[a.index])
+                if (!ds.teleporter && catMobMode >= 2f) {
+                    catDisplacerOrder(a, ds, time, view, selfV, policy, sysOrderFired)
+                } else if (!ds.teleporter && catMobMode >= 1f) {
+                    if (steerNow) catDisplacer(a, ds, time, view, selfV, tIdx, tgtV, retreating, lastRange[a.index], d[0], d[1], policy, mobIn)
+                } else {
+                    val hx = if (sh != null) shx else d[0]; val hy = if (sh != null) shy else d[1]
+                    displacerAI(a, ds, time, if (hx * hx + hy * hy > 1f) angleOf(hx, hy) else Float.NaN, false, tIdx)
+                }
             }
             val run = a.mob
             if (run != null) {
-                // vanilla's system AI runs under V3ShipAI: it reads the ship as CAT moves it, but its wished heading and
-                // facing are vanilla's own maneuver's (BasicShipAI sets them before CAT overrides the engines); the sim
-                // has CAT's steering there unless the strafe's shadow is on (n49: CAT jets 0.28 vs 0.76 real per 10 s)
-                mobilityAI(a, time, target[a.index], face, shx, shy, !retreating, retreating)
+                if (catMobMode >= 2f) {
+                    turnForBurn = catMobilityOrder(a, run, time, view, selfV, tIdx, tgtV, retreating, lastRange[a.index], d[0], d[1], policy, mobIn, steerNow, sysOrderFired)
+                } else if (catMobMode >= 1f) {
+                    if (steerNow) catMobility(a, run, time, view, selfV, tIdx, tgtV, retreating, lastRange[a.index], d[0], d[1], policy, mobIn)
+                } else {
+                    mobilityAI(a, time, tIdx, face, shx, shy, !retreating, retreating)
+                }
                 if (run.forward) {
                     val f = Math.toRadians(a.body.facing.toDouble())
                     Motion.steerToVelocity(a.body, a.lim, (cos(f) * a.lim.maxSpeed).toFloat(), (sin(f) * a.lim.maxSpeed).toFloat(), DT)
-                    if (!body.isNaN()) face = body
+                    if (!turnForBurn.isNaN()) face = turnForBurn else if (!body.isNaN()) face = body
                     if (run.noTurn || face.isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, face, DT)
                     return
                 }
             }
             Motion.steerToVelocity(a.body, a.lim, d[0], d[1], DT)
-            if (!body.isNaN()) face = body
+            if (!turnForBurn.isNaN()) face = turnForBurn else if (!body.isNaN()) face = body
             if (face.isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, face, DT)
         }
 

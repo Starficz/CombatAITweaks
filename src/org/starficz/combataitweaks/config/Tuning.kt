@@ -35,6 +35,7 @@ object Tuning {
         SHIELD("Shields and the bleed branches"),
         VENT("Venting"),
         FRAME("The frame AI"),
+        SYSTEMS("Ship systems"),
     }
 
     /** One CAT behaviour value. [exposed]: safe to show players (the refit dialog, later). */
@@ -48,8 +49,11 @@ object Tuning {
 
     private val byKey = LinkedHashMap<String, Knob>()
 
-    private fun knob(key: String, default: Float, min: Float, max: Float, group: Group, exposed: Boolean = false) =
-        Knob(key, default, min, max, group, exposed).also { byKey[key] = it }
+    internal fun knob(key: String, default: Float, min: Float, max: Float, group: Group, exposed: Boolean = false) =
+        Knob(key, default, min, max, group, exposed).also {
+            byKey[key] = it
+            it.value = System.getProperty("cat.tune.$key")?.toFloatOrNull() ?: default
+        }
 
     /** Every knob, in declaration order (by group). */
     val knobs: Collection<Knob> get() = byKey.values
@@ -614,7 +618,9 @@ object Tuning {
     val asteroidRange by knob("asteroidRange", 4000f, 0f, 10000f, Group.FRAME)
 
     /** Keys from before v3.5 (snapshots and run commands carry them): old key -> knob key. */
-    val LEGACY: Map<String, String> = mapOf(
+    val LEGACY: Map<String, String> = buildLegacy()
+
+    private fun buildLegacy(): Map<String, String> = mapOf(
         "v3MaxSims" to "maxSims",
         "v3Workers" to "workers",
         "v3VerifySims" to "verifySims",
@@ -636,6 +642,7 @@ object Tuning {
     )
 
     init {
+        SystemTuning.ensureRegistered()
         reset()
     }
 

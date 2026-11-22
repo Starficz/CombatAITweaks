@@ -76,6 +76,8 @@ class Orders(
      * closest): the trace shows which rule each ship flew and when it switched.
      */
     val rule: Map<String, TargetRule> = emptyMap(),
+    /** Active-search `t = 0` mobility system commands ([SysOrder]). */
+    val sysOrder: Map<String, SysOrder> = emptyMap(),
 ) {
     companion object {
         const val INCOMING_BIN = org.starficz.combataitweaks.plan.CatShield.INCOMING_BIN
@@ -304,7 +306,7 @@ class Planner private constructor() {
                 troubles = st.troubles, branch = st.branch, chosen = st.chosen, rule = st.rule, rules = st.rules)
             // a rule test's, the safe retarget test's or the overkill diversion test's forecast is of a plan not flown (unless kept: then the next
             // published sim flies it)
-            if (st.kind != "rule" && st.kind != "safe" && st.kind != "divert") {
+            if (st.kind != "rule" && st.kind != "safe" && st.kind != "divert" && st.kind != "sys") {
                 publish(snap, st.results, byId, st.sim, captureMs, (System.nanoTime() - started) / 1e6f, emptySet())
                 started = System.nanoTime()
             }
@@ -397,7 +399,7 @@ class Planner private constructor() {
         val per = (Orders.INCOMING_BIN / org.starficz.combataitweaks.sim.model.DT).toInt().coerceAtLeast(1)
         val nBins = (Orders.INCOMING_SECONDS / Orders.INCOMING_BIN).toInt()
         for (id in snap.cat) {
-            results[id]?.rawAll?.let { raw ->
+            (this.search.sysResult(id)?.rawAll ?: results[id]?.rawAll)?.let { raw ->
                 val bins = FloatArray(nBins)
                 for (k in 0 until nBins) {
                     val end = minOf(raw.size - 1, (k + 1) * per - 1)
@@ -421,7 +423,7 @@ class Planner private constructor() {
             ranges[id] = Pursuit.approachDistance(me, byId[t]?.collisionRadius ?: 0f)
         }
         published.set(Orders(++cycle, incoming, sims, retreat, unsaveable, search, ventOk, ventGreedy, bleed, snap.time, overloads, targets, ranges,
-            snap.cat.size, captureMs, simMs, this.search.rules()))
+            snap.cat.size, captureMs, simMs, this.search.rules(), this.search.sysOrders()))
     }
 
     private fun log(engine: CombatEngineAPI, now: Float) {

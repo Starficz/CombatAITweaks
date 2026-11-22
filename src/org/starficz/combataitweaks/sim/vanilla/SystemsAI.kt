@@ -9,6 +9,10 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import org.starficz.combataitweaks.config.*
+import org.starficz.combataitweaks.plan.CatMobility
+import org.starficz.combataitweaks.plan.CatMobilityAction
+import org.starficz.combataitweaks.plan.CatMobilityInput
+import org.starficz.combataitweaks.plan.CatMobilityKind
 import org.starficz.combataitweaks.plan.CatPolicy
 import org.starficz.combataitweaks.plan.Judge
 import org.starficz.combataitweaks.plan.RETARGET_STEPS
@@ -16,6 +20,8 @@ import org.starficz.combataitweaks.plan.STEER_STEPS
 import org.starficz.combataitweaks.plan.Steer
 import org.starficz.combataitweaks.plan.SteerMode
 import org.starficz.combataitweaks.plan.SteerView
+import org.starficz.combataitweaks.plan.SysAction
+import org.starficz.combataitweaks.plan.SysOrder
 import org.starficz.combataitweaks.plan.TargetRule
 import org.starficz.combataitweaks.plan.TargetScene
 import org.starficz.combataitweaks.sim.*
@@ -1406,4 +1412,217 @@ internal fun VanillaSim.boostFlags(g: Gun, a: Agent, time: Float, i: Int) {
     if (!has) return
     a.backOffMinRange = minR + 0.75f * (a.ship.collisionRadius + agents[ti].ship.collisionRadius) - 50f
     a.backOffMinUntil = time + 1f
+}
+
+private fun VanillaSim.mobThreatened(a: Agent, time: Float, policy: CatPolicy): Boolean {
+    val w = SystemTuning.mobThreatWindow
+    if (threatLevel(a) > 0f) return true
+    if (time - a.beamAt <= FireControl.BEAM_TICK + DT) return true
+    if (incomingOf(a)?.peek()?.let { it.time <= time + w } == true) return true
+    return policy.incoming(a.id)?.fireIn(time, w) == true
+}
+
+private fun VanillaSim.fillMobInput(
+    a: Agent, run: MobilityRun, time: Float, target: Int, retreating: Boolean, range: Float,
+    dvx: Float, dvy: Float, policy: CatPolicy, input: CatMobilityInput, ready: Boolean,
+) {
+    val st = a.stepper
+    val down = a.down()
+    val maxF = max(1f, st?.maxFlux ?: 1f)
+    val dashSpeed = run.dashSpeed(a.baseLim.maxSpeed)
+    val activeWin = if (run.info.activeDur > 0f) min(run.info.activeDur, 2f) else 2f
+    input.mode = if (retreating) SteerMode.RETREAT else SteerMode.ADVANCE
+    input.range = range
+    input.desVx = dvx; input.desVy = dvy
+    input.facing = a.body.facing; input.angVel = a.body.angularVelocity
+    input.curMaxSpeed = a.lim.maxSpeed; input.maxTurnRate = a.lim.maxTurnRate
+    input.flux = a.flux(); input.maxFlux = maxF
+    input.hasShield = a.def?.shield != null && a.def.shield != ShieldKind.NONE
+    input.shieldUp = st?.shieldUp == true
+    input.down = down
+    input.targetDown = target >= 0 && alive(agents[target]) && agents[target].down()
+    input.kind = when (run.kind) {
+        MobilityKind.JETS -> CatMobilityKind.JETS
+        MobilityKind.PLASMA_JETS -> CatMobilityKind.PLASMA_JETS
+        MobilityKind.MICROBURN -> CatMobilityKind.MICROBURN
+        MobilityKind.BURN -> CatMobilityKind.BURN
+    }
+    input.on = run.on
+    input.ready = ready
+    input.charges = if (run.info.maxCharges in 1..1000) run.charges else Int.MAX_VALUE
+    input.maxCharges = if (run.info.maxCharges in 1..1000) run.info.maxCharges else Int.MAX_VALUE
+    input.fluxPerUse = run.info.fluxPerUse
+    input.fluxPerSecond = run.info.fluxPerSecond
+    input.inTime = run.info.inTime
+    input.activeDur = run.info.activeDur
+    input.outTime = run.info.outTime
+    input.dashSpeed = dashSpeed
+    input.burstDist = when (run.kind) {
+        MobilityKind.MICROBURN -> run.info.burstPotential.takeIf { it > 0f }
+            ?: (0.5f * run.info.inTime * dashSpeed + max(0.5f, run.info.activeDur) * dashSpeed)
+        MobilityKind.BURN -> 0.5f * run.info.inTime * dashSpeed + activeWin * dashSpeed
+        else -> run.info.burstPotential
+    }
+    input.turnAllowed = run.turnAllowed
+    input.noShield = run.info.flag(SysFlags.NO_SHIELD, run.kind == MobilityKind.BURN)
+    input.threatened = if (run.kind == MobilityKind.BURN) mobThreatened(a, time, policy) else false
+}
+
+/**
+ * CAT-owned directional mobility decision for [MobilityRun] (Jets, Plasma Jets, Microburn/Plasma Burn, Burn Drive)
+ * shared 1:1 with `FrameAI` via [CatMobility] when `catMobility == 1`.
+ */
+internal fun VanillaSim.catMobility(
+    a: Agent, run: MobilityRun, time: Float, view: SteerView, selfV: Int,
+    target: Int, tgtV: Int, retreating: Boolean, range: Float,
+    dvx: Float, dvy: Float, policy: CatPolicy, input: CatMobilityInput,
+) {
+    if (selfV < 0) return
+    val st = a.stepper
+    val down = a.down()
+    val ready = run.ready() && !down && (run.info.fluxPerUse <= 0f || st == null || st.flux + run.info.fluxPerUse <= st.maxFlux)
+    if (!run.on && !ready) return
+    fillMobInput(a, run, time, target, retreating, range, dvx, dvy, policy, input, ready)
+    if (CatMobility.decide(view, selfV, tgtV, input) == CatMobilityAction.USE) {
+        if (run.on) {
+            run.stop()
+        } else {
+            if (run.info.fluxPerUse > 0f) st?.addFlux(run.info.fluxPerUse)
+            run.use()
+            a.sysStarts += time
+        }
+    }
+}
+
+/**
+ * Active-search (`catMobility >= 2`) execution for [MobilityRun]: executes `t = 0` [SysOrder] at most once per run,
+ * turns toward [SysOrder.heading] during [SysAction.TURN_AND_BURN] (returning that heading, else `NaN`), and
+ * retains `CatMobility.decideBurnStop` safety auto-stop while an active `BURN` runs.
+ */
+internal fun VanillaSim.catMobilityOrder(
+    a: Agent, run: MobilityRun, time: Float, view: SteerView, selfV: Int,
+    target: Int, tgtV: Int, retreating: Boolean, range: Float,
+    dvx: Float, dvy: Float, policy: CatPolicy, input: CatMobilityInput,
+    steerNow: Boolean, fired: BooleanArray,
+): Float {
+    val ord = policy.sysOrder(a.id)
+    val st = a.stepper
+    if (run.on) {
+        if (run.kind == MobilityKind.BURN) {
+            if (!fired[a.index] && ord?.action == SysAction.STOP) {
+                run.stop()
+                fired[a.index] = true
+            } else if (steerNow && selfV >= 0) {
+                fillMobInput(a, run, time, target, retreating, range, dvx, dvy, policy, input, ready = false)
+                if (CatMobility.decideBurnStop(view, selfV, tgtV, input) == CatMobilityAction.USE) run.stop()
+            }
+        }
+        return Float.NaN
+    }
+    if (fired[a.index] || ord == null || ord.action == SysAction.HOLD || ord.action == SysAction.STOP) return Float.NaN
+    val ready = run.ready() && !a.down() && (run.info.fluxPerUse <= 0f || st == null || st.flux + run.info.fluxPerUse <= st.maxFlux)
+    if (!ready) return Float.NaN
+    if (ord.action == SysAction.USE) {
+        if (run.info.fluxPerUse > 0f) st?.addFlux(run.info.fluxPerUse)
+        run.use(); a.sysStarts += time; fired[a.index] = true
+        return Float.NaN
+    }
+    if (ord.action == SysAction.TURN_AND_BURN && !ord.heading.isNaN()) {
+        val kind = if (run.kind == MobilityKind.BURN) CatMobilityKind.BURN else CatMobilityKind.MICROBURN
+        val alignLim = CatMobility.alignLimit(kind, run.turnAllowed, retreating)
+        val dashSpeed = run.dashSpeed(a.baseLim.maxSpeed)
+        val baseBurst = if (kind == CatMobilityKind.MICROBURN) {
+            run.info.burstPotential.takeIf { it > 0f } ?: (0.5f * run.info.inTime * dashSpeed + max(0.5f, run.info.activeDur) * dashSpeed)
+        } else {
+            run.info.burstPotential
+        }
+        val look = CatMobility.burstLook(kind, run.info.inTime, run.info.activeDur, dashSpeed, baseBurst)
+        val aligned = abs(shortestRotation(a.body.facing, ord.heading)) <= alignLim
+        val turnSettled = run.turnAllowed || abs(a.body.angularVelocity) <= max(10f, a.lim.maxTurnRate * 0.5f)
+        val fr = a.body.facing * DEG_TO_RAD
+        val clear = selfV < 0 || CatMobility.dashClear(view, selfV, cos(fr), sin(fr), look)
+        if (aligned && turnSettled && clear) {
+            if (run.info.fluxPerUse > 0f) st?.addFlux(run.info.fluxPerUse)
+            run.use(); a.sysStarts += time; fired[a.index] = true
+            return Float.NaN
+        }
+        return ord.heading
+    }
+    return Float.NaN
+}
+
+/**
+ * Active-search (`catMobility >= 2`) execution for [Displacer] (excluding teleporters): fires [SysAction.USE] at
+ * most once per run when ready and destination is clear; otherwise holds (zero reactive hops).
+ */
+internal fun VanillaSim.catDisplacerOrder(
+    a: Agent, ds: Displacer, time: Float, view: SteerView, selfV: Int,
+    policy: CatPolicy, fired: BooleanArray,
+) {
+    if (ds.teleporter || fired[a.index]) return
+    val ord = policy.sysOrder(a.id) ?: return
+    if (ord.action != SysAction.USE) return
+    val st = a.stepper
+    val ready = ds.ready(time) && !a.down() && (ds.fluxPerUse <= 0f || st == null || st.flux + ds.fluxPerUse <= st.maxFlux)
+    if (!ready) return
+    val moveDir = if (a.body.speed > 5f) angleOf(a.body.vx, a.body.vy) else a.body.facing
+    val mr = moveDir * DEG_TO_RAD
+    val dx = a.body.x + cos(mr) * ds.range
+    val dy = a.body.y + sin(mr) * ds.range
+    if (selfV >= 0 && !CatMobility.displacerDestOk(view, selfV, dx, dy)) return
+    if (ds.fluxPerUse > 0f) st?.addFlux(ds.fluxPerUse)
+    ds.use(time, a.tm(), dx, dy)
+    a.sysStarts += time
+    fired[a.index] = true
+}
+
+/**
+ * CAT-owned directional hop decision for [Displacer] (Phase Skimmer / Displacer, excluding Phase Teleporter) shared
+ * 1:1 with `FrameAI` via [CatMobility].
+ */
+internal fun VanillaSim.catDisplacer(
+    a: Agent, ds: Displacer, time: Float, view: SteerView, selfV: Int,
+    target: Int, tgtV: Int, retreating: Boolean, range: Float,
+    dvx: Float, dvy: Float, policy: CatPolicy, input: CatMobilityInput,
+) {
+    if (ds.teleporter || selfV < 0) return
+    val st = a.stepper
+    val down = a.down()
+    val maxF = max(1f, st?.maxFlux ?: 1f)
+    val ready = ds.ready(time) && !down && (ds.fluxPerUse <= 0f || st == null || st.flux + ds.fluxPerUse <= st.maxFlux)
+    if (!ready) return
+    input.mode = if (retreating) SteerMode.RETREAT else SteerMode.ADVANCE
+    input.range = range
+    input.desVx = dvx; input.desVy = dvy
+    input.facing = a.body.facing; input.angVel = a.body.angularVelocity
+    input.curMaxSpeed = a.lim.maxSpeed; input.maxTurnRate = a.lim.maxTurnRate
+    input.flux = a.flux(); input.maxFlux = maxF
+    input.hasShield = a.def?.shield != null && a.def.shield != ShieldKind.NONE
+    input.shieldUp = st?.shieldUp == true
+    input.down = down
+    input.targetDown = target >= 0 && alive(agents[target]) && agents[target].down()
+    input.threatened = mobThreatened(a, time, policy)
+    input.kind = CatMobilityKind.DISPLACER
+    input.on = false
+    input.ready = true
+    input.charges = if (ds.maxCharges in 1..1000) ds.charges.toInt() else Int.MAX_VALUE
+    input.maxCharges = if (ds.maxCharges in 1..1000) ds.maxCharges else Int.MAX_VALUE
+    input.fluxPerUse = ds.fluxPerUse
+    input.fluxPerSecond = 0f
+    input.inTime = ds.inTime
+    input.activeDur = 0f
+    input.outTime = ds.outTime
+    input.dashSpeed = a.baseLim.maxSpeed
+    input.burstDist = ds.range
+    input.turnAllowed = true
+    input.noShield = true
+    if (CatMobility.decide(view, selfV, tgtV, input) == CatMobilityAction.USE) {
+        val moveDir = if (a.body.speed > 5f) angleOf(a.body.vx, a.body.vy) else a.body.facing
+        val mr = moveDir * DEG_TO_RAD
+        val dx = a.body.x + cos(mr) * ds.range
+        val dy = a.body.y + sin(mr) * ds.range
+        if (ds.fluxPerUse > 0f) st?.addFlux(ds.fluxPerUse)
+        ds.use(time, a.tm(), dx, dy)
+        a.sysStarts += time
+    }
 }

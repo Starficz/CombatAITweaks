@@ -8,6 +8,7 @@ import org.starficz.combataitweaks.sim.model.NEVER
 import org.starficz.combataitweaks.sim.model.ShieldKind
 import org.starficz.combataitweaks.sim.model.SimShip
 import org.starficz.combataitweaks.sim.model.Snapshot
+import org.starficz.combataitweaks.config.SystemTuning
 import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.sim.VanillaSim
 import org.starficz.combataitweaks.sim.VanillaSimParams
@@ -301,7 +302,18 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     val divertStats = java.util.TreeMap<String, Int>()
     var divertSlipSum = 0.0
         private set
-    private fun bumpD(k: String, n: Int = 1) { if (n > 0) divertStats.merge(k, n, Int::plus) }    /**
+    private fun bumpD(k: String, n: Int = 1) { if (n > 0) divertStats.merge(k, n, Int::plus) }
+    /** Carried multi-frame system orders (`TURN_AND_BURN`) across snapshots until fired or aborted. */
+    private val carriedSys = HashMap<String, SysOrder>()
+    private val sysOrdersOut = HashMap<String, SysOrder>()
+    private val sysResultsOut = HashMap<String, VanillaSim.Result>()
+    private val lastSysTest = HashMap<String, Long>()
+    private var sysClock = 0L
+    val sysStats = java.util.TreeMap<String, Int>()
+    private fun bumpS(k: String) { sysStats.merge(k, 1, Int::plus) }
+    fun sysOrders(): Map<String, SysOrder> = HashMap(sysOrdersOut)
+    fun sysResult(id: String): VanillaSim.Result? = sysResultsOut[id]
+    /**
      * The search on [snap]: brackets moved to it (warm start), then rounds until every ship's branches settle or
      * [maxSims] have run; [onSim] sees each sim in order. Returns the number of sims run.
      */
@@ -353,6 +365,15 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         target0.clear()
         best.clear()
         val byId = snap.ships.associateBy { it.id }
+        carriedSys.entries.removeIf { (id, ord) ->
+            val s = byId[id]; val d = inputs.defenses[id]; val sys = s?.system
+            s == null || d == null || sys == null || id !in snap.cat ||
+                chosenOf(id) == Branch.VENT || d.isVenting || d.overloadLeft > 0f ||
+                sys.state != 0 || (sys.maxCharges in 1..1000 && sys.charges <= 0) ||
+                snap.time - ord.issuedAt > SystemTuning.sysTurnBurnMaxWait
+        }
+        lastSysTest.keys.retainAll(snap.cat)
+        sysOrdersOut.clear(); sysOrdersOut.putAll(carriedSys); sysResultsOut.clear()
         val margin = if (useMargin && Tuning.marginEvents != 0f) Margin(snap) else null
         this.margin = margin
         val order = snap.cat.sorted()
@@ -631,14 +652,16 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
                        /** Each ship's hold forecast for the later re-plans' vent test ([CatPolicy.holdForecast]). */
                        val hold: Map<String, CatShield.Forecast> = emptyMap(),
                        /** Ships on [Branch.VENT] starting a t = 0 vent independently of any later post-retreat vent. */
-                       val ventNow: Set<String> = emptySet()) {
+                       val ventNow: Set<String> = emptySet(),
+                       /** Active-search t = 0 mobility system commands. */
+                       val sysOrders: Map<String, SysOrder> = emptyMap()) {
         /** Seconds CAT ships retreat before their tries ([CatPolicy] retreatLead): the flown plan's sims only. */
         var lead = 0f
         /** The sims get the later re-plans ([ReplanDrops], [CatPolicy.replan]). */
         var replan = false
         fun policy(vents: Map<String, Float> = this.vents, ventNow: Set<String> = this.ventNow) =
             CatPolicy(tries, vents, bleed, rules, previous, incoming, lead, avoid, replan,
-                if (replan) hold else emptyMap(), ventNow)
+                if (replan) hold else emptyMap(), ventNow, sysOrders)
         fun traceVents(): Map<String, Float> = if (ventNow.isEmpty()) vents else vents + ventNow.associateWith { 0f }
     }
 
@@ -658,6 +681,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
 
     private fun planOf(snap: Snapshot, byId: Map<String, SimShip>, branch: Map<String, Branch>,
                        rule: Map<String, TargetRule> = rules, avoids: Map<String, String> = avoid,
+                       sysOverride: Map<String, SysOrder> = emptyMap(),
                        tryOf: (String, Branch) -> Float): Plan {
         val tries = HashMap<String, Float>()
         val bleed = HashMap<String, Float>()
@@ -677,7 +701,9 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         // a ship that can't vent (Safety Overrides) gets no sim vent: its retreat isn't ended by one
         vents.keys.removeAll { defs[it]?.canVent == false }
         val ventNow = snap.cat.filterTo(HashSet()) { branch[it] == Branch.VENT && defs[it]?.canVent != false }
-        return Plan(tries, vents, bleed, HashMap(rule), prevTargets, incoming, HashMap(mergedAvoids), hold, ventNow)
+        val mergedSys = if (carriedSys.isEmpty() && sysOverride.isEmpty()) emptyMap()
+            else (carriedSys + sysOverride).filterValues { it.action != SysAction.HOLD }
+        return Plan(tries, vents, bleed, HashMap(rule), prevTargets, incoming, HashMap(mergedAvoids), hold, ventNow, mergedSys)
     }
 
     /**
@@ -686,11 +712,12 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
      */
     private fun publishedPlan(snap: Snapshot, byId: Map<String, SimShip>, switch: Map<String, Branch> = emptyMap(),
                               ruleSwitch: Map<String, TargetRule> = emptyMap(), advance: Set<String> = emptySet(),
-                              avoidSwitch: Map<String, String> = emptyMap()): Plan {
+                              avoidSwitch: Map<String, String> = emptyMap(),
+                              sysOverride: Map<String, SysOrder> = emptyMap()): Plan {
         val branch = HashMap<String, Branch>()
         for (id in snap.cat) branch[id] = switch[id] ?: chosenOf(id)
         return planOf(snap, byId, branch, if (ruleSwitch.isEmpty()) rules else rules + ruleSwitch,
-            if (avoidSwitch.isEmpty()) avoid else avoid + avoidSwitch) { id, b ->
+            if (avoidSwitch.isEmpty()) avoid else avoid + avoidSwitch, sysOverride) { id, b ->
             // [advance]: the safe retarget test's ships, at its retreat time (not held: [keepSafe] releases them)
             if (id in advance) safeTry() else resumeHeld(id, (all[b]!![id] ?: brackets[id])?.published() ?: NEVER)
         }.also {
@@ -720,9 +747,10 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         val moves = ruleMovesFor(members, packs.size)
         val safe = if (Tuning.safeRetarget != 0f) safePicks(snap, byId, members) else emptyMap()
         val divert = if (Tuning.overkillDivert != 0f) divertPicks(snap, byId, cluster) else emptyMap()
+        val sysPacks = sysPicks(snap, byId)
         // the final unsaveable check needs the plan's own sim; with nothing else to test it runs alone
         val marked = snap.cat.filter { id -> flown(id)?.let { it.unsaveable || it.carried } == true }
-        if (cands.isEmpty() && moves.isEmpty() && marked.isEmpty() && safe.isEmpty() && divert.isEmpty()) return 0
+        if (cands.isEmpty() && moves.isEmpty() && marked.isEmpty() && safe.isEmpty() && divert.isEmpty() && sysPacks.isEmpty()) return 0
         val base = publishedPlan(snap, byId)
         val tests = packs.map { p -> publishedPlan(snap, byId, p.values.associateWith { best[it]!! }) }
         val ruleTests = moves.map { m ->
@@ -735,16 +763,42 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         // the overkill diversion test: one trailer per cluster on the safe rule, skipping its doomed target
         val divertTest = if (divert.isEmpty()) null else publishedPlan(snap, byId,
             ruleSwitch = divert.values.associate { it.first to TargetRule.SAFE }, avoidSwitch = divert.values.associate { it })
-        val results = runAll((listOf(base) + tests + ruleTests + listOfNotNull(safeTest, divertTest))
+        val sysPlans = sysPlansFor(snap, byId, sysPacks)
+        val results = runAll((listOf(base) + tests + ruleTests + listOfNotNull(safeTest, divertTest) + sysPlans)
             .map { pl -> { VanillaSim(snap, params, catPolicy = pl.policy()).run() } })
         val flown = snap.cat.associateWith { chosenOf(it) }
-        // each sim's troubles, read only by the flux tie-break's trouble-free test and the safe test
         val need = Tuning.fluxTieBreak != 0f
-        val j0 = judged(results[0], flown, need || safeTest != null || divertTest != null)
+        val j0 = judged(results[0], flown, need || safeTest != null || divertTest != null || sysPlans.isNotEmpty())
         val packJ = packs.mapIndexed { k, p -> judged(results[k + 1], flown + p.values.associateWith { best[it]!! }, need) }
         val ruleJ = moves.indices.map { k -> judged(results[1 + packs.size + k], flown, need) }
-        val jS = safeTest?.let { judged(results[1 + packs.size + moves.size], flown, true) }
-        val jD = divertTest?.let { judged(results.last(), flown, true) }
+        var rIdx = 1 + packs.size + moves.size
+        val jS = safeTest?.let { judged(results[rIdx++], flown, true) }
+        val jD = divertTest?.let { judged(results[rIdx++], flown, true) }
+        val sysJ = sysPlans.indices.map { judged(results[rIdx++], flown, true) }
+        recordVerifyAll(base, tests, ruleTests, safeTest, divertTest, sysPlans, packs, moves, safe, divert, sysPacks, j0, packJ, ruleJ, jS, jD, sysJ, flown)
+        finalCheck(marked, base, j0.r)
+        val oks = packs.mapIndexed { k, p -> switchesKept(p, j0, packJ[k]) }
+        val switchedShips = oks.flatten().toHashSet()
+        val switchedClusters = switchedShips.mapNotNullTo(HashSet()) { cluster[it] }
+        for (id in snap.cat) if (id !in target0) j0.r[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
+        val safeOk = if (jS == null) emptySet() else keepSafe(snap, safe, jS, j0, switchedShips, safeTest!!.avoid)
+        val safeClusters = safeOk.mapNotNullTo(HashSet()) { cluster[it] }
+        val divertOk = if (jD == null) emptySet() else keepDivert(divert, jD, j0, switchedClusters + safeClusters)
+        val divertClusters = divertOk.mapNotNullTo(HashSet()) { cluster[it] }
+        val sysOkPerPack = keepSys(snap, sysPacks, sysJ, j0, switchedShips)
+        val sysClusters = sysOkPerPack.flatten().mapNotNullTo(HashSet()) { cluster[it] }
+        val ruleOk = keepRuleMoves(moves, ruleJ, j0, switchedClusters + safeClusters + divertClusters + sysClusters)
+        return emitVerifySteps(snap, firstSim, base, tests, ruleTests, safeTest, divertTest, sysPlans, packs, moves,
+            safe, divert, sysPacks, j0, results, jS, jD, sysJ, oks, ruleOk, safeOk, divertOk, sysOkPerPack, flown, onSim)
+    }
+
+    private fun recordVerifyAll(
+        base: Plan, tests: List<Plan>, ruleTests: List<Plan>, safeTest: Plan?, divertTest: Plan?, sysPlans: List<Plan>,
+        packs: List<Map<Int, String>>, moves: List<Map<Int, Map<String, TargetRule>>>,
+        safe: Map<Int, String>, divert: Map<Int, Pair<String, String>>, sysPacks: List<List<SysCand>>,
+        j0: Judged, packJ: List<Judged>, ruleJ: List<Judged>, jS: Judged?, jD: Judged?, sysJ: List<Judged>,
+        flown: Map<String, Branch>,
+    ) {
         recordVerify(base, j0, flown, emptySet(), false)
         for ((k, p) in packs.withIndex())
             recordVerify(tests[k], packJ[k], flown + p.values.associateWith { best[it]!! }, p.values.toSet(), true)
@@ -752,17 +806,19 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
             recordVerify(ruleTests[k], ruleJ[k], flown, m.values.flatMapTo(HashSet()) { it.keys }, false)
         if (safeTest != null) recordVerify(safeTest, jS!!, flown, safe.values.toSet(), false)
         if (divertTest != null) recordVerify(divertTest, jD!!, flown, divert.values.mapTo(HashSet()) { it.first }, false)
-        finalCheck(marked, base, j0.r)
-        // the branch switches each pack's sim confirms
-        val oks = packs.mapIndexed { k, p -> switchesKept(p, j0, packJ[k]) }
-        val switchedShips = oks.flatten().toHashSet()
-        val switchedClusters = switchedShips.mapNotNullTo(HashSet()) { cluster[it] }
-        for (id in snap.cat) if (id !in target0) j0.r[id]?.targets?.getOrNull(0)?.let { target0[id] = it }
-        // one change a cluster: a branch switch first, then a safe retarget, then a rule move
-        val safeOk = if (jS == null) emptySet() else keepSafe(snap, safe, jS, j0, switchedShips, safeTest!!.avoid)
-        val safeClusters = safeOk.mapNotNullTo(HashSet()) { cluster[it] }
-        val divertOk = if (jD == null) emptySet() else keepDivert(divert, jD, j0, switchedClusters + safeClusters)
-        val ruleOk = keepRuleMoves(moves, ruleJ, j0, switchedClusters + safeClusters + divertOk.mapNotNull { cluster[it] })
+        for ((k, p) in sysPacks.withIndex())
+            recordVerify(sysPlans[k], sysJ[k], flown, p.mapTo(HashSet()) { it.id }, false)
+    }
+
+    private fun emitVerifySteps(
+        snap: Snapshot, firstSim: Int, base: Plan, tests: List<Plan>, ruleTests: List<Plan>,
+        safeTest: Plan?, divertTest: Plan?, sysPlans: List<Plan>,
+        packs: List<Map<Int, String>>, moves: List<Map<Int, Map<String, TargetRule>>>,
+        safe: Map<Int, String>, divert: Map<Int, Pair<String, String>>, sysPacks: List<List<SysCand>>,
+        j0: Judged, results: List<Map<String, VanillaSim.Result>>, jS: Judged?, jD: Judged?, sysJ: List<Judged>,
+        oks: List<Set<String>>, ruleOk: List<HashSet<String>>, safeOk: Set<String>, divertOk: Set<String>,
+        sysOkPerPack: List<HashSet<String>>, flown: Map<String, Branch>, onSim: (Step) -> Unit,
+    ): Int {
         val before = HashMap(chosen)
         onSim(Step(firstSim, base.tries, base.vents, j0.r, kind = "base", chosen = before,
             branch = snap.cat.associateWith { chosenOf(it) }, rule = base.rules, rules = HashMap(rules)))
@@ -783,14 +839,88 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         var sim = firstSim + 1 + packs.size + moves.size
         if (safeTest != null) onSim(extraStep(sim++, safeTest, jS!!, "safe", safe.values.toSet(), safeOk, flown))
         if (divertTest != null) onSim(extraStep(sim++, divertTest, jD!!, "divert", divert.values.mapTo(HashSet()) { it.first }, divertOk, flown))
+        for ((k, p) in sysPacks.withIndex()) {
+            onSim(extraStep(sim++, sysPlans[k], sysJ[k], "sys", p.mapTo(HashSet()) { it.id }, sysOkPerPack[k], flown))
+        }
         return sim - firstSim
     }
 
-    /** The trace's step for a safe retarget or overkill diversion test sim ([verify]). */
+    /** The trace's step for a safe retarget, overkill diversion, or system test sim ([verify]). */
     private fun extraStep(sim: Int, pl: Plan, j: Judged, kind: String, cands: Set<String>, ok: Set<String>,
                           flown: Map<String, Branch>) =
         Step(sim, pl.tries, pl.traceVents(), j.r, kind = kind, cands = cands, ok = ok, chosen = HashMap(chosen), branch = flown,
             rule = pl.rules, rules = HashMap(rules))
+
+    private fun sysPicks(snap: Snapshot, byId: Map<String, SimShip>): List<List<SysCand>> {
+        if (SystemTuning.catMobility < 2f || SystemTuning.sysSearchSims < 1f) return emptyList()
+        val unsav = snap.cat.filterTo(HashSet()) { unsaveable(it) }
+        val ret = snap.cat.filterTo(HashSet()) { id ->
+            id in unsav || resumeHeld(id, flown(id)?.published() ?: NEVER) < Tuning.retreatBuffer
+        }
+        val tgts = HashMap<String, String>(snap.cat.size)
+        for (id in snap.cat) (target0[id] ?: prevTargets[id])?.let { tgts[id] = it }
+        return SysSearch.picks(snap, byId, chosen, ret, unsav, lastPlanSim, tgts, carriedSys, coupled,
+            lastSysTest, { ++sysClock }, SystemTuning.sysSearchSims.toInt(), margin)
+    }
+
+    private fun sysPlansFor(snap: Snapshot, byId: Map<String, SimShip>, sysPacks: List<List<SysCand>>): List<Plan> =
+        sysPacks.map { pack -> publishedPlan(snap, byId, sysOverride = pack.associate { it.id to it.order }) }
+
+    private fun endDistToTarget(id: String, tgtId: String?, r: Map<String, VanillaSim.Result>): Float? {
+        if (tgtId == null) return null
+        val a = r[id]; val t = r[tgtId]
+        val sa = a?.timeline ?: return null
+        val st = t?.timeline ?: return null
+        val idx = min(sa.x.size, st.x.size) - 1
+        if (idx < 0) return null
+        return hypot(st.x[idx] - sa.x[idx], st.y[idx] - sa.y[idx])
+    }
+
+    private fun keepSys(
+        snap: Snapshot,
+        sysPacks: List<List<SysCand>>,
+        sysJ: List<Judged>,
+        j0: Judged,
+        switchedShips: Set<String>,
+    ): List<HashSet<String>> {
+        val out = sysPacks.map { HashSet<String>() }
+        val accepted = HashSet<String>()
+        for ((k, pack) in sysPacks.withIndex()) {
+            val jS = sysJ[k]
+            for (c in pack) {
+                val scope = localScope(c.id, j0.r)
+                val branchChanged = best[c.id] == Branch.VENT && c.id in switchedShips
+                if (branchChanged || scope.any { it in switchedShips || it in accepted }) { bumpS("skipped"); continue }
+                val bTr = j0.tr[c.id] ?: -1f
+                val cTr = jS.tr[c.id] ?: -1f
+                val alliesOk = scope.none { m -> m != c.id && (jS.tr[m] ?: -1f) >= 0f && (j0.tr[m] ?: -1f) < 0f }
+                val tgtId = j0.r[c.id]?.targets?.firstOrNull() ?: target0[c.id]
+                val d0 = endDistToTarget(c.id, tgtId, j0.r)
+                val d1 = endDistToTarget(c.id, tgtId, jS.r)
+                val v = SysSearch.verdict(
+                    c, bTr, cTr,
+                    Judge.deathTime(c.id, j0.r) >= 0f, Judge.deathTime(c.id, jS.r) >= 0f, alliesOk,
+                    scopeNet(j0.r, scope), scopeNet(jS.r, scope),
+                    scopeTrade(j0.r, scope), scopeTrade(jS.r, scope),
+                    scopeScale(j0.r, scope), if (d0 != null && d1 != null) d0 - d1 else 0f,
+                )
+                bumpS(v.name)
+                if (!v.kept) continue
+                out[k] += c.id
+                accepted += c.id
+                if (c.isAbort) {
+                    carriedSys.remove(c.id); sysOrdersOut.remove(c.id)
+                } else {
+                    sysOrdersOut[c.id] = c.order
+                    if (c.order.action == SysAction.TURN_AND_BURN) carriedSys[c.id] = c.order
+                }
+                val b = chosenOf(c.id)
+                lastBy[b]!![c.id] = jS.r; lastByTime[b]!![c.id] = snap.time
+                jS.r[c.id]?.let { sysResultsOut[c.id] = it }
+            }
+        }
+        return out
+    }
 
     /**
      * The overkill diversion's candidates (the user, 2026-11-20; [Tuning.overkillDivert]): in this snapshot's plan-like

@@ -39,6 +39,13 @@ class FacingControl(private val ship: ShipAPI) {
         }
         heading = h
         if (h.isNaN() || s.n == 0) { heading = Float.NaN; return }
+        turnTo(h)
+    }
+
+    /** Commands this frame's turn toward [h] (degrees) and records [heading] for the trace. */
+    fun turnTo(h: Float) {
+        heading = h
+        if (h.isNaN()) return
         when (Facing.turnCommand(ship.facing, ship.angularVelocity, ship.turnDeceleration, h)) {
             1 -> { ship.giveCommand(ShipCommand.TURN_LEFT, null, 0); ship.blockCommandForOneFrame(ShipCommand.TURN_RIGHT) }
             -1 -> { ship.giveCommand(ShipCommand.TURN_RIGHT, null, 0); ship.blockCommandForOneFrame(ShipCommand.TURN_LEFT) }

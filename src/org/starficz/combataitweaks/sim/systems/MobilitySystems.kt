@@ -41,6 +41,35 @@ fun mobilityKind(id: String): MobilityKind? = when (id) {
     else -> null
 }
 
+private val VANILLA_MOB_SCRIPTS = setOf(
+    "BurnDriveStats", "MicroBurnStats", "ManeuveringJetsStats", "PlasmaJetsStats",
+)
+
+/** Top speed while [info] is fully active given [kind] and unboosted [baseSpeed], without constructing a [MobilityRun]. */
+fun mobilityActiveSpeed(info: SystemInfo, kind: MobilityKind, baseSpeed: Float): Float {
+    info.engineMods?.let { m -> return (baseSpeed * (1f + m[1] / 100f) + m[0]) * m[2] }
+    if (info.scriptName !in VANILLA_MOB_SCRIPTS && info.activeSpeedIncrease > 0f) {
+        return baseSpeed + info.activeSpeedIncrease
+    }
+    val scriptKind = when (info.scriptName) {
+        "BurnDriveStats" -> MobilityKind.BURN
+        "MicroBurnStats" -> MobilityKind.MICROBURN
+        "ManeuveringJetsStats" -> MobilityKind.JETS
+        "PlasmaJetsStats" -> MobilityKind.PLASMA_JETS
+        else -> kind
+    }
+    return baseSpeed + when (scriptKind) {
+        MobilityKind.BURN -> 200f
+        MobilityKind.MICROBURN -> 600f
+        MobilityKind.PLASMA_JETS -> 125f
+        else -> 50f
+    }
+}
+
+/** Burn/dash top speed used by burn corridor checks (applied to hull spec speed when known, else [baseSpeed]). */
+fun mobilityDashSpeed(info: SystemInfo, kind: MobilityKind, baseSpeed: Float): Float =
+    mobilityActiveSpeed(info, kind, if (info.hullSpeed > 0f) info.hullSpeed else baseSpeed)
+
 /** What a mobility system's AI reads at one evaluation (angles in degrees; NaN: none). Filled by the sim. */
 class MobilityView {
     var speed = 0f
@@ -273,9 +302,8 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
      */
     fun dashSpeed(baseSpeed: Float): Float = activeSpeed(if (info.hullSpeed > 0f) info.hullSpeed else baseSpeed)
 
-    /** The top speed while fully on: learned, else vanilla's numbers for the script (or kind). */
-    fun activeSpeed(baseSpeed: Float): Float = info.engineMods?.let { m -> (baseSpeed * (1f + m[1] / 100f) + m[0]) * m[2] }
-        ?: (baseSpeed + when (scriptKind) { MobilityKind.BURN -> 200f; MobilityKind.MICROBURN -> 600f; MobilityKind.PLASMA_JETS -> 125f; else -> 50f })
+    /** The top speed while fully on: learned, else AI hint for non-vanilla scripts, else vanilla's numbers for the script (or kind). */
+    fun activeSpeed(baseSpeed: Float): Float = mobilityActiveSpeed(info, kind, baseSpeed)
 
     /** The engine limits with the system's effect ([effect]). */
     fun limits(base: EngineLimits): EngineLimits {
@@ -376,6 +404,9 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
     companion object {
         /** MicroBurnStats.POST_ENGINE_BOOST_DUR. */
         const val POST_BOOST = 3f
+        private val VANILLA_MOBILITY_SCRIPTS = setOf(
+            "BurnDriveStats", "MicroBurnStats", "ManeuveringJetsStats", "PlasmaJetsStats",
+        )
         /** Bearing in degrees from (x, y) to (tx, ty). */
         fun bearing(x: Float, y: Float, tx: Float, ty: Float): Float =
             Math.toDegrees(atan2((ty - y).toDouble(), (tx - x).toDouble())).toFloat()

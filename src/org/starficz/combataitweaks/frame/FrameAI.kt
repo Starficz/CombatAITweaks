@@ -2,15 +2,21 @@ package org.starficz.combataitweaks.frame
 
 import com.fs.starfarer.api.combat.CombatEngineAPI
 import com.fs.starfarer.api.combat.DamageType
+import com.fs.starfarer.api.combat.ShieldAPI.ShieldType
 import com.fs.starfarer.api.combat.ShipAPI
+import com.fs.starfarer.api.combat.ShipSystemAPI
+import com.fs.starfarer.api.combat.ShipSystemAPI.SystemState
 import com.fs.starfarer.api.combat.WeaponAPI
 import com.fs.starfarer.api.combat.ShipCommand
 import com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags
 import com.fs.starfarer.api.combat.ShipAIConfig
 import com.fs.starfarer.combat.ai.BasicShipAI
 import com.fs.starfarer.combat.entities.Ship
+import org.starficz.combataitweaks.capture.SystemAiType
+import org.starficz.combataitweaks.capture.SystemEffects
 import org.starficz.combataitweaks.capture.toKind
 import org.starficz.combataitweaks.sim.model.NEVER
+import org.starficz.combataitweaks.config.SystemTuning
 import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.plan.CatShield
 import org.starficz.combataitweaks.plan.Judge
@@ -280,15 +286,19 @@ class FrameAI(val ship: ShipAPI) {
      * positions. No orders yet, or older than [Tuning.maxOrderAge]: vanilla flies it.
      */
     private fun move(engine: CombatEngineAPI) {
-        val orders = Planner.existing(engine)?.orders() ?: return
         val now = engine.getTotalElapsedTime(false)
-        if (now - orders.snapTime > Tuning.maxOrderAge) return
+        val orders = Planner.existing(engine)?.orders()
+        if (orders == null || now - orders.snapTime > Tuning.maxOrderAge) {
+            blockMobilityOnStale(now, orders)
+            sentUseLastFrame = false
+            return
+        }
         val view = FrameView.of(engine, now)
-        val self = view.index(ship.id) ?: return
+        val self = view.index(ship.id) ?: run { sentUseLastFrame = false; return }
         var t = orders.target[ship.id]?.let { view.index(it) } ?: -1
         if (t < 0) t = view.closestEnemy(self)
-        if (t < 0) return
-        val range = orders.range[ship.id] ?: return
+        if (t < 0) { sentUseLastFrame = false; return }
+        val range = orders.range[ship.id] ?: run { sentUseLastFrame = false; return }
         // §8: retreat once the latest safe retreat time is within the buffer (or nothing saves it); nothing sticks
         val retreatIn = (orders.retreatAt[ship.id] ?: NEVER).let { if (it >= NEVER) NEVER else it - now }
         val retreat = ship.id in orders.unsaveable || retreatIn < Tuning.retreatBuffer
@@ -297,19 +307,256 @@ class FrameAI(val ship: ShipAPI) {
         view.view.retreating[self] = retreat
         view.view.target[self] = t
         Steer.velocity(view.view, self, mode, t, range, ship.maxSpeed, out)
-        ship.shipTarget = view.ships[t]
-        Drive.toward(ship, out[0], out[1])
-        // the facing: CAT's while it advances with catFacing on, else vanilla's
-        if (Tuning.catFacing != 0f && !retreat) facing.turn(now, view.ships[t], view)
-        // the steering's inputs and output, for the trace: target, its hold range and distance, the desired velocity
         val tgt = view.ships[t]
+        ship.shipTarget = tgt
+        Drive.toward(ship, out[0], out[1])
+        val turningForBurn = when {
+            SystemTuning.catMobility >= 2f -> mobilitySearch(engine, orders, view, self, t, tgt, mode, range, out[0], out[1])
+            SystemTuning.catMobility >= 1f -> { mobility(engine, view, self, t, tgt, mode, range, out[0], out[1]); false }
+            else -> { sentUseLastFrame = false; false }
+        }
+        // the facing: CAT's while it advances with catFacing on (unless turning for a burn), else vanilla's
+        if (!turningForBurn && Tuning.catFacing != 0f && !retreat) facing.turn(now, tgt, view)
+        // the steering's inputs and output, for the trace: target, its hold range and distance, the desired velocity
         val dist = kotlin.math.hypot(tgt.location.x - ship.location.x, tgt.location.y - ship.location.y)
         pursuitFlags(Steer.pursuing(!retreat, dist, view.view.reach[self], tgt.collisionRadius))
+        val sysOrd = orders.sysOrder[ship.id]
+        val sysTag = if (sysOrd != null && sysOrd.action != SysAction.HOLD) {
+            if (sysOrd.action == SysAction.TURN_AND_BURN && !sysOrd.heading.isNaN()) " sys=t%.0f".format(sysOrd.heading)
+            else " sys=" + sysOrd.action.code
+        } else ""
         traceMove = (if (retreat) "R" else "A") + " " + (if (retreatIn >= NEVER) "inf" else "%.1f".format(retreatIn)) +
             " " + "@%s r%.0f d%.0f v%.0f,%.0f".format(tgt.id.take(8), range, dist, out[0], out[1]) +
-            " " + (orders.search[ship.id] ?: "") +
+            " " + (orders.search[ship.id] ?: "") + sysTag +
             // CAT's facing this frame (catFacing): the heading it turns to; absent while vanilla has the facing
             if (facing.heading.isNaN()) "" else " h%.0f".format(facing.heading)
+    }
+
+    private var mobKindInit = false
+    private var mobKind: CatMobilityKind? = null
+    private var sentUseLastFrame = false
+    private var lastSysExecAt = -1f
+    private val mobIn = CatMobilityInput()
+
+    private fun blockMobilityOnStale(now: Float, orders: Orders?) {
+        if (SystemTuning.catMobility < 2f) return
+        val sys = ship.system ?: return
+        cachedMobKind(sys) ?: return
+        if (orders == null || now - orders.snapTime <= Tuning.maxOrderAge * SystemTuning.sysStaleBlockMult) {
+            ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM)
+        }
+    }
+
+    private fun cachedMobKind(sys: ShipSystemAPI): CatMobilityKind? {
+        if (!mobKindInit) {
+            mobKind = classifyMobility(sys)
+            mobKindInit = true
+        }
+        return mobKind
+    }
+
+    private fun classifyMobility(sys: ShipSystemAPI): CatMobilityKind? {
+        val spec = sys.specAPI ?: return null
+        return when (SystemAiType.of(spec)) {
+            "MANEUVERING_JETS" -> if (spec.id == "plasmajets" || spec.statsScriptClassName?.endsWith("PlasmaJetsStats") == true) {
+                CatMobilityKind.PLASMA_JETS
+            } else CatMobilityKind.JETS
+            "BURN_DRIVE" -> CatMobilityKind.MICROBURN
+            "BURN_DRIVE_TOGGLE" -> CatMobilityKind.BURN
+            "PHASE_DISPLACER" -> CatMobilityKind.DISPLACER
+            "" -> when (spec.id) {
+                "maneuveringjets" -> CatMobilityKind.JETS
+                "plasmajets" -> CatMobilityKind.PLASMA_JETS
+                "microburn" -> CatMobilityKind.MICROBURN
+                "burndrive", "combat_burn" -> CatMobilityKind.BURN
+                "displacer", "displacer_degraded", "displacer_threat" -> CatMobilityKind.DISPLACER
+                else -> null
+            }
+            else -> null
+        }
+    }
+
+    private fun dashSpeedOf(sys: ShipSystemAPI, baseSpeed: Float): Float {
+        SystemEffects.engineOf(sys.id)?.let { m ->
+            return (baseSpeed * (1f + m[1] / 100f) + m[0]) * m[2]
+        }
+        val inc = sys.specAPI?.getAIHints2()?.activeSpeedIncrease ?: 0f
+        return if (inc > 0f) baseSpeed + inc else baseSpeed
+    }
+
+    private fun burstDistOf(
+        sys: ShipSystemAPI, spec: com.fs.starfarer.api.combat.ShipSystemSpecAPI, kind: CatMobilityKind, dashSpeed: Float,
+    ): Float {
+        val hints = spec.getAIHints2()
+        val inTime = sys.chargeUpDur
+        val activeDur = sys.chargeActiveDur
+        val activeWin = minOf(if (activeDur > 0f) activeDur else 2f, 2f)
+        return when (kind) {
+            CatMobilityKind.DISPLACER -> runCatching { spec.getRange(ship.mutableStats) }.getOrDefault(0f)
+                .takeIf { it > 0f } ?: (hints?.burstMovementPotential ?: 0f)
+            CatMobilityKind.MICROBURN -> (hints?.burstMovementPotential ?: 0f).takeIf { it > 0f }
+                ?: (0.5f * inTime * dashSpeed + maxOf(0.5f, activeDur) * dashSpeed)
+            CatMobilityKind.BURN -> 0.5f * inTime * dashSpeed + activeWin * dashSpeed
+            else -> hints?.burstMovementPotential ?: 0f
+        }
+    }
+
+    private fun fillMobIn(
+        engine: CombatEngineAPI, tgt: ShipAPI, mode: SteerMode, range: Float, dvx: Float, dvy: Float,
+        sys: ShipSystemAPI, spec: com.fs.starfarer.api.combat.ShipSystemSpecAPI, kind: CatMobilityKind,
+        on: Boolean, ready: Boolean,
+    ) {
+        val ft = ship.fluxTracker
+        val maxFlux = maxOf(1f, ft.maxFlux)
+        val baseSpeed = ship.maxSpeed
+        val dashSpeed = dashSpeedOf(sys, baseSpeed)
+        val usesCharges = spec.usesAmmo() && sys.maxAmmo in 1..1000
+        mobIn.mode = mode
+        mobIn.range = range
+        mobIn.desVx = dvx; mobIn.desVy = dvy
+        mobIn.facing = ship.facing; mobIn.angVel = ship.angularVelocity
+        mobIn.curMaxSpeed = baseSpeed; mobIn.maxTurnRate = ship.maxTurnRate
+        mobIn.flux = ft.currFlux / maxFlux; mobIn.maxFlux = maxFlux
+        mobIn.hasShield = ship.shield != null && ship.shield.type != ShieldType.NONE
+        mobIn.shieldUp = ship.shield?.isOn == true
+        mobIn.down = ft.isOverloadedOrVenting
+        mobIn.targetDown = tgt.fluxTracker.isOverloadedOrVenting
+        mobIn.threatened = (kind == CatMobilityKind.BURN || kind == CatMobilityKind.DISPLACER) &&
+            (threatKind(engine, SystemTuning.mobThreatWindow) != NO_THREAT || predictedFire(engine, SystemTuning.mobThreatWindow))
+        mobIn.kind = kind
+        mobIn.on = on
+        mobIn.ready = ready
+        mobIn.charges = if (usesCharges) sys.ammo else Int.MAX_VALUE
+        mobIn.maxCharges = if (usesCharges) sys.maxAmmo else Int.MAX_VALUE
+        mobIn.fluxPerUse = sys.fluxPerUse
+        mobIn.fluxPerSecond = sys.fluxPerSecond
+        mobIn.inTime = sys.chargeUpDur
+        mobIn.activeDur = sys.chargeActiveDur
+        mobIn.outTime = sys.chargeDownDur
+        mobIn.dashSpeed = dashSpeed
+        mobIn.burstDist = burstDistOf(sys, spec, kind, dashSpeed)
+        mobIn.turnAllowed = spec.isTurningAllowed
+        mobIn.noShield = !spec.isShieldAllowed
+    }
+
+    private fun mobilitySearch(
+        engine: CombatEngineAPI, orders: Orders, view: FrameView, self: Int, t: Int, tgt: ShipAPI,
+        mode: SteerMode, range: Float, dvx: Float, dvy: Float,
+    ): Boolean {
+        val sys = ship.system ?: run { sentUseLastFrame = false; return false }
+        val kind = cachedMobKind(sys) ?: run { sentUseLastFrame = false; return false }
+        val spec = sys.specAPI ?: run { sentUseLastFrame = false; return false }
+        if (sentUseLastFrame && spec.isToggle) {
+            ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM)
+            sentUseLastFrame = false
+            return false
+        }
+        val ft = ship.fluxTracker
+        val down = ft.isOverloadedOrVenting
+        val on = sys.isOn
+        val ready = sys.state == SystemState.IDLE && !sys.isOutOfAmmo && sys.canBeActivated() && !down &&
+            (sys.fluxPerUse <= 0f || ft.currFlux + sys.fluxPerUse <= ft.maxFlux)
+        val ord = orders.sysOrder[ship.id]
+        if (ord == null || ord.action == SysAction.HOLD) {
+            if (kind == CatMobilityKind.BURN && on && sys.state != SystemState.OUT) {
+                fillMobIn(engine, tgt, mode, range, dvx, dvy, sys, spec, kind, on, ready)
+                if (CatMobility.decideBurnStop(view.view, self, t, mobIn) == CatMobilityAction.USE) {
+                    ship.giveCommand(ShipCommand.USE_SYSTEM, null, 0)
+                    sentUseLastFrame = true
+                    return false
+                }
+            }
+            ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM)
+            sentUseLastFrame = false
+            return false
+        }
+        if (ord.action == SysAction.STOP) {
+            if (kind == CatMobilityKind.BURN && on && sys.state != SystemState.OUT && ord.issuedAt != lastSysExecAt) {
+                ship.giveCommand(ShipCommand.USE_SYSTEM, null, 0)
+                sentUseLastFrame = true
+                lastSysExecAt = ord.issuedAt
+            } else {
+                ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM)
+                sentUseLastFrame = false
+            }
+            return false
+        }
+        if (ord.action == SysAction.USE) {
+            var ok = ready && ord.issuedAt != lastSysExecAt
+            if (ok && kind == CatMobilityKind.DISPLACER) {
+                val curSpeed = kotlin.math.hypot(ship.velocity.x, ship.velocity.y)
+                val moveDir = if (curSpeed > 5f) angleOf(ship.velocity.x, ship.velocity.y) else ship.facing
+                val mr = moveDir * DEG_TO_RAD
+                val dist = burstDistOf(sys, spec, kind, ship.maxSpeed)
+                ok = CatMobility.displacerDestOk(view.view, self, ship.location.x + kotlin.math.cos(mr) * dist,
+                    ship.location.y + kotlin.math.sin(mr) * dist)
+            }
+            if (ok) {
+                ship.giveCommand(ShipCommand.USE_SYSTEM, null, 0)
+                sentUseLastFrame = true
+                lastSysExecAt = ord.issuedAt
+            } else {
+                ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM)
+                sentUseLastFrame = false
+            }
+            return false
+        }
+        if (ord.action == SysAction.TURN_AND_BURN && ready && ord.issuedAt != lastSysExecAt && !ord.heading.isNaN()) {
+            facing.turnTo(ord.heading)
+            val dashSpeed = dashSpeedOf(sys, ship.maxSpeed)
+            val look = CatMobility.burstLook(kind, sys.chargeUpDur, sys.chargeActiveDur, dashSpeed, burstDistOf(sys, spec, kind, dashSpeed))
+            val alignLim = CatMobility.alignLimit(kind, spec.isTurningAllowed, mode == SteerMode.RETREAT)
+            val aligned = kotlin.math.abs(shortestRotation(ship.facing, ord.heading)) <= alignLim
+            val turnSettled = spec.isTurningAllowed || kotlin.math.abs(ship.angularVelocity) <= maxOf(10f, ship.maxTurnRate * 0.5f)
+            val fr = ship.facing * DEG_TO_RAD
+            val clear = CatMobility.dashClear(view.view, self, kotlin.math.cos(fr), kotlin.math.sin(fr), look)
+            if (aligned && turnSettled && clear) {
+                ship.giveCommand(ShipCommand.USE_SYSTEM, null, 0)
+                sentUseLastFrame = true
+                lastSysExecAt = ord.issuedAt
+            } else {
+                ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM)
+                sentUseLastFrame = false
+            }
+            return true
+        }
+        ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM)
+        sentUseLastFrame = false
+        return false
+    }
+
+    private fun mobility(
+        engine: CombatEngineAPI, view: FrameView, self: Int, t: Int, tgt: ShipAPI,
+        mode: SteerMode, range: Float, dvx: Float, dvy: Float,
+    ) {
+        if (SystemTuning.catMobility == 0f) { sentUseLastFrame = false; return }
+        val sys = ship.system ?: run { sentUseLastFrame = false; return }
+        val kind = cachedMobKind(sys) ?: run { sentUseLastFrame = false; return }
+        val spec = sys.specAPI ?: run { sentUseLastFrame = false; return }
+        // Toggle charge tracker ignores USE_SYSTEM until released for at least one frame (obf/combat/systems/A.java).
+        if (sentUseLastFrame && spec.isToggle) {
+            ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM)
+            sentUseLastFrame = false
+            return
+        }
+        val ft = ship.fluxTracker
+        val down = ft.isOverloadedOrVenting
+        val on = sys.isOn
+        val ready = sys.state == SystemState.IDLE && !sys.isOutOfAmmo && sys.canBeActivated() && !down &&
+            (sys.fluxPerUse <= 0f || ft.currFlux + sys.fluxPerUse <= ft.maxFlux)
+        if (!on && !ready) {
+            ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM)
+            sentUseLastFrame = false
+            return
+        }
+        fillMobIn(engine, tgt, mode, range, dvx, dvy, sys, spec, kind, on, ready)
+        if (CatMobility.decide(view.view, self, t, mobIn) == CatMobilityAction.USE) {
+            ship.giveCommand(ShipCommand.USE_SYSTEM, null, 0)
+            sentUseLastFrame = true
+        } else {
+            ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM)
+            sentUseLastFrame = false
+        }
     }
 
     /** CAT pursued last frame ([pursuitFlags]). */
@@ -364,6 +611,7 @@ class FrameAI(val ship: ShipAPI) {
     private fun shields(engine: CombatEngineAPI) {
         val shield = ship.shield ?: return
         if (ship.fluxTracker.isOverloadedOrVenting) return
+        if (ship.system?.let { it.isOn && !it.specAPI.isShieldAllowed } == true) return
         ship.blockCommandForOneFrame(ShipCommand.TOGGLE_SHIELD_OR_PHASE_CLOAK)
         val now = engine.getTotalElapsedTime(false)
         val window = CatShield.window(shield.unfoldTime)

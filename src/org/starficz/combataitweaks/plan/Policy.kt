@@ -9,6 +9,21 @@ const val RETARGET_STEPS = 10
 /** Steps between re-steers (0.25 s). */
 const val STEER_STEPS = 5
 
+/** Active-search decision for a CAT-controlled directional mobility ship system (published in `Orders.sysOrder`). */
+enum class SysAction(val code: String) {
+    /** Do not activate (for active Burn Drive: keep burning unless safety auto-stop triggers). */
+    HOLD("h"),
+    /** Activate immediately at t = 0 along current facing / movement direction. */
+    USE("u"),
+    /** Toggle off an active Burn Drive at t = 0. */
+    STOP("s"),
+    /** Turn nose to [SysOrder.heading], fire once aligned with a clear dash corridor, then release facing. */
+    TURN_AND_BURN("t"),
+}
+
+/** Planner command for one ship's mobility system, tagged with the snapshot time it was issued at. */
+data class SysOrder(val action: SysAction, val issuedAt: Float = -1f, val heading: Float = Float.NaN)
+
 /**
  * What v3's CAT ships do in one sim run (docs/v3-design.md §5), in seconds from the snapshot: each advances on the
  * enemy its target [rule] picks (closest by default) until its [retreatAt], then retreats; at its [ventAt] it vents
@@ -61,6 +76,8 @@ class CatPolicy(
     private val holdForecast: Map<String, CatShield.Forecast> = emptyMap(),
     /** Ships starting on the vent-now branch (vent at t = 0 independently of any later post-retreat [ventAt]). */
     private val ventNow: Set<String> = emptySet(),
+    /** Active-search `t = 0` mobility system commands per ship id. */
+    private val sysOrders: Map<String, SysOrder> = emptyMap(),
 ) {
     fun retreatAt(id: String): Float = (retreatAt[id] ?: NEVER).let { if (it >= NEVER) it else it - retreatLead }
     fun ventAt(id: String): Float = ventAt[id] ?: NEVER
@@ -71,4 +88,5 @@ class CatPolicy(
     fun avoid(id: String): String? = avoid[id]
     fun holdForecast(id: String): CatShield.Forecast? = holdForecast[id]
     fun ventsNow(id: String): Boolean = id in ventNow
+    fun sysOrder(id: String): SysOrder? = sysOrders[id]
 }
