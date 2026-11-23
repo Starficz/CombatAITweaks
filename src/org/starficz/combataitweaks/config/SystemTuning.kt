@@ -16,7 +16,13 @@ object SystemTuning {
     val catMobility by knob("catMobility", 2f, 0f, 2f, Group.SYSTEMS)
 
     /** Max packed counterfactual mobility-system verification sims per snapshot when `catMobility >= 2`. */
-    val sysSearchSims by knob("sysSearchSims", 2f, 0f, 6f, Group.SYSTEMS)
+    val sysSearchSims by knob("sysSearchSims", 3f, 0f, 6f, Group.SYSTEMS)
+
+    /**
+     * A/B switch: when non-zero and `catMobility >= 2`, CAT ships advancing at `t = 0` use reactive [CatMobility]
+     * escape burns/hops/jets in `VanillaSim` once they enter a future retreat (`t >= retreatAt >= Tuning.retreatNow`).
+     */
+    val sysFutureRetreat by knob("sysFutureRetreat", 1f, 0f, 1f, Group.SYSTEMS)
 
     /** Multiplier on `netMargin(scale)` required to spend a charge/cooldown/flux-costly system offensively. */
     val sysSpendMarginMult by knob("sysSpendMarginMult", 1f, 0f, 3f, Group.SYSTEMS)

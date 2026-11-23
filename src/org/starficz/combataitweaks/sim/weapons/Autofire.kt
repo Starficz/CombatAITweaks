@@ -64,7 +64,10 @@ class Volley(
     private val weapons = shooter.weapons
     private val current = IntArray(weapons.size) { -1 }
     private val sinkOf: (Int) -> FireControl? = { k -> current[k].let { if (it < 0) null else targets[it] } }
-    private val enabled = if (discipline != null) BooleanArray(weapons.size) { true } else null
+    private val enabled = if (discipline != null) BooleanArray(weapons.size) { k ->
+        val g = weapons[k].group
+        shooter.autofireOn < 0 || g < 0 || g >= 31 || ((shooter.autofireOn ushr g) and 1) != 0
+    } else null
 
     /** Weapon [k]'s target index in [targets], or -1. */
     fun targetOf(k: Int): Int = current[k]
@@ -189,14 +192,19 @@ class Volley(
         for (k in weapons.indices) if (hulkBlocked[k]) { anyHulk = true; break }
         if (h == null && f == null && b == null && !anyHulk) gunnery.step(i, gate, sinkOf, enabled)
         else {
+            val aim = aimAt
             for (k in weapons.indices) {
                 val w = weapons[k]
+                if (f != null && f[k] && w.missile != null && aim != null) {
+                    val ov = aim[k]
+                    if (ov >= 0 && !targets[ov].gone) current[k] = ov
+                }
                 // every collision class but the *_NO_FF / fighter-only ones checks the line, beams (RAY) included
                 // (private.java:500-529, RC7); the sim used to exempt beams
                 val lineBlocked = (b != null && current[k] >= 0 && b[current[k]] && w.friendlyFire) || hulkBlocked[k]
                 merged[k] = (f != null && f[k] && !lineBlocked) || ((enabled?.get(k) ?: true) && !(h != null && h[k]) && !lineBlocked)
             }
-            gunnery.step(i, gate, sinkOf, merged)
+            gunnery.step(i, gate, sinkOf, merged, f)
         }
     }
 
@@ -387,14 +395,28 @@ class Volley(
         manualSet = out
     }
 
+    private fun lessVsShieldsBlocked(k: Int, ti: Int, i: Int, sx: Float, sy: Float): Boolean {
+        val w = weapons[k]
+        if (!w.lessVsShields) return false
+        val t = targets[ti]
+        if (t.target.hullClass == HullClass.FIGHTER) return false
+        val ammo = gunnery.ammoLeft(k)
+        if (ammo >= 0 && w.ammoPerSecond > 0f && ammo > 0.8f * w.maxAmmo && ammo > 1) return false
+        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
+        val my = sy + w.mountX * mountSin + w.mountY * mountCos
+        return t.shieldCoversAt(mx - t.targetTimeline.x[i], my - t.targetTimeline.y[i], i)
+    }
+
     private fun pickTarget(k: Int, i: Int, sx: Float, sy: Float, sf: Float, aim: IntArray?) {
         if (aitTargets && weapons[k].aitAutofire) { aitPickTarget(k, i, sx, sy, sf, aim); return }
         // the attack module's plan target when it sets one (AAM.java:308), else the ship's target
         val pri = if (priority == -2) shipTarget else priority
         val ov = aim?.get(k) ?: -1
-        if (ov >= 0 && fits(k, ov, i, sx, sy, sf) >= 0f) { current[k] = ov; return }
-        val cur = current[k]
         val w = weapons[k]
+        if (ov >= 0 && !targets[ov].gone && (w.missile != null || fits(k, ov, i, sx, sy, sf) >= 0f)) {
+            current[k] = ov; return
+        }
+        val cur = current[k]
         // a PD weapon low on regenerating single-shot ammo keeps it for missiles: no ships, fighters only with ANTI_FTR
         // (private.java:249-260)
         val ammo = gunnery.ammoLeft(k)
@@ -404,11 +426,14 @@ class Volley(
             fightersOnly = true
         }        // keep a target it is on (PD weapons re-search: missiles first, private.java:189)
         if (cur >= 0 && !targets[cur].gone && !w.pd && gunnery.onTarget(k)) {
-            if (pri >= 0 && pri != cur && fits(k, pri, i, sx, sy, sf) >= 0f) current[k] = pri
+            if (pri >= 0 && pri != cur && fits(k, pri, i, sx, sy, sf) >= 0f &&
+                !(lessVsShieldsBlocked(k, pri, i, sx, sy) && !lessVsShieldsBlocked(k, cur, i, sx, sy))) current[k] = pri
             return
         }
-        if (pri >= 0 && fits(k, pri, i, sx, sy, sf) >= 0f) { current[k] = pri; return }
+        val priFits = pri >= 0 && fits(k, pri, i, sx, sy, sf) >= 0f
+        if (priFits && !lessVsShieldsBlocked(k, pri, i, sx, sy)) { current[k] = pri; return }
         var best = -1
+        var bestUnblocked = false
         var bestTurn = Float.MAX_VALUE
         // fits' range cull (beyond range + hitRadius + 10 from the mount: -1) first, on the pass's flat copies: the same
         // arithmetic, so the same targets pass
@@ -424,10 +449,13 @@ class Volley(
             if (cdx * cdx + cdy * cdy > far * far) continue
             val bearing = fits(k, t, i, sx, sy, sf)
             if (bearing < 0f) continue
+            val unblocked = !lessVsShieldsBlocked(k, t, i, sx, sy)
             val turn = abs(shortestRotation(gunnery.angle(k), bearing - 360f))
-            if (turn < bestTurn) { bestTurn = turn; best = t }
+            if ((unblocked && !bestUnblocked) || (unblocked == bestUnblocked && turn < bestTurn)) {
+                bestUnblocked = unblocked; bestTurn = turn; best = t
+            }
         }
-        current[k] = best
+        current[k] = if (!bestUnblocked && priFits) pri else best
     }
 
     /**
@@ -757,12 +785,21 @@ class FireDiscipline(
     val fighter: Boolean = false,
     /** AI Tweaks `ExtendedShipAI` autofire manager (`AutofireManager.shouldAutofire`, v2.2.11). */
     val aitGroups: Boolean = false,
+    initialHistory: FloatArray = FloatArray(0),
+    knownAutofire: Boolean = false,
 ) {
     /** The vanilla ship rule (AutofireManagerV2) applies. */
     val vanillaRule: Boolean get() = !fighter && !aitGroups
     // the flux level at the last [SLOPE_SAMPLES] decisions (every 0.5 s: 5 s), for the slope
     private val history = FloatArray(SLOPE_SAMPLES)
     private var samples = 0
+
+    init {
+        val n = min(initialHistory.size, SLOPE_SAMPLES - 1)
+        val start = initialHistory.size - n
+        for (j in 0 until n) history[j] = initialHistory[start + j]
+        samples = n
+    }
 
     /** Least-squares slope (per second) of the flux level over the recorded decisions. */
     private fun slope(): Float {
@@ -782,7 +819,7 @@ class FireDiscipline(
     // each weapon's sustained flux/s: computed once per weapon list (it doesn't change)
     private var costsOf: List<SimWeapon>? = null
     /** Whether [toggle] has run: a conserve group starts off unless the ship is already over the threshold. */
-    private var toggled = false
+    private var toggled = knownAutofire
     private var costs = FloatArray(0)
 
     private fun costsFor(weapons: List<SimWeapon>) {

@@ -479,6 +479,10 @@ class SimShooter(
      * empty: not captured (older snapshots, other mods' AIs), every group free.
      */
     val attackLocks: FloatArray = FloatArray(0),
+    /** Bitmask of weapon group indices 0..30 currently autofiring at capture (-1: unknown, all default on). */
+    val autofireOn: Int = -1,
+    /** Prior flux-level samples (~0.5 s apart, oldest first) leading up to the snapshot. */
+    val fluxHistory: FloatArray = FloatArray(0),
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f

@@ -465,6 +465,32 @@ private fun demPayload() {
     val unknown = firstHit(30f, Float.NaN, Float.NaN)
     // (without the trigger the DEM, still waiting, flies into the target ~2.4 s later: no early payload)
     check(early < 1f && waits > 2f && unknown > 2f, "DEM: the trigger angle skips the minimum delay") { "$early $waits $unknown" }
+
+    // non-bombPumped DEM body stays armed through FIRE: closing inside the preferred min backs it away normally,
+    // while already overlapping (or pushed into) the target deals its MISSILE impact hit and cuts remaining beam ticks;
+    // a FIRE-captured body (payloadDamage=0, like Hydra after captureDemDroneBeam) deals only Delivery.MISSILE on contact
+    fun fireBodyHits(x: Float, payloadDmg: Float): List<Hit> {
+        val dem = DemInfo(
+            minDelay = 0f, triggerDistance = 700f, preferredMin = 400f, preferredMax = 600f, turnRateBoost = 100f,
+            targetingArc = 10f, targetingTime = 0f, firingTime = 1.25f, allowedDriftFraction = 0.33f,
+            payloadIsBeam = true, payloadDamage = payloadDmg, payloadEmp = 0f, payloadKind = DamageKind.ENERGY,
+            payloadSoftFlux = true, payloadStart = 0f, payloadDuration = 1.25f, payloadRange = 700f,
+            payloadCutWithMissile = true,
+        )
+        val info = MissileInfo(maxSpeed = 200f, acceleration = 600f, maxTurnRate = 120f, turnAcceleration = 240f,
+            launchSpeed = 75f, maxFlightTime = 10f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f,
+            noCollisionWhileFading = false, reduceDamageWhileFading = true, dem = dem, hitpoints = 250f)
+        val sim = MissileSim(defense(shieldOn = false), 0, still(200))
+        sim.run(listOf(InFlightMissile(x, 0f, -200f, 0f, 180f, 0f, 1, 500f, 0f, DamageKind.ENERGY, false, info, 1f, "P",
+            demState = DemState.FIRE, demElapsed = 0f)))
+        return sim.hits
+    }
+    val rammed = fireBodyHits(60f, 800f)
+    check(rammed.any { it.delivery == Delivery.MISSILE && it.damage == 500f } && rammed.none { it.delivery == Delivery.BEAM },
+        "DEM: non-bombPumped body colliding in FIRE deals its MISSILE hit and cuts remaining beam ticks") { "$rammed" }
+    val bodyOnly = fireBodyHits(60f, 0f)
+    check(bodyOnly.size == 1 && bodyOnly[0].delivery == Delivery.MISSILE && bodyOnly[0].damage == 500f,
+        "DEM: FIRE-captured non-bombPumped body (zeroed payload) deals only Delivery.MISSILE on contact") { "$bodyOnly" }
 }
 
 /** Shield flicker (plan §13.9): the shield-covered hit times. */
@@ -868,4 +894,121 @@ private fun upkeepOverMax() {
     check(!full.shieldUp[0], "upkeep: over the max -> the shield goes off")
     val room = resolve(defense(upkeep = 100f, dissipation = 0f, flux = 900f, maxFlux = 1000f), emptyList(), steps = 4)
     near(room.flux[0], 905f, 0.01f, "upkeep: room under the max -> charged as before")
+
+    // 1) zero-cooldown continuous BURST_BEAM (IR Autolance-like): full burst rate with no wasted 0.05s cooldown step
+    val irGun = SimWeapon(
+        mountX = 0f, mountY = 0f, slotAngle = 0f, arc = 360f, turnRate = 360f, angle = 0f, range = 1200f,
+        mode = FireMode.BURST_BEAM, damage = 500f, emp = 0f, kind = DamageKind.FRAGMENTATION, softFlux = true,
+        chargeUp = 0f, burstSize = 1, burstDelay = 0f, burstDuration = 0.1f, cooldown = 0f, fluxCost = 0f,
+        phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0, disabledFor = 0f, ammo = 40, maxAmmo = 60,
+        ammoPerSecond = 2f, reloadSize = 10f, speed = 1_000_000f, spread = 0f, conservative = false, noAim = false,
+        missile = null, sustainedDps = 500f, beamBurst = 0.1f,
+    )
+    val irDef = defense(shieldOn = false, hull = 10_000f, armor = armorInfo(0f, 0f))
+    val irTl = Timeline(20); irTl.x.fill(500f)
+    val irFc = FireControl(irDef, 0, irTl)
+    val irSh = shooter(irGun)
+    irFc.fire(irSh, Timeline(20).also { /* stays at (0,0) */ })
+    val irSum = irFc.hits.sumOf { it.damage.toDouble() }.toFloat()
+    near(irSum, 500f, 30f, "burstBeam: zero-cooldown continuous BURST_BEAM deals full 500/s over 1s")
+
+    // 2) FireDiscipline seeded fluxHistory + autofireOn keeps costly group ON while flux falls
+    val irGroup = (0 until 4).map {
+        gun(fluxCost = 15f, burstDuration = 0.1f, cooldown = 0f, mode = FireMode.BURST_BEAM).let { g0 ->
+            SimWeapon(g0.mountX, g0.mountY, g0.slotAngle, g0.arc, g0.turnRate, g0.angle, g0.range, g0.mode,
+                g0.damage, g0.emp, g0.kind, g0.softFlux, g0.chargeUp, g0.burstSize, g0.burstDelay, 0.1f, 0f,
+                15f, WeaponPhase.READY, 0f, 0, 0f, 40, 60, 2f, 10f, 1_000_000f, 0f, false, false, null, 500f,
+                group = 3)
+        }
+    }
+    val fallGate = object : FluxGate {
+        override fun silenced() = false
+        override fun affords(cost: Float) = true
+        override fun spend(cost: Float) {}
+        override fun level() = 0.50f
+        override fun available() = 7900f
+    }
+    val keepOn = BooleanArray(4) { true }
+    FireDiscipline(HullClass.CAPITAL, 1000f, 200f,
+        initialHistory = floatArrayOf(0.65f, 0.60f, 0.55f), knownAutofire = true)
+        .toggle(irGroup, fallGate, HullClass.DESTROYER, keepOn)
+    check(keepOn.all { it }, "discipline: seeded falling flux + autofireOn keeps high-cost group ON at 50% flux")
+    val flatOff = BooleanArray(4) { true }
+    FireDiscipline(HullClass.CAPITAL, 1000f, 200f)
+        .toggle(irGroup, fallGate, HullClass.DESTROYER, flatOff)
+    check(flatOff.none { it }, "discipline: without prior falling history, same group shuts OFF at step 0")
+
+    // 3) Volley USE_LESS_VS_SHIELDS avoids switching off an unshielded target onto a shielded priority
+    val irAntiArmor = SimWeapon(
+        mountX = 0f, mountY = 0f, slotAngle = 0f, arc = 120f, turnRate = 360f, angle = 0f, range = 1600f,
+        mode = FireMode.BURST_BEAM, damage = 500f, emp = 0f, kind = DamageKind.FRAGMENTATION, softFlux = true,
+        chargeUp = 0f, burstSize = 1, burstDelay = 0f, burstDuration = 0.1f, cooldown = 0f, fluxCost = 15f,
+        phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0, disabledFor = 0f, ammo = 30, maxAmmo = 60,
+        ammoPerSecond = 2f, reloadSize = 10f, speed = 1_000_000f, spread = 0f, conservative = false, noAim = false,
+        missile = null, sustainedDps = 500f, lessVsShields = true, beamBurst = 0.1f, group = 3,
+    )
+    val shieldedPri = FireControl(defense(id = "PRI", owner = 0, shieldOn = true, arc = 300f), 0,
+        Timeline(10).also { it.x.fill(800f); it.y.fill(-200f); it.facing.fill(180f) })
+    val unshieldedAlt = FireControl(defense(id = "ALT", owner = 0, shieldOn = false), 0,
+        Timeline(10).also { it.x.fill(800f); it.y.fill(200f) })
+    val vSh = SimShooter("PEG", 1, 0f, 0f, 15800f, 1000f, 1f, 0f, FloatArray(6) { 1f }, listOf(irAntiArmor))
+    val vVolley = Volley(vSh, Timeline(10), listOf(shieldedPri, unshieldedAlt), shipTarget = 0)
+    vVolley.priority = 0
+    vVolley.step(0, fallGate)
+    check(vVolley.targetOf(0) == 1, "volley: USE_LESS_VS_SHIELDS prefers unshielded target over shielded priority") {
+        "picked target ${vVolley.targetOf(0)}"
+    }
+
+    // 4) GUIDED_POOR MIRV (sabot-like, mode=PROJECTILE, missile!=null) launches as InFlightMissile and splits
+    val sabotSub = SubmunitionInfo(200f, 200f, DamageKind.KINETIC, null, 1250f)
+    val sabotInfo = missileInfo(maxSpeed = 150f, turn = 150f, mirv = MirvInfo(450f, 0f, 5, 20f, 50f, 1250f, true, sabotSub, canSplitEarly = true))
+        .let { m -> MissileInfo(m.maxSpeed, m.acceleration, m.maxTurnRate, m.turnAcceleration, m.launchSpeed,
+            m.maxFlightTime, m.flameoutTime, m.fadeTime, m.armingTime, m.noCollisionWhileFading,
+            m.reduceDamageWhileFading, m.isMine, m.mineRange, m.mirv, m.dem, m.hitpoints, m.radius, "MIRV") }
+    val sabotWpn = gun(mode = FireMode.PROJECTILE, missile = sabotInfo, damage = 100f, ammo = 4, speed = 150f, range = 1200f)
+    val sabotFc = FireControl(defense(shieldOn = false), 0, Timeline(10).also { it.x.fill(600f) })
+    sabotFc.shoot(sabotWpn, shooter(sabotWpn), Timeline(10), 0, 0.05f, 0f, 0f, 0f, 600f, true, 1f)
+    check(sabotFc.hits.isEmpty() && sabotFc.launched.size == 1 && sabotFc.launched[0].info.mirv != null &&
+        sabotFc.launched[0].info.maxTurnRate > 0f,
+        "guidedPoor: PROJECTILE MIRV spawns guided InFlightMissile instead of falling back to 100-dmg bullet")
+    val sabotSim = MissileSim(defense(shieldOn = true, arc = 360f, maxFlux = 5000f, dissipation = 0f), 0, still(100))
+    sabotSim.run(sabotFc.launched)
+    near(sabotSim.hits.sumOf { it.damage.toDouble() }.toFloat(), 1000f, 1f,
+        "guidedPoor: spawned MIRV splits into 5x200=1000 kinetic hits")
+
+    // 5) GUIDED_POOR guided torpedo keeps turnRate; ROCKET keeps 0 turnRate
+    val atroposBase = missileInfo(turn = 75f)
+    val atroposInfo = MissileInfo(atroposBase.maxSpeed, atroposBase.acceleration, atroposBase.maxTurnRate,
+        atroposBase.turnAcceleration, atroposBase.launchSpeed, atroposBase.maxFlightTime, atroposBase.flameoutTime,
+        atroposBase.fadeTime, atroposBase.armingTime, atroposBase.noCollisionWhileFading,
+        atroposBase.reduceDamageWhileFading, atroposBase.isMine, atroposBase.mineRange, null, null,
+        atroposBase.hitpoints, atroposBase.radius, "MISSILE")
+    val rocketInfo = MissileInfo(atroposBase.maxSpeed, atroposBase.acceleration, 30f,
+        atroposBase.turnAcceleration, atroposBase.launchSpeed, atroposBase.maxFlightTime, atroposBase.flameoutTime,
+        atroposBase.fadeTime, atroposBase.armingTime, atroposBase.noCollisionWhileFading,
+        atroposBase.reduceDamageWhileFading, atroposBase.isMine, atroposBase.mineRange, null, null,
+        atroposBase.hitpoints, atroposBase.radius, "ROCKET")
+    val mixFc = FireControl(defense(shieldOn = false), 0, Timeline(10).also { it.x.fill(600f) })
+    val atW = gun(mode = FireMode.PROJECTILE, missile = atroposInfo, damage = 1000f, ammo = 2)
+    val rkW = gun(mode = FireMode.PROJECTILE, missile = rocketInfo, damage = 1500f, ammo = 2)
+    mixFc.shoot(atW, shooter(atW), Timeline(10), 0, 0.05f, 0f, 0f, 0f, 600f, true, 1f)
+    mixFc.shoot(rkW, shooter(rkW), Timeline(10), 0, 0.05f, 0f, 0f, 0f, 600f, true, 1f)
+    check(mixFc.launched.size == 2 && mixFc.launched[0].info.maxTurnRate == 75f && mixFc.launched[1].info.maxTurnRate == 0f,
+        "guidedPoor: MISSILE keeps turnRate=75 while ROCKET flattens to 0")
+
+    // 6) Forced manual missile launch fires even when fast lateral target fails slow ballistic lead fits()
+    val fastLateral = FireControl(defense(id = "FAST", owner = 0, shieldOn = false), 0,
+        Timeline(10).also { tl -> for (k in 0 until 10) { tl.x[k] = 700f; tl.y[k] = (k + 1) * 220f * DT } })
+    val hardpointSabot = gun(arc = 5f, speed = 150f, range = 1200f, missile = sabotInfo,
+        mode = FireMode.PROJECTILE, damage = 100f, ammo = 4)
+    val unforcedVolley = Volley(SimShooter("S", 1, 0f, 0f, 5000f, 500f, 1f, 0f, FloatArray(6) { 1f },
+        listOf(hardpointSabot)), Timeline(10), listOf(fastLateral), shipTarget = 0)
+    unforcedVolley.aimAt = intArrayOf(0); unforcedVolley.hold = booleanArrayOf(false); unforcedVolley.force = booleanArrayOf(false)
+    unforcedVolley.step(0, fallGate)
+    check(fastLateral.launched.isEmpty(), "forcedMissile: without force, tight hardpoint holds vs fast lateral target")
+    val forcedVolley = Volley(SimShooter("S", 1, 0f, 0f, 5000f, 500f, 1f, 0f, FloatArray(6) { 1f },
+        listOf(hardpointSabot)), Timeline(10), listOf(fastLateral), shipTarget = 0)
+    forcedVolley.aimAt = intArrayOf(0); forcedVolley.hold = booleanArrayOf(false); forcedVolley.force = booleanArrayOf(true)
+    forcedVolley.step(0, fallGate)
+    check(fastLateral.launched.size == 1, "forcedMissile: force[k]=true launches tight hardpoint missile cleanly")
 }

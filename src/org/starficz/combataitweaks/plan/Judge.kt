@@ -278,8 +278,8 @@ object Judge {
      * the 10 s horizon, n63 + n64, agents/ovlfix calib2.py). For the tail's seconds T (overload start + duration - the
      * horizon; 0 when it ends inside):
      * - exposure: T x [exposure] x the raw damage a second landing on it in the [Tuning.overloadLookback] s before the
-     *   overload (all deliveries), [hullShare] of it hull at [hullCost] (rising by [hullRamp], from the hull left at the
-     *   horizon's end) and the rest armor at [armorCost];
+     *   horizon's end (all deliveries), [hullShare] of it hull at [hullCost] (rising by [hullRamp], from the hull left
+     *   at the horizon's end) and the rest armor at [armorCost];
      * - lost fire: T x [fire] x what it dealt a second over the horizon's seconds it wasn't overloaded.
      * No death cost for the tail: the estimate is one number a second (real tails ranged 0-5,100 where it said ~1,000),
      * and a death penalty on it would make one noisy forecast dominate the score (hull runs out at most).
@@ -294,7 +294,7 @@ object Judge {
         if (tail <= 0f) return 0f
         val me = r[id]!!; val o = me.outcome!!; val d = me.defense!!
         val horizon = o.steps * DT
-        val lost = tail * exposure * rawRateBefore(me, o.overloadStart)
+        val lost = tail * exposure * rawRateBefore(me, horizon)
         val share = hullShare.coerceIn(0f, 1f)
         val hullLeft = max(0f, d.hull - o.hullLost[o.steps - 1])
         val cost = armorCost * lost * (1f - share) + hullCost(lost * share, hullLeft, d.maxHull, hullCost, hullRamp)

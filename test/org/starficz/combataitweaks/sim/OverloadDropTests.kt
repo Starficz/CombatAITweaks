@@ -70,6 +70,14 @@ private fun overloadCostTests() {
     // the hull part can't exceed the hull left at the horizon's end
     val low = ovlResult("P", 0, ovl = 8f, dur = 15f, rawRate = 5000f, hull = 950f)
     check(cost(low) <= 4f * 50f + 0.4f * 13f * 0.12f * 5000f + 1f, "overload cost: hull capped at what's left") { "${cost(low)}" }
+
+    // early spike overload whose tail sees 0 DPS at the horizon pays 0 tail cost (Seed 2 Gryphon t=168 HOLD vs VENT)
+    val spikeSteps = 200
+    val spikeO = DefenseOutcome(spikeSteps).apply { overloadStart = 0.5f; overloadDuration = 15f }
+    val spikeRaw = FloatArray(spikeSteps) { if (it < 10) 250f * (it + 1) else 2500f }
+    val safeTail = VanillaSim.Result(0, Timeline(spikeSteps), spikeO, 1000f, emptyList(),
+        defense = ovlDefense("P", 0), rawAll = spikeRaw, dealtAll = FloatArray(spikeSteps))
+    near(cost(safeTail), 0f, 1e-3f, "overload cost: early spike with 0 DPS entering the tail pays 0 exposure")
 }
 
 /** A lone CAT frigate P (flux [flux], overloaded for [overload] s) 3,000 from an unarmed enemy frigate E. */

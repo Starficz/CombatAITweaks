@@ -73,10 +73,11 @@ object Tuning {
      */
     val maxSims by knob("maxSims", 24f, 4f, 96f, Group.PLAN, exposed = true)
     /**
-     * Sims run at once per round of the branch search and for the verification sims (the planner thread plus workers);
-     * 1 runs them one after another on the planner thread. The decisions don't depend on it, only latency.
+     * Sims run at once per round of the branch search (up to 4 branches) and for the verification sims (the planner
+     * thread plus workers); 1 runs them one after another on the planner thread. The decisions don't depend on it,
+     * only latency.
      */
-    val workers by knob("workers", 3f, 1f, 8f, Group.PLAN, exposed = true)
+    val workers by knob("workers", 4f, 1f, 8f, Group.PLAN, exposed = true)
     /** Most verification sims per snapshot (a branch switch is published only after one confirms it). */
     val verifySims by knob("verifySims", 3f, 1f, 8f, Group.PLAN)
     /** Most target-rule test sims per snapshot (run with the verification's sims; fewer when workers are busy). */
@@ -643,6 +644,7 @@ object Tuning {
 
     init {
         SystemTuning.ensureRegistered()
+        JudgeTuning.ensureRegistered()
         reset()
     }
 

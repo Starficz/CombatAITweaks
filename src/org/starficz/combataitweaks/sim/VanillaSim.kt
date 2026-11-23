@@ -662,7 +662,9 @@ class VanillaSim(
                 def?.let {
                     FireDiscipline(it.hullClass, it.dissipation, it.upkeep,
                         shieldless = it.shield == ShieldKind.NONE && snap.vanilla[id]?.phase == null,
-                        aitGroups = Tuning.aitGroups != 0f && aitShip)
+                        aitGroups = Tuning.aitGroups != 0f && aitShip,
+                        initialHistory = sh.fluxHistory,
+                        knownAutofire = sh.autofireOn >= 0)
                 } ?: FireDiscipline(HullClass.FIGHTER, sh.dissipation, 0f, fighter = true), autoUseSystem = true,
                 shipRadius = snap.ships.firstOrNull { it.id == id }?.collisionRadius ?: 0f, aimFallback = aimFallback(id),
                 pass = pass, aitTargets = Tuning.aitTargets != 0f && aitActive,
@@ -1487,10 +1489,17 @@ class VanillaSim(
             val selfV = viewIdx[a.index]
             val tgtV = if (tIdx >= 0) viewIdx[tIdx] else -1
             val catMobMode = SystemTuning.catMobility
+            // Advancing at t = 0 (effective retreat >= retreatNow): allow reactive escape mobility once t >= retreatAt
+            // (never fires when already retreating at t = 0, so active-search HOLD never procrastinates by auto-firing later)
+            val futureRetreat = SystemTuning.sysFutureRetreat != 0f && retreating &&
+                retreatAtOf[a.index] >= Tuning.retreatNow && time >= retreatAtOf[a.index]
             var turnForBurn = Float.NaN
             a.disp?.let { ds ->
                 if (!ds.teleporter && catMobMode >= 2f) {
                     catDisplacerOrder(a, ds, time, view, selfV, policy, sysOrderFired)
+                    if (futureRetreat && steerNow) {
+                        catDisplacer(a, ds, time, view, selfV, tIdx, tgtV, retreating, lastRange[a.index], d[0], d[1], policy, mobIn)
+                    }
                 } else if (!ds.teleporter && catMobMode >= 1f) {
                     if (steerNow) catDisplacer(a, ds, time, view, selfV, tIdx, tgtV, retreating, lastRange[a.index], d[0], d[1], policy, mobIn)
                 } else {
@@ -1502,6 +1511,9 @@ class VanillaSim(
             if (run != null) {
                 if (catMobMode >= 2f) {
                     turnForBurn = catMobilityOrder(a, run, time, view, selfV, tIdx, tgtV, retreating, lastRange[a.index], d[0], d[1], policy, mobIn, steerNow, sysOrderFired)
+                    if (futureRetreat && steerNow && !run.on && turnForBurn.isNaN()) {
+                        catMobility(a, run, time, view, selfV, tIdx, tgtV, retreating, lastRange[a.index], d[0], d[1], policy, mobIn)
+                    }
                 } else if (catMobMode >= 1f) {
                     if (steerNow) catMobility(a, run, time, view, selfV, tIdx, tgtV, retreating, lastRange[a.index], d[0], d[1], policy, mobIn)
                 } else {

@@ -717,15 +717,18 @@ class MissileSim(
     /** DEMScript after triggering: turn to the target, hold position in its preferred band, paint it, then fire. */
     private fun dem(f: Flight, p: DemInfo, dist: Float, dx: Float, dy: Float, time: Float, i: Int): Boolean {
         val bearing = angleOf(dx, dy)
+        val x0 = f.x; val y0 = f.y
         when (f.dem) {
             DemState.TURN_TO_TARGET -> {
                 demMove(f, p, dist, bearing)
+                if (demCollide(f, x0, y0, time, i)) return true
                 if (abs(shortestRotation(f.facing, bearing)) <= p.targetingArc / 2f) {
                     f.dem = DemState.SIGNAL; f.demElapsed = 0f
                 }
             }
             DemState.SIGNAL -> {
                 demMove(f, p, dist, bearing)
+                if (demCollide(f, x0, y0, time, i)) return true
                 f.demElapsed += DT
                 if (f.demElapsed >= f.demTargeting) { f.dem = DemState.FIRE; f.demElapsed = 0f }
             }
@@ -733,19 +736,36 @@ class MissileSim(
                 val surface = dist - target.hitRadius
                 // bomb-pumped: the whole payload at once, nothing can cut it
                 if (!p.payloadCutWithMissile) { demPayload(f, p, time, surface, f.demElapsed, Float.MAX_VALUE); return true }
-                // otherwise this step's ticks only, holding station: point defense killing it cuts the rest
+                // otherwise hold station and collide if the still-armed missile body hits: point defense or impact ends it
                 demMove(f, p, dist, bearing)
+                if (demCollide(f, x0, y0, time, i)) return true
                 demPayload(f, p, time, surface, f.demElapsed, f.demElapsed + DT)
                 f.demElapsed += DT
-                return f.demElapsed >= p.payloadStart + p.payloadDuration - 1e-4f
+                return f.demElapsed >= max(p.firingTime, p.payloadStart + p.payloadDuration) - 1e-4f
             }
             else -> return true
         }
         return false
     }
 
+    /** Armed DEM bodies collide with blockers or the target during TURN_TO_TARGET, SIGNAL, and non-bombPumped FIRE. */
+    private fun demCollide(f: Flight, x0: Float, y0: Float, time: Float, i: Int): Boolean {
+        val m = f.m
+        if (f.flight < m.info.armingTime) return false
+        val bl = blockers
+        if (bl != null && bl.absorb(m, x0, y0, f.x, f.y, time, i)) {
+            audit?.missileEnd(m, FireAudit.Fate.BLOCKED); return true
+        }
+        val dx = timeline.x[i] - f.x; val dy = timeline.y[i] - f.y
+        val reach = target.hitRadius + MISSILE_RADIUS
+        if (dx * dx + dy * dy > reach * reach) return false
+        hit(f, time, 1f, Delivery.MISSILE, m.softFlux)
+        return true
+    }
+
     /** The payload ticks due from [from] to [to] seconds into the firing (the ones before are already fired). */
     private fun demPayload(f: Flight, p: DemInfo, time: Float, surface: Float, from: Float, to: Float) {
+        if (p.payloadDamage <= 0f && p.payloadEmp <= 0f) return
         val m = f.m
         if (surface > p.payloadRange) return
         if (!p.payloadIsBeam) {

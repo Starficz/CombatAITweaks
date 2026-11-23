@@ -313,6 +313,22 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
     private fun bumpS(k: String) { sysStats.merge(k, 1, Int::plus) }
     fun sysOrders(): Map<String, SysOrder> = HashMap(sysOrdersOut)
     fun sysResult(id: String): VanillaSim.Result? = sysResultsOut[id]
+
+    /** Carried last-known net gain `(otherBranch - chosen)` per `id + b.code` and chosen `netScale` per `id`, for search ordering. */
+    private val prevGain = HashMap<String, Float>()
+    private val prevScale = HashMap<String, Float>()
+
+    private fun snapshotPrevGain(cat: Set<String>) {
+        prevGain.keys.retainAll { k -> k.dropLast(1) in cat }
+        prevScale.keys.retainAll(cat)
+        for ((id, o) in options) {
+            if (id !in cat) continue
+            val cur = chosenOf(id)
+            val baseNet = netOf(id, cur) ?: continue
+            at(id, cur, 3)?.let { prevScale[id] = it }
+            for (b in o) if (b != cur) netOf(id, b)?.let { prevGain[id + b.code] = it - baseNet }
+        }
+    }
     /**
      * The search on [snap]: brackets moved to it (warm start), then rounds until every ship's branches settle or
      * [maxSims] have run; [onSim] sees each sim in order. Returns the number of sims run.
@@ -336,6 +352,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         lastPlanSim = null
         for ((id, p) in lastPublished) if (retreatingBy(p, dt)) retreating += id
         val inputs = snap.fullInputs()
+        snapshotPrevGain(snap.cat)
         options.clear()
         for (id in snap.cat) {
             val d = inputs.defenses[id]
@@ -463,8 +480,11 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
         for (id in ids) for (b in options[id]!!) {
             val pair = id + b.code
             if (b == chosenOf(id) || pair in used) continue
-            val k = longArrayOf(if (done(id, b)) 1L else 0L, (devTries[pair] ?: 0).toLong(), lastDev[id] ?: -1L,
-                lastDevBranch[pair] ?: -1L)
+            val pg = prevGain[pair]
+            val ps = prevScale[id]
+            val dim = if (pg != null && ps != null && pg < -netMargin(ps)) 1L else 0L
+            val k = longArrayOf(if (done(id, b)) 1L else 0L, (devTries[pair] ?: 0).toLong(), dim,
+                lastDev[id] ?: -1L, lastDevBranch[pair] ?: -1L)
             val was = key
             if (was == null || k.indices.firstOrNull { k[it] != was[it] }?.let { k[it] < was[it] } == true) {
                 pick = id to b; key = k
@@ -1409,7 +1429,7 @@ class Search(private val params: VanillaSimParams = VanillaSimParams(),
 
     /** The published plan's own sim on [snap]: what the plan predicts, for scoring it offline. */
     fun planSim(snap: Snapshot): Step {
-        val pl = publishedPlan(snap, snap.ships.associateBy { it.id })
+        val pl = publishedPlan(snap, snap.ships.associateBy { it.id }, sysOverride = sysOrdersOut)
         return Step(0, pl.tries, pl.traceVents(), VanillaSim(snap, params, catPolicy = pl.policy()).run())
     }
 

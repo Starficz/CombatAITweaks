@@ -179,6 +179,33 @@ private fun ShipAPI.toLocal(p: Vector2f): Pair<Float, Float> {
 
 // --------------------------------------------------------------------------------------------------------- shooters
 
+private class FluxRing {
+    val v = FloatArray(FireDiscipline.SLOPE_SAMPLES - 1)
+    var head = 0
+    var n = 0
+    var lastT = -999f
+}
+
+private val fluxRings = WeakHashMap<ShipAPI, FluxRing>()
+
+/** Samples this ship's flux level roughly every 0.5 s so [FireDiscipline] gets the live slope at step 0. */
+private fun ShipAPI.sampleFluxHistory(): FloatArray {
+    val now = Global.getCombatEngine()?.getTotalElapsedTime(false) ?: return FloatArray(0)
+    val r = fluxRings.getOrPut(this) { FluxRing() }
+    if (now < r.lastT - 1e-3f) { r.head = 0; r.n = 0; r.lastT = -999f }
+    val out = FloatArray(r.n) { idx ->
+        val pos = (r.head - r.n + idx + r.v.size) % r.v.size
+        r.v[pos]
+    }
+    if (now - r.lastT >= FireDiscipline.EVERY_STEPS * DT) {
+        r.v[r.head] = fluxLevel
+        r.head = (r.head + 1) % r.v.size
+        if (r.n < r.v.size) r.n++
+        r.lastT = now
+    }
+    return out
+}
+
 private fun ShipAPI.toShooter(): SimShooter? {
     if (isHoldFire) return null
     // the system's effect on the weapons (plan §11b): weapons are captured with it off, plus its boost
@@ -204,6 +231,11 @@ private fun ShipAPI.toShooter(): SimShooter? {
     )
     val strength = stats.hitStrengthBonus
     val ewm = runCatching { hasListenerOfClass(EnergyWeaponMastery.EWMDamageDealtMod::class.java) }.getOrDefault(false)
+    val groups = weaponGroupsCopy
+    var autofireOn = if (groups.isEmpty()) -1 else 0
+    if (autofireOn == 0) {
+        for ((gi, g) in groups.withIndex()) if (gi < 31 && g.isAutofiring) autofireOn = autofireOn or (1 shl gi)
+    }
     return SimShooter(
         shipId = id, owner = owner, flux = fluxTracker.currFlux, hardFlux = fluxTracker.hardFlux,
         maxFlux = fluxTracker.maxFlux, dissipation = stats.fluxDissipation.modifiedValue, timeMult = tm,
@@ -218,6 +250,8 @@ private fun ShipAPI.toShooter(): SimShooter? {
         aimAccuracy = 2f - stats.autofireAimAccuracy.modifiedValue.coerceIn(0f, 1f),
         pdBestLeading = stats.dynamic.getValue(Stats.PD_BEST_TARGET_LEADING, 0f) >= 1f,
         attackLocks = AttackLocks.of(this, engineTm),
+        autofireOn = autofireOn,
+        fluxHistory = sampleFluxHistory(),
     )
 }
 
@@ -692,6 +726,12 @@ private fun parseDem(b: JSONObject, script: DEMScript? = null): DemInfo? {
     )
 }
 
+private fun MissileInfo.withDem(dem: DemInfo) = MissileInfo(
+    maxSpeed, acceleration, maxTurnRate, turnAcceleration, launchSpeed, maxFlightTime, flameoutTime, fadeTime,
+    armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange, mirv, dem, hitpoints, radius,
+    aiType, flameoutCollides, dudChance, mineTrigger, mineDelay,
+)
+
 private fun MissileAPI.toInFlight(): InFlightMissile? {
     val spec = spec ?: return null
     // a mine strike's mine: what its system's script made it (SystemEffects.learnMine)
@@ -713,18 +753,23 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
                 else -> 0f
             }
             val rolled = spec.behaviorJSON?.let { parseDem(it, ai) }
-            if (rolled != null) info = MissileInfo(
-                info.maxSpeed, info.acceleration, info.maxTurnRate, info.turnAcceleration, info.launchSpeed,
-                info.maxFlightTime, info.flameoutTime, info.fadeTime, info.armingTime, info.noCollisionWhileFading,
-                info.reduceDamageWhileFading, info.isMine, info.mineRange, info.mirv, rolled, info.hitpoints, info.radius,
-                info.aiType, info.flameoutCollides, info.dudChance, info.mineTrigger, info.mineDelay,
-            )
+            if (rolled != null) info = info.withDem(rolled)
         }
     }
-    // a DEM firing (or done) is already captured through its drone's payload beam (captureDemDroneBeam): vanilla's
-    // DEMScript spawns the drone at the trigger and keeps the missile alive while the drone fires, so counting the
-    // missile's payload too counted every firing DEM twice
-    if (demState == DemState.FIRE || demState == DemState.DONE) return null
+    // a DEM done firing (or bomb-pumped already firing) has a disarmed or destroyed body and its active drone payload is
+    // captured via captureDemDroneBeam; non-bombPumped DEMs firing (e.g. Hydra) keep an armed missile body that still
+    // deals impact damage if it hits, so keep the body with payloadDamage/Emp zeroed to avoid double-counting the beam
+    if (demState == DemState.DONE) return null
+    if (demState == DemState.FIRE) {
+        val d = info.dem ?: return null
+        if (!d.payloadCutWithMissile) return null
+        info = info.withDem(DemInfo(
+            d.minDelay, d.triggerDistance, d.preferredMin, d.preferredMax, d.turnRateBoost, d.targetingArc,
+            d.targetingTime, d.firingTime, d.allowedDriftFraction, d.payloadIsBeam, 0f, 0f, d.payloadKind,
+            d.payloadSoftFlux, d.payloadStart, d.payloadDuration, d.payloadRange, d.payloadCutWithMissile,
+            d.triggerAngle, d.rollHalf,
+        ))
+    }
     // a missile that can't turn (rockets, torpedoes) goes where it points, whatever its AI calls its target
     if (info.maxTurnRate <= 0f && info.dem == null) targetId = null
     return InFlightMissile(

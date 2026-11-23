@@ -254,8 +254,11 @@ class FireControl(
         val missile = w.missile
         // unguided rockets and torpedoes fly too (straight, from the launch angle): they can miss a target that moves
         // off the line, be shot down and run out of flight (2026-11-17; they used to land like a gun shot, always)
-        if (missile != null && (w.mode == FireMode.GUIDED_MISSILE || missile.mirv == null && missile.dem == null)) {
-            val info = boosted(w, shooter, if (w.mode == FireMode.GUIDED_MISSILE) missile else straight(missile))
+        if (missile != null) {
+            val isGuided = w.mode == FireMode.GUIDED_MISSILE || (missile.maxTurnRate > 0f &&
+                (missile.aiType == "MISSILE" || missile.aiType == "MIRV" || missile.aiType == "HEATSEEKER" ||
+                    missile.aiType == "MISSILE_TWO_STAGE_SECOND_UNGUIDED" || missile.dem != null))
+            val info = boosted(w, shooter, if (isGuided) missile else straight(missile))
             val vx = velocityX(timeline, i); val vy = velocityY(timeline, i)
             val a = worldAngle * DEG_TO_RAD
             launched += InFlightMissile(
@@ -302,7 +305,7 @@ class FireControl(
             hitStrength = w.damage * vsSize,
             emp = w.emp * vsSize * chance,
             kind = w.kind,
-            delivery = if (w.missile != null) Delivery.MISSILE else Delivery.PROJECTILE,
+            delivery = Delivery.PROJECTILE,
             softFlux = w.softFlux, conservative = w.conservative,
             fromX = mx, fromY = my, sourceId = shooter.shipId,
         )
@@ -924,7 +927,8 @@ class Gunnery(
      * Runs every weapon through step [i]; [sinkOf] gives the target weapon k engages this step (null: none).
      * [enabled]: weapons switched off by fire discipline start no new shots (a burst under way finishes).
      */
-    fun step(i: Int, gate: FluxGate, sinkOf: (Int) -> FireControl?, enabled: BooleanArray? = null) {
+    fun step(i: Int, gate: FluxGate, sinkOf: (Int) -> FireControl?, enabled: BooleanArray? = null,
+             forced: BooleanArray? = null) {
         val time = (i + 1) * DT
         val silenced = gate.silenced()
         val sx = timeline.x[i]; val sy = timeline.y[i]; val sf = timeline.facing[i]
@@ -969,13 +973,20 @@ class Gunnery(
             var inRange = false
             var aimed = false
             var inArc = false
+            val forcedMissile = forced != null && forced[k] && w.missile != null && sink != null
             if (!far && sink != null) {
                 if (!trig) { cosF = cos(sf * DEG_TO_RAD); sinF = sin(sf * DEG_TO_RAD); trig = true }
                 aimWeapon(k, w, st, sink, i, sf, cosF, sinF, on)
                 mx = aMx; my = aMy; dist = aDist; inRange = aInRange; inArc = aInArc; aimed = aAimed
+            } else if (forcedMissile) {
+                if (!trig) { cosF = cos(sf * DEG_TO_RAD); sinF = sin(sf * DEG_TO_RAD); trig = true }
+                mx = sx + w.mountX * cosF - w.mountY * sinF
+                my = sy + w.mountX * sinF + w.mountY * cosF
+                dist = sqrt((px - mx) * (px - mx) + (py - my) * (py - my))
             }
             st.onTarget = aimed && inRange && inArc
             trackTime(st, sink)
+            if (forcedMissile) { inRange = true; inArc = true; aimed = true }
             var canEngage = inRange && inArc && !silenced && (enabled == null || enabled[k])
             // lidar on: every non-missile weapon holds through the charge-up, then only the hardpoint non-beam
             // ballistic/energy ones fire, and only they get the fire rate (LidarArrayStats.apply, setForceNoFireOneFrame)
@@ -1175,10 +1186,10 @@ class Gunnery(
         val window = max(0.05f, w.rampUp + w.beamBurst)
         val cool = refireDelay(w.cooldown + w.rampDown / 3f, rof)
         if (st.phase == WeaponPhase.READY || st.phase == WeaponPhase.CHARGING) {
-            st.level = 0f
-            if (!trigger || !gate.affords(fluxCost * dt / window)) { st.phase = WeaponPhase.READY; return }
+            if (!trigger || !gate.affords(fluxCost * dt / window)) { st.phase = WeaponPhase.READY; st.level = 0f; return }
             if (st.ammo > 0) st.ammo--
             st.phase = WeaponPhase.FIRING; st.timeLeft = window; st.beamTick = 0f
+            st.level = if (w.rampUp <= 0f) 1f else 0f
         }
         val before = st.level
         if (st.phase == WeaponPhase.FIRING) {
@@ -1187,7 +1198,10 @@ class Gunnery(
             if (gate.affords(cost)) gate.spend(cost)
             st.timeLeft -= dt
             st.level = if (w.rampUp > 0f) min(1f, (window - st.timeLeft) / w.rampUp) else 1f
-            if (st.timeLeft <= 0f) { st.phase = WeaponPhase.COOLDOWN; st.timeLeft = cool + st.timeLeft }
+            if (st.timeLeft <= 1e-4f) {
+                if (cool <= 0f && w.rampDown <= 0f) { st.phase = WeaponPhase.READY; st.timeLeft = 0f }
+                else { st.phase = WeaponPhase.COOLDOWN; st.timeLeft = cool + st.timeLeft }
+            }
         } else {
             st.level = if (w.rampDown > 0f && !silenced) max(0f, st.level - dt / w.rampDown) else 0f
             if (!frozen) st.timeLeft -= dt

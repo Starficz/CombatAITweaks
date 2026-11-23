@@ -4,6 +4,7 @@ package org.starficz.combataitweaks.sim
 // SystemsAI.kt order execution): verdicts, reserve charges & coupled packing, suicidal burn veto, retreat
 // TURN_AND_BURN approval, active Burn Drive STOP, and Displacer single-shot execution.
 
+import org.starficz.combataitweaks.config.SystemTuning
 import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.plan.Branch
 import org.starficz.combataitweaks.plan.CatMobilityKind
@@ -42,10 +43,10 @@ private fun heavyGun(dps: Float = 4000f, range: Float = 800f) = SimWeapon(
     missile = null, sustainedDps = dps, group = 0, aitAutofire = true,
 )
 
-private fun microburnInfo(charges: Int = 2, maxCharges: Int = 2) = SystemInfo(
+private fun microburnInfo(charges: Int = 2, maxCharges: Int = 2, regen: Float = 0.1f) = SystemInfo(
     0f, 1f, 0.5f, 400f, 0f, id = "microburn", aiType = "BURN_DRIVE",
     inTime = 0.5f, activeDur = 0.5f, outTime = 0.5f, charges = charges, maxCharges = maxCharges,
-    regen = 0.1f, script = "com.fs.starfarer.api.impl.combat.MicroBurnStats",
+    regen = regen, script = "com.fs.starfarer.api.impl.combat.MicroBurnStats",
 )
 
 private fun burnOnInfo() = SystemInfo(
@@ -55,9 +56,9 @@ private fun burnOnInfo() = SystemInfo(
     script = "com.fs.starfarer.api.impl.combat.BurnDriveStats",
 )
 
-private fun displacerInfo(charges: Int = 3, maxCharges: Int = 3) = SystemInfo(
+private fun displacerInfo(charges: Int = 3, maxCharges: Int = 3, regen: Float = 0.1f) = SystemInfo(
     0f, 0.25f, 0.25f, 300f, 0f, id = "displacer", aiType = "PHASE_DISPLACER",
-    inTime = 0.25f, outTime = 0.25f, charges = charges, maxCharges = maxCharges, regen = 0.1f,
+    inTime = 0.25f, outTime = 0.25f, charges = charges, maxCharges = maxCharges, regen = regen,
     range = 300f, restrict = 0,
 )
 
@@ -70,15 +71,25 @@ private fun shooter(id: String, dps: Float = 4000f, range: Float = 800f, ship: S
 internal fun sysSearchTests() {
     try {
         Tuning.reset()
+        testSearchCapacityDefaults()
         testSysVerdicts()
         testReserveAndPacking()
         testSuicidalBurnRejected()
         testRetreatTurnAndBurnApproved()
         testActiveBurnStopApproved()
         testDisplacerSingleShot()
+        testFutureRetreatDisplacer()
+        testFutureRetreatMicroburnNoProcrastinate()
+        testPrevGainPrioritizesPromisingBranch()
     } finally {
         Tuning.reset()
     }
+}
+
+private fun testSearchCapacityDefaults() {
+    check(Tuning.workers == 4f, "sys-search defaults: Tuning.workers defaults to 4") { "${Tuning.workers}" }
+    check(SystemTuning.sysSearchSims == 3f, "sys-search defaults: sysSearchSims defaults to 3") { "${SystemTuning.sysSearchSims}" }
+    check(SystemTuning.sysFutureRetreat == 1f, "sys-search defaults: sysFutureRetreat defaults to 1") { "${SystemTuning.sysFutureRetreat}" }
 }
 
 private fun testSysVerdicts() {
@@ -257,6 +268,12 @@ private fun testActiveBurnStopApproved() {
         "sys-search e2e: approves STOP on active Burn Drive plowing into heavy fire") {
         "got $ord stats=${s.sysStats} baseOv=${b?.outcome?.overloadStart} baseHull=${b?.outcome?.hullLost?.last()} baseX=${b?.timeline?.x?.last()} sysOv=${sysStep?.outcome?.overloadStart} sysHull=${sysStep?.outcome?.hullLost?.last()} sysX=${sysStep?.timeline?.x?.last()}"
     }
+    val planRes = s.planSim(snap).results["P"]!!
+    check(planRes.outcome!!.hullLost.last() <= (sysStep?.outcome?.hullLost?.last() ?: Float.MAX_VALUE) + 1f &&
+        planRes.outcome!!.hullLost.last() < (b?.outcome?.hullLost?.last() ?: 0f) - 100f,
+        "sys-search e2e: planSim applies approved sysOrdersOut STOP order") {
+        "planHull=${planRes.outcome?.hullLost?.last()} sysHull=${sysStep?.outcome?.hullLost?.last()} baseHull=${b?.outcome?.hullLost?.last()}"
+    }
 }
 
 private fun testDisplacerSingleShot() {
@@ -282,4 +299,97 @@ private fun testDisplacerSingleShot() {
     ).run()["P"]!!
     check(rUse.sysStarts.size == 1 && rUse.timeline.x.last() < -350f,
         "sys-search sim: Displacer with USE fires exactly once (no double-tap)") { "${rUse.sysStarts}, x=${rUse.timeline.x.last()}" }
+}
+
+private fun testFutureRetreatDisplacer() {
+    val disp = displacerInfo(charges = 1, maxCharges = 1, regen = 0f)
+    val p = ship("P", 0, x = 0f, y = 0f, vx = -60f, facing = 180f, hull = HullClass.DESTROYER,
+        maxSpeed = 150f, accel = 200f, system = disp, gunReach = 900f, engagement = 900f)
+    val e = ship("E", 1, x = 600f, y = 0f, facing = 180f, hull = HullClass.CRUISER, maxSpeed = 0f, gunReach = 900f)
+    val defs = mapOf(
+        "P" to sysDefense("P", 0, HullClass.DESTROYER, maxFlux = 4000f, flux = 3000f, dissipation = 100f),
+        "E" to sysDefense("E", 1, HullClass.CRUISER, hullHp = 20000f, maxFlux = 20000f),
+    )
+    val snap = Snapshot(0f, listOf(p, e), SimParams(100), emptyMap(), emptyMap(),
+        DamageInputs(listOf(shooter("E", dps = 1200f, range = 900f, ship = e)), emptyList(), emptyList(), defs), setOf("P"))
+
+    // Advancing at t=0, retreating at t=1.5s: saved charge stays unused before 1.5s, then hops cleanly at >= 1.5s
+    val rOn = VanillaSim(snap, VanillaSimParams(), catPolicy = CatPolicy(retreatAt = mapOf("P" to 1.5f))).run()["P"]!!
+    check(rOn.sysStarts.size == 1 && rOn.sysStarts[0] >= 1.5f,
+        "sys-search future: Displacer saves single charge while advancing then hops after retreatAt") { "${rOn.sysStarts}" }
+
+    // Off switch: never fires reactively on future retreat
+    Tuning.set("sysFutureRetreat", 0f)
+    try {
+        val rOff = VanillaSim(snap, VanillaSimParams(), catPolicy = CatPolicy(retreatAt = mapOf("P" to 1.5f))).run()["P"]!!
+        check(rOff.sysStarts.isEmpty(),
+            "sys-search future: sysFutureRetreat=0 disables t>0 reactive Displacer") { "${rOff.sysStarts}" }
+    } finally {
+        Tuning.set("sysFutureRetreat", 1f)
+    }
+
+    // Spending the only charge via t=0 USE leaves zero charges for the t=1.5s retreat
+    val rSpent = VanillaSim(
+        snap,
+        VanillaSimParams(),
+        catPolicy = CatPolicy(retreatAt = mapOf("P" to 1.5f), sysOrders = mapOf("P" to SysOrder(SysAction.USE, 0f))),
+    ).run()["P"]!!
+    check(rSpent.sysStarts.size == 1 && rSpent.sysStarts[0] < 0.25f,
+        "sys-search future: t=0 USE spends charge so future retreat has none left") { "${rSpent.sysStarts}" }
+}
+
+private fun testFutureRetreatMicroburnNoProcrastinate() {
+    val mb = microburnInfo(charges = 1, maxCharges = 1, regen = 0f)
+    val p = ship("P", 0, x = 0f, y = 0f, vx = -100f, facing = 180f, hull = HullClass.CRUISER,
+        maxSpeed = 110f, system = mb, gunReach = 900f, engagement = 900f)
+    val e = ship("E", 1, x = 600f, y = 0f, facing = 180f, hull = HullClass.CRUISER, maxSpeed = 0f, gunReach = 900f)
+    val defs = mapOf(
+        "P" to sysDefense("P", 0, HullClass.CRUISER, maxFlux = 5000f, flux = 3500f, dissipation = 150f),
+        "E" to sysDefense("E", 1, HullClass.CRUISER, hullHp = 20000f, maxFlux = 20000f),
+    )
+    val snap = Snapshot(0f, listOf(p, e), SimParams(100), emptyMap(), emptyMap(),
+        DamageInputs(listOf(shooter("E", dps = 1200f, range = 900f, ship = e)), emptyList(), emptyList(), defs), setOf("P"))
+
+    // Retreating now (retreatAt=0 < retreatNow): HOLD must NOT auto-fire later (zero procrastination)
+    val rNow = VanillaSim(snap, VanillaSimParams(), catPolicy = CatPolicy(retreatAt = mapOf("P" to 0f))).run()["P"]!!
+    check(rNow.sysStarts.isEmpty(),
+        "sys-search future: Microburn never auto-fires when retreating at t=0 (no procrastination)") { "${rNow.sysStarts}" }
+
+    // Advancing now with retreatAt=1.5s: holds while advancing, fires escape burn once t >= 1.5s
+    val rLater = VanillaSim(snap, VanillaSimParams(), catPolicy = CatPolicy(retreatAt = mapOf("P" to 1.5f))).run()["P"]!!
+    check(rLater.sysStarts.size == 1 && rLater.sysStarts[0] >= 1.5f,
+        "sys-search future: Microburn fires saved charge upon entering future retreat at >= 1.5s") { "${rLater.sysStarts}" }
+}
+
+private fun testPrevGainPrioritizesPromisingBranch() {
+    // P under lethal fire if it drops shields: VENT loses far more than HOLD/BLEED_SHORT on snap 1;
+    // on snap 2 with maxSims=2 (only 1 non-chosen slot), Search.deviation should test a non-diminished branch before VENT.
+    val p = ship("P", 0, x = 0f, y = 0f, facing = 0f, hull = HullClass.CRUISER, maxSpeed = 120f, gunReach = 800f)
+    val e = ship("E", 1, x = 700f, y = 0f, facing = 180f, hull = HullClass.CRUISER, maxSpeed = 0f, gunReach = 900f)
+    val defs = mapOf(
+        "P" to sysDefense("P", 0, HullClass.CRUISER, hullHp = 2000f, maxFlux = 8000f, flux = 3600f, hardFlux = 2400f, dissipation = 300f),
+        "E" to sysDefense("E", 1, HullClass.CRUISER, hullHp = 20000f, maxFlux = 20000f),
+    )
+    val di = DamageInputs(listOf(
+        shooter("P", dps = 1200f, range = 800f, ship = p),
+        shooter("E", dps = 2200f, range = 900f, ship = e),
+    ), emptyList(), emptyList(), defs)
+    val snap1 = Snapshot(0f, listOf(p, e), SimParams(120), emptyMap(), emptyMap(), di, setOf("P"))
+    val snap2 = Snapshot(0.2f, listOf(p, e), SimParams(120), emptyMap(), emptyMap(), di, setOf("P"))
+
+    val search = Search(useMargin = false)
+    search.run(snap1, 16)
+    val chosen1 = search.chosenOf("P")
+    val nets = Branch.entries.associateWith { search.netOf("P", it) }
+    val worstBranch = nets.entries.filter { it.key != chosen1 && it.value != null }.minByOrNull { it.value!! }?.key
+    val hasBetter = nets.entries.any { it.key != chosen1 && it.key != worstBranch && it.value != null &&
+        it.value!! > nets[worstBranch]!! }
+
+    val snap2Steps = ArrayList<Search.Step>()
+    search.run(snap2, 2) { snap2Steps += it }
+    val testedBranch = snap2Steps.getOrNull(1)?.branch?.get("P")
+    check(chosen1 == Branch.HOLD && worstBranch != null && (!hasBetter || testedBranch != worstBranch),
+        "search carry: prevGain deprioritizes worst losing branch when constrained to 1 deviation") {
+        "chosen1=$chosen1 nets=$nets worst=$worstBranch tested2=$testedBranch"
+    }
 }

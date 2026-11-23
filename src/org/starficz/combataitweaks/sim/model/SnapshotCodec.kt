@@ -296,6 +296,8 @@ object SnapshotCodec {
         w.key("aimAccuracy"); w.num(x.aimAccuracy)
         w.key("pdBestLeading"); w.bool(x.pdBestLeading)
         w.key("attackLocks"); w.floats(x.attackLocks)
+        w.key("autofireOn"); w.int(x.autofireOn)
+        w.key("fluxHistory"); w.floats(x.fluxHistory)
         w.endObj()
     }
 
@@ -324,6 +326,8 @@ object SnapshotCodec {
         aimAccuracy = if (o.has("aimAccuracy")) o.f("aimAccuracy") else 0f,
         pdBestLeading = if (o.has("pdBestLeading")) o.b("pdBestLeading") else false,
         attackLocks = if (o.has("attackLocks")) o.floats("attackLocks") else FloatArray(0),
+        autofireOn = if (o.has("autofireOn")) o.i("autofireOn") else -1,
+        fluxHistory = if (o.has("fluxHistory")) o.floats("fluxHistory") else FloatArray(0),
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {
