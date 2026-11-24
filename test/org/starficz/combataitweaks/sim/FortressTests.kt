@@ -6,6 +6,8 @@ package org.starficz.combataitweaks.sim
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.systems.*
 import org.starficz.combataitweaks.sim.vanilla.collisionComing
+import org.starficz.combataitweaks.sim.vanilla.collisionMatters
+import org.starficz.combataitweaks.sim.vanilla.flareSlotSees
 import org.starficz.combataitweaks.sim.vanilla.damperDecision
 import org.starficz.combataitweaks.sim.vanilla.travelLeft
 import org.starficz.combataitweaks.sim.vanilla.travelOnLeft
@@ -96,4 +98,15 @@ internal fun travelDriveGateTests() {
     check(travelLeft(charging) == 7f && travelOnLeft(charging) == 5f, "travel drive: IN, the ACTIVE to come, then OUT")
     val out = TravelDriveInfo(3, 0.5f, 1f, 2f, 0f, 2f, 0f, 300f, 0f, 0f, 0f)
     check(travelLeft(out) == 1f && travelOnLeft(out) == 0f, "travel drive: OUT blocks the system, not the boost timer")
+}
+
+// The flare AI's launcher arcs (E.java:96-115) and the collision module's "matters" test (CollisionAnalysisModule:153-165).
+internal fun flareAndCollisionTests() {
+    val rear = floatArrayOf(180f)
+    check(flareSlotSees(0f, rear, 180f, false) && flareSlotSees(0f, rear, 100f, false) && !flareSlotSees(0f, rear, 0f, false),
+        "flares: a rear launcher sees missiles within 90 deg of its rear, not ahead")
+    check(flareSlotSees(0f, rear, 0f, true) && flareSlotSees(0f, FloatArray(0), 0f, false),
+        "flares: an active launcher, or unknown slots, see every direction")
+    check(collisionMatters(100f, 1000f, 200f) && !collisionMatters(100f, 1000f, 120f) && collisionMatters(100f, 200f, 120f),
+        "collisionDir: a ship matters when 1.33 x heavier, or when my hull is under 2 x its mass")
 }

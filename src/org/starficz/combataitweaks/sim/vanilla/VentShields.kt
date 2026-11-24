@@ -984,7 +984,8 @@ internal fun VanillaSim.shieldBleed(a: Agent, time: Float, incoming: PriorityQue
     if (time < a.nextBehave) return
     a.nextBehave = time + 0.25f + 0.5f * roll01(a, time, 11)
     if (cleared) return
-    if (a.ship.isPhaseShip) { phaseVent(a, vs, time); return }
+    // Ship.isPhaseShip (the hull spec's phase flag, Ship.java:5473, RC7): not the Vanguard's damper slot
+    if (specPhase(a.ship.isPhaseShip, a.ship.reallyPhaseShip)) { phaseVent(a, vs, time); return }
     if (def.shield == ShieldKind.NONE) return
     val raise = def.unfoldTime * (if (def.shield == ShieldKind.OMNI) 0.25f else 1f)
     val safe = !hullDanger && a.takenHist.mean(5f) <= sliver && missileThreats(a, raise) <= 0

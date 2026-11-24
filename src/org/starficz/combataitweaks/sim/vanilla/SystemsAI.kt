@@ -491,7 +491,9 @@ internal fun VanillaSim.droneStrikeAI(g: Gun, a: Agent, time: Float, i: Int, fig
             pd += wt; tot += wt
         }
         var s = 1f
-        if ((e.def?.shield ?: ShieldKind.NONE) == ShieldKind.NONE && !e.ship.isPhaseShip) s += 2f
+        // unshielded and not a phase hull (_c70.java:206, RC7: Ship.isPhaseShip, the hull spec's phase flag: not the
+        // Vanguard's damper slot)
+        if ((e.def?.shield ?: ShieldKind.NONE) == ShieldKind.NONE && !specPhase(e.ship.isPhaseShip, e.ship.reallyPhaseShip)) s += 2f
         if (pd / tot < 0.34f) s += 2f
         if (e.down() && max(e.overloadLeft(), e.ventLeft()) > flight) s += 4f
         val hiFlux = e.flux() >= 0.9f || e.fluxAvailable() < 1200f
