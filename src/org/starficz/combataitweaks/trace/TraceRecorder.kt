@@ -64,6 +64,10 @@ class TraceRecorder private constructor() {
     private val counted = java.util.Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
     private val firedProj = HashMap<String, Float>()
     private val firedBeam = HashMap<String, Float>()
+    // fired damage per ship and weapon id since the last `fire` record ("w": {weaponId: damage})
+    private val firedByWeapon = HashMap<String, HashMap<String, Float>>()
+    // missiles alive at the last tick, for the `mend` record when one leaves the battle
+    private val liveMissiles = java.util.Collections.newSetFromMap(IdentityHashMap<MissileAPI, Boolean>())
     private var lastFire = 0f
     private val line = JsonLine()
     private var lastSnapshot = -99f
@@ -124,6 +128,7 @@ class TraceRecorder private constructor() {
         for (s in engine.ships) if (s.isAlive && !s.isHulk && listened.add(s.id)) attach(engine, s)
 
         recordFire(engine, now)
+        recordMissileEnds(engine, now)
         if (now - lastShips >= SHIP_EVERY) {
             lastShips = now
             for (s in engine.ships) if (!s.isHulk && s.isAlive && !s.isShuttlePod) recordShip(now, s)
@@ -154,19 +159,33 @@ class TraceRecorder private constructor() {
             val src = p.source ?: continue
             if (src.isFighter) continue
             firedProj[src.id] = (firedProj[src.id] ?: 0f) + p.damageAmount
+            addWeaponFire(src.id, p.weapon?.id, p.damageAmount)
         }
         for (b in engine.beams) {
             val src = b.source ?: b.weapon?.ship ?: continue
             // fighters aside, but DEM drones' payload beams count (the hits are recorded as "D")
             if ((src.isFighter && src.hullSpec?.hullId != "dem_drone") || b.brightness <= 0f) continue
             firedBeam[src.id] = (firedBeam[src.id] ?: 0f) + b.damage.damage * dt * b.brightness
+            addWeaponFire(src.id, b.weapon?.id, b.damage.damage * dt * b.brightness)
         }
         if (now - lastFire < FIRE_EVERY) return
         lastFire = now
         for (id in firedProj.keys + firedBeam.keys) {
-            emit(line.begin("fire", now).str("id", id).num("proj", firedProj[id] ?: 0f, 0).num("beam", firedBeam[id] ?: 0f, 0).end())
+            val l = line.begin("fire", now).str("id", id).num("proj", firedProj[id] ?: 0f, 0).num("beam", firedBeam[id] ?: 0f, 0)
+            firedByWeapon[id]?.takeIf { it.isNotEmpty() }?.let { m ->
+                l.raw("w") { sb ->
+                    sb.append('{')
+                    var first = true
+                    for ((w, d) in m) {
+                        if (!first) sb.append(','); first = false
+                        sb.append('"').append(w.replace("\"", "")).append("\":").append(Math.round(d))
+                    }
+                    sb.append('}')
+                }
+            }
+            emit(l.end())
         }
-        firedProj.clear(); firedBeam.clear()
+        firedProj.clear(); firedBeam.clear(); firedByWeapon.clear()
         // projectiles gone from the battle needn't be remembered
         val live = java.util.Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
         live.addAll(engine.projectiles)
@@ -238,6 +257,35 @@ class TraceRecorder private constructor() {
         extraShipFields?.let { f -> runCatching { f.apply(s) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { l.raw("va", it) } }
         if (AitCapture.isEnabled()) l.str("ait", AitCapture.shipSummary(s, V3Ships.of(s) != null))
         emit(l.end())
+    }
+
+    private fun addWeaponFire(shipId: String, weaponId: String?, damage: Float) {
+        if (weaponId == null || damage <= 0f) return
+        val m = firedByWeapon.getOrPut(shipId) { HashMap() }
+        m[weaponId] = (m[weaponId] ?: 0f) + damage
+    }
+
+    /**
+     * `mend`: a missile that left the battle since the last tick, how it ended: "hit" (it dealt damage), "pd" (shot
+     * down: hitpoints gone), "out" (flamed out, faded or expired otherwise); with its launcher's ship and weapon, its
+     * target and flight time. Real point-defense losses for the sim's missile model.
+     */
+    private fun recordMissileEnds(engine: CombatEngineAPI, now: Float) {
+        val alive = java.util.Collections.newSetFromMap(IdentityHashMap<MissileAPI, Boolean>())
+        for (m in engine.missiles) if (!m.isFlare) alive += m
+        for (m in liveMissiles) {
+            if (m in alive) continue
+            val end = when {
+                m.didDamage() -> "hit"
+                m.hitpoints <= 0f -> "pd"
+                else -> "out"
+            }
+            val target = ((m.unwrappedMissileAI ?: m.missileAI) as? com.fs.starfarer.api.combat.GuidedMissileAI)?.target
+            emit(line.begin("mend", now).int("id", missileId(m)).str("spec", m.projectileSpecId)
+                .str("src", m.source?.id).str("w", m.weapon?.id).str("tgt", (target as? ShipAPI)?.id)
+                .str("end", end).num("ft", m.flightTime, 2).num("x", m.location.x).num("y", m.location.y).end())
+        }
+        liveMissiles.clear(); liveMissiles.addAll(alive)
     }
 
     private fun missileId(m: Any): Int = missileIds.getOrPut(m) { missileIds.size + 1 }

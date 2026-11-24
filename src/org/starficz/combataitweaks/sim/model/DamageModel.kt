@@ -476,6 +476,8 @@ object WeaponHint {
     /** Its weapon group fires alternating (WeaponGroupType.ALTERNATING), not linked. */
     const val ALTERNATING = 1 shl 17
     const val PD_ALSO = 1 shl 18
+    /** MISSILE_SPREAD: the missile AI spreads a salvo's aim points across the target (Squall). */
+    const val MISSILE_SPREAD = 1 shl 19
 }
 
 /** A ship or fighter that can shoot, with its flux budget (plan §5.6). */

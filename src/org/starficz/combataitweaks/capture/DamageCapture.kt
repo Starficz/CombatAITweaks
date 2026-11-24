@@ -634,6 +634,7 @@ private fun weaponHints(w: WeaponAPI, alternating: Boolean): Int {
     bit(WeaponAPI.AIHints.RANGE_FROM_SHIP_RADIUS, WeaponHint.RANGE_FROM_SHIP)
     bit(WeaponAPI.AIHints.RANGE_FROM_TARGETING_OVAL, WeaponHint.RANGE_FROM_SHIP)
     bit(WeaponAPI.AIHints.PD_ALSO, WeaponHint.PD_ALSO)
+    bit(WeaponAPI.AIHints.MISSILE_SPREAD, WeaponHint.MISSILE_SPREAD)
     return bits
 }
 
