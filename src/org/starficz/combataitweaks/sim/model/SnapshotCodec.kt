@@ -479,6 +479,7 @@ object SnapshotCodec {
         w.key("baseAmmo"); w.int(x.baseAmmo)
         w.key("idleTurnRate"); w.num(x.idleTurnRate)
         w.key("aitAutofire"); w.bool(x.aitAutofire)
+        w.key("reloadProgress"); w.num(x.reloadProgress)
         w.endObj()
     }
 
@@ -553,6 +554,7 @@ object SnapshotCodec {
         baseAmmo = if (o.has("baseAmmo")) o.i("baseAmmo") else -1,
         idleTurnRate = if (o.has("idleTurnRate")) o.f("idleTurnRate") else 0f,
         aitAutofire = if (o.has("aitAutofire")) o.b("aitAutofire") else false,
+        reloadProgress = if (o.has("reloadProgress")) o.f("reloadProgress") else 0f,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {

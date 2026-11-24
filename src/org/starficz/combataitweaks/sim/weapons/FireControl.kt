@@ -469,7 +469,8 @@ class Gunnery(
         var shotsLeft = if (w.phase == WeaponPhase.FIRING) w.shotsLeftInBurst.coerceAtLeast(1) else 0
         var angle = w.angle
         var ammo = w.ammo
-        var ammoAccrued = 0f
+        // the reload under way at the snapshot, in ammo (one chunk of reloadSize per full progress)
+        var ammoAccrued = w.reloadProgress.coerceIn(0f, 1f) * (if (w.reloadSize > 0f) w.reloadSize else 1f)
         var beamTick = 0f
         /** Last step: in range, in arc and aimed at its target (vanilla's fire test, private.java:612-667). */
         var onTarget = false

@@ -447,6 +447,12 @@ class SimWeapon(
     val idleTurnRate: Float = 0f,
     /** Weapon autofire plugin is AI Tweaks' `AutofireAI`. */
     val aitAutofire: Boolean = false,
+    /**
+     * How far its ammo reload is toward the next [reloadSize] chunk at the snapshot, 0..1 (AmmoTrackerAPI
+     * getReloadProgress, trackers/_c88.java:51); 0 in older snapshots. n=vv-capture8: a Pilum (0.1/s, CONSERVE_1 holds
+     * it at 3) reloading from 0 reached 4 only after the 10 s window, where the real one fired as soon as it did.
+     */
+    val reloadProgress: Float = 0f,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else
