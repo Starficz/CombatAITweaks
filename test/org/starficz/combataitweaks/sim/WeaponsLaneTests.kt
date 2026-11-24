@@ -7,6 +7,8 @@ package org.starficz.combataitweaks.sim
 
 import org.starficz.combataitweaks.sim.damage.SourceMods
 import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.weapons.HitShape
+import org.starficz.combataitweaks.sim.weapons.MissileSim
 import org.starficz.combataitweaks.sim.weapons.fliesStraight
 import org.starficz.combataitweaks.sim.weapons.twoStageLocked
 
@@ -37,4 +39,31 @@ internal fun weaponsLaneTests() {
     s.reset()
     val q = s.hit(0f, 100f, 100f, 0f, DamageKind.KINETIC, Delivery.MISSILE, false, false, 0f, 0f, "S")
     near(q.shieldBonus, 0f, 1e-6f, "squall: a reused pooled hit has no bonus")
+
+    // collision radius (2026-11-24, vv-capture8): a rocket crossing 40 su off a ship's centre hits its 60 su hit circle
+    // but misses a 20 su hull (the shield down on that side); hits land within the radius without the AI's +10 pad
+    fun rocketHits(shape: HitShape?): Int {
+        val def = SimDefense(
+            shipId = "E", hullClass = HullClass.FRIGATE, isDrone = false, collisionRadius = 50f, hitRadius = 60f, timeMult = 1f,
+            shield = ShieldKind.NONE, shieldArc = 0f, shieldOffset = 0f, shieldOn = false, shieldActiveArc = 0f,
+            unfoldTime = 0f, upkeep = 0f, fluxPerDamage = 1f, shieldDamageTakenMult = 1f,
+            shieldKindMult = FloatArray(5) { 1f }, shieldDeliveryMult = FloatArray(3) { 1f },
+            flux = 0f, hardFlux = 0f, maxFlux = 5000f, dissipation = 200f, hardFluxDissipationFraction = 0f,
+            ventRate = 500f, isVenting = false, overloadLeft = 0f, overloadTimeMod = Bonus.NONE,
+            kindMult = FloatArray(5) { 1f }, deliveryMult = FloatArray(3) { 1f },
+            armor = null, rayCells = IntArray(SimDefense.RAYS) { -1 }, hull = 5000f, maxHull = 5000f,
+            modules = emptyList(), owner = 0, system = null,
+        )
+        val rocket = MissileInfo(maxSpeed = 400f, acceleration = 1000f, maxTurnRate = 0f, turnAcceleration = 0f,
+            launchSpeed = 100f, maxFlightTime = 4f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f,
+            noCollisionWhileFading = false, reduceDamageWhileFading = false, aiType = "ROCKET")
+        val ms = MissileSim(def, 0, Timeline(60))
+        ms.hitShape = shape
+        ms.run(listOf(InFlightMissile(-300f, 40f, 400f, 0f, 0f, 0f, 1, 200f, 0f, DamageKind.HIGH_EXPLOSIVE, false, rocket,
+            0.5f, "E", radius = 12f)))
+        return ms.hits.size
+    }
+    check(rocketHits(null) == 1, "collision: no shape, the hit circle takes it")
+    check(rocketHits(HitShape { _, _, _ -> 20f }) == 0, "collision: a 20 su hull misses a rocket 40 su off")
+    check(rocketHits(HitShape { _, _, _ -> 35f }) == 1, "collision: a 35 su hull + the rocket's 12 takes it")
 }

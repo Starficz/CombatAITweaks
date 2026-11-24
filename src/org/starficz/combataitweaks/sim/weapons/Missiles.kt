@@ -34,6 +34,9 @@ fun interface MissileBlockers {
  * - Projectiles in flight are swept against the target's path.
  */
 /** [MissileSim.forEachLive]'s per-missile view (no allocation). */
+/** A ship's collision radius toward (x, y) at step i ([MissileSim.hitShape]). */
+fun interface HitShape { fun radius(x: Float, y: Float, i: Int): Float }
+
 fun interface LiveMissileVisitor {
     /**
      * One live missile: position and velocity (world, engine units), collision radius, owner, damage per hit (with the
@@ -89,6 +92,12 @@ class MissileSim(
      */
     private val fleetPd: List<PdFire>? = null,
 ) {
+    /**
+     * The target's collision radius toward a point at step i: its shield's where the shield covers that side, else its
+     * hull's ([FireControl.collisionRadius]); null: its hit radius all round.
+     */
+    internal var hitShape: HitShape? = null
+
     /** Per-side spatial index for fleet PD; set by `VanillaSim` to avoid per-missile track allocations. */
     internal var pdFleet: PdFleet? = null
     private val pdFire = pd?.takeIf { it.weapons.isNotEmpty() }?.let {
@@ -805,6 +814,9 @@ class MissileSim(
         }
 
         if (dist > target.hitRadius + MISSILE_RADIUS) return false
+        // the collision is with the shield circle on the side it covers, else with the hull (the ellipse toward the
+        // missile); the hit radius all round made rockets that cross a frigate's or a shield-down ship's flank hit
+        if (dist > (hitShape?.radius(f.x, f.y, i) ?: target.hitRadius) + (if (m.radius > 0f) m.radius else MISSILE_RADIUS)) return false
         if (f.flight < info.armingTime) return false
         var scale = 1f
         var soft = m.softFlux
