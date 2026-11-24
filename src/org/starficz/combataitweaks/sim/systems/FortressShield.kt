@@ -13,7 +13,8 @@ fun isFortress(info: SystemInfo) = if (info.aiType.isNotEmpty()) info.aiType == 
  * FortressShieldStats: shield damage taken x (1 - 0.9 x effect level), shield upkeep x0 while the script runs (IN,
  * ACTIVE, OUT); hard flux per second (2.5 % of the base capacity) while IN or ACTIVE; no firing during IN and ACTIVE
  * (the system's restrictions hold while the effect level is 1 or charging up: systems/return.java:409-411, RC7).
- * The level ramps are taken as steps at their midpoints ([stage]: the same integrated effect). The captured system's
+ * Toggling mid-ramp keeps the effect level ([turnOn], [turnOff]). The level ramps are taken as steps at their
+ * midpoints ([stage]: the same integrated effect). The captured system's
  * own values first ([shieldFull], [upkeepMult], its restrictions); vanilla's for older snapshots.
  */
 class Fortress(val info: SystemInfo, phase: Float) {
@@ -52,8 +53,23 @@ class Fortress(val info: SystemInfo, phase: Float) {
         else if (state == 3) { left -= dt; if (left <= 0f) { state = 0; left = 0f } }
     }
 
-    fun turnOn() { state = 1; left = inTime }
-    fun turnOff() { if (state == 1 || state == 2) { state = 3; left = outTime } }
+    /**
+     * The toggle pressed while off (vanilla's charge tracker for a toggle, systems/oOOO.o00000, RC7 _c93.java:62-149):
+     * from IDLE the charge-up starts (a new use: returns true); during OUT (with no cooldown) it turns back to IN at
+     * the same effect level, so a ship toggling on again while charging down never goes idle (capture3: the real
+     * Monitors went OUT -> IN, the sim waited out OUT and re-used it, 2.7 vs 0.47 uses per 10 s).
+     */
+    fun turnOn(): Boolean {
+        if (state == 0) { state = 1; left = inTime; return true }
+        if (state == 3 && info.cooldownDur <= 0f) { state = 1; left = if (outTime > 0f) (1f - left / outTime) * inTime else 0f }
+        return false
+    }
+
+    /** The toggle pressed while on: ACTIVE -> a full OUT; IN -> OUT at the same effect level (_c93.java:86-114, 195-209). */
+    fun turnOff() {
+        if (state == 2) { state = 3; left = outTime }
+        else if (state == 1) { state = 3; left = if (inTime > 0f) (1f - left / inTime) * outTime else 0f }
+    }
 
     /** The stages' defensive values for a ship with [def] (values with the system off) and system flux [fluxPerSecond]. */
     fun buildStages(def: SimDefense, fluxPerSecond: Float): Array<DefenseSystem> {

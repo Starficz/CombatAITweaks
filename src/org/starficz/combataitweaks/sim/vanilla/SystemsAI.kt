@@ -546,26 +546,37 @@ internal fun VanillaSim.damperWants(a: Agent, time: Float, incoming: PriorityQue
 }
 
 /**
- * The shield flux per second [a]'s shield takes now, at its current shield damage taken (vanilla's eval
- * C.o00000() after its full scan, shields.md §1.4.2-1.4.3): the larger of the last second's landed hits and the
- * hits queued for the next second, as shield flux (the sim's stand-in for the firing-weapon DPS scan, as [evalDrop]).
+ * The shield flux per second [a]'s shield takes now at shield damage taken [taken]: vanilla's incoming-damage estimate
+ * that the fortress shield AI reads (combat/ai/C.java, RC7: a plain `new C(ship)`, ö00000() -> o00000(1e6),
+ * :175-224), from ThreatEval's ports of its two scans: everything queued or flying at it (heavy projectiles,
+ * missiles: damage over max(eta, 1 s kinetic, 3 s other), [projScan]) and the enemy weapons firing now and aimed at
+ * it within 2,500 (their sustained DPS, missiles left out, [weaponScan]), as shield flux. The sim read the last
+ * second's landed hits or the next second's queued ones: between volleys a Monitor under fire read nothing and
+ * dropped its shield (capture3: 0.96 vs 0.43 uses per 10 s after the toggle fix). The scans' shared buffers are
+ * restored after (the vent and shield modules read theirs).
  */
-internal fun VanillaSim.shieldFluxRate(a: Agent, time: Float, incoming: PriorityQueue<Hit>?): Float {
-    val st = a.stepper ?: return 0f
-    var past = 0f
-    for (x in a.shieldIn) past += x
-    var next = 0f
-    if (incoming != null) for (h in incoming) if (h.time < time + 1f) next += st.shieldFluxOf(h)
-    return max(past * (1f / (SHIELD_RATE_STEPS * DT)), next)
+internal fun VanillaSim.shieldFluxRate(a: Agent, time: Float, incoming: PriorityQueue<Hit>?, taken: Float): Float {
+    val d = a.def ?: return 0f
+    val vs = vsOf(a)
+    val keep = vs.dps.copyOf()
+    val eta = vs.scanEta; val burst = vs.oneBurst; val any = vs.scanAny
+    vs.clearScan()
+    projScan(a, vs, incoming, time, 0f, 360f, 1e6f, 0f)
+    weaponScan(a, vs, time, 0f, 360f, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
+    val r = inputs.rules
+    var s = 0f
+    for (k in 0..4) s += vs.dps[k] * r.shieldMult[k]
+    keep.copyInto(vs.dps); vs.scanEta = eta; vs.oneBurst = burst; vs.scanAny = any
+    return s * d.fluxPerDamage * taken
 }
 
 /**
  * Vanilla's fortress shield AI (RC7 combat/ai/system/intsuper.java:62-118, systems.md §2) and its effect
- * ([Fortress]). Not in the first second after switching on (unless flux >= 0.99); then every 0.25-0.5 s with the
+ * ([Fortress]). Every 0.25-0.5 s, not in the first second after switching on (unless flux >= 0.99), with the
  * shield up: off when all flux is hard; KEEP_SHIELDS_ON while on below 0.95 flux; with `inc` the shield flux per
  * second now ([shieldFluxRate]) and `full` its x0.1 multiplier: on, cost = system flux/s + inc against
- * inc / full without it, off when 1.5 x without < cost; off, cost = system flux/s + inc x full against inc, on when
- * cost < without. The system drops to OUT when its flux per second can't be paid (A.java:187-208).
+ * inc / full without it, off when 1.5 x without < cost; off (idle or OUT: isOn), cost = system flux/s + inc x full
+ * against inc, on when cost < without (from OUT back to IN, not a new use). The system drops to OUT when its flux per second can't be paid (A.java:187-208).
  */
 internal fun VanillaSim.fortressAI(a: Agent, fs: Fortress, time: Float, incoming: PriorityQueue<Hit>?) {
     val st = a.stepper ?: return
@@ -577,19 +588,25 @@ internal fun VanillaSim.fortressAI(a: Agent, fs: Fortress, time: Float, incoming
     if (fs.on && st.flux + fps * dt > st.maxFlux) fs.turnOff()
     fs.onTime = if (fs.on) fs.onTime + dt else 0f
     applyFortressStage(fs, st, stages)
-    if (!(fs.onTime > 0f && fs.onTime < 1f && a.flux() < 0.99f) && time >= fs.nextEval) {
+    // the 0.25-0.5 s interval runs on in the first second; one elapsing then is lost (IntervalTracker: elapsed for
+    // one frame), not held to the second's end (intsuper.java:65-74)
+    if (time >= fs.nextEval) {
         fs.nextEval = time + 0.25f + 0.25f * ((hash(a.id + (time * 8f).toInt()) % 1000) / 1000f)
+        if (fs.onTime > 0f && fs.onTime < 1f && a.flux() < 0.99f) return
         if (!st.shieldUp || a.down()) return
         val level = a.flux()
         val allHard = abs(level - a.hard()) <= 0.01f
         if (allHard && fs.on) { fs.turnOff(); applyFortressStage(fs, st, stages); return }
         if (fs.on && level < 0.95f) a.keepShieldsUntil = time + 0.5f
-        val full = max(1e-3f, def.shieldDamageTakenMult * fs.shieldFull)
-        val inc = shieldFluxRate(a, time, incoming)
+        // ÕÕO000: the factor at full effect on fresh stats (intsuper.java:47-53), not x the ship's own mult; the
+        // estimate is at the shield damage taken now (C.java:220-223: the stage's while on)
+        val full = max(1e-3f, fs.shieldFull)
+        val k = fs.stage
+        val inc = shieldFluxRate(a, time, incoming, if (k in 0..3) stages[k].shieldDamageTakenMult else def.shieldDamageTakenMult)
         val cost = fps + if (fs.on) inc else inc * full
         val without = if (fs.on) inc / full else inc
         if (fs.on && without * 1.5f < cost) fs.turnOff()
-        else if (fs.state == 0 && cost < without) { fs.turnOn(); a.sysStarts += time }
+        else if (!fs.on && cost < without && fs.turnOn()) a.sysStarts += time
         applyFortressStage(fs, st, stages)
     }
 }
