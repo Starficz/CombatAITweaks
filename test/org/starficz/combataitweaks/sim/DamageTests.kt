@@ -307,6 +307,7 @@ internal fun damage() {
     upkeepAfterHits()
     upkeepOverMax()
     mirvAndDemTests()
+    firedCountTests()
     eccmMissileTests()
     defenseSystems()
     var worst = 0.0
@@ -1221,4 +1222,37 @@ private fun eccmMissileTests() {
         "eccm split: 135-deg Hydra splits >=1s faster with ECCM ($eccmSplitAt) vs plain ($plainSplitAt)") {
         "eccmSplitAt=$eccmSplitAt plainSplitAt=$plainSplitAt"
     }
+}
+
+/**
+ * The fire audit's count ([FireControl.firedBy], the replay's "fired" against the trace's fire records): each shot's
+ * own damage, without the shooter's damage-vs-hull-size bonus (the trace counts a projectile's damageAmount when it
+ * spawns; the bonus lands with the hit), and a MIRV's warheads when it splits, not the parent at launch.
+ */
+private fun firedCountTests() {
+    // a gun with +20 % vs frigates (the protected ship is one): fired counts 100 a shot, the hit still lands 120
+    val vs = FloatArray(6) { 1f }.also { it[HullClass.FRIGATE.ordinal] = 1.2f }
+    val s = SimShooter("E", 1, 0f, 0f, 10000f, 100f, 1f, 0f, vs, listOf(gun()))
+    val fc = FireControl(defense(), 0, still(40))
+    val fired = HashMap<String, FloatArray>()
+    fc.firedBy = fired
+    fc.fire(s, still(40, x = 600f, facing = 180f))
+    val shots = fc.hits.size
+    near(fired["E"]?.sum() ?: 0f, 100f * shots, 0.01f, "fired: no damage-vs-size bonus in the fired count")
+    check(shots > 0 && fc.hits.all { abs(it.damage - 120f) < 0.01f }, "fired: the hit keeps the damage-vs-size bonus") {
+        "$shots hits ${fc.hits.map { it.damage }}"
+    }
+
+    // a MIRV (5 x 100) counts when it splits, against its shooter, and only once
+    val sub = SubmunitionInfo(100f, 0f, DamageKind.HIGH_EXPLOSIVE, missileInfo(maxSpeed = 600f), 600f)
+    val mirvInfo = missileInfo(mirv = MirvInfo(600f, 0f, 5, 20f, 0f, 50f, true, sub))
+    val ms = MissileSim(defense(), 0, still(400))
+    val split = HashMap<String, FloatArray>()
+    ms.firedBy = split
+    ms.run(listOf(InFlightMissile(1500f, 0f, 0f, 0f, 180f, 0f, 1, 1500f, 0f, DamageKind.HIGH_EXPLOSIVE, false, mirvInfo,
+        0f, "P", sourceId = "M")))
+    val row = split["M"]
+    check(row != null && row.count { it > 0f } == 1, "fired: a MIRV's warheads count at one step, the split")
+    near(row?.sum() ?: 0f, 500f, 0.01f, "fired: a MIRV counts its warheads' damage (5 x 100), not the parent's")
+    check(row != null && row.indexOfFirst { it > 0f } > 0, "fired: the split comes after the launch") { "${row?.toList()}" }
 }

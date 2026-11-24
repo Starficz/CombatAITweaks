@@ -776,7 +776,7 @@ class Reality(folder: File) {
     val ships = HashMap<String, ArrayList<Rec>>()
     /** Per shooter: (time, projectile damage fired over the second before) per fire record. */
     val fireRec = HashMap<String, ArrayList<FloatArray>>()
-    /** Per shooter: (time, raw landed on ships) per non-beam hit record. */
+    /** Per shooter: (time, raw landed on ships) per non-beam hit record (DEM payload beams aside too). */
     val landRec = HashMap<String, ArrayList<FloatArray>>()
     /** Per target: (time, raw) per hit record. */
     val hitRaw = HashMap<String, ArrayList<FloatArray>>()
@@ -806,7 +806,10 @@ class Reality(folder: File) {
                 line.startsWith("{\"k\":\"hit\"") -> runCatching {
                     val o = JsonR(line).parseObj()
                     hitAll.getOrPut(o.s("tgt")) { ArrayList() } += HitRec(o.f("t"), o.sOrNull("src"), o.fOr("raw", 0f), o.sOrNull("del"))
-                    if (o.sOrNull("del") != "B") {
+                    // beams aside, DEM payload beams ("D") too: the sim's raw leaves every beam out, its DEM payloads
+                    // included (2026-11-23: 90 % of the raw on a Pegasus under Hydra and Dragonfire fire was "D")
+                    val del = o.sOrNull("del")
+                    if (del != "B" && del != "D") {
                         hitRaw.getOrPut(o.s("tgt")) { ArrayList() } += floatArrayOf(o.f("t"), o.fOr("raw", 0f))
                         o.sOrNull("src")?.let { s -> landRec.getOrPut(s) { ArrayList() } += floatArrayOf(o.f("t"), o.fOr("raw", 0f)) }
                     }
@@ -907,6 +910,32 @@ fun loadSnapshots(folder: File): List<Snapshot> {
     }
 }
 
+private val dumpIds = System.getenv("REPLAY_SHIPDUMP_IDS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+
+/**
+ * REPLAY_SHIPDUMP: one ship-snapshot's +10 s numbers, sim and real (fired and landed over (t+1, t+10] as the fire
+ * table counts them, flux level, hull and armor lost, raw landed on it, position error), as a JSON line: the per-ship
+ * comparison against the sim's own noise (run it under several REPLAY_SALTs).
+ */
+fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot, id: String, f: ShipForecast, r0: Reality.Rec, real: Reality) {
+    if (dumpIds != null && dumpIds.none { id.startsWith(it) }) return
+    val h = 10f
+    val i = (h / DT).roundToInt() - 1
+    if (i >= f.x.size) return
+    val r1 = real.at(id, s.time + h) ?: return
+    var fr = 0f; var lr = 0f; var rr = 0f
+    for (e in real.fireRec[id] ?: emptyList<FloatArray>()) if (e[0] > s.time + 1f && e[0] <= s.time + h) fr += e[1]
+    for (e in real.landRec[id] ?: emptyList<FloatArray>()) if (e[0] > s.time + 1f && e[0] <= s.time + h) lr += e[1]
+    for (e in real.hitRaw[id] ?: emptyList<FloatArray>()) if (e[0] > s.time && e[0] <= s.time + h) rr += e[1]
+    var ff = 0f; var lf = 0f
+    if (f.fired != null) for (k in (1f / DT).roundToInt()..i) { ff += f.fired[k]; lf += f.landed?.get(k) ?: 0f }
+    val (hl, al) = real.lost(id, s.time, s.time + h)
+    w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f}".format(
+        s.time, ff, fr, lf, lr, f.flux?.let { it[i] / f.maxFlux } ?: -1f, r1.flux / maxOf(1f, r1.maxFlux),
+        f.hullLost?.get(i) ?: -1f, hl, f.armorLost?.get(i) ?: -1f, al, f.raw?.get(i) ?: -1f, rr,
+        hypot(f.x[i] - r1.x, f.y[i] - r1.y), r0.flux / maxOf(1f, r0.maxFlux)))
+}
+
 val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)
 
 fun main(args: Array<String>) {
@@ -914,10 +943,15 @@ fun main(args: Array<String>) {
     val budget = BudgetStudy("v3plan96s")
     // v3.5: the arms of retired switches went with them (docs/vanilla-ai/retired-switches.md, docs/v3-design.md §14);
     // these models stay
+    val salt = System.getenv("REPLAY_SALT")?.toIntOrNull() ?: 0
     val allModels = listOf<Model>(Coast, ClusterSizes(),
         // the vanilla-mimic sim with CAT ships advancing on their closest enemy; the oracles fly the CAT ships
         // (v-oracle) or every ship (v-oracle-all) on their real paths, to tell motion error from damage error
-        Vanilla(), Vanilla(name = "v-oracle", oracle = true), Vanilla(name = "v-oracle-all", oracleAll = true),
+        // REPLAY_SALT=<k>: the vanilla models under roll salt k ([VanillaSimParams.rollSalt]): an independent draw of
+        // the sim's own noise, the noise floor of a per-ship comparison
+        Vanilla(VanillaSimParams(rollSalt = salt)),
+        Vanilla(VanillaSimParams(rollSalt = salt), name = "v-oracle", oracle = true),
+        Vanilla(VanillaSimParams(rollSalt = salt), name = "v-oracle-all", oracleAll = true),
         // the planner (v3plan12: the golden replays' model, tools/golden), and without the safety margin
         V3Plan(), V3Plan("v3plan12", maxSims = 12), V3Plan("v3plan-nomargin", useMargin = false),
         // re-sims of the published plan under other roll salts: the winner's-curse check
@@ -951,6 +985,8 @@ fun main(args: Array<String>) {
     val sysBy = java.util.TreeMap<String, DoubleArray>()
     val threatIds = java.util.IdentityHashMap<Any, Map<String, String>>()
     val closing = java.util.TreeMap<String, DoubleArray>()
+    // REPLAY_SHIPDUMP=<file> (+ REPLAY_SHIPDUMP_IDS=<prefix>,...): one line per ship-snapshot at +10 s (dumpShip)
+    val shipDump = System.getenv("REPLAY_SHIPDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
     val ovlDump = System.getenv("REPLAY_OVLDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
     // REPLAY_FROM=<s>: skip snapshots taken before this game time (the deploy fly-in, controls locked)
     val from = System.getenv("REPLAY_FROM")?.toFloatOrNull() ?: 0f
@@ -1058,6 +1094,7 @@ fun main(args: Array<String>) {
                     // are flown by vanilla's AI in the game and by the vanilla rules in the sim
                     val group = if (id in s.cat) "CAT " + (r0.st ?: "?") else if (f.owner == 0) "own-vanilla" else "vanilla"
                     val cells = table.getOrPut(mname) { HashMap() }.getOrPut(group) { Array(HORIZONS.size) { Acc() } }
+                    shipDump?.let { w -> dumpShip(w, mname, folder.name, s, id, f, r0, real) }
                     val all = table[mname]!!.getOrPut("CAT all") { Array(HORIZONS.size) { Acc() } }
                     for ((hi, h) in HORIZONS.withIndex()) {
                         val i = (h / DT).roundToInt() - 1
@@ -1175,6 +1212,7 @@ fun main(args: Array<String>) {
     }
     auditWriter?.close()
     ovlDump?.close()
+    shipDump?.close()
     for (m in models) if (m is V3Plan) m.report()
     budget.print()
     for (m in models) if (m is ClusterSizes) m.report()
