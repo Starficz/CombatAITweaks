@@ -46,3 +46,9 @@ internal fun burnResumeTests() {
     r.advance(2f)
     check(r.wantsStop(v), "burn resume: past 3 s, the target 50 deg off the captured 20 stops it") { "activeFor ${r.activeFor}" }
 }
+
+// The Vanguard's damper sits in its phase slot (SimShip.slotSystem): its AI runs, its uses aren't the ship system's.
+internal fun slotDamperTests() {
+    val dmp = SystemInfo(0f, 0f, 0f, 0f, 0f, id = "damper", aiType = "DAMPER_FIELD", inTime = 0.5f, activeDur = 2.5f, outTime = 0.5f)
+    check(isDamper(dmp) && Damper(dmp, slot = true).slot && !Damper(dmp).slot, "slot damper: found by its AI type, marked as the slot's")
+}

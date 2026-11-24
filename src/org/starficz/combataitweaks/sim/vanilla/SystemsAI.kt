@@ -538,7 +538,8 @@ internal fun VanillaSim.damperAI(a: Agent, dm: Damper, time: Float, incoming: Pr
         noShield = dm.noShield, noVent = dm.noVent, noFiring = dm.noFiring), restricted)
     dm.onUntil = time + dm.duration / max(0.01f, a.tm())
     dm.outAt = time + restricted / max(0.01f, a.tm())
-    a.sysStarts += time
+    // a phase-slot damper's uses aren't its ship system's (the replay counts those against SimShip.system)
+    if (!dm.slot) a.sysStarts += time
     if (!a.cat && dm.noShield) st.shieldDown = true
 }
 

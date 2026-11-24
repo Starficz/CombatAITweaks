@@ -206,7 +206,8 @@ class VanillaSim(
         /** DELAY_STRIKE_FIRE set by its disruptor / entropy amplifier AI (sim time; the attack module may read it). */
         var delayStrikeFireUntil = -1f
         /** Its damper field (systems.md §3); null: none. */
-        val damper = ship.system?.takeIf { isDamper(it) }?.let { Damper(it) }
+        // (or its phase slot's: the Vanguard's damper beside its burn drive, SimShip.slotSystem)
+        val damper = (ship.system?.takeIf { isDamper(it) } ?: ship.slotSystem?.takeIf { isDamper(it) })?.let { Damper(it, slot = it !== ship.system) }
         /** Its fortress shield (FortressShield.kt); null: none. KEEP_SHIELDS_ON from its AI until (sim time). */
         val fortress = ship.system?.takeIf { isFortress(it) }?.let { Fortress(it, phase) }
         var keepShieldsUntil = -1f

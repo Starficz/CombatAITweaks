@@ -79,6 +79,7 @@ fun main() {
     vanillaMotionTests()
     fortressTests()
     burnResumeTests()
+    slotDamperTests()
     captureGapTests()
     println()
     println("UNIT TESTS: $passed ok, $failed failed")
