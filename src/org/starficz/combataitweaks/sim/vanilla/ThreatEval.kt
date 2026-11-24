@@ -92,9 +92,6 @@ internal class VsState(n: Int) {
     var avoidN = 0
     var avoidCones = FloatArray(32)
 
-    /** This step's missileDir (world angle, NaN: none) and the step it was computed for. */
-    var missileDir = Float.NaN
-    var missileStep = -1
     /** The shield AIs' missileDir with its hold ([shieldMissileDir], VentShields.kt); made on first use. */
     var missileScan: MissileDirScan? = null
 
@@ -584,34 +581,4 @@ internal fun VanillaSim.ownEval(a: Agent, time: Float, incoming: PriorityQueue<H
     vs.evalHullDps = hullDpsOf(a, vs)
     vs.evalArmorDps = armorDpsOf(a, vs)
     vs.evalShieldFlux = shieldFluxDpsOf(a, vs)
-}
-
-/**
- * This step's missileDir (CollisionAnalysisModule.java:383-427, RC7), as a world angle (NaN: none): toward the
- * nearest hostile missile when a missile flying at [a] is due within 2 s or one is touching it; a front shield sees
- * them from 10 x its radius. Missile damage as a range and the T_look persistence are not modelled.
- */
-internal fun VanillaSim.missileDirOf(a: Agent, step: Int): Float {
-    val vs = vsOf(a)
-    if (vs.missileStep == step) return vs.missileDir
-    vs.missileStep = step
-    vs.missileDir = Float.NaN
-    val front = a.def?.shield == ShieldKind.FRONT
-    val soon = missileEtaAt(a) < 2f
-    // (perf) without one due within 2 s only a front shield's 10 x radius can see one: skip the scan
-    if (!soon && !front) return Float.NaN
-    val xy = missileXY(a.owner)
-    if (xy.size == 0) return Float.NaN
-    var best2 = Float.POSITIVE_INFINITY; var bx = 0f; var by = 0f
-    var k = 0
-    while (k < xy.size) {
-        val dx = xy[k] - a.body.x; val dy = xy[k + 1] - a.body.y
-        val d2 = dx * dx + dy * dy
-        if (d2 < best2) { best2 = d2; bx = dx; by = dy }
-        k += 2
-    }
-    val r = a.ship.collisionRadius + 15f
-    val near = if (front) r * 10f else r
-    if (best2 < near * near || soon) vs.missileDir = angleOf(bx, by)
-    return vs.missileDir
 }
