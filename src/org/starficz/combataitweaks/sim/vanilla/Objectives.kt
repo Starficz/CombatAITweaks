@@ -8,6 +8,7 @@ import kotlin.math.sin
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
 import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.motion.EngineLimits
 
 // Map objectives as vanilla plays them: the move-to maneuver the order response sends ships to a point with (capture,
 // assault, control, defend, and every other move order), the objectives' capture state machine and ownership flips,
@@ -188,19 +189,29 @@ internal const val OBJ_REASSIGN_DELAY = 0.75f
 
 /**
  * One objective's capture state (BattleObjective, entities/BattleObjective.java, RC7): [owner] (0 / 1, 100 neutral),
- * the side capturing it ([capOwner]), [progress] toward [OBJ_CAP_TIME] and its direction, the controlling side's rate
- * and the 1 s interval tracker's time to its next count. A snapshot holds only the owner: a held objective starts
- * captured, a neutral one at 0 (capture gap: capProgress / capOwner aren't in the API). [convertAt]: when the task
+ * the side capturing it ([capOwner]), [progress] toward [capTime] and its direction, the controlling side's rate and
+ * the 1 s interval tracker's time to its next count: from the snapshot when captured (ObjectiveInfo.progress and on),
+ * else a held objective starts captured, a neutral one at 0, the tracker at a rolled phase. [convertAt]: when the task
  * manager next sees an ownership change (-1 none).
  */
 internal class ObjState(val id: String, val x: Float, val y: Float, val type: String, owner0: Int, phase: Float) {
     var owner = owner0
     var capOwner = owner0
+    var capTime = OBJ_CAP_TIME
     var progress = if (owner0 == 100) 0f else OBJ_CAP_TIME
     var dir = 0f
     var rate = 1f
     var tick = phase
     var convertAt = -1f
+
+    /** Starts from [o]'s captured state (BattleObjective's capProgress, capOwner, capDir, controllerCapRate, capIntervalTracker). */
+    fun load(o: ObjectiveInfo) {
+        if (o.progress < 0f || o.capTime <= 0f) return
+        capTime = o.capTime; progress = o.progress; capOwner = if (o.capSide in 0..1) o.capSide else 100
+        dir = o.capDir
+        if (o.capRate > 0f) rate = o.capRate
+        if (o.checkIn >= 0f) tick = o.checkIn
+    }
 }
 
 /** An ownership change the sim forecast: objective [id] went from [from] to [to] (0 / 1, 100 neutral) at [time] s. */
@@ -209,7 +220,7 @@ class ObjectiveFlip(val id: String, val time: Float, val from: Int, val to: Int)
 /** The snapshot's objectives as capture states; the interval tracker's random start (BattleObjective.java:58) rolled per objective. */
 internal fun VanillaSim.objectiveStates(): Array<ObjState> = Array(snap.objectives.size) { k ->
     val o = snap.objectives[k]
-    ObjState(o.id, o.x, o.y, o.type, o.owner, (hash(o.id) % 1000) / 1000f)
+    ObjState(o.id, o.x, o.y, o.type, o.owner, (hash(o.id) % 1000) / 1000f).also { it.load(o) }
 }
 
 /**
@@ -218,9 +229,10 @@ internal fun VanillaSim.objectiveStates(): Array<ObjState> = Array(snap.objectiv
  * controls it (both or none: neither). A side other than the owner (or neutral, or progress part way) moves the
  * progress: a fresh capture starts at 0 for the controller; the capturing side pushes it up, the other down; nobody
  * there lets it settle back (down while neutral, up while held). Under 0 the objective turns neutral, past the
- * capture time the capturer's. The cap range and rate are the default (500, x1): the Electronic Warfare skill's
- * (+500, x5, ElectronicWarfare.java:100-104) isn't captured. Each change is logged ([VanillaSim.objectiveFlips]) and
- * sets the task conversion ([objectiveTasks]) for the next reassign.
+ * capture time the capturer's. A ship counts within its cap range + 200 (ship_objective_cap_range_mod, 500 base; the
+ * Electronic Warfare skill +500) and the controlling side caps at the best cap rate among its counted ships, at least 1
+ * (ship_objective_cap_rate_mult, EW x5; ElectronicWarfare.java:100-104). Each change is logged
+ * ([VanillaSim.objectiveFlips]) and sets the task conversion ([objectiveTasks]) for the next reassign.
  */
 internal fun VanillaSim.objectivesStep(time: Float) {
     val objs = objStates
@@ -229,18 +241,20 @@ internal fun VanillaSim.objectivesStep(time: Float) {
         o.tick -= DT
         if (o.tick <= 0f) {
             o.tick += 1f
-            var n0 = 0; var n1 = 0
-            val r = OBJ_CAP_RANGE + 200f
+            var n0 = 0; var n1 = 0; var r0 = 1f; var r1 = 1f
             for (a in agents) {
-                if (!alive(a) || a.owner !in 0..1 || length(a.body.x - o.x, a.body.y - o.y) >= r) continue
-                if (a.owner == 0) n0++ else n1++
+                if (!alive(a) || a.owner !in 0..1) continue
+                val range = if (a.ship.objCapRange >= 0f) a.ship.objCapRange else OBJ_CAP_RANGE
+                if (length(a.body.x - o.x, a.body.y - o.y) >= range + 200f) continue
+                val rate = if (a.ship.objCapRate >= 0f) a.ship.objCapRate else 1f
+                if (a.owner == 0) { n0++; r0 = max(r0, rate) } else { n1++; r1 = max(r1, rate) }
             }
             val c = if (n0 > 0 && n1 == 0) 0 else if (n1 > 0 && n0 == 0) 1 else 100
-            if (c != 100) o.rate = 1f
-            o.dir = if (o.owner != c || c == 100 || (o.progress > 0f && o.progress < OBJ_CAP_TIME)) when {
+            if (c != 100) o.rate = if (c == 0) r0 else r1
+            o.dir = if (o.owner != c || c == 100 || (o.progress > 0f && o.progress < o.capTime)) when {
                 o.capOwner == 100 && c != 100 -> { o.capOwner = c; o.progress = 0f; 1f }
                 c != 100 -> if (c == o.capOwner) 1f else -1f
-                o.progress > 0f && o.progress < OBJ_CAP_TIME -> if (o.owner == 100) -1f else 1f
+                o.progress > 0f && o.progress < o.capTime -> if (o.owner == 100) -1f else 1f
                 else -> 0f
             } else 0f
         }
@@ -248,11 +262,12 @@ internal fun VanillaSim.objectivesStep(time: Float) {
         val from = o.owner
         if (o.progress < 0f) {
             o.owner = 100; o.capOwner = 100; o.progress = 0f; o.dir = 0f
-        } else if (o.progress > OBJ_CAP_TIME) {
-            o.progress = OBJ_CAP_TIME; o.owner = o.capOwner; o.dir = 0f
+        } else if (o.progress > o.capTime) {
+            o.progress = o.capTime; o.owner = o.capOwner; o.dir = 0f
         }
         if (o.owner != from) {
             objectiveFlips += ObjectiveFlip(o.id, time + DT, from, o.owner)
+            if (o.type == NAV_BUOY) navBuoyFlip(from, o.owner)
             o.convertAt = time + DT + OBJ_REASSIGN_DELAY
         }
         if (o.convertAt in 0f..time) { o.convertAt = -1f; objectiveTasks(o) }
@@ -298,4 +313,36 @@ internal fun VanillaSim.enemyWeightNear(owner: Int, x: Float, y: Float, r: Float
         w += when (e.ship.hullClass) { HullClass.CAPITAL -> 4f; HullClass.CRUISER -> 3f; HullClass.DESTROYER -> 2f; else -> 1f }
     }
     return w
+}
+
+// ---------------------------------------------------------------------------------------------- nav buoys
+
+/** BattleObjectives.NAV_BUOY. */
+internal const val NAV_BUOY = "nav_buoy"
+/** CoordinatedManeuversScript.PER_BUOY: top speed percent per nav buoy held. */
+internal const val NAV_PER_BUOY = 5f
+/** CoordinatedManeuversScript.BASE_MAXIMUM: the bonus's cap (the commanders' COORDINATED_MANEUVERS_MAX adds to it). */
+internal const val NAV_MAX = 20f
+
+/**
+ * A nav buoy changed hands (CoordinatedManeuversScript.updateForSide, every frame): the side that lost it drops
+ * [NAV_PER_BUOY] percent of top speed, the side that took it gains it, capped at [NAV_MAX] (or the captured bonus if
+ * above). Every ship of a side has the same bonus (includeSelf, :133-148), a percent mod on max speed: the cruise and
+ * boosted limits scale by (1 + new / 100) / (1 + old / 100) ([I]: other percent mods on max speed are folded in).
+ */
+internal fun VanillaSim.navBuoyFlip(from: Int, to: Int) {
+    for (a in agents) {
+        if (a.navBonus < 0f || a.ship.isFighter || (a.owner != from && a.owner != to) || a.owner !in 0..1) continue
+        val old = a.navBonus
+        val nb = if (a.owner == to) min(max(NAV_MAX, old), old + NAV_PER_BUOY) else max(0f, old - NAV_PER_BUOY)
+        if (nb == old) continue
+        val f = (1f + nb / 100f) / (1f + old / 100f)
+        a.navBonus = nb
+        val boosted = a.baseLim === a.boostedLim
+        val c = a.cruiseLim; val bl = a.boostedLim
+        a.cruiseLim = EngineLimits(c.maxSpeed * f, c.acceleration, c.deceleration, c.strafeFactor, c.turnAcceleration, c.maxTurnRate)
+        a.boostedLim = EngineLimits(bl.maxSpeed - c.maxSpeed + a.cruiseLim.maxSpeed, bl.acceleration, bl.deceleration, bl.strafeFactor,
+            bl.turnAcceleration, bl.maxTurnRate)
+        a.baseLim = if (boosted) a.boostedLim else a.cruiseLim
+    }
 }
