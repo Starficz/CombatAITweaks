@@ -831,9 +831,9 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     val engage = ventHold || (!backOff && !a.down()) || (d >= hold && big)
     a.backingOff = !engage || backOff
     SimDebug.ship?.let { pre -> if (a.id.startsWith(pre) && ((time / DT).toInt() % 10 == 0)) SimDebug.out(
-        "  strafe t+%.1f %s -> %s d %.0f hold %.0f backOff %s (flag %s, flux %.2f hard %.2f thr %.2f, badTarget %s, enemiesBehind %s covers %s fluxDisadv %s) engage %s ventHold %s".format(
+        "  strafe t+%.1f %s -> %s d %.0f hold %.0f backOff %s (flag %s, flux %.2f hard %.2f thr %.2f, badTarget %s, enemiesBehind %s covers %s fluxDisadv %s inDanger %s) engage %s ventHold %s".format(
         time, a.id.take(8), t.id.take(8), d, hold, backOff, time < a.backOffFlagUntil, a.flux(), a.hard(), thr, a.badTarget,
-        a.enemiesBehind, covers, fluxDisadv, engage, ventHold)) }
+        a.enemiesBehind, covers, fluxDisadv, a.inDanger, engage, ventHold)) }
     mobility(a, time, if (engage) d > hold + 500f else inEnemyReach(a))
     strafeMove(a, t, time, d, hold, blast, engage, backOff, helplessT, covers, fluxDisadv)
 }
