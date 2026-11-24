@@ -227,6 +227,13 @@ class PdFire(
      */
     var gun: Volley? = null
     var gunTwin: IntArray? = null
+    /**
+     * Damage fired at missiles per step (the detached runner's fire audit, as [FireControl.firedBy]: the trace counts
+     * every projectile spawned, PD shots at missiles included), and each PD weapon's projectile damage (0: a beam, or no
+     * gun twin). Null in the game.
+     */
+    var firedRow: (() -> FloatArray)? = null
+    var shotDamage: FloatArray? = null
 
     private var regStep = -1
     private var regCos = 1f
@@ -361,6 +368,8 @@ class PdFire(
         }
         val flux = perSec * secs
         if (flux > 0f && g != null) { if (!g.affords(flux)) return; g.spend(flux) }
+        val fd = shotDamage?.get(k) ?: 0f
+        if (fd > 0f) firedRow?.invoke()?.let { row -> if (s < row.size) row[s] += fd }
         onTarget[k] += DT
         val kNow = max(1f, w.inaccuracy - onTarget[k] / 15f)
         val p = hitChance(w, kNow, mx, my, sx, sy, ux, uy, pd.shipRadius, x, y, cData[o + 2], cData[o + 3], cData[o + 4],
@@ -435,7 +444,7 @@ class PdFire(
  * the snapshot has none for, matched by mount), silent while it is dead, down or phased, held by DO_NOT_USE_FLUX; its
  * gun learns which of its weapons are twins of these ([VanillaSim.Gun.pdTwin]).
  */
-internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense): PdFire {
+internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy: HashMap<String, FloatArray>? = null): PdFire {
     val ws = a.shooter?.weapons ?: emptyList()
     fun twinOf(p: PdWeapon): Int {
         for (k in ws.indices) if (abs(ws[k].mountX - p.mountX) < 0.5f && abs(ws[k].mountY - p.mountY) < 0.5f) return k
@@ -459,6 +468,14 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense): PdFire
         for (q in pd.weapons.indices) { val k = twinOf(pd.weapons[q]); if (k >= 0) twin[k] = q }
         g.pdTwin = twin; g.pdFire = fire
         fire.gun = g.volley; fire.gunTwin = IntArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]) }
+        // the fire audit: a twin's PD shot is one projectile of its damage, as the trace's fire records count it
+        if (firedBy != null) {
+            // made on its first shot: a ship that never fires has no row, as in [FireControl.shoot]
+            fire.firedRow = { firedBy.getOrPut(a.id) { FloatArray(steps) } }
+            fire.shotDamage = FloatArray(pd.weapons.size) { q ->
+                twinOf(pd.weapons[q]).let { k -> if (k >= 0 && ws[k].mode == FireMode.PROJECTILE && ws[k].missile == null) ws[k].damage else 0f }
+            }
+        }
     }
     return fire
 }

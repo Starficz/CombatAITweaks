@@ -700,7 +700,7 @@ class VanillaSim(
         val pdOfSide = HashMap<Int, ArrayList<PdFire>>()
         for (a in agents) {
             val pd = inputs.pointDefense[a.id]?.takeIf { it.weapons.isNotEmpty() } ?: continue
-            pdOfSide.getOrPut(a.owner) { ArrayList() } += pdFireFor(a, pd)
+            pdOfSide.getOrPut(a.owner) { ArrayList() } += pdFireFor(a, pd, firedBy)
         }
         // fighters' PD guns too (n57: ~5-9 % of missile damage taken in carrier fights)
         for (f in fighters) {
@@ -757,15 +757,18 @@ class VanillaSim(
         val missileOwner = Array(missileEntries.size) { agentById[missileEntries[it].key]?.owner }
         // per step, per side: the live missiles flying at its ships (launches and flights only move after the guns)
         val liveByOwner = HashMap<Int, FloatList>()
+        val guidedByOwner = HashMap<Int, FloatList>()
         var liveAt = -1
         fun liveFor(own: Int, i: Int): FloatList {
-            if (liveAt != i) { liveByOwner.clear(); liveAt = i }
+            if (liveAt != i) { liveByOwner.clear(); guidedByOwner.clear(); liveAt = i }
             return liveByOwner.getOrPut(own) {
-                FloatList().also { l -> for (mk in missileSims.indices) if (missileOwner[mk] == own) missileSims[mk].liveTo(l) }
+                val g = FloatList().also { guidedByOwner[own] = it }
+                FloatList().also { l -> for (mk in missileSims.indices) if (missileOwner[mk] == own) missileSims[mk].liveTo(l, g) }
             }
         }
         var stepNow = 0
         missileXY = { own -> liveFor(own, stepNow) }
+        missileGuided = { own -> liveFor(own, stepNow); guidedByOwner[own]!! }
         missileZap = { own, x, y, reach ->
             var best = -1; var bestD = reach
             for (mk in missileSims.indices) if (missileOwner[mk] == own) {
@@ -836,6 +839,7 @@ class VanillaSim(
             if (st == null) null else {
                 val q = queueOf[k]
                 val hr = a.def?.hitRadius ?: a.ship.collisionRadius
+                val sk = sinkOf[a.id]
                 val f: () -> Hit? = {
                     var next: Hit? = null
                     while (q != null && q.isNotEmpty() && q.peek().time < landEnd) {
@@ -855,7 +859,8 @@ class VanillaSim(
                             val tr = SourceMods.traceRaw(h, inputs.shooterById[h.sourceId], a.def?.hullClass,
                                 sourceMods?.get(h.sourceId), a.body.x, a.body.y, hr)
                             a.rawSum += tr
-                            landedBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += tr
+                            // the trace credits no shooter for EMP arcs ([FireControl.untraced]): no one's landed
+                            if (sk?.untraced(h) != true) landedBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += tr
                             audit?.landed(h, landStep, steps, st.shieldUp, a.id)
                         }
                         next = h
@@ -1283,6 +1288,8 @@ class VanillaSim(
 
     /** Hostile live missiles' positions (x, y pairs) flying at side [own]'s ships this step; set by [run]. */
     internal var missileXY: (Int) -> FloatList = { FloatList() }
+    /** For each of [missileXY]'s missiles, in its order: 1 when vanilla counts it guided ([isGuidedMissile]), else 0; set by [run]. */
+    internal var missileGuided: (Int) -> FloatList = { FloatList() }
     /** An EMP arc on the nearest hostile live missile (flying at side own's ships) within reach of (x, y); set by [run]. */
     internal var missileZap: (own: Int, x: Float, y: Float, reach: Float) -> Boolean = { _, _, _, _ -> false }
     /** Hostile live missiles: missileDir's candidate for a ship ([MissileSim.imminent]: out[0] bearing, out[1] score); set by [run]. */
