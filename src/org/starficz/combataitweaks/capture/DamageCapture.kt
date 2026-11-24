@@ -710,6 +710,9 @@ private fun parseDem(b: JSONObject, script: DEMScript? = null): DemInfo? {
     val firingTime = b.optDouble("firingTime", 1.25).toFloat()
     val beam = payload as? BeamWeaponSpecAPI
     val trigger = b.rolled("triggerDistance", 500f)
+    // the drone's targeting laser (DEMScript: targetingLaserId, fired during SIGNAL when its range > 0)
+    val laser = b.optString("targetingLaserId", "").takeIf { it.isNotEmpty() }
+        ?.let { runCatching { Global.getSettings().getWeaponSpec(it) }.getOrNull() }
     fun f(name: String, fallback: Float) = (script?.get(name = name) as? Float) ?: fallback
     // the payload beam's full-power time (the burst beam ramps, as captureWeapon's): vanilla's drone fires it once,
     // ramping up, holding for the burst, ramping down; continuous ones for the firing time after the charge-up
@@ -744,6 +747,9 @@ private fun parseDem(b: JSONObject, script: DEMScript? = null): DemInfo? {
         triggerAngle = if (b.has("triggerAngle")) f("triggerAngle", b.rolled("triggerAngle", 0f)) else 0f,
         rollHalf = if (script != null) FloatArray(0) else floatArrayOf(b.half("minDelayBeforeTriggering"),
             b.half("triggerDistance"), b.half("preferredMinFireDistance"), b.half("preferredMaxFireDistance"), b.half("targetingTime")),
+        laserDps = laser?.derivedStats?.dps ?: 0f,
+        laserBeams = if (laser == null) 0 else max(1, (b.optJSONArray("targetingLaserFireOffset")?.length() ?: 2) / 2),
+        laserRange = if (laser == null) 0f else b.optDouble("targetingLaserRange", 0.0).toFloat(),
     )
 }
 

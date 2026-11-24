@@ -6,6 +6,8 @@ package org.starficz.combataitweaks.sim
 import org.starficz.combataitweaks.sim.vanilla.strikeOneShot
 import org.starficz.combataitweaks.sim.vanilla.missilePanic
 import org.starficz.combataitweaks.sim.vanilla.useMissilesUp
+import org.starficz.combataitweaks.sim.vanilla.specPhase
+import org.starficz.combataitweaks.sim.vanilla.useItDefended
 import org.starficz.combataitweaks.sim.vanilla.volleyLessInFlight
 
 internal fun missileVolleyTests() {
@@ -33,6 +35,11 @@ internal fun missileVolleyTests() {
     check(!missilePanic(900f, 2000f, true, false), "panic: shielded ship at 45 % hull, over 500 -> no")
     check(missilePanic(900f, 2000f, false, false), "panic: shieldless ship under half hull")
     check(missilePanic(1400f, 2000f, true, true), "panic: phase ship under 3/4 hull")
+    // a Vanguard: a damper in its phase slot (defended for var42) but not a phase ship by its hull spec
+    check(!specPhase(true, false) && specPhase(true, true) && specPhase(true, null), "phase ship: the hull spec's, not the slot's")
+    check(!missilePanic(2000f, 3300f, true, specPhase(true, false)), "panic: a Vanguard at 61 % hull doesn't panic")
+    check(!useItDefended(false, true, false) && useItDefended(false, true, true) && useItDefended(true, false, false),
+        "use it: a damper slot isn't a defence, a phase cloak or a shield is")
     // use-it (var101): ammo fraction above 1.5x hull level (shielded: 0.75x hull + (1.5 - hard flux) / 2)
     check(useMissilesUp(true, 1, 10, 1f, 0f, true, 0.9f), "use it: panic")
     check(useMissilesUp(false, 10, 10, 0.6f, 0f, false, 0.9f), "use it: full ammo, 60 % hull, undefended")

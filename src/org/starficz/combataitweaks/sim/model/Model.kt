@@ -108,6 +108,11 @@ class SystemInfo(
     val mineHp: Float = -1f,
     val mineRadius: Float = -1f,
     val mineLive: Float = -1f,
+    /**
+     * Ship-relative mid-arc angles of the ship's SYSTEM weapon slots (flare launchers: vanilla's flare AI fires only at a
+     * hostile missile within an arc of one of them, E.java:90-120); empty: none / unknown (older snapshots).
+     */
+    val slotAngles: FloatArray = FloatArray(0),
 ) {
     /** Whether the spec has restriction [bit] ([SysFlags]); [fallback] for older snapshots. */
     fun flag(bit: Int, fallback: Boolean): Boolean = SysFlags.has(restrict, bit, fallback)
@@ -267,6 +272,8 @@ class SimShip(
      * Null: unknown (older snapshots; read [isPhaseShip]).
      */
     val reallyPhaseShip: Boolean? = null,
+    /** ShipAPI.getMass (the collision module's "matters" test, CollisionAnalysisModule.java:153-165); 0: unknown (older snapshots). */
+    val mass: Float = 0f,
     /**
      * The system in its phase slot when that isn't a phase cloak (the Vanguard's damper field: ship_data.csv shield
      * type PHASE, defense id damper), as [system] carries a ship system: vanilla runs that slot's AI from its spec's
