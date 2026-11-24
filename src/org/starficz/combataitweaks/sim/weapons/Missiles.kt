@@ -951,6 +951,7 @@ class MissileSim(
             kind = m.kind, delivery = delivery, softFlux = soft, conservative = m.conservative,
             fromX = f.x, fromY = f.y, sourceId = m.sourceId,
         )
+        hits[hits.size - 1].shieldBonus = m.info.shieldBonus * scale
         audit?.missileHit(m, hits[hits.size - 1])
     }
 
@@ -1288,7 +1289,7 @@ internal fun VanillaSim.missileBlockers(
             if (qx * qx + qy * qy <= r * r) { best = t; hitF = q }
         }
         val h = if (hitK < 0 && hitF < 0) null else Hit(time - DT + best * DT, m.damage, m.damage, m.emp, m.kind,
-            Delivery.MISSILE, m.softFlux, m.conservative, x0, y0, m.sourceId)
+            Delivery.MISSILE, m.softFlux, m.conservative, x0, y0, m.sourceId).also { it.shieldBonus = m.info.shieldBonus }
         when {
             h == null -> false
             hitF >= 0 -> { fs[hitF].queue += h; true }

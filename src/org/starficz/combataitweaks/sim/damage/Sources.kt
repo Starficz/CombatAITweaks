@@ -104,12 +104,15 @@ class SourceMods private constructor(shooter: SimShooter) {
          * (MIRV warheads and snapshot shots carry no bonus in the sim: those from a shooter with one count low here.)
          */
         fun traceRaw(hit: Hit, shooter: SimShooter?, targetClass: HullClass?, mods: SourceMods?, tx: Float, ty: Float,
-                     radius: Float): Float {
+                     radius: Float, shieldUp: Boolean = false): Float {
             var d = hit.damage
             if (shooter != null && targetClass != null) {
                 val vs = shooter.damageVsSize.getOrElse(targetClass.ordinal) { 1f }
                 if (vs > 0f) d /= vs
             }
+            // a Squall's +150 on a shield hit is in the trace's raw (a damage-dealt listener sets it, [Hit.shieldBonus]);
+            // the target's shield being up stands in for the shield taking it
+            if (shieldUp) d += hit.shieldBonus
             if (mods != null) d *= mods.dealt(hit, tx, ty, radius)
             return d
         }

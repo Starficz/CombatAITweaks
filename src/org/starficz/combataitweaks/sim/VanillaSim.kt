@@ -866,7 +866,7 @@ class VanillaSim(
                         if (h.delivery != Delivery.BEAM) {
                             // the audit's raw / landed (Result.raw / landed: the replay alone reads them) as the trace counts it
                             val tr = SourceMods.traceRaw(h, inputs.shooterById[h.sourceId], a.def?.hullClass,
-                                sourceMods?.get(h.sourceId), a.body.x, a.body.y, hr)
+                                sourceMods?.get(h.sourceId), a.body.x, a.body.y, hr, st.shieldUp)
                             a.rawSum += tr
                             // the trace credits no shooter for EMP arcs ([FireControl.untraced]): no one's landed
                             if (sk?.untraced(h) != true) landedBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += tr
