@@ -15,6 +15,7 @@ import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
 import org.starficz.combataitweaks.sim.damage.*
 import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.weapons.LiveMissileVisitor
 
 // The vent module, the shield AIs and their drops, omni aim, the behaviour module's shield flags, the phase cloak AI;
 // CAT drop-branch ships' drop rule (docs/vanilla-ai/decisions.md §5, shields.md). Part of the vanilla-mimic sim
@@ -51,7 +52,7 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
     val ventT = min(st.flux / max(1f, def.ventRate), st.flux / max(1f, def.dissipation))
     val own = ventOwnWeapons(a, time, ventT)
     val shield = def.shield != ShieldKind.NONE
-    val missileDir = !missileDirOf(a, (time / DT + 0.5f).toInt()).isNaN()
+    val missileDir = !shieldMissileDir(a, time).isNaN()
     // var50: a missile coming with a dangerous volume in the shield's arc; then the unblockable-volley veto
     var avoid = missileDir && vs.bigInArc
     if (vs.evalBig && shield) return
@@ -390,7 +391,7 @@ private fun VanillaSim.phaseDecide(a: Agent, vs: VsState, ph: PhaseInfo, st: Def
     threatEval(a, time)
     val phased = a.phased
     val hard = a.hard()
-    val missileDir = !missileDirOf(a, (time / DT + 0.5f).toInt()).isNaN()
+    val missileDir = !shieldMissileDir(a, time).isNaN()
     var engaged = false
     for (e in agents) if (e.owner != a.owner && e.owner in 0..1 && alive(e) && dist(a, e) < 3000f) { engaged = true; break }
     val quiet = vs.total <= 0f || vs.allPassiveA
@@ -746,6 +747,98 @@ internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<
     if (def.shield == ShieldKind.OMNI) omniShieldAi(a, vs, time, on) else frontShieldAi(a, vs, time, on)
 }
 
+/**
+ * Vanilla's missileDir as the shield AIs read it (CollisionAnalysisModule.java, RC7; shields.md §1.3), a world angle
+ * (NaN: none): every hostile live missile goes through the module's filter ([missileDirScore]); the one scored highest
+ * this pass sets it, and it is held for T_look / 4 after the last pass that set one (:505-533; T_look = min(5, top
+ * speed / mean of acceleration and deceleration), :687-695). A DEM waiting to fire (or a MIRV carrying DEMs) counts
+ * from far off through its negative ETA modifier, as vanilla's does, so a ship keeps its shield up while Hydra or
+ * Dragonfire warheads close in and through the frame between a bomb-pumped DEM vanishing and its payload landing
+ * (capture3 seed 2 Monitor 132.89: the old ETA test lost the Hydra warheads after the split; 2,800 raw past the shield
+ * and 1,500 hull lost, vs none real).
+ * [prevAny]: whether the previous pass had a missile through the module's gate (its "stale" flag, :485-487, 516).
+ */
+internal class MissileDirScan : LiveMissileVisitor {
+    var step = -1
+    var dir = Float.NaN
+    var setAt = -1e9f
+    var prevAny = false
+    // the pass in progress
+    private var x = 0f; private var y = 0f; private var vx = 0f; private var vy = 0f; private var r = 0f
+    private var front = false; private var tLook = 5f
+    private var best = 0f; private var bestDir = Float.NaN; private var any = false
+    private val out = FloatArray(2)
+
+    fun scan(sim: VanillaSim, a: Agent, time: Float, step: Int): Float {
+        if (this.step == step) return dir
+        this.step = step
+        val acc = 0.5f * (a.baseLim.acceleration + a.baseLim.deceleration)
+        tLook = if (acc > 0f) min(5f, a.baseLim.maxSpeed / acc) else 5f
+        x = a.body.x; y = a.body.y; vx = a.body.vx; vy = a.body.vy; r = a.ship.collisionRadius
+        front = a.def?.shield == ShieldKind.FRONT
+        best = 0f; bestDir = Float.NaN
+        val wasAny = any
+        any = false
+        sim.forEachHostileMissile(a, this)
+        prevAny = wasAny
+        if (best > 0f) { dir = bestDir; setAt = time } else if (time - setAt > tLook * 0.25f) dir = Float.NaN
+        return dir
+    }
+
+    override fun visit(x: Float, y: Float, vx: Float, vy: Float, radius: Float, owner: Int, damage: Float, maxSpeed: Float,
+                       etaModifier: Float, targetId: String?, isMine: Boolean, mineRange: Float, untilBlast: Float) {
+        missileDirScore(this.x - x, this.y - y, vx - this.vx, vy - this.vy, r, radius, damage, maxSpeed, etaModifier,
+            front, tLook, out)
+        if (out[0] >= 0f) any = true
+        if (out[1] > best) { best = out[1]; bestDir = angleOf(x - this.x, y - this.y) }
+    }
+}
+
+/**
+ * One missile through the collision module's missile filter (CollisionAnalysisModule.java:167-185, 264-433, RC7), seen
+ * from the ship: [dx], [dy] ship minus missile, [rvx], [rvy] missile velocity minus the ship's. Writes out[0] its time
+ * to contact (-1: not through the gate, the closing / ETA test) and out[1] its score max(0, 5 - eta) x damage when it
+ * is imminent (else 0). Considered only within damage of the ship's edge (a waiting DEM's ETA modifier x speed x 1.5
+ * nearer; a front shield sees 4x as far, under 2,000) and within the radii + 1,250. A negative ETA modifier makes the
+ * ETA (distance - radius) / speed + modifier - 3 and the contact radius (3 - modifier) x speed x 2; a front shield
+ * widens the contact radius 10x. Imminent: (ETA < T_look or within contact + 50) and (within contact or ETA < 2).
+ */
+internal fun missileDirScore(dx: Float, dy: Float, rvx: Float, rvy: Float, shipR: Float, missileR: Float, damage: Float,
+                             maxSpeed: Float, etaMod: Float, front: Boolean, tLook: Float, out: FloatArray) {
+    out[0] = -1f; out[1] = 0f
+    val d = kotlin.math.sqrt(dx * dx + dy * dy)
+    val sp = max(maxSpeed, 50f)
+    var edge = d - shipR
+    if (etaMod < 0f) edge += etaMod * sp * 1.5f
+    if (front && edge < 2000f) edge *= 0.25f
+    if (edge > damage) return
+    var contact = shipR + missileR
+    if (d > contact + 1250f) return
+    val closing = if (d > 1e-3f) (rvx * dx + rvy * dy) / d else 0f
+    val dem = etaMod < 0f
+    var eta = if (closing > 0f) max(0f, d - shipR) / closing else Float.MAX_VALUE
+    if (dem) { eta = (d - shipR) / sp + etaMod - 3f; contact = (3f - etaMod) * sp * 2f }
+    if (front) contact *= 10f
+    if (closing < -10f && !dem) return
+    val t = if (dem) eta else if (closing > 0f) max(0f, d - contact) / closing else Float.MAX_VALUE
+    out[0] = t
+    if (!(t < tLook || d < contact + 50f)) return
+    if (d < contact || t < 2f) out[1] = max(0f, 5f - t) * damage
+}
+
+/** The omni AI's missileDir: a held one is dropped under a threat when the last pass saw no missile (J.java:84-86). */
+private fun VanillaSim.omniMissileDir(a: Agent, vs: VsState, time: Float): Float {
+    val md = shieldMissileDir(a, time)
+    return if (!md.isNaN() && vs.total > 0f && vs.missileScan?.prevAny == false) Float.NaN else md
+}
+
+/** [MissileDirScan] for [a] at [time] (cached per step). */
+internal fun VanillaSim.shieldMissileDir(a: Agent, time: Float): Float {
+    val vs = vsOf(a)
+    val scan = vs.missileScan ?: MissileDirScan().also { vs.missileScan = it }
+    return scan.scan(this, a, time, (time / DT + 0.5f).toInt())
+}
+
 /** REPLAY_SHIPDUMP's tally ([SimDebug.downRaw]): the shield AI's reason the shield is down this step. */
 private fun dbgWhy(a: Agent, why: String) { if (SimDebug.downRaw != null) SimDebug.downWhy[a.id] = why }
 
@@ -774,7 +867,7 @@ private fun VanillaSim.omniShieldAi(a: Agent, vs: VsState, time: Float, on: Bool
     // KEEP_SHIELDS_ON: an up shield stays up through these rules (J.java:73-76, :97, :284)
     val keep = on && time < vs.keepShieldsUntil
     if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { dbgWhy(a, "dnuf"); if (on && !keep) shieldOff(a, vs, time); return }
-    val md = missileDirOf(a, (time / DT + 0.5f).toInt())
+    val md = omniMissileDir(a, vs, time)
     val signal = (vs.total > 0f && !vs.allPassiveA) || !md.isNaN() || time - a.lastDamage <= 0.5f ||
         (vs.hasIncomingShield && vs.minEta < def.unfoldTime + 1f)
     if (!signal) dbgWhy(a, "nosignal")
@@ -852,7 +945,7 @@ private fun VanillaSim.frontShieldAi(a: Agent, vs: VsState, time: Float, on: Boo
     if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { dbgWhy(a, "dnuf"); if (on) shieldOff(a, vs, time); return }
     val imminent = (vs.hasIncomingShield && vs.minEta < def.unfoldTime + 1f) || time - a.lastDamage <= 0.5f
     val active = vs.total > 0f && !vs.allPassiveB
-    val missile = !missileDirOf(a, (time / DT + 0.5f).toInt()).isNaN()
+    val missile = !shieldMissileDir(a, time).isNaN()
     if (!active && !imminent && !missile) dbgWhy(a, "nosignal")
     if (on && !active && !imminent && !missile && vs.onT > 0.5f) { shieldOff(a, vs, time); return }
     if (!on || active || missile || imminent) vs.onT = 0f
@@ -884,7 +977,7 @@ internal fun VanillaSim.shieldBleed(a: Agent, time: Float, incoming: PriorityQue
     val def = a.def ?: return
     val vs = vsOf(a)
     val sliver = st.hull * (0.1f + avgArmorFraction(a, time) * 0.1f) * 0.1f
-    val md = !missileDirOf(a, (time / DT + 0.5f).toInt()).isNaN()
+    val md = !shieldMissileDir(a, time).isNaN()
     val cleared = (st.hull < 150f * a.ord() && vs.total > 0f) || md || vs.evalBig
     val hullDanger = vs.evalHullDps > sliver
     if (cleared || hullDanger) { a.noShieldUntil = -1f; a.noShieldAtSnapshot = false }
@@ -989,7 +1082,7 @@ internal fun VanillaSim.evalDrop(a: Agent, time: Float, incoming: PriorityQueue<
         up && omni -> normalizeAngle(a.body.facing + (if (vs.rel.isNaN()) def.shieldOffset else vs.rel))
         up -> normalizeAngle(a.body.facing + def.shieldOffset)
         else -> {
-            val md = missileDirOf(a, (time / DT + 0.5f).toInt())
+            val md = shieldMissileDir(a, time)
             val p = vs.primary
             if (!md.isNaN()) (if (omni) md else a.body.facing)
             else if (p >= 0) (if (omni) angleOf(agents[p].body.x - a.body.x, agents[p].body.y - a.body.y) else a.body.facing)
@@ -1252,7 +1345,7 @@ internal fun VanillaSim.omniAim(a: Agent, time: Float, step: Int): Float {
     threatEval(a, time)
     if (vs.rel.isNaN()) vs.rel = if (a.omniNow.isNaN()) def.shieldOffset else shortestRotation(a.body.facing, a.omniNow)
     val on = st?.shieldUp == true
-    val md = missileDirOf(a, step)
+    val md = omniMissileDir(a, vs, time)
     val aim = aimShipOf(a, vs)
     var desired = Float.NaN
     if (md.isNaN() || (!vs.bigInArc && vs.underThreat())) {
