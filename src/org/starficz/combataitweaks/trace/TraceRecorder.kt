@@ -134,8 +134,15 @@ class TraceRecorder private constructor() {
             for (s in engine.ships) if (!s.isHulk && s.isAlive && !s.isShuttlePod) recordShip(now, s)
             recordMissiles(engine, now, catShips)
             for ((i, o) in (engine.objectives ?: emptyList()).withIndex()) {
-                emit(line.begin("obj", now).str("id", "obj$i").str("type", o.type).int("own", o.owner)
-                    .num("x", o.location.x).num("y", o.location.y).end())
+                val l = line.begin("obj", now).str("id", "obj$i").str("type", o.type).int("own", o.owner)
+                    .num("x", o.location.x).num("y", o.location.y)
+                // capture state (ObjectiveCapture, BattleObjective.java:37-42, RC7): progress of capTime toward side
+                // cs, direction cd x rate cr, next once-a-second check in ci; absent: the capture is off
+                ObjectiveCapture.of(o)?.let { c ->
+                    l.num("cp", c.progress, 2).num("ct", c.capTime, 1).int("cs", c.capSide).num("cd", c.capDir, 0)
+                        .num("cr", c.capRate, 2).num("ci", c.checkIn, 2)
+                }
+                emit(l.end())
             }
         }
         if (now - lastFlush >= FLUSH_EVERY || engine.isCombatOver) {
@@ -220,6 +227,29 @@ class TraceRecorder private constructor() {
         AttackPlanCapture.of(s, 1f)?.let { p ->
             l.str("ap", "${"SFW".getOrElse(p.state) { '?' }}${if (p.group >= 0) p.group.toString() else ""}")
         }
+        // the AI's maneuver (StrafeCapture: simple class name, "mnv"), avoidingCollision ("avc", only while true), and the
+        // strafe's hidden state while it runs one ("stf", StrafeTargetManeuverV2.java:34-73, RC7: tgt target, sd side,
+        // esc escape heading (absent: none), td turn override, pf re-pick flag, bb blocked behind, ac armor coin, ta turn
+        // to armor, sc shield covers, sl/si slow update left/interval, ol/oi orbit update left/interval, seconds)
+        StrafeCapture.maneuverName(s).takeIf { it.isNotEmpty() }?.let { l.str("mnv", it) }
+        if (StrafeCapture.avoidingCollision(s)) l.bool("avc", true)
+        StrafeCapture.of(s, 1f)?.let { st ->
+            l.raw("stf") { sb ->
+                sb.append("{\"tgt\":").append(st.targetId?.let { "\"" + it.replace("\"", "") + "\"" } ?: "null")
+                sb.append(",\"sd\":").append(st.side)
+                if (!st.escapeHeading.isNaN()) sb.append(",\"esc\":").append(Math.round(st.escapeHeading))
+                sb.append(",\"td\":").append(st.turnDir)
+                sb.append(",\"pf\":").append(st.pickFlag).append(",\"bb\":").append(st.blockedBehind)
+                sb.append(",\"ac\":").append(st.armorCoin).append(",\"ta\":").append(st.turnToArmor)
+                sb.append(",\"sc\":").append(st.shieldCovers)
+                fun t(k: String, v: Float) { sb.append(",\"").append(k).append("\":").append(Math.round(v * 100f) / 100f) }
+                t("sl", st.slowLeft); t("si", st.slowInterval); t("ol", st.orbitLeft); t("oi", st.orbitInterval)
+                sb.append('}')
+            }
+        }
+        // the ship system AI's target this frame (AIFlags.TARGET_FOR_SHIP_SYSTEM, set before every system AI call:
+        // BasicShipAI.java:428-433, RC7; the burn drive AI's var4, ai/system/A.java:86, :124); absent: none
+        (s.shipAI?.aiFlags?.getCustom(AIFlags.TARGET_FOR_SHIP_SYSTEM) as? ShipAPI)?.let { l.str("stg", it.id) }
         // gun use: non-missile weapons (nw), how many are firing (fw), how many are waiting out a cooldown (wcd)
         var nw = 0; var fw = 0; var wcd = 0
         for (w in s.allWeapons) {

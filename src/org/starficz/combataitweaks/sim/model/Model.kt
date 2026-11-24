@@ -287,6 +287,20 @@ class SimShip(
      * snapshots.
      */
     val slotSystem: SystemInfo? = null,
+    /**
+     * Its reach and rate on battle objectives (entities/BattleObjective.java:117-127, RC7): it counts for an objective
+     * within [objCapRange] + 200 (the dynamic ship_objective_cap_range_mod on base 500; the Electronic Warfare skill and
+     * the like raise it) and its side caps at the best [objCapRate] among them (ship_objective_cap_rate_mult). -1:
+     * unknown (older snapshots: 500 and 1).
+     */
+    val objCapRange: Float = -1f,
+    val objCapRate: Float = -1f,
+    /**
+     * The nav buoys' (and Coordinated Maneuvers') top speed bonus in it now, percent: the max speed's percent mod
+     * coord_maneuvers_bonus (CoordinatedManeuversScript.java:150), already inside [maxSpeed]; 0 none, -1 unknown (older
+     * snapshots).
+     */
+    val navBonus: Float = -1f,
 ) {
     val isFighter get() = hullClass == HullClass.FIGHTER
     val isModule get() = parentId != null

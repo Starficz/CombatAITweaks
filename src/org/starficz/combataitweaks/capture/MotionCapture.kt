@@ -1,5 +1,7 @@
 package org.starficz.combataitweaks.capture
 
+import com.fs.starfarer.api.impl.campaign.ids.Stats
+import com.fs.starfarer.api.impl.campaign.skills.CoordinatedManeuversScript
 import kotlin.math.max
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.combat.CombatAssignmentType
@@ -242,6 +244,9 @@ private fun ShipAPI.toSimShip(seen: Map<String, Float>): SimShip {
         reallyPhaseShip = isReallyPhaseShip,
         mass = mass,
         slotSystem = phaseCloak?.takeIf { realCloak() == null }?.toSystemInfo(this),
+        objCapRange = mutableStats.dynamic.getValue(Stats.SHIP_OBJECTIVE_CAP_RANGE_MOD, 500f),
+        objCapRate = mutableStats.dynamic.getValue(Stats.SHIP_OBJECTIVE_CAP_RATE_MULT),
+        navBonus = mutableStats.maxSpeed.getPercentStatMod(CoordinatedManeuversScript.BONUS_ID)?.value ?: 0f,
     )
 }
 
@@ -637,6 +642,9 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             aitHef = aitOn && AitCapture.isAitHef(ship),
             aitHullmods = if (aitOn) AitCapture.aitHullmods(ship) else emptyList(),
             burnAi = ship.system?.specAPI?.let { BurnAiCapture.of(ship, SystemAiType.of(it), ship.baseTimeMult()) },
+            maneuver = StrafeCapture.maneuverName(ship),
+            avoidingCollision = StrafeCapture.avoidingCollision(ship),
+            strafe = StrafeCapture.of(ship, ship.baseTimeMult()),
         )
     }
     return out
@@ -690,6 +698,8 @@ private fun ShipAPI.captureBays(): List<BayInfo> {
 /** The battle's objectives, ids by their order in the engine's list (stable for a battle). */
 internal fun CombatEngineAPI.captureObjectives(): List<org.starficz.combataitweaks.sim.model.ObjectiveInfo> =
     (objectives ?: emptyList()).mapIndexed { i, o ->
+        val c = ObjectiveCapture.of(o)
         org.starficz.combataitweaks.sim.model.ObjectiveInfo("obj$i", o.location.x, o.location.y, o.owner, o.type ?: "",
-            o.importance?.name ?: "")
+            o.importance?.name ?: "", progress = c?.progress ?: -1f, capTime = c?.capTime ?: -1f, capSide = c?.capSide ?: -1,
+            capDir = c?.capDir ?: 0f, capRate = c?.capRate ?: -1f, checkIn = c?.checkIn ?: -1f)
     }

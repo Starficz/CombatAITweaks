@@ -159,7 +159,7 @@ class Snapshot(
 /**
  * One battle objective at the snapshot (BattleObjectiveAPI): where it is, who holds it (owner 0 / 1; 100 neutral, as
  * the API reports it), its type (nav_buoy, sensor_array, comm_relay...) and importance. Capture progress isn't in the
- * API; the trace's `obj` records give when the owner changes.
+ * API (read by reflection: [progress] and on); the trace's `obj` records give when the owner changes.
  */
 class ObjectiveInfo(
     val id: String,
@@ -168,4 +168,18 @@ class ObjectiveInfo(
     val owner: Int,
     val type: String,
     val importance: String = "",
+    /**
+     * Its capture state, private in vanilla (entities/BattleObjective.java, RC7; [ObjectiveCapture]): [progress] seconds
+     * of [capTime] (10) toward [capSide]'s capture (`capProgress`, :38, :170-183; `capOwner`, 100 none, :41, :146-148),
+     * moving by [capDir] (+1 toward capSide, -1 back, 0 still; `capDir`, re-decided once a second, :145-167) x [capRate]
+     * per second (`controllerCapRate`: the best ship_objective_cap_rate_mult on the side holding it alone, :117-142);
+     * [checkIn]: seconds to that next once-a-second check (`capIntervalTracker`, :104-105). progress, capTime, capRate,
+     * checkIn -1 and capSide -1: unknown (older snapshots, or the capture is off).
+     */
+    val progress: Float = -1f,
+    val capTime: Float = -1f,
+    val capSide: Int = -1,
+    val capDir: Float = 0f,
+    val capRate: Float = -1f,
+    val checkIn: Float = -1f,
 )

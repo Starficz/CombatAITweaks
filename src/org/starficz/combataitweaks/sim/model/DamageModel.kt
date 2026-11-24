@@ -192,11 +192,16 @@ class MissileInfo(
      */
     val spriteW: Float = 0f,
     val spriteH: Float = 0f,
+    /**
+     * Its missile hull's id (MissileSpecAPI.getHullSpec().getHullId()): vanilla halves the triangle's width for
+     * minelayer_mine_heavy (entities/Missile.java:291-293, RC7); "" unknown (older snapshots).
+     */
+    val hullId: String = "",
 ) {
     /** This flight model at another max speed (a launcher's missiles under its ship's missile speed bonus). */
     fun withMaxSpeed(v: Float) = MissileInfo(v, acceleration, maxTurnRate, turnAcceleration, launchSpeed, maxFlightTime,
         flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange, mirv, dem,
-        hitpoints, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus, spriteW, spriteH)
+        hitpoints, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus, spriteW, spriteH, hullId)
 
     /** This flight model under the launcher ship's missile stats (Missile.java:237-301), recursively on MIRV submunitions. */
     fun withBoost(
@@ -227,7 +232,7 @@ class MissileInfo(
         val newHp = if (hitpoints > 0f && health !== Bonus.NONE) health.apply(hitpoints) else hitpoints
         return MissileInfo(newSpeed, newAcc, newTurn, newTurnAcc, launchSpeed, newFlight,
             flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange,
-            m, dem, newHp, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus, spriteW, spriteH)
+            m, dem, newHp, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus, spriteW, spriteH, hullId)
     }
 }
 
@@ -466,6 +471,22 @@ class SimWeapon(
      * e.g. Annihilator [-7, 7, 0, -3.5, 3.5]; empty: none or older snapshots.
      */
     val angleOffsets: FloatArray = FloatArray(0),
+    /**
+     * Its projectile's width and length (ProjectileSpecAPI.getWidth / getLength, the .proj file): a shot collides as a
+     * segment from width/4 ahead to max(min(0.75 length, 2.5 width), 3 frames of flight) behind its point, with a
+     * +-width/4 crossbar at the nose (BallisticProjectile.java:95-106, RC7); 0: not a plain projectile (beams,
+     * missiles), or older snapshots.
+     */
+    val projWidth: Float = 0f,
+    val projLength: Float = 0f,
+    /**
+     * The spec's barrel mode (ProjectileWeaponSpec.getBarrelModeString, loading/specs/while.java:60-62, RC7: LINKED,
+     * ALTERNATING, ALTERNATING_BURST, ...) and the barrel its next shot leaves from (O0oO's one int field, O0oO.java:103,
+     * :300-337: LINKED fires every barrel at once, ALTERNATING steps after each shot, ALTERNATING_BURST after each
+     * burst); "" and -1: unknown (beams, older snapshots, or the capture is off).
+     */
+    val barrelMode: String = "",
+    val barrelIndex: Int = -1,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else
@@ -724,6 +745,13 @@ class InFlightShot(
     /** The ship that fired it (DamagingProjectileAPI.getSource), so its hits count for that shooter as the trace's
      *  `src` does; [IN_FLIGHT] when unknown (older snapshots, DEM drone payloads). */
     val sourceId: String = IN_FLIGHT,
+    /**
+     * Its projectile spec's width and length (DamagingProjectileAPI.getProjectileSpec; its collision segment,
+     * BallisticProjectile.java:95-106, RC7) and its weapon's spec id; 0 / "": unknown (older snapshots, DEM payloads).
+     */
+    val width: Float = 0f,
+    val length: Float = 0f,
+    val weaponId: String = "",
 )
 
 class InFlightMissile(
@@ -754,6 +782,8 @@ class InFlightMissile(
     val friendlyFire: Boolean = false,
     /** Its launcher has the MISSILE_SPREAD hint ([WeaponHint.MISSILE_SPREAD]): its AI aims off the target's centre. */
     val spreadAim: Boolean = false,
+    /** Its launcher's weapon spec id (MissileAPI.getWeapon().getId()); "": unknown (older snapshots, or no weapon). */
+    val weaponId: String = "",
 )
 
 const val IN_FLIGHT = "in flight"

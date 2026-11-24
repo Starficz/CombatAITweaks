@@ -136,6 +136,8 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
             damage = proj.damageAmount, hitStrength = proj.damageAmount, emp = proj.empAmount,
             kind = proj.damageType.toKind(), delivery = Delivery.PROJECTILE, softFlux = proj.damage?.isSoftFlux == true,
             timeLeft = timeLeft, sourceId = proj.source?.id ?: IN_FLIGHT,
+            width = proj.projectileSpec?.width ?: 0f, length = proj.projectileSpec?.length ?: 0f,
+            weaponId = proj.weapon?.id ?: "",
         )
     }
     return DamageInputs(shooters, shots, missiles, defenses, rules, pointDefense)
@@ -594,6 +596,10 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         noManualFire = w.hasAIHint(WeaponAPI.AIHints.NO_MANUAL_FIRE),
         missileFf = missileSpec != null && CollisionRules.hitsAllies(collisionClass),
         aitAutofire = AitCapture.isEnabled() && AitCapture.isAitAutofire(this, w),
+        projWidth = (spec.projectileSpec as? com.fs.starfarer.api.loading.ProjectileSpecAPI)?.width ?: 0f,
+        projLength = (spec.projectileSpec as? com.fs.starfarer.api.loading.ProjectileSpecAPI)?.length ?: 0f,
+        barrelMode = BarrelCapture.mode(w),
+        barrelIndex = BarrelCapture.index(w),
     )
 }
 
@@ -685,6 +691,7 @@ private fun buildMissileInfo(spec: MissileSpecAPI, live: MissileAPI?): MissileIn
             com.fs.starfarer.api.impl.combat.SquallOnFireEffect.DAMAGE else 0f,
         spriteW = missileSprite(spec, live)?.first ?: 0f,
         spriteH = missileSprite(spec, live)?.second ?: 0f,
+        hullId = spec.hullSpec?.hullId ?: "",
     )
 }
 
@@ -847,6 +854,7 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
         sourceId = source?.id ?: IN_FLIGHT,
         spawnX = spawnLocation?.x ?: Float.NaN, spawnY = spawnLocation?.y ?: Float.NaN,
         friendlyFire = CollisionRules.hitsAllies(collisionClass?.name),
+        weaponId = weapon?.id ?: "",
     )
 }
 
