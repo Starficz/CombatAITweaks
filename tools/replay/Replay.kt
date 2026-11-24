@@ -1143,6 +1143,9 @@ class V4Measure : Model {
     /** REPLAY_V4_TERMINAL=<json>: the learned terminal value (tools/v4/futures.py); unset: none. */
     private val terminal = System.getenv("REPLAY_V4_TERMINAL")?.takeIf { it.isNotBlank() }?.let { org.starficz.combataitweaks.plan2.TerminalModel.load(File(it)) }
     private val tac = org.starficz.combataitweaks.plan2.Tactical(v4Pool, model = model, terminal = terminal)
+    /** REPLAY_V4_COLD_LABELS=1: also a cold v4 search per snapshot (no warm start) for the stand-in's label "yC". */
+    private val coldTac = if (System.getenv("REPLAY_V4_COLD_LABELS") == "1")
+        org.starficz.combataitweaks.plan2.Tactical(v4Pool, carry = false, model = model, terminal = terminal) else null
     /** REPLAY_V4_LABEL_ONLY=1: only v4 (and the reference every REPLAY_V4_EVERY-th snapshot) and the feature dump. */
     private val labelOnly = System.getenv("REPLAY_V4_LABEL_ONLY") == "1"
     /** REPLAY_V4_ASCAT=<owner>: plan a vanilla-vs-vanilla capture as if that side's ships were CAT's. */
@@ -1313,6 +1316,7 @@ class V4Measure : Model {
     private fun features(s: Snapshot, opts: org.starficz.combataitweaks.plan2.Options, d4: org.starficz.combataitweaks.plan2.Decision,
                          dr: org.starficz.combataitweaks.plan2.Decision?) {
         val w = feat ?: return
+        val dc = coldTac?.run(s)
         val logS = org.starficz.combataitweaks.plan2.RolloutLog(); val logP = org.starficz.combataitweaks.plan2.RolloutLog()
         val r0 = listOf(d4.start to logS, d4.intents to logP).map { (m, log) -> { VanillaSim(s, VanillaSimParams(), catPolicy = opts.policy(m, log)).run() } }
         r0.forEach { it() }
@@ -1331,10 +1335,10 @@ class V4Measure : Model {
             }
             val c = (0 until st.nCands).joinToString(",") { k -> "[" + org.starficz.combataitweaks.plan2.RolloutFeatures.cand(st, k).joinToString(",") { "%.4f".format(it) } + "]" }
             val pa = logP.stanceAt[id]
-            w.println(("{\"t\":%.2f,\"id\":\"%s\",\"x\":[%s],\"c\":[%s],\"m\":[%d,%d,%d,%d],\"y4\":%s,\"yR\":%s,\"p2\":%d,\"p4\":%d}").format(
+            w.println(("{\"t\":%.2f,\"id\":\"%s\",\"x\":[%s],\"c\":[%s],\"m\":[%d,%d,%d,%d],\"y4\":%s,\"yR\":%s,\"yC\":%s,\"p2\":%d,\"p4\":%d}").format(
                 s.time, id, x.joinToString(",") { "%.4f".format(it) }, c,
                 if (o.canBleed) 1 else 0, if (o.canVent) 1 else 0, if (o.canUseSys) 1 else 0, if (o.standoff(start.target) != null) 1 else 0,
-                lab(d4.intents[id]), lab(dr?.intents?.get(id)), pa?.get(0) ?: -1, pa?.get(1) ?: -1))
+                lab(d4.intents[id]), lab(dr?.intents?.get(id)), lab(dc?.intents?.get(id)), pa?.get(0) ?: -1, pa?.get(1) ?: -1))
         }
     }
 

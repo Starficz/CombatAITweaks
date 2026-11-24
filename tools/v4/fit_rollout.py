@@ -42,6 +42,8 @@ def load(dirs):
 
 
 def label(o, which):
+    if which == "cold":
+        return o.get("yC")
     if which == "ref":
         return o["yR"]
     if which == "v4":
@@ -56,9 +58,10 @@ def softmax_rows(z, mask):
     return e / e.sum(axis=1, keepdims=True)
 
 
-def fit_softmax(X, y, mask, l2, iters=30):
-    """Masked multinomial logistic regression by Newton's method. X has a bias column; the bias isn't penalized."""
+def fit_softmax(X, y, mask, l2, iters=30, wt=None):
+    """Masked multinomial logistic regression by Newton's method (row weights [wt]). X has a bias column; the bias isn't penalized."""
     n, f = X.shape
+    wt = np.ones(n) if wt is None else wt
     c = mask.shape[1]
     W = np.zeros((c, f))
     pen = np.full(f, l2)
@@ -67,11 +70,11 @@ def fit_softmax(X, y, mask, l2, iters=30):
         P = softmax_rows(X @ W.T, mask)
         Y = np.zeros_like(P)
         Y[np.arange(n), y] = 1.0
-        G = ((P - Y).T @ X) + W * pen
+        G = (((P - Y) * wt[:, None]).T @ X) + W * pen
         H = np.zeros((c * f, c * f))
         for a in range(c):
             for b in range(c):
-                w = P[:, a] * ((1.0 if a == b else 0.0) - P[:, b])
+                w = wt * P[:, a] * ((1.0 if a == b else 0.0) - P[:, b])
                 H[a * f:(a + 1) * f, b * f:(b + 1) * f] = (X * w[:, None]).T @ X
         H += np.diag(np.tile(pen, c)) + 1e-8 * np.eye(c * f)
         step = np.linalg.lstsq(H, G.reshape(-1), rcond=None)[0].reshape(c, f)
@@ -129,6 +132,7 @@ def masks(rows, part):
 
 
 label_cache = {}
+CHANGE_W = 1.0
 
 
 def hand(o):
@@ -185,7 +189,11 @@ def run_part(train, test, part, col, l2, inter):
         mte = np.ones((len(te), 2), dtype=bool)
     else:
         mtr, mte = masks(tr, part), masks(te, part)
-    W = fit_softmax(with_bias(Xtr), ytr, mtr, l2)
+    wt = None
+    if part == "stance" and CHANGE_W != 1.0:
+        prev = np.array([2 if o["x"][IX["sBack"]] > 0.5 else 1 if o["x"][IX["sHold"]] > 0.5 else 0 for o in tr])
+        wt = np.where(prev != ytr, CHANGE_W, 1.0)
+    W = fit_softmax(with_bias(Xtr), ytr, mtr, l2, wt=wt)
     out = {"W": W, "mean": mean, "std": std, "n": (len(tr), len(te))}
     if te:
         P = softmax_rows(with_bias(Xte) @ W.T, mte)
@@ -312,7 +320,10 @@ def main():
     ap.add_argument("--holdout", default="4,8")
     ap.add_argument("--l2", type=float, default=1.0)
     ap.add_argument("--inter", action="store_true")
+    ap.add_argument("--change-weight", type=float, default=1.0, help="weight of stance rows whose label differs from the previous stance")
     a = ap.parse_args()
+    global CHANGE_W
+    CHANGE_W = a.change_weight
     rows = load(a.dirs)
     for o in rows:
         label_cache[id(o)] = label(o, a.labels)
