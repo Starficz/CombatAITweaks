@@ -8,6 +8,7 @@ import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.MV_ESCORT
 import org.starficz.combataitweaks.sim.vanilla.MV_MOVE
 import org.starficz.combataitweaks.sim.vanilla.autoEscort
+import org.starficz.combataitweaks.sim.vanilla.avgSpeedIncrease
 import org.starficz.combataitweaks.sim.vanilla.cornerCheese
 import org.starficz.combataitweaks.sim.vanilla.pickSlot
 import org.starficz.combataitweaks.sim.vanilla.slotBlocked
@@ -40,6 +41,7 @@ internal fun vanillaMotionTests() {
     escortSlotTests()
     nonCombatStandoffTests()
     cornerCheeseTests()
+    avgSpeedTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -62,12 +64,12 @@ private fun gun(range: Float, kind: WeaponKind = WeaponKind.BALLISTIC, usable: B
  * cruiser 3,400 west; [live]: the destroyer's captured target; the map is 18,000 square.
  */
 private fun destroyerVsFrigate(weapons: List<WeaponInfo>, y: Float = 0f, live: String? = null,
-                               fdx: Float = 1300f, fdy: Float = 0f): VanillaSim {
+                               fdx: Float = 1300f, fdy: Float = 0f, deployedFor: Float = 300f): VanillaSim {
     val d = ship("D", owner = 1, y = y, hull = HullClass.DESTROYER, radius = 50f, maxSpeed = 60f, maneuverTarget = live)
     val f = ship("F", owner = 0, x = fdx, y = y + fdy, hull = HullClass.FRIGATE, radius = 50f)
     val c = ship("C", owner = 0, x = -3400f, y = y, hull = HullClass.CRUISER, radius = 150f)
     val vi = VanillaInfo(personality = "steady", recklessMode = false, weapons = weapons, threatRange = 900f,
-        projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f)
+        projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f, deployedFor = deployedFor)
     val snap = Snapshot(
         time = 100f, ships = listOf(d, f, c), params = SimParams(20),
         targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
@@ -100,6 +102,13 @@ private fun stalledReachTests() {
         check((d.backOffFlagUntil > 0f) == expectBackOff, "stalled back-off at 1300 with a 700 gun and $name: " +
             if (expectBackOff) "backs off" else "holds") { "backOffFlagUntil ${d.backOffFlagUntil}" }
     }
+    // its statistics need ~20 s from deployment (20 samples, ship/I.java, entities/A.java): a ship deployed 5 s ago
+    // doesn't stall-back-off yet
+    val fresh = destroyerVsFrigate(listOf(gun(700f)), deployedFor = 5f)
+    val d2 = fresh.agents.first { it.id == "D" }
+    d2.target = fresh.agents.indexOfFirst { it.id == "F" }
+    with(fresh) { sampleStats(d2, 0f); stalledBackOff(d2, 0f) }
+    check(d2.backOffFlagUntil <= 0f, "stalled back-off: not before its statistics fill, 20 s after deployment") { "backOffFlagUntil ${d2.backOffFlagUntil}" }
 }
 
 private fun borderFirstPickTests() {
@@ -418,4 +427,12 @@ private fun cornerCheeseTests() {
     check(!with(s) { cornerCheese(p, 4f) }, "corner cheese: the mark runs out 1-2 s after it leaves the corner")
     val m = cornerScene(0f, 0f)
     check(!with(m) { cornerCheese(m.agents.first { it.id == "P" }, 1f) }, "corner cheese: a cruiser mid-map isn't marked")
+}
+
+private fun avgSpeedTests() {
+    // the behaviour module's "target faster than us + 30" reads the target's cruise speed plus its system's
+    // averageSpeedIncrease AI hint (OO0O.java:3571-3582, data/shipsystems/plasmajets.system)
+    near(avgSpeedIncrease("plasmajets"), 80f, 0.01f, "avg speed: an Aurora's plasma jets add 80")
+    near(avgSpeedIncrease("fortressshield"), 0f, 0.01f, "avg speed: a system without the hint adds none")
+    near(avgSpeedIncrease(null), 0f, 0.01f, "avg speed: no system adds none")
 }
