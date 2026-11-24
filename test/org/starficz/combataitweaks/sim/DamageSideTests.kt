@@ -10,6 +10,7 @@ import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.criticalLapseRule
 import org.starficz.combataitweaks.sim.vanilla.fleeEligible
 import org.starficz.combataitweaks.sim.vanilla.phaseCruiseSpeed
+import org.starficz.combataitweaks.sim.vanilla.widestGapMiddle
 
 internal fun damageSideTests() {
     traceRawTests()
@@ -67,4 +68,9 @@ private fun fleeTests() {
     check(fleeEligible(30f, 10f, ShieldKind.FRONT, HullClass.CRUISER, HullClass.FRIGATE, false), "flee: a cruiser from a frigate")
     check(!fleeEligible(30f, 10f, ShieldKind.FRONT, HullClass.CRUISER, HullClass.DESTROYER, true), "flee: not with its engines out")
     check(fleeEligible(30f, 10f, ShieldKind.NONE, HullClass.CRUISER, HullClass.DESTROYER, false), "flee: an unshielded slow ship can")
+    // the flee's escape bearing (Utils.o00000(List), _c57.java:130): the middle of the widest gap between threat bearings
+    near(widestGapMiddle(floatArrayOf(90f), 1), 270f, 1e-3f, "flee: one threat, its opposite")
+    near(widestGapMiddle(floatArrayOf(80f, 100f), 2), 270f, 1e-3f, "flee: two threats ahead, behind")
+    near(widestGapMiddle(floatArrayOf(350f, 10f, 180f), 3), 95f, 1e-3f, "flee: the gap from 10 to 180")
+    near(widestGapMiddle(floatArrayOf(), 0), 0f, 1e-3f, "flee: none, 0")
 }

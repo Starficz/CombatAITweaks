@@ -364,6 +364,11 @@ class VanillaSim(
         internal var capturedArmorSet = false
         /** [broadsideOffset]'s sweep, scored once (it reads only fixed per-run data). */
         internal var broadsideScan: FloatArray? = null
+        /** The threat evaluator's flee ([VentShields.kt] fleeing): running until, the threat, the 22 s clock's ready time, next check. */
+        internal var fleeUntil = -1f
+        internal var fleeFrom = -1
+        internal var fleeReadyAt = -1f
+        internal var fleeNext = 0f
         var broadsideNext = 0f
         /** AI Tweaks `WeaponGroups.findGroups` cache ([aitAttackFacing]). */
         internal var aitGroupsCache: List<AitWeaponGroup>? = null
