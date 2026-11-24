@@ -334,6 +334,9 @@ private fun VanillaSim.atkEnd(g: Gun, a: Agent, time: Float, why: String) {
     val st = g.atk
     if (SimDebug.ship?.let { a.id.startsWith(it) } == true) SimDebug.out("    atk t+%.2f %s plan group %d %s (fired %.2f of %.2f s)".format(
         time, a.id.take(8), st.group, why, st.elapsed, st.dur))
+    // the decision diff (DecisionLog, off elsewhere): why the plan ended; an abort's cause by elimination (atkFire's 2s)
+    DecisionLog.out?.let { decisionEvent(a, time, "atk-" + if (why != "abort") why
+        else if (atkBody(g) == null) "abort:gone" else if (atkGroupOff(g, st.group)) "abort:auto" else "abort:flux") }
     st.group = -1
     java.util.Arrays.fill(st.aimArr, -1)
     g.volley.aimAt = null; g.volley.aimPending = true
