@@ -53,6 +53,14 @@ object V4Tuning {
      */
     val v4Window by knob("v4Window", 1f, 0.5f, 10f, Group.V4)
 
+    /**
+     * v4 adaptive K (§6.3): extra salts for a candidate close to passing or whose draws differ from the incumbent's in
+     * deaths (and for the incumbent, once a pass); 0: off.
+     */
+    val v4AdaptK by knob("v4AdaptK", 0f, 0f, 8f, Group.V4)
+    /** v4 adaptive K: most candidates a pass that get the extra salts. */
+    val v4AdaptMax by knob("v4AdaptMax", 3f, 0f, 50f, Group.V4)
+
     /** Ensures `V4Tuning`'s knobs are registered in [Tuning] when [Tuning] initializes first. */
     internal fun ensureRegistered() {}
 }

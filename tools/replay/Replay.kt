@@ -1140,7 +1140,9 @@ class V4Measure : Model {
     override val name = "v4-measure"
     /** REPLAY_V4_MODEL=<json>: the rollout continuation's stand-in (tools/v4/fit_rollout.py); unset: M0's contingency alone. */
     private val model = System.getenv("REPLAY_V4_MODEL")?.takeIf { it.isNotBlank() }?.let { org.starficz.combataitweaks.plan2.RolloutModel.load(File(it)) }
-    private val tac = org.starficz.combataitweaks.plan2.Tactical(v4Pool, model = model)
+    /** REPLAY_V4_TERMINAL=<json>: the learned terminal value (tools/v4/futures.py); unset: none. */
+    private val terminal = System.getenv("REPLAY_V4_TERMINAL")?.takeIf { it.isNotBlank() }?.let { org.starficz.combataitweaks.plan2.TerminalModel.load(File(it)) }
+    private val tac = org.starficz.combataitweaks.plan2.Tactical(v4Pool, model = model, terminal = terminal)
     /** REPLAY_V4_LABEL_ONLY=1: only v4 (and the reference every REPLAY_V4_EVERY-th snapshot) and the feature dump. */
     private val labelOnly = System.getenv("REPLAY_V4_LABEL_ONLY") == "1"
     /** REPLAY_V4_ASCAT=<owner>: plan a vanilla-vs-vanilla capture as if that side's ships were CAT's. */
@@ -1228,14 +1230,16 @@ class V4Measure : Model {
 
     private fun refSearch(s: Snapshot, opts: org.starficz.combataitweaks.plan2.Options,
                           seeds: List<Map<String, org.starficz.combataitweaks.plan2.Intent>>): org.starficz.combataitweaks.plan2.Decision {
-        val ref = org.starficz.combataitweaks.plan2.Tactical(v4Pool, sims = refSims, k = refK, saltBase = 201, passCands = refPass, carry = false, model = model)
+        val ref = org.starficz.combataitweaks.plan2.Tactical(v4Pool, sims = refSims, k = refK, saltBase = 201, passCands = refPass, carry = false, model = model, terminal = terminal)
         val sv = ref.rollout.draws(opts, seeds.flatMap { m -> ref.salts.map { m to it } })
         val seedScore = seeds.indices.map { j -> org.starficz.combataitweaks.plan2.Score.score(DoubleArray(refK) { sv[j * refK + it].value(opts.ships.keys) }) }
         return ref.run(s, seeds[seedScore.indices.maxBy { seedScore[it] }])
     }
 
     private fun v3Own(s: Snapshot, opts: org.starficz.combataitweaks.plan2.Options, search: Search, p3: VanillaSimParams): Pair<Double, Double> {
-        fun value(r: Map<String, VanillaSim.Result>) = opts.ships.keys.sumOf { org.starficz.combataitweaks.plan2.Score.ship(it, r).value.toDouble() }
+        val own = s.ships.firstOrNull { it.id in s.cat }?.owner ?: 0
+        fun value(r: Map<String, VanillaSim.Result>) = opts.ships.keys.sumOf { org.starficz.combataitweaks.plan2.Score.ship(it, r).value.toDouble() } +
+            (terminal?.value(org.starficz.combataitweaks.plan2.TerminalFeatures.vector(org.starficz.combataitweaks.plan2.TerminalFeatures.ships(s, r), own)) ?: 0.0)
         val own0 = value(search.planSim(s).results)
         val ownF = fresh.map { k -> p3.rollSalt = k; try { value(search.planSim(s).results) } finally { p3.rollSalt = 0 } }.average()
         return own0 to ownF
@@ -1358,8 +1362,30 @@ class V4Measure : Model {
     }
 }
 
+/**
+ * The terminal value's training states (REPLAY_V4STATE=<file>, tools/v4/futures.py): per snapshot and side, the
+ * [org.starficz.combataitweaks.plan2.TerminalFeatures] with that side as "own"; no sims.
+ */
+class V4State : Model {
+    override val name = "v4-state"
+    private val out = System.getenv("REPLAY_V4STATE")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true), true) }
+    override fun run(s: Snapshot): Map<String, ShipForecast> {
+        val w = out ?: return emptyMap()
+        val ships = org.starficz.combataitweaks.plan2.TerminalFeatures.ships(s)
+        val catOwner = s.ships.firstOrNull { it.id in s.cat }?.owner ?: -1
+        val ids = s.ships.filter { !it.isFighter && !it.isModule && it.owner in 0..1 }
+        val worth = ids.mapNotNull { sh -> s.fullInputs().defenses[sh.id]?.let { "\"${sh.id}\":[${sh.owner},%.1f,%.1f]".format(it.worth, it.maxHull) } }
+        for (own in 0..1) {
+            val x = org.starficz.combataitweaks.plan2.TerminalFeatures.vector(ships, own)
+            w.println("{\"t\":%.2f,\"own\":%d,\"cat\":%d,\"x\":[%s],\"ships\":{%s}}".format(s.time, own, catOwner,
+                x.joinToString(",") { "%.5f".format(it) }, worth.joinToString(",")))
+        }
+        return emptyMap()
+    }
+}
+
 /** The v4 models (appended to main's list). */
-fun v4Models(): List<Model> = listOf(V4Model("v4", true), V4Model("v4-cold", false), V4Measure())
+fun v4Models(): List<Model> = listOf(V4Model("v4", true), V4Model("v4-cold", false), V4Measure(), V4State())
 // ======================================================================== end v4 (plan2)
 
 val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)

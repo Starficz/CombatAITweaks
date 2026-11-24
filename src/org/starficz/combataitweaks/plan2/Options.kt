@@ -47,6 +47,8 @@ class ShipOptions(
 class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val cluster: Map<String, Int>) {
     /** The rollout continuation's stand-in (null: the intent all horizon, the contingency alone: M0). */
     var model: RolloutModel? = null
+    /** The learned terminal value added to every draw's fleet value at the forecast's end; null: none. */
+    var terminal: TerminalModel? = null
     /** Seconds each ship has held its stance before the snapshot (the stand-in's "since"). */
     var since: Map<String, Float> = emptyMap()
 
