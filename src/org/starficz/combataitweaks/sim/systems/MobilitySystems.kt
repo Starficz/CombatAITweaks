@@ -151,6 +151,23 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
     val turnAllowed = !info.flag(SysFlags.NO_TURN, kind == MobilityKind.BURN && info.id != "combat_burn")
     /** The burn drive's target off-angle at its use (A.java:392), for the early stop's 45-deg rule. */
     var offAtUse = 0f
+    /**
+     * The burn drive's path was not clear (surrounded) at its use (A.java:341-342 `ÒO0000`): then the early stop's
+     * surround test doesn't apply (:689-692).
+     */
+    var blockedAtUse = false
+
+    /**
+     * A burn in progress at the capture resumes from the burn AI's captured state ([BurnAiState]): its active clock
+     * ([activeFor]: the 3 s wait, the 10 s no-target end), the off-angle and blocked flag at its use. Null (older
+     * snapshots): 3 s on, off-angle 0, clear.
+     */
+    fun resume(s: BurnAiState?) {
+        if (s == null || kind != MobilityKind.BURN || !on) return
+        activeFor = s.sinceOn
+        offAtUse = s.angleAtOn
+        blockedAtUse = s.blockedAtOn
+    }
 
     val on get() = state == State.IN || state == State.ACTIVE
     // the spec's restrictions while charging up or active (systems/return.java:405-450, RC7); older snapshots by kind
@@ -315,7 +332,8 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
     /** Whether the AI evaluates at [time] (every 0.25-0.5 s, per ship). */
     fun due(time: Float): Boolean {
         if (time < nextEval) return false
-        nextEval = time + 0.25f + 0.25f * phase
+        // a burning burn drive's active checks run on an interval advanced at twice the rate (A.java:637)
+        nextEval = time + (0.25f + 0.25f * phase) * (if (kind == MobilityKind.BURN && on) 0.5f else 1f)
         return true
     }
 

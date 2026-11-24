@@ -169,6 +169,7 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, target: Int, desiredFa
         if (run.info.fluxPerUse > 0f) st?.addFlux(run.info.fluxPerUse)
         run.use(); a.sysStarts += time
         run.offAtUse = if (t != null) abs(v.targetOff) else 0f
+        if (run.kind == MobilityKind.BURN) run.blockedAtUse = burnBlockedAtUse(a, run, target, time)
     }
 }
 
@@ -231,13 +232,30 @@ internal fun VanillaSim.burnPathClear(a: Agent, run: MobilityRun, target: Int, t
     if (a.reckless) return true
     // chasingFar (A.java:939-984): not backing off, the maneuver's target beyond MANEUVER_RANGE_FROM_TARGET + 100
     // (+ r when closing >= 10)
-    val mr = a.ship.maneuverRange
-    if (mr != null && target >= 0 && !a.backingOff && time >= a.backOffFlagUntil) {
-        val t = agents[target]
-        val extra = if (closing(t, a) >= 10f) a.ship.collisionRadius + 100f else 100f
-        if (dist(a, t) > mr + extra) return true
-    }
+    if (chasingFar(a, target, time)) return true
     return !burnSurrounded(a, target, ex, ey, ex, ey, look)
+}
+
+/** The surround test's exemption (A.java:939-984): not backing off, the target beyond MANEUVER_RANGE_FROM_TARGET + 100 (+ r when closing >= 10). */
+internal fun VanillaSim.chasingFar(a: Agent, target: Int, time: Float): Boolean {
+    val mr = a.ship.maneuverRange ?: return false
+    if (target < 0 || a.backingOff || time < a.backOffFlagUntil) return false
+    val t = agents[target]
+    val extra = if (closing(t, a) >= 10f) a.ship.collisionRadius + 100f else 100f
+    return dist(a, t) > mr + extra
+}
+
+/**
+ * The burn drive's "not clear" at its use (A.java:341-342: ÒO0000 = surrounded at the 3 x speed end point, and not
+ * reckless; the test's own chasing-far exemption, :894, but not the moving-away one: that is the activation's
+ * var40 / var41): a burn started surrounded but moving away never takes the surround stop.
+ */
+internal fun VanillaSim.burnBlockedAtUse(a: Agent, run: MobilityRun, target: Int, time: Float): Boolean {
+    if (a.reckless || chasingFar(a, target, time)) return false
+    val look = 3f * run.dashSpeed(a.baseLim.maxSpeed)
+    val f = Math.toRadians(a.body.facing.toDouble())
+    val ex = a.body.x + cos(f).toFloat() * look; val ey = a.body.y + sin(f).toFloat() * look
+    return burnSurrounded(a, target, ex, ey, ex, ey, look, awayExempt = false)
 }
 
 /** A capital whose armor ahead is fine and hull isn't low (A.java:258-263; no flameout-on-impact drive): it rams. */
@@ -279,7 +297,8 @@ internal fun VanillaSim.burnDodge(a: Agent, time: Float): Boolean {
  * closer to that centroid than the ship by 0.1 x [look] (moving away). (Not modelled: vanilla's fighters near frigates
  * and destroyers.) Two passes over the ships, no allocation.
  */
-internal fun VanillaSim.burnSurrounded(a: Agent, target: Int, px: Float, py: Float, ex: Float, ey: Float, look: Float): Boolean {
+internal fun VanillaSim.burnSurrounded(a: Agent, target: Int, px: Float, py: Float, ex: Float, ey: Float, look: Float,
+                                       awayExempt: Boolean = true): Boolean {
     var cx = 0f; var cy = 0f; var w = 0f
     for (e in agents) {
         if (!burnSurroundCounts(a, e, px, py)) continue
@@ -288,7 +307,7 @@ internal fun VanillaSim.burnSurrounded(a: Agent, target: Int, px: Float, py: Flo
     if (w <= 0f) return false
     cx /= w; cy /= w
     // moving away from the centroid: not surrounded
-    if (length(ex - cx, ey - cy) > length(a.body.x - cx, a.body.y - cy) - 0.1f * look) return false
+    if (awayExempt && length(ex - cx, ey - cy) > length(a.body.x - cx, a.body.y - cy) - 0.1f * look) return false
     // vanilla (A.java:886-899): the angle between centroid->enemy and enemy->ship, for each enemy but the target
     for (e in agents) {
         if (e.index == target || !burnSurroundCounts(a, e, px, py)) continue
@@ -306,8 +325,8 @@ private fun VanillaSim.burnSurroundCounts(a: Agent, e: Agent, px: Float, py: Flo
  * The burn drive's path test while it burns (A.java:663-760, RC7): look-ahead L = 2 x the burning speed; friendly-fire
  * danger along it (1.5 s); an enemy ship (size filter as [burnPathClear]) in a 30-deg cone to L / 2; a hostile missile
  * in a 210-deg arc to L + r; the target about to explode ahead ([aboutToExplode]); or surrounded at the point r + 300
- * ahead when it wasn't at the use (the sim: never at the use, its activation needs it clear), unless moving away
- * (L). Not modelled: bombers, hulks, asteroids.
+ * ahead when it wasn't at the use ([MobilityRun.blockedAtUse]: captured, or set at the sim's use), unless moving
+ * away (L). Not modelled: bombers, hulks, asteroids.
  */
 internal fun VanillaSim.burnStopClear(a: Agent, run: MobilityRun, t: Agent?): Boolean {
     val speed = run.dashSpeed(a.baseLim.maxSpeed)
@@ -336,7 +355,8 @@ internal fun VanillaSim.burnStopClear(a: Agent, run: MobilityRun, t: Agent?): Bo
         k += 2
     }
     if (t != null && aboutToExplode(a, t, run.info.cooldownDur)) return false
-    if (a.reckless) return true
+    // the surround stop holds only for a burn that started clear (A.java:689-692: !ÒO0000)
+    if (a.reckless || run.blockedAtUse) return true
     val r = a.ship.collisionRadius + 300f
     return !burnSurrounded(a, t?.index ?: -1, a.body.x + ux * r, a.body.y + uy * r, ex, ey, look)
 }
