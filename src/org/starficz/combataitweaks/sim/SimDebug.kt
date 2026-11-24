@@ -10,6 +10,11 @@ object SimDebug {
     @Volatile @JvmField var ship: String? = null
     /** Per weapon of the debug ship: [shots, damage] fired in the current sim run (thread-confined: one replay thread). */
     @JvmField val firedByWeapon = java.util.IdentityHashMap<SimWeapon, FloatArray>()
+    /**
+     * The runner's REPLAY_SHIPDUMP diagnostics: per ship id, whether it was phased in each sim step (thread-confined;
+     * null: off, the game and every other run).
+     */
+    @JvmField var phaseLog: HashMap<String, BooleanArray>? = null
     /** Where the lines go. */
     @JvmField var out: (String) -> Unit = { println(it) }
     /**
