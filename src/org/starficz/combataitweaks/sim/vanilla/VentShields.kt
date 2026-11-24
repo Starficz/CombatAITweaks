@@ -794,8 +794,9 @@ internal class MissileDirScan : LiveMissileVisitor {
     override fun visit(x: Float, y: Float, vx: Float, vy: Float, radius: Float, owner: Int, damage: Float, maxSpeed: Float,
                        etaModifier: Float, targetId: String?, isMine: Boolean, mineRange: Float, untilBlast: Float,
                        isGuided: Boolean, kind: DamageKind) {
+        // an unguided missile (no turn rate) gets 5 s more in the gate (CollisionAnalysisModule.java:298-301, RC7)
         missileDirScore(this.x - x, this.y - y, vx - this.vx, vy - this.vy, r, radius, damage, maxSpeed, etaModifier,
-            front, tLook, out)
+            front, if (!isGuided && !isMine) tLook + 5f else tLook, out)
         if (out[0] >= 0f) any = true
         if (out[1] > best) { best = out[1]; bestDir = angleOf(x - this.x, y - this.y) }
     }

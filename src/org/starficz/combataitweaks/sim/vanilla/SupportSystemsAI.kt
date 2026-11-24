@@ -12,6 +12,7 @@ import org.starficz.combataitweaks.sim.VanillaSim.Agent
 import org.starficz.combataitweaks.sim.VanillaSim.Fighter
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.systems.*
+import org.starficz.combataitweaks.sim.weapons.LiveMissileVisitor
 
 // Ship systems' AIs, part 2: the support systems ([SupportSystem]: flares, canister flak, fast missile racks, forge
 // vats, mine strike, interdictor array, targeting feed, reserve deployment, recall device, drone launchers) and the
@@ -101,17 +102,76 @@ internal fun collisionComing(d: Float, r: Float, closing: Float, look: Float = C
 private const val COLLISION_RANGE = 750f
 
 /**
- * The incoming-ordnance assessor's non-strict danger (C.java:404-410: armor damage over half the armor rating or a
- * quarter of the hull) for what is within [range] of the ship: the hits queued for it arriving within range / 1,000 s
- * (projectiles at ~1,000 su/s), and hostile missiles within the range.
+ * The incoming-ordnance assessor's non-strict danger (C.java:400-410, RC7: armor damage over half the armor rating or a
+ * quarter of the hull) for what is within [range] of the ship, scored as C.java:420-684 does: each hostile live missile
+ * within the range ([DangerScan]) and each queued hit due within range / 1,000 s (projectiles at ~1,000 su/s; not
+ * beams; non-missile hits only when big for the hull, as [projScan]) counts its armor damage x the proximity weight
+ * 1 - min(1, max(1, eta) / 5) after the armor toward it. Before this every missile in range counted its full damage,
+ * closing or not, and every queued hit its full armor damage: the eval saw danger for most ships under any missile
+ * volley (the strafe's missile cover then backed off; capture8 Pegasus).
  */
 internal fun VanillaSim.dangerNear(a: Agent, time: Float, incoming: PriorityQueue<Hit>?, range: Float): Boolean {
     val st = a.stepper ?: return false
-    var total = missileDamageNear(a, range + a.ship.collisionRadius)
+    val scan = DangerScan(this, a, range)
+    forEachHostileMissile(a, scan)
+    var total = scan.total
     val within = time + range / 1000f
-    if (incoming != null) for (h in incoming) if (h.time < within) total += h.damage * inputs.rules.armorMult[h.kind.ordinal]
+    val maxHull = a.def?.maxHull ?: st.hull
+    if (incoming != null) for (h in incoming) {
+        if (h.time >= within || h.delivery == Delivery.BEAM) continue
+        val ad = h.damage * inputs.rules.armorMult[h.kind.ordinal]
+        if (h.delivery != Delivery.MISSILE && ad <= 0.25f * st.hull && ad <= 0.05f * maxHull) continue
+        val w = dangerWeight(max(1f, h.time - time), 0f)
+        total += ad * w * armorReduction(ad * w, armorToward(a, angleOf(h.fromX - a.body.x, h.fromY - a.body.y), 30f))
+    }
     val rating = a.def?.armor?.rating ?: 0f
     return total > 0.5f * rating || total > 0.25f * st.hull
+}
+
+/** The danger scan's proximity weight (C.java:627-636): 1 - min(1, [eta] / 5); a waiting DEM ([etaMod] < 0) 0.5 + half that. */
+internal fun dangerWeight(eta: Float, etaMod: Float): Float {
+    val w = 1f - min(1f, max(1f, eta) / 5f)
+    return if (etaMod < 0f) 0.5f + 0.5f * w else w
+}
+
+/**
+ * One hostile missile for [dangerNear] (C.java:557-640, RC7), seen from the ship at distance d: closing speed c (its
+ * velocity minus the ship's, toward the ship); skipped beyond the range, and when c <= 1 outside the ship's radius
+ * (inside: c = the radius); ETA = max(0, d - radius) / c + its ETA modifier; a non-DEM whose relative path passes more
+ * than 1.25 x the radius from the ship is skipped. Counted: damage x armor mult x [dangerWeight] of (d / c + modifier),
+ * after the armor toward it (30 deg). Returns -1 when skipped. Not modelled: a guided, agile missile at this ship
+ * counts at least half its speed as closing (:563-581, 594), and the flux component (:641).
+ */
+internal fun dangerMissile(dx: Float, dy: Float, rvx: Float, rvy: Float, shipR: Float, range: Float, damage: Float,
+                           armorMult: Float, etaMod: Float, armor: Float): Float {
+    val d = kotlin.math.sqrt(dx * dx + dy * dy)
+    if (d > range) return -1f
+    var c = if (d > 1e-3f) (rvx * dx + rvy * dy) / d else 0f
+    if (c <= 1f && d > shipR) return -1f
+    if (d < shipR) c = shipR
+    if (etaMod >= 0f) {
+        // the relative path's miss distance from the ship (the line through the missile along its relative velocity)
+        val v = kotlin.math.sqrt(rvx * rvx + rvy * rvy)
+        if (v > 1e-3f && abs(dx * rvy - dy * rvx) / v > shipR * 1.25f) return -1f
+    }
+    val ad = damage * armorMult * dangerWeight(d / c + etaMod, etaMod)
+    return ad * armorReduction(ad, armor)
+}
+
+/** [dangerNear]'s missile pass: [dangerMissile] summed over the hostile live missiles. */
+private class DangerScan(private val sim: VanillaSim, private val a: Agent, private val range: Float) : LiveMissileVisitor {
+    var total = 0f
+    override fun visit(x: Float, y: Float, vx: Float, vy: Float, radius: Float, owner: Int, damage: Float, maxSpeed: Float,
+                       etaModifier: Float, targetId: String?, isMine: Boolean, mineRange: Float, untilBlast: Float,
+                       isGuided: Boolean, kind: DamageKind) {
+        val b = a.body
+        val dx = b.x - x; val dy = b.y - y
+        if (dx * dx + dy * dy > range * range) return
+        val armor = sim.armorToward(a, angleOf(-dx, -dy), 30f)
+        val add = dangerMissile(dx, dy, vx - b.vx, vy - b.vy, a.ship.collisionRadius, range, damage,
+            sim.inputs.rules.armorMult[kind.ordinal], etaModifier, armor)
+        if (add > 0f) total += add
+    }
 }
 
 /** [dir] (a bearing) inside [a]'s raised shield's arc. */

@@ -66,6 +66,7 @@ fun main() {
     missileVolleyTests()
     shieldBleedTests()
     missileDirTests()
+    dangerScanTests()
     damageSideTests()
     weaponsLaneTests()
     phasePassTests()
