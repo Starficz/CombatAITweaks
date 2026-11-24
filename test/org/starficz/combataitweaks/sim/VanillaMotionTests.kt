@@ -64,12 +64,12 @@ private fun gun(range: Float, kind: WeaponKind = WeaponKind.BALLISTIC, usable: B
  * cruiser 3,400 west; [live]: the destroyer's captured target; the map is 18,000 square.
  */
 private fun destroyerVsFrigate(weapons: List<WeaponInfo>, y: Float = 0f, live: String? = null,
-                               fdx: Float = 1300f, fdy: Float = 0f): VanillaSim {
+                               fdx: Float = 1300f, fdy: Float = 0f, deployedFor: Float = 300f): VanillaSim {
     val d = ship("D", owner = 1, y = y, hull = HullClass.DESTROYER, radius = 50f, maxSpeed = 60f, maneuverTarget = live)
     val f = ship("F", owner = 0, x = fdx, y = y + fdy, hull = HullClass.FRIGATE, radius = 50f)
     val c = ship("C", owner = 0, x = -3400f, y = y, hull = HullClass.CRUISER, radius = 150f)
     val vi = VanillaInfo(personality = "steady", recklessMode = false, weapons = weapons, threatRange = 900f,
-        projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f)
+        projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f, deployedFor = deployedFor)
     val snap = Snapshot(
         time = 100f, ships = listOf(d, f, c), params = SimParams(20),
         targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
@@ -102,6 +102,13 @@ private fun stalledReachTests() {
         check((d.backOffFlagUntil > 0f) == expectBackOff, "stalled back-off at 1300 with a 700 gun and $name: " +
             if (expectBackOff) "backs off" else "holds") { "backOffFlagUntil ${d.backOffFlagUntil}" }
     }
+    // its statistics need ~20 s from deployment (20 samples, ship/I.java, entities/A.java): a ship deployed 5 s ago
+    // doesn't stall-back-off yet
+    val fresh = destroyerVsFrigate(listOf(gun(700f)), deployedFor = 5f)
+    val d2 = fresh.agents.first { it.id == "D" }
+    d2.target = fresh.agents.indexOfFirst { it.id == "F" }
+    with(fresh) { sampleStats(d2, 0f); stalledBackOff(d2, 0f) }
+    check(d2.backOffFlagUntil <= 0f, "stalled back-off: not before its statistics fill, 20 s after deployment") { "backOffFlagUntil ${d2.backOffFlagUntil}" }
 }
 
 private fun borderFirstPickTests() {

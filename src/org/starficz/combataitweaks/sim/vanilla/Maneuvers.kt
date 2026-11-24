@@ -1442,7 +1442,10 @@ internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
     val h = ((a.index * 40503) xor ((time * 1000f).toInt() * 2654435)) and 0xFFFF
     a.nextStall = time + 0.25f + 0.5f * h / 65535f
     battleLost(a, time)
-    // (vanilla also wants the history full, ~20 s; the sim's prefill stands for the battle before the snapshot)
+    // its statistics' range history full: 20 samples on a 0.75-1.25 s tick from deployment (N.java:100, ship/I.java,
+    // entities/A.java, RC7); after that the sim's prefill stands for the battle before the snapshot. Hammerheads at
+    // deployment backed off for 1-6 s while vanilla's charged in (vv6 seed 6)
+    if ((a.info?.deployedFor ?: Float.MAX_VALUE) + time < STAT_HISTORY_FULL) return
     if (a.target < 0) return
     if (a.backingHist.mean(5f) >= 0.01f) return
     val slope = a.nearestHist.slope(5f)
@@ -1454,6 +1457,9 @@ internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
     val d = dist(a, t)
     if (d > range && d < 3000f) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f + 5f * (h * 7919 and 0xFFFF) / 65535f)
 }
+
+/** Seconds from deployment until a ship's statistics hold their 20 samples (one per ~1 s). */
+private const val STAT_HISTORY_FULL = 20f
 
 internal fun VanillaSim.sizeNum(e: Agent) = when (e.ship.hullClass) {
     HullClass.CAPITAL -> 4f; HullClass.CRUISER -> 3f; HullClass.DESTROYER -> 2f; else -> 1f
