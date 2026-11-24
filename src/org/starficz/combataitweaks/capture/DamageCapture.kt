@@ -269,6 +269,7 @@ private fun ShipAPI.toShooter(): SimShooter? {
         autofireOn = autofireOn,
         fluxHistory = sampleFluxHistory(),
         idle = allWeapons.mapNotNull { captureIdleWeapon(it) },
+        missileGuidance = stats.missileGuidance.modifiedValue,
     )
 }
 
@@ -548,6 +549,11 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         baseAmmo = if (w.usesAmmo()) spec.maxAmmo else -1,
         reloadSize = w.ammoTracker?.reloadSize ?: 0f,
         reloadProgress = if (w.usesAmmo()) w.ammoTracker?.reloadProgress ?: 0f else 0f,
+        angleOffsets = (when {
+            w.slot.isHidden -> spec.hiddenAngleOffsets
+            w.slot.isHardpoint -> spec.hardpointAngleOffsets
+            else -> spec.turretAngleOffsets
+        } ?: emptyList()).toFloatArray(),
         speed = speed, spread = spread,
         // vanilla's conserve test: limited ammo that doesn't regenerate, not DO_NOT_CONSERVE (AttackAIModule.java:1792,
         // RC7; the capture used to count slow regeneration under 0.2/s too: audit autofire row 25)

@@ -371,6 +371,7 @@ object SnapshotCodec {
         w.key("missileRange"); encBonus(w, x.missileRange)
         w.key("attackPlan"); x.attackPlan.let { n -> if (n == null) w.nul() else { encAttackPlan(w, n) } }
         w.key("idle"); run { w.beginArr(); for (e in x.idle) { encIdleWeapon(w, e) }; w.endArr() }
+        w.key("missileGuidance"); w.num(x.missileGuidance)
         w.endObj()
     }
 
@@ -408,6 +409,7 @@ object SnapshotCodec {
         missileRange = if (o.has("missileRange")) decBonus(o.obj("missileRange")) else Bonus.NONE,
         attackPlan = if (o.has("attackPlan")) (if (o.isNull("attackPlan")) null else decAttackPlan(o.obj("attackPlan"))) else null,
         idle = if (o.has("idle")) o.objs("idle").map { decIdleWeapon(it) } else emptyList(),
+        missileGuidance = if (o.has("missileGuidance")) o.f("missileGuidance") else -1f,
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {
@@ -480,6 +482,7 @@ object SnapshotCodec {
         w.key("idleTurnRate"); w.num(x.idleTurnRate)
         w.key("aitAutofire"); w.bool(x.aitAutofire)
         w.key("reloadProgress"); w.num(x.reloadProgress)
+        w.key("angleOffsets"); w.floats(x.angleOffsets)
         w.endObj()
     }
 
@@ -555,6 +558,7 @@ object SnapshotCodec {
         idleTurnRate = if (o.has("idleTurnRate")) o.f("idleTurnRate") else 0f,
         aitAutofire = if (o.has("aitAutofire")) o.b("aitAutofire") else false,
         reloadProgress = if (o.has("reloadProgress")) o.f("reloadProgress") else 0f,
+        angleOffsets = if (o.has("angleOffsets")) o.floats("angleOffsets") else FloatArray(0),
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {

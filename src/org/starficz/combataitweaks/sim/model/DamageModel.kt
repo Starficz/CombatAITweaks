@@ -453,6 +453,12 @@ class SimWeapon(
      * it at 3) reloading from 0 reached 4 only after the 10 s window, where the real one fired as soon as it did.
      */
     val reloadProgress: Float = 0f,
+    /**
+     * Its barrels' angle offsets, degrees, in firing order (the spec's hardpoint, turret or hidden list by its slot):
+     * vanilla fires each barrel at the weapon's angle + that barrel's offset (O0oO.java:300-337, _c76.java:98-106, RC7),
+     * e.g. Annihilator [-7, 7, 0, -3.5, 3.5]; empty: none or older snapshots.
+     */
+    val angleOffsets: FloatArray = FloatArray(0),
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else
@@ -557,6 +563,11 @@ class SimShooter(
      * vanilla's system AIs still weigh; empty in older snapshots.
      */
     val idle: List<IdleWeapon> = emptyList(),
+    /**
+     * Its missiles' guidance (MutableShipStatsAPI.getMissileGuidance, base 0, ECCM +1): MissileAI leads with
+     * k = 1.5 - 0.5 g and 0.5 maxSpeed g extra (MissileAI.java:216-221, g = min(1, this)); -1: not captured.
+     */
+    val missileGuidance: Float = -1f,
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f
