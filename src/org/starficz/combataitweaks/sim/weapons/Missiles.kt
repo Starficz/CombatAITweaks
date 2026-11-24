@@ -1,6 +1,7 @@
 package org.starficz.combataitweaks.sim.weapons
 
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -132,7 +133,7 @@ class MissileSim(
     private val missileDistance = if (!tracksMissiles) FloatArray(0)
         else pool?.floats(steps, Float.MAX_VALUE) ?: FloatArray(steps) { Float.MAX_VALUE }
 
-    private class Flight(val m: InFlightMissile) {
+    private inner class Flight(val m: InFlightMissile) {
         var x = m.x; var y = m.y
         var vx = m.vx; var vy = m.vy
         var facing = m.facing
@@ -152,7 +153,7 @@ class MissileSim(
          * per-missile seed (its launch state: vanilla's roll is random, the sim's must replay the same).
          */
         var rng = (java.lang.Float.floatToIntBits(m.x) * 31 + java.lang.Float.floatToIntBits(m.y)) * 31 +
-            java.lang.Float.floatToIntBits(m.flightTime) xor 0x5DEECE66
+            java.lang.Float.floatToIntBits(m.flightTime) xor 0x5DEECE66 xor (rollSalt?.let { (it + 1) * -0x61c88647 } ?: 0)
         var offset = 0f
         var nextRoll = -1f
         /** MissileAI: past acquireAndPrepare (facing within 10 deg of the target once). HeatseekerAI: its final approach. */
@@ -181,6 +182,9 @@ class MissileSim(
         /** A proximity mine primed at this flight time (NaN: not yet); hit by a hostile missile (destroyed). */
         var primedAt = Float.NaN
         var clashed = false
+        /** Gunfire it took on a line of fire ([MissileScreen]): damage landing per step (null: none), and its sum. */
+        var shot: FloatArray? = null
+        var shotSum = 0f
         /** MissileTwoStageSecondUnguidedAI: seconds spent aiming, and the heading it locked (NaN: still aiming). */
         var seekElapsed = 0f
         var fixedHeading = if (m.twoStageLocked()) m.facing else Float.NaN
@@ -248,6 +252,12 @@ class MissileSim(
                 f.hp -= d
                 if (f.hp <= 0f) { intercepted++; audit?.missileEnd(m, FireAudit.Fate.PD); return true }
             }
+        }
+        // gunfire aimed at ships it crossed ([MissileScreen])
+        val sh = f.shot
+        if (sh != null && i < sh.size && sh[i] > 0f) {
+            f.hp -= sh[i]
+            if (f.hp <= 0f) { intercepted++; audit?.missileEnd(m, FireAudit.Fate.PD); return true }
         }
         f.pvx = f.vx; f.pvy = f.vy
         val tx = timeline.x[i]; val ty = timeline.y[i]
@@ -503,7 +513,7 @@ class MissileSim(
             if (f.flight >= 0f && f.cloud != cloud && !info.isMine && info.dem == null && info.maxTurnRate > 0f &&
                 length(f.x - x, f.y - y) <= reach) {
                 f.cloud = cloud
-                val h = ((java.lang.Float.floatToIntBits(f.m.x) * 31 + java.lang.Float.floatToIntBits(f.m.flightTime)) * 31 + cloud) *
+                val h = ((java.lang.Float.floatToIntBits(f.m.x) * 31 + java.lang.Float.floatToIntBits(f.m.flightTime)) * 31 + cloud + (rollSalt?.let { (it + 1) * 40503 } ?: 0)) *
                     1103515245 + 12345
                 if (((h ushr 8) and 0xFFFF) / 65535f < p) {
                     intercepted++
@@ -544,6 +554,57 @@ class MissileSim(
 
     /** The side whose ship this sim's missiles fly at (all of them belong to the other side). */
     internal val targetSide get() = targetOwner
+    /** Its launcher's missile guidance stat by source ship id ([SimShooter.missileGuidance]; < 0: not captured). */
+    internal var guidanceOf: ((String) -> Float)? = null
+    /** [VanillaSimParams.realRolls]: salts the missiles' own rolls (course offsets, duds, flares); null: unsalted. */
+    internal var rollSalt: Int? = null
+
+    /**
+     * [MissileScreen]: this sim's live missiles that a projectile from (mx, my) at world velocity (wx, wy) meets within
+     * [tMax] s, with the chance it hits each (its spread cone, half-angle tangent [tanHalf], uniform across the missile's
+     * width: a projectile collides as a point, its segment per frame against the missile's circle), added to [buf].
+     */
+    internal fun screenShot(buf: MissileScreen.Buf, mx: Float, my: Float, wx: Float, wy: Float, tMax: Float, tanHalf: Float) {
+        val sp = sqrt(wx * wx + wy * wy)
+        for (k in live.indices) {
+            val f = live[k]
+            if (f.flight < 0f || f.clashed || f.shotSum >= f.hp) continue
+            val px = f.x - mx; val py = f.y - my
+            val qx = f.vx - wx; val qy = f.vy - wy
+            val q2 = qx * qx + qy * qy
+            if (q2 < 1e-3f) continue
+            val tc = -(px * qx + py * qy) / q2
+            if (tc <= 0f || tc > tMax) continue
+            val ex = px + qx * tc; val ey = py + qy * tc
+            val miss = sqrt(ex * ex + ey * ey)
+            val r = f.m.radius
+            val spreadR = sp * tc * tanHalf
+            val p = if (spreadR < 1f) { if (miss <= r) 1f else 0f }
+                else max(0f, min(miss + r, spreadR) - max(miss - r, -spreadR)) / (2f * spreadR)
+            if (p > 0f) buf.add(this, k, tc, p)
+        }
+    }
+
+    /** [MissileScreen]: this sim's live missiles on a beam from (mx, my) along the unit (ux, uy) for [len], added to [buf]. */
+    internal fun screenBeam(buf: MissileScreen.Buf, mx: Float, my: Float, ux: Float, uy: Float, len: Float) {
+        for (k in live.indices) {
+            val f = live[k]
+            if (f.flight < 0f || f.clashed || f.shotSum >= f.hp) continue
+            val px = f.x - mx; val py = f.y - my
+            val along = px * ux + py * uy
+            if (along <= 0f || along > len) continue
+            val side = px * uy - py * ux
+            if (abs(side) <= f.m.radius) buf.add(this, k, along, 1f)
+        }
+    }
+
+    /** [MissileScreen]: [d] of gunfire lands on live missile [k] at step [at]. */
+    internal fun shotLands(k: Int, at: Int, d: Float) {
+        if (at >= steps) return
+        val f = live[k]
+        val a = f.shot ?: FloatArray(steps).also { f.shot = it }
+        a[at] += d; f.shotSum += d
+    }
 
     internal fun hasLive(): Boolean = live.isNotEmpty()
 
@@ -1000,14 +1061,16 @@ class MissileSim(
     }
 
     /**
-     * Vanilla MissileAI's aim point (MissileAI.java:214-222, OO0O.java:3103-3180, RC7; guidance bonus 1), into
-     * [leadX], [leadY]: the missile's own velocity damped by k / (T + k) (k = 2 x max speed / acceleration, T the gap
-     * over the closing speed), vM'; the gap to the target less 0.75 x both radii over (vM' 's closing speed on the
-     * target + half the max speed), capped at 10 s, is t; aim at target + (vT - vM') x t. Before v3.5 4b:
-     * the plain intercept at the max speed, the quickest path. (The 15-30 deg course offset is not
-     * ported.)
+     * Vanilla MissileAI's aim point (MissileAI.java:214-222, OO0O.java:3103-3180, RC7), into [leadX], [leadY]: the
+     * missile's own velocity damped by k / (T + k) (k = 2 x max speed / acceleration, T the gap over the closing
+     * speed), vM'; the gap to the target less 0.75 x both radii over (vM' 's closing speed on the target + extra) x m,
+     * capped at 10 s, is t; aim at target + (vT - vM') x t. With the launcher's guidance g = min(1, stat) captured
+     * ([leadTerms]): m = 1.5 - 0.5 g, extra = g x half the max speed, a two-stage missile's seek
+     * (MissileTwoStageSecondUnguidedAI.java:160-165) the full max speed. Not captured: guidance 1, half the max speed
+     * for both. Before v3.5 4b: the plain intercept at the max speed. (The 15-30 deg course offset is not ported.)
      */
-    private fun vanillaLead(f: Flight, info: MissileInfo, tx: Float, ty: Float, tvx: Float, tvy: Float, dist: Float) {
+    private fun vanillaLead(f: Flight, info: MissileInfo, tx: Float, ty: Float, tvx: Float, tvy: Float, dist: Float,
+                            twoStage: Boolean = false) {
         val gap = max(0f, dist - 0.75f * (MISSILE_RADIUS + target.hitRadius))
         val ux = if (dist > 1e-3f) (tx - f.x) / dist else 0f
         val uy = if (dist > 1e-3f) (ty - f.y) / dist else 0f
@@ -1016,8 +1079,9 @@ class MissileSim(
         val k = 2f * info.maxSpeed / max(10f, info.acceleration)
         val damp = k / (tGap + k)
         val rx = tvx - f.vx * damp; val ry = tvy - f.vy * damp
-        // the closing speed of the damped missile on the target (OO0O.java:404-409), plus half the max speed
-        var s = -(rx * ux + ry * uy) + 0.5f * info.maxSpeed
+        // the closing speed of the damped missile on the target (OO0O.java:404-409), plus the extra, times the mult
+        leadTerms(guidanceOf?.invoke(f.m.sourceId) ?: -1f, info.maxSpeed, twoStage, leadOut)
+        var s = (-(rx * ux + ry * uy) + leadOut[1]) * leadOut[0]
         if (s <= 10f) s = 20f
         val t = (gap / s).coerceIn(0f, 10f)
         leadX = tx + rx * t
@@ -1069,7 +1133,7 @@ class MissileSim(
             if (targetPhased) f.fixedHeading = f.facing
             else {
                 f.seekElapsed += DT
-                vanillaLead(f, info, tx, ty, tvx, tvy, dist)
+                vanillaLead(f, info, tx, ty, tvx, tvy, dist, twoStage = true)
                 val bearing = angleOf(leadX - f.x, leadY - f.y)
                 val off = abs(shortestRotation(f.facing, bearing))
                 if ((off < 1f && f.seekElapsed > 0.5f) || f.seekElapsed > 3f) f.fixedHeading = f.facing
@@ -1157,6 +1221,8 @@ class MissileSim(
         f.angVel = f.angVel.coerceIn(-maxRate, maxRate)
         f.facing = normalizeAngle(f.facing + f.angVel * DT)
     }
+
+    private val leadOut = FloatArray(2)
 
     private fun dampTurn(f: Flight, accel: Float) {
         val change = accel * DT
@@ -1382,5 +1448,109 @@ internal fun VanillaSim.nearestMissileSim(sims: Map<String, MissileSim>): Missil
             if (d < bestD) { bestD = d; best = s }
         }
         best
+    }
+}
+
+/**
+ * Vanilla's missile lead terms (MissileAI.java:216-221, MissileTwoStageSecondUnguidedAI.java:160-165, RC7) for a launcher
+ * with missile guidance stat [guidance] (< 0: not captured): out[0] the lead mult 1.5 - 0.5 g, out[1] the speed added
+ * to the closing speed, g x half [maxSpeed] (a two-stage missile's seek: the full max speed), g = min(1, guidance).
+ * Not captured: mult 1, half the max speed (guidance 1, both AIs).
+ */
+internal fun leadTerms(guidance: Float, maxSpeed: Float, twoStage: Boolean, out: FloatArray) {
+    if (guidance < 0f) { out[0] = 1f; out[1] = 0.5f * maxSpeed; return }
+    val g = min(1f, guidance)
+    out[0] = 1.5f - 0.5f * g
+    out[1] = if (twoStage) maxSpeed else 0.5f * maxSpeed * g
+}
+
+/** [MissileScreen] on every target's fire, and [VanillaSimParams.realRolls]' salt ([rolls]; null: off) on guns and missiles. */
+internal fun wireMissileFire(missileSims: Array<MissileSim>, sinks: List<FireControl>, rolls: Int?,
+                             guidance: ((String) -> Float)? = null) {
+    for (ms in missileSims) ms.guidanceOf = guidance
+    if (rolls != null) {
+        for (sk in sinks) sk.rollSalt = rolls
+        for (ms in missileSims) ms.rollSalt = rolls
+    }
+    if (missileSims.isEmpty()) return
+    val sc = MissileScreen(missileSims, rolls)
+    for (sk in sinks) sk.screen = sc
+}
+
+/**
+ * Gunfire aimed at ships hits the hostile missiles on its line of fire (translation of obfuscated code: the collision
+ * matrix combat/E/A.java:53-56, 63-68, RC7: RAY and every PROJECTILE class collide with MISSILE_FF / MISSILE_NO_FF,
+ * hostile only). A shot is stopped by the first missile it meets: each missile in its path, nearest first, takes the
+ * shot's damage times its chance to be hit and the chance the shot got that far; the target gets what passes. A beam
+ * stops at the first missile within its radius of the line to the target. Lost from the missile's next step (a
+ * projectile's: once it gets there); damage already due to kill a missile makes it transparent to later fire.
+ * vv-capture8: 46 % of the Locusts real point defense "shot down" died 600+ units from any hostile ship, out of every
+ * PD weapon's reach (mostly in front of Eagles, Executors and Sunders firing beams and guns at their launchers); sim
+ * Locusts shot down 0.21 -> 0.34 (real 0.32), Swarmers 0.36 -> 0.46 (0.42), Annihilators 0.22 -> 0.31 (0.27).
+ */
+internal class MissileScreen(
+    private val sims: Array<MissileSim>,
+    /** [VanillaSimParams.realRolls]: a projectile stops at the first missile it hits on a roll; null: expected shares. */
+    private val rollSalt: Int? = null,
+) {
+    private var rollSeq = 0L
+    class Buf {
+        var n = 0
+        var sim = arrayOfNulls<MissileSim>(16); var k = IntArray(16); var t = FloatArray(16); var p = FloatArray(16)
+        fun add(s: MissileSim, kk: Int, tt: Float, pp: Float) {
+            if (n == k.size) { sim = sim.copyOf(n * 2); k = k.copyOf(n * 2); t = t.copyOf(n * 2); p = p.copyOf(n * 2) }
+            sim[n] = s; k[n] = kk; t[n] = tt; p[n] = pp; n++
+        }
+    }
+    private val buf = Buf()
+
+    /**
+     * A projectile of [damage] fired by [owner] at step [i] from (mx, my) at world velocity (wx, wy), up to [tMax] s:
+     * the share of it that gets past the hostile missiles on its way.
+     */
+    fun projectile(owner: Int, i: Int, mx: Float, my: Float, wx: Float, wy: Float, tMax: Float, tanHalf: Float, damage: Float): Float {
+        buf.n = 0
+        for (s in sims) if (s.targetSide == owner && s.hasLive()) s.screenShot(buf, mx, my, wx, wy, tMax, tanHalf)
+        return spend(i, damage, true, owner)
+    }
+
+    /** A beam tick of [damage] fired by [owner] at step [i] from (mx, my) at (tx, ty): 0 when a missile takes it, else 1. */
+    fun beam(owner: Int, i: Int, mx: Float, my: Float, tx: Float, ty: Float, damage: Float): Float {
+        val dx = tx - mx; val dy = ty - my
+        val len = sqrt(dx * dx + dy * dy)
+        if (len < 1f) return 1f
+        buf.n = 0
+        for (s in sims) if (s.targetSide == owner && s.hasLive()) s.screenBeam(buf, mx, my, dx / len, dy / len, len)
+        return spend(i, damage, false, owner)
+    }
+
+    private fun spend(i: Int, damage: Float, travel: Boolean, owner: Int): Float {
+        val b = buf
+        if (b.n == 0) return 1f
+        // nearest first (few at a time: insertion sort)
+        for (a in 1 until b.n) {
+            var c = a
+            while (c > 0 && b.t[c - 1] > b.t[c]) {
+                val s = b.sim[c]; b.sim[c] = b.sim[c - 1]; b.sim[c - 1] = s
+                var x = b.k[c]; b.k[c] = b.k[c - 1]; b.k[c - 1] = x
+                var y = b.t[c]; b.t[c] = b.t[c - 1]; b.t[c - 1] = y
+                y = b.p[c]; b.p[c] = b.p[c - 1]; b.p[c - 1] = y
+                c--
+            }
+        }
+        var pass = 1f
+        for (a in 0 until b.n) {
+            val at = i + (if (travel) max(1, ceil(b.t[a] / DT).toInt()) else 1)
+            val salt = rollSalt
+            if (salt != null && b.p[a] < 1f) {
+                if (org.starficz.combataitweaks.sim.vanilla.roll01(owner * 1_000_003L + i * 7919L + rollSeq++ * 104729L, salt) >= b.p[a]) continue
+                b.sim[a]!!.shotLands(b.k[a], at, damage)
+                return 0f
+            }
+            b.sim[a]!!.shotLands(b.k[a], at, damage * pass * b.p[a])
+            pass *= 1f - b.p[a]
+            if (pass <= 1e-3f) return 0f
+        }
+        return pass
     }
 }
