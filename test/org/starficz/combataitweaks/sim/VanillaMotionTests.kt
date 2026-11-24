@@ -8,6 +8,7 @@ import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.MV_ESCORT
 import org.starficz.combataitweaks.sim.vanilla.MV_MOVE
 import org.starficz.combataitweaks.sim.vanilla.autoEscort
+import org.starficz.combataitweaks.sim.vanilla.avgSpeedIncrease
 import org.starficz.combataitweaks.sim.vanilla.cornerCheese
 import org.starficz.combataitweaks.sim.vanilla.pickSlot
 import org.starficz.combataitweaks.sim.vanilla.slotBlocked
@@ -40,6 +41,7 @@ internal fun vanillaMotionTests() {
     escortSlotTests()
     nonCombatStandoffTests()
     cornerCheeseTests()
+    avgSpeedTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -418,4 +420,12 @@ private fun cornerCheeseTests() {
     check(!with(s) { cornerCheese(p, 4f) }, "corner cheese: the mark runs out 1-2 s after it leaves the corner")
     val m = cornerScene(0f, 0f)
     check(!with(m) { cornerCheese(m.agents.first { it.id == "P" }, 1f) }, "corner cheese: a cruiser mid-map isn't marked")
+}
+
+private fun avgSpeedTests() {
+    // the behaviour module's "target faster than us + 30" reads the target's cruise speed plus its system's
+    // averageSpeedIncrease AI hint (OO0O.java:3571-3582, data/shipsystems/plasmajets.system)
+    near(avgSpeedIncrease("plasmajets"), 80f, 0.01f, "avg speed: an Aurora's plasma jets add 80")
+    near(avgSpeedIncrease("fortressshield"), 0f, 0.01f, "avg speed: a system without the hint adds none")
+    near(avgSpeedIncrease(null), 0f, 0.01f, "avg speed: no system adds none")
 }

@@ -1088,7 +1088,9 @@ internal fun VanillaSim.aheadOfFriends(a: Agent, t: Agent): Boolean {
     val lowHull = (a.stepper?.hull ?: Float.MAX_VALUE) < 150f * a.ord()
     if (a.aggressive && !lowHull) return false
     if (a.ship.isPhaseShip || t.ord() <= a.ord() || t.disabled(3f, 4f) || (t.phased && t.flux() > 0.8f)) return false
-    val tSpeed = t.cruiseLim.maxSpeed * (if (t.ship.isPhaseShip && t.hard() < 0.2f) 2f else 1f)
+    var tSpeed = t.cruiseLim.maxSpeed * (if (t.ship.isPhaseShip && t.hard() < 0.2f) 2f else 1f)
+    // OO0O.ÕO0000 (OO0O.java:3571-3582): plus its system's AI hint averageSpeedIncrease (an Aurora's plasma jets +80)
+    tSpeed += avgSpeedIncrease(t.ship.system?.id)
     if (tSpeed >= a.baseLim.maxSpeed + 30f) return false
     val dealt = a.dealtHist.mean(5f)
     if (dealt > 3f * a.takenHist.mean(5f) && dealt > 33f * t.ord() && !lowHull) return false
@@ -1631,3 +1633,11 @@ private fun VanillaSim.couldSurround(s: Agent): Boolean {
     }
     return foes >= friends + 3
 }
+
+/**
+ * A system's AI hint averageSpeedIncrease (ShipSystemSpecAPI AI hints), from the vanilla specs in data/shipsystems/<id>.system
+ * (0 there when absent). Not captured: a modded system reads 0 until the snapshot records it.
+ */
+internal fun avgSpeedIncrease(systemId: String?): Float = AVG_SPEED_INCREASE[systemId ?: ""] ?: 0f
+
+private val AVG_SPEED_INCREASE = mapOf("burndrive" to 100f, "combat_burn" to 100f, "displacer" to 30f, "displacer_degraded" to 20f, "dynamic_stabilizer" to 25f, "maneuveringjets" to 25f, "microburn" to 50f, "microburn_omega" to 50f, "nova_burst" to 50f, "orion_device" to 100f, "phaseteleporter" to 350f, "plasmajets" to 80f, "skimmer_drone" to 15f, "traveldrive" to 600f)
