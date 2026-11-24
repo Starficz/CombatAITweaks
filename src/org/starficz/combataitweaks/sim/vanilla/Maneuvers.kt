@@ -1667,6 +1667,8 @@ internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
     val h = ((a.index * 40503) xor ((time * 1000f).toInt() * 2654435)) and 0xFFFF
     a.nextStall = time + 0.25f + 0.5f * h / 65535f
     battleLost(a, time)
+    // neither check runs while the enemy fleet escapes or is in full retreat (var81, N.java:220-224, 226, 267, RC7)
+    if (a.info?.enemyEscaping == true) return
     // both checks run vs the target as vanilla reads it (var77: the ship target first, N.java:213, 760-767, RC7)
     val vt = friendTarget(a)
     stalled(a, time, h, tgtOfCode(a, vt))
