@@ -86,6 +86,37 @@ class VanillaInfo(
     val aitHef: Boolean = false,
     /** Installed `aitweaks_*` hullmods on this ship. */
     val aitHullmods: List<String> = emptyList(),
+    /** Vanilla's burn drive AI's own state, for a BURN_DRIVE system ([BurnAiState]); null: none, unreadable, or older snapshots. */
+    val burnAi: BurnAiState? = null,
+)
+
+/**
+ * Vanilla's burn drive AI (obf combat/ai/system/A.java, RC7; the BURN_DRIVE aiType) between frames: no API reads it.
+ * Times are engine seconds (the AI's clocks run on the ship's time, divided by its base time mult as the attack plan's).
+ */
+class BurnAiState(
+    /**
+     * Seconds since the burn started (A.java:636 `ô00000 += amount` while the system is active; 0 when not). The
+     * active checks run only past 3 s (:638), and a burn with no target ends past 10 s (:659).
+     */
+    val sinceOn: Float,
+    /**
+     * The angle (0..180) between its facing and the bearing to its maneuver target, taken at its last idle check
+     * before the burn (A.java:391-393 `private`): a burn that can't turn ends once the target's bearing has moved
+     * over 45 deg from it (:640-645).
+     */
+    val angleAtOn: Float,
+    /**
+     * The path ahead was not clear at that last idle check (A.java:341-342 `ÒO0000 = !clear`): a burn started clear
+     * ends as soon as its path ahead isn't (:689-692); one started blocked doesn't.
+     */
+    val blockedAtOn: Boolean,
+    /** Seconds its turn rate has stayed under max(5, turn accel / 2) (A.java:106-112 `Ö00000`): over 3 s and near top speed is a straight-line burn (:321). */
+    val steady: Float,
+    /** The forced-check clock (A.java:115-122 `ÓO0000`, from 1): past 1 s and steady, the next frame checks at once. */
+    val checkClock: Float,
+    /** The burn's top speed as its AI reckons it (A.java:73-78: the stats script at full effect on fresh hull stats). */
+    val dashSpeed: Float,
 )
 
 /**

@@ -190,6 +190,8 @@ class TraceRecorder private constructor() {
             .num("hp", s.hitpoints, 0).bool("vent", ft.isVenting).bool("ovl", ft.isOverloaded)
             .bool("sh", s.shield?.isOn == true).num("shf", s.shield?.facing ?: Float.NaN, 0)
             .bool("sys", s.system?.isActive == true)
+        // phased (ShipAPI.isPhased): written only while phased, absent = not phased
+        if (s.isPhased) l.bool("ph", true)
         // gun use: non-missile weapons (nw), how many are firing (fw), how many are waiting out a cooldown (wcd)
         var nw = 0; var fw = 0; var wcd = 0
         for (w in s.allWeapons) {

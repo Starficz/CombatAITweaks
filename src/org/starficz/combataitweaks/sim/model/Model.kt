@@ -245,10 +245,47 @@ class SimShip(
      * (older snapshots: the captured visibility holds all horizon).
      */
     val sightRadius: Float = -1f,
+    /**
+     * Seconds it has left on the other side's seen-enemies list (CombatFleetManager.getSeenEnemies, a TimeoutTracker:
+     * every frame a deployed enemy visible to the fog, or seen through a fighter, is topped up to 10 s (fighters,
+     * frigates), 20 (destroyers), 30 (cruisers) or 120 (capitals); obf combat/CombatFleetManager.java:430-457, RC4).
+     * 0: not on it (or older snapshots: unknown, read as not on it).
+     */
+    val seenLeft: Float = 0f,
+    /** Its travel drive while on at the capture (deployment's fly-in: IN, ACTIVE or OUT); null: off, or older snapshots. */
+    val travel: TravelDriveInfo? = null,
 ) {
     val isFighter get() = hullClass == HullClass.FIGHTER
     val isModule get() = parentId != null
+    /** On the other side's seen-enemies list at the capture: visible to it then, or still on the list ([seenLeft]). */
+    val seenAtCapture get() = !fogHidden || seenLeft > 0f
 }
+
+/**
+ * A ship's travel drive (ShipAPI.getTravelDrive) on at the capture. TravelDriveStats (data/shipsystems/scripts) adds
+ * +600 x effect level flat to max speed and acceleration while IN / ACTIVE; in OUT it drops the max speed bonus at once
+ * but leaves the acceleration bonus as last applied, so a just-deployed ship sheds its fly-in speed fast. [SimShip]'s
+ * engine stats leave the drive out ([SimShip.engineClean]); its share of each is here, as the stat's value with the
+ * drive minus without (whatever the script: a mod's travel drive may use percent or mult).
+ */
+class TravelDriveInfo(
+    /** 1 in, 2 active, 3 out (as [SystemInfo.state]). */
+    val state: Int,
+    /** ShipSystemAPI.getEffectLevel now (0..1). */
+    val effectLevel: Float,
+    /** System seconds left in [state]: in, chargeUp x (1 - level); active, the on time left less the charge-down; out, chargeDown x level. */
+    val stateLeft: Float,
+    /** The spec's charge-up, active and charge-down seconds. */
+    val inTime: Float,
+    val activeDur: Float,
+    val outTime: Float,
+    /** The drive's share of max speed, acceleration, deceleration, turn acceleration and turn rate now. */
+    val speedAdd: Float,
+    val accelAdd: Float,
+    val decelAdd: Float,
+    val turnAccelAdd: Float,
+    val turnRateAdd: Float,
+)
 
 /** Positions and facings over the prediction horizon. Frame i is (i + 1) * DT after the snapshot. */
 class Timeline(val steps: Int) {
