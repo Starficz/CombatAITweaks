@@ -268,11 +268,13 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, shipTarget: Int, desir
 }
 
 /**
- * The dash's safe-path test, simplified to vanilla's ally-in-path check: no live allied ship of [a]'s size or
- * bigger ahead (within its radius plus [a]'s of the line along its facing) over the dash's look-ahead.
+ * The dash's safe-path test against allies: the burn drive's is vanilla's allied-crossing veto ([burnAllyCrossing]:
+ * its use and its stop); the microburn's, simplified, no live allied ship of [a]'s size or bigger ahead (within its
+ * radius plus [a]'s of the line along its facing) over the dash's look-ahead.
  */
 internal fun VanillaSim.dashPathSafe(a: Agent, run: MobilityRun): Boolean {
-    if (run.kind != MobilityKind.BURN && run.kind != MobilityKind.MICROBURN) return true
+    if (run.kind == MobilityKind.BURN) return !burnAllyCrossing(a, run)
+    if (run.kind != MobilityKind.MICROBURN) return true
     val look = if (run.kind == MobilityKind.MICROBURN) 400f + a.ship.collisionRadius + 500f
         else 3f * (a.baseLim.maxSpeed + 200f)
     val f = Math.toRadians(a.body.facing.toDouble())
@@ -285,6 +287,34 @@ internal fun VanillaSim.dashPathSafe(a: Agent, run: MobilityRun): Boolean {
         if (abs(dx * uy - dy * ux) < e.ship.collisionRadius + a.ship.collisionRadius) return false
     }
     return true
+}
+
+/**
+ * The burn drive's allied-crossing veto (A.java:745-785, RC7): an allied ship of [a]'s size or bigger (no modules,
+ * drones or fighters) within 1,000 of it edge to edge, the two facings' offsets to each other summing to at most
+ * 180 - 20 x (gap / 1,000), whose facing arc (60, 45, 30 deg) holds [a]'s position now, 1 s and 2 s along its facing at
+ * the dash speed.
+ */
+internal fun VanillaSim.burnAllyCrossing(a: Agent, run: MobilityRun): Boolean {
+    val b = a.body
+    val step = run.dashSpeed(a.baseLim.maxSpeed)
+    val f = Math.toRadians(b.facing.toDouble())
+    val sx = cos(f).toFloat() * step; val sy = sin(f).toFloat() * step
+    for (e in agents) {
+        if (e === a || e.owner != a.owner || !alive(e) || e.ord() < a.ord() || e.ship.isModule || e.ship.hullClass == HullClass.FIGHTER ||
+            e.def?.isDrone == true) continue
+        val dx = e.body.x - b.x; val dy = e.body.y - b.y
+        val gap = length(dx, dy) - e.ship.collisionRadius - a.ship.collisionRadius
+        if (gap > 1000f) continue
+        val mine = abs(shortestRotation(b.facing, angleOf(dx, dy)))
+        val theirs = abs(shortestRotation(e.body.facing, angleOf(-dx, -dy)))
+        if (mine + theirs > 180f - gap / 1000f * 20f) continue
+        for (k in 0 until 3) {
+            val px = b.x + sx * k; val py = b.y + sy * k
+            if (abs(shortestRotation(e.body.facing, angleOf(px - e.body.x, py - e.body.y))) <= (60f - 15f * k) / 2f) return true
+        }
+    }
+    return false
 }
 
 /**
