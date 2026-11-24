@@ -170,6 +170,12 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
     }
 
     val on get() = state == State.IN || state == State.ACTIVE
+    /**
+     * On at the capture: the snapshot's defence then carries it as a captured system (a toggle's with no end, onLeft
+     * MAX); [VanillaSim.tickMobility] ends that one once this run leaves IN / ACTIVE ([capturedEnded]).
+     */
+    val capturedOn = on
+    var capturedEnded = false
     // the spec's restrictions while charging up or active (systems/return.java:405-450, RC7); older snapshots by kind
     private val burnLike = kind == MobilityKind.BURN || kind == MobilityKind.MICROBURN
     private val alwaysAccel = info.flag(SysFlags.ALWAYS_ACCEL, burnLike)

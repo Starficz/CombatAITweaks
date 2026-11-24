@@ -5,6 +5,7 @@ package org.starficz.combataitweaks.sim
 
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.systems.*
+import org.starficz.combataitweaks.sim.vanilla.collisionComing
 import org.starficz.combataitweaks.sim.vanilla.damperDecision
 import org.starficz.combataitweaks.sim.vanilla.travelLeft
 import org.starficz.combataitweaks.sim.vanilla.travelOnLeft
@@ -48,6 +49,12 @@ internal fun burnResumeTests() {
     check(!r.wantsStop(v), "burn resume: no early stop before 3 s on (captured 1.2 s)")
     r.advance(2f)
     check(r.wantsStop(v), "burn resume: past 3 s, the target 50 deg off the captured 20 stops it") { "activeFor ${r.activeFor}" }
+    r.stop()
+    check(r.capturedOn && !r.on && !MobilityRun(SystemInfo(0f, 5f, 11f, 0f, 200f, id = "burndrive", aiType = "BURN_DRIVE_TOGGLE", toggle = true),
+            MobilityKind.BURN, 0f).capturedOn,
+        "burn resume: a run on at the capture is marked so (its captured defence system ends when it stops)")
+    check(collisionComing(150f, 200f, 5f) && !collisionComing(150f, 200f, 0f) && collisionComing(500f, 200f, 200f) &&
+        !collisionComing(500f, 200f, 100f), "collisionDir: closing, inside the radii or reaching them within 2 s")
 }
 
 // The Vanguard's damper sits in its phase slot (SimShip.slotSystem): its AI runs, its uses aren't the ship system's.

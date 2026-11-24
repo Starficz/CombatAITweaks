@@ -116,6 +116,10 @@ internal fun VanillaSim.tickMobility(a: Agent, run: MobilityRun) {
     // venting or overloaded: the system goes to charge-down (n49: 99 of 115 short real jets phases coincide with a
     // vent or overload; the sim ran them the full 5 s)
     if (run.on && a.down()) run.stop()
+    // a run on at the capture: the defence's captured copy of it (a burn drive toggle: no end, no shield) ends with it
+    // (capture6 seed 1, 141.23: a Legion's burn drive the sim stopped kept its shield down all 10 s; reality's ended
+    // within ~1 s)
+    if (run.capturedOn && !run.on && !run.capturedEnded) { run.capturedEnded = true; st?.endCapturedSystem() }
     if (run.on && run.info.fluxPerSecond > 0f && st != null) {
         val f = run.info.fluxPerSecond * DT
         if (st.flux + f > st.maxFlux || a.down()) run.stop() else st.addFlux(f)
@@ -590,7 +594,7 @@ internal fun VanillaSim.damperWants(a: Agent, time: Float, incoming: PriorityQue
     val drop = shielded && evalDrop(a, time, incoming)
     threatEval(a, time)
     val vs = vsOf(a)
-    val md = missileDirOf(a, (time / DT + 0.5f).toInt())
+    val md = shieldMissileDir(a, time)
     val ti = targetOf(a)
     val t = if (ti >= 0 && alive(agents[ti])) agents[ti] else null
     // the shield's cover of the missile and the target (P.java:84-112): within max(90, the active arc) of a raised
