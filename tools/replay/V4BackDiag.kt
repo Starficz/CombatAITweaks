@@ -68,12 +68,44 @@ class V4BackDiag(private val pool: ExecutorService?, private val out: PrintWrite
             me?.rawAll?.lastOrNull()?.toDouble() ?: 0.0, me?.dealtAll?.sum()?.toDouble() ?: 0.0, sym, asym, eFlux, eOvl, shF)
     }
 
+    /**
+     * The coordination check: every backing ship of one cluster pressing together (and every backing ship of the fleet),
+     * against the published intents, same salts, 10 s and 20 s. One line per variant, "joint": the cluster (-1: all).
+     */
+    private fun joint(snap: Snapshot, long: Snapshot, opts: Options, d4: Decision, backs: List<String>) {
+        val groups = backs.groupBy { opts.cluster[it] ?: -2 }.filterValues { it.size > 1 }.toMutableMap()
+        if (backs.size > 1 && groups.values.none { it.size == backs.size }) groups[-1] = backs
+        if (groups.isEmpty()) return
+        val vs = groups.entries.sortedBy { it.key }
+        val jobs = ArrayList<() -> Run>()
+        for ((_, ids) in vs) {
+            val press = d4.intents + ids.associateWith { opts.normalize(it, d4.intents[it]!!.copy(stance = Stance.PRESS)) }
+            for ((sn, t) in listOf(snap to true, long to false)) for (m in listOf(d4.intents, press)) for (s in salts)
+                jobs += { sim(opts, sn, m, s, ids[0], t) }
+        }
+        val p = pool
+        val res = if (p == null) jobs.map { it() } else jobs.map { j -> p.submit(Callable { j() }) }.map { it.get() }
+        val k = salts.size
+        for ((q, e) in vs.withIndex()) {
+            fun blk(i: Int) = res.subList(q * 4 * k + i * k, q * 4 * k + (i + 1) * k)
+            fun d(f: (Run) -> Double, x: List<Run>, y: List<Run>) = (0 until k).sumOf { f(y[it]) - f(x[it]) } / k
+            val a10 = blk(0); val p10 = blk(1); val a20 = blk(2); val p20 = blk(3)
+            val fa = DoubleArray(k) { a10[it].fleet }; val fp = DoubleArray(k) { p10[it].fleet }
+            out.println(("{\"t\":%.2f,\"joint\":%d,\"n\":%d,\"size\":%d,\"dFleet\":%.1f,\"verdict\":\"%s\",\"dSym\":%.1f,\"dAsym\":%.1f," +
+                "\"dDeaths\":%.2f,\"dFleet20\":%.1f,\"dSym20\":%.1f,\"dAsym20\":%.1f,\"dDeaths20\":%.2f}").format(snap.time, e.key, e.value.size,
+                opts.members[e.key]?.size ?: opts.ships.size, d({ it.fleet }, a10, p10), Score.accept(fa, fp).name, d({ it.sym }, a10, p10),
+                d({ it.asym }, a10, p10), d({ it.deaths.toDouble() }, a10, p10), d({ it.fleet }, a20, p20), d({ it.sym }, a20, p20),
+                d({ it.asym }, a20, p20), d({ it.deaths.toDouble() }, a20, p20)))
+        }
+    }
+
     fun run(snap: Snapshot, opts: Options, d4: Decision) {
         val backs = d4.intents.filter { it.value.stance == Stance.BACK }.keys.sorted()
         if (backs.isEmpty()) return
         val long = Snapshot(snap.time, snap.ships, SimParams(snap.params.steps * 2), snap.targetingRadius, snap.ownTargetRadius,
             snap.inputs, snap.cat, snap.extraDefenses, snap.extraPointDefense, snap.settings, snap.vanilla, snap.mapHalfW, snap.mapHalfH,
             snap.obstacles, snap.avoid0, snap.avoid1, snap.aitSettings)
+        joint(snap, long, opts, d4, backs)
         val jobs = ArrayList<() -> Run>()
         for (id in backs) {
             val press = d4.intents + (id to opts.normalize(id, d4.intents[id]!!.copy(stance = Stance.PRESS)))
