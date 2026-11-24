@@ -801,7 +801,6 @@ class VanillaSim(
         // each gun's ship; the missile sims in the map's order with their target's owner (the PD hold)
         val gunAgent = Array(guns.size) { agentById[guns[it].id] }
         val gunFighter = Array(guns.size) { fighterById[guns[it].id] }
-        for (gk in guns.indices) if (gunFighter[gk] != null) guns[gk].volley.fighterGun = true
         // per gun, per agent index: that agent's index in the gun's targets, or -1
         val gunIndex = Array(guns.size) { gk -> IntArray(agents.size) { k -> guns[gk].index[agents[k].id] ?: -1 } }
         val missileEntries = missiles.entries.toList()

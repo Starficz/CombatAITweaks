@@ -52,16 +52,13 @@ class Volley(
     aitStagger: Boolean = false,
     staggerThreshold: Float = 4.5f,
 ) {
-    /** The shooter is a fighter ([Gunnery.fighterGun]). */
-    var fighterGun: Boolean
-        get() = gunnery.fighterGun
-        set(v) { gunnery.fighterGun = v }
-
     private val gunnery = Gunnery(
         shooter, timeline, autoUseSystem, shipRadius, aimFallback,
         aitLead, hasShield, aitDamageRules, aitNeedlerFix, aitStrictLessVsShields, aitFinisherBeams, aitHef,
         aitStagger, staggerThreshold,
     )
+    // a fighter's guided missiles fly at its target ([Gunnery.MissileTarget])
+    init { gunnery.fighterGun = discipline?.fighter == true }
     /** The shooter's time mult this step (a phase ship's changes as it cloaks). */
     var timeMult: Float
         get() = gunnery.timeMult
