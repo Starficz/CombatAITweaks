@@ -843,10 +843,12 @@ private fun applyFortressStage(fs: Fortress, st: DefenseResolver.Stepper, stages
 
 /**
  * Vanilla's EMP AI trigger (L.java:15-59, _c91.getPotentialTargets(false)): with flux <= 0.9 (before the use's
- * cost) and not down, an enemy missile within 500, an enemy fighter within the radii + 500, or an enemy ship (not
- * phased) within the radii + 500 whose engines (its rear) lie within 500 + my radius and aren't behind its raised
- * shield (unless its flux > 0.95). The sim fired it whenever ready with its target within 600 (n50: CAT Omens 0.98
- * vs 0.67 real per 10 s; a real Omen facing a shielded Kite held it 13 s). Returns the ship trigger's agent index,
+ * cost) and not down, an enemy missile within 500, an enemy fighter within 500, or an enemy ship (not
+ * phased) within the radii + 500 whose engines (its rear) lie within 500 and aren't behind its raised
+ * shield (unless its flux > 0.95). Each part (a missile, a ship's or fighter's engines) within the range of the emitter
+ * (systems/D.java:182-230: the emitter slot, ~35 su from the centre on a Shade or Omen; the sim took the range + my
+ * radius: Shades used it 0.52 per 10 s vs 0.25 real, on missiles 500-560 out). The sim fired it whenever ready with
+ * its target within 600 (n50: CAT Omens 0.98 vs 0.67 real per 10 s; a real Omen facing a shielded Kite held it 13 s). Returns the ship trigger's agent index,
  * -1 for a missile / fighter trigger, -2 for none.
  */
 internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Float): Int {
@@ -861,7 +863,7 @@ internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Fl
         val f = Math.toRadians(e.body.facing.toDouble())
         val rx = e.body.x - cos(f).toFloat() * e.ship.collisionRadius * 0.8f
         val ry = e.body.y - sin(f).toFloat() * e.ship.collisionRadius * 0.8f
-        if (length(rx - b.x, ry - b.y) > range + a.ship.collisionRadius) continue
+        if (length(rx - b.x, ry - b.y) > range) continue
         val est = e.stepper
         val edef = e.def
         if (est != null && edef != null && est.shieldUp && e.flux() <= 0.95f) {
@@ -874,11 +876,11 @@ internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Fl
     if (ship >= 0) return ship
     for (f in fighters) {
         if (f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
-        if (length(f.body.x - b.x, f.body.y - b.y) <= a.ship.collisionRadius + f.ship.collisionRadius + range) return -1
+        if (length(f.body.x - b.x, f.body.y - b.y) <= range) return -1
     }
     val xy = missileXY(a.owner)
     var k = 0
-    while (k < xy.size) { if (length(xy[k] - b.x, xy[k + 1] - b.y) <= range + a.ship.collisionRadius) return -1; k += 2 }
+    while (k < xy.size) { if (length(xy[k] - b.x, xy[k + 1] - b.y) <= range) return -1; k += 2 }
     return -2
 }
 
