@@ -265,6 +265,8 @@ class MissileSim(
     private val live = ArrayList<Flight>()
     private val liveQueue = ArrayDeque<InFlightMissile>()
     private val liveSubShots = ArrayList<InFlightShot>()
+    /** Each of [liveSubShots]' launching ship (its missile's [InFlightMissile.sourceId]): its hits are that ship's. */
+    private val liveSubSources = ArrayList<String>()
 
     /**
      * Vanilla's missile-threat count (N.java:2761-2808) over this sim's live missiles, for a ship at (x, y) moving at
@@ -582,7 +584,9 @@ class MissileSim(
         while (k < live.size) {
             val f = live[k]
             var done = false
+            val subs0 = liveSubShots.size
             while (f.next <= i && !done) { done = stepFlight(f, f.next, liveQueue, liveSubShots); f.next++ }
+            for (q in subs0 until liveSubShots.size) liveSubSources += f.m.sourceId
             if (done) {
                 if (f.m.info.dem == null && hits.isNotEmpty() && hits[hits.size - 1].sourceId == f.m.sourceId) arrived++
                 live[k] = live[live.size - 1]; live.removeAt(live.size - 1)
@@ -597,11 +601,13 @@ class MissileSim(
             hits += pool.hit(
                 time = shot.delay + d / speed, damage = shot.damage, hitStrength = shot.hitStrength, emp = shot.emp,
                 kind = shot.kind, delivery = shot.delivery, softFlux = shot.softFlux, conservative = false,
-                fromX = shot.x, fromY = shot.y, sourceId = IN_FLIGHT,
+                // the MIRV's launcher, as the trace credits the warheads' hits (they used to be no one's: a Shrike's
+                // Sabot hits counted in nobody's landed damage, vv-capture5 seed 5)
+                fromX = shot.x, fromY = shot.y, sourceId = liveSubSources.getOrElse(sk) { IN_FLIGHT },
             )
             audit?.subShotHit(shot, hits[hits.size - 1])
         }
-        liveSubShots.clear()
+        liveSubShots.clear(); liveSubSources.clear()
     }
 
     /**
