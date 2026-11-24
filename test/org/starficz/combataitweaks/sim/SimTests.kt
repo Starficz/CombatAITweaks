@@ -25,14 +25,14 @@ internal fun ship(
     reach: Float = 700f, engagement: Float = 700f, bestOffset: Float = 0f, system: SystemInfo? = null,
     silence: Float = 0f, parent: String? = null, offDist: Float = 0f, offAngle: Float = 0f,
     carrier: String? = null, wingRange: Float = 0f, maneuverTarget: String? = null, maneuverRange: Float? = null,
-    gunReach: Float = reach, mass: Float = 0f,
+    gunReach: Float = reach, mass: Float = 0f, shipTarget: String? = null,
 ) = SimShip(
     id, owner, hull, radius, x, y, vx, vy, facing, 0f,
     maxSpeed, accel, decel, turnAccel, maxTurn, 1f, maxSpeed,
     silence, 0f, false, system,
     reach, engagement, bestOffset, maneuverTarget, maneuverRange,
     carrier, wingRange, parent, offDist, offAngle, 0f,
-    gunReach = gunReach, mass = mass,
+    gunReach = gunReach, mass = mass, shipTargetId = shipTarget,
 )
 
 private fun weapon(
