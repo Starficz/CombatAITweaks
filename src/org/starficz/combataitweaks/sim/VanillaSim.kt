@@ -890,6 +890,9 @@ class VanillaSim(
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
                 }
             }
+            // the map's push-back at its edges (Motion.mapPush; not on given paths, not leaving on the travel drive)
+            for (a in agents) if (catTl[a.index] == null && oraclePath[a.index] == null && !a.travel && alive(a))
+                Motion.mapPush(a.body, a.lim, snap.mapHalfW, snap.mapHalfH, DT, (a.stepper?.engineMult ?: 1f) <= 0f)
             if (fighters.isNotEmpty()) flyFighters(fighters, time)
             if (field.fogOn && i % FieldState.FOG_STEPS == 0) updateFog()
             for (a in agents) {

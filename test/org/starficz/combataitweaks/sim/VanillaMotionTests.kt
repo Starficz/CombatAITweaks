@@ -2,7 +2,7 @@ package org.starficz.combataitweaks.sim
 
 // Unit tests for the vanilla sim's motion-side rules fixed from the vanilla-vs-vanilla captures (vv2, 2026-11-23):
 // pickManeuver's fallback target, the behaviour module's stalled back-off range, the map border's first pick and
-// escape heading.
+// escape heading, the map's push-back at its edges.
 
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.MV_MOVE
@@ -17,6 +17,7 @@ internal fun vanillaMotionTests() {
     stalledReachTests()
     borderFirstPickTests()
     borderEscapeTests()
+    mapPushTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -108,4 +109,23 @@ private fun borderEscapeTests() {
     check(off(border) < off(plain) - 30f, "escape heading, AVOIDING_BORDER: turned toward the map centre") {
         "plain $plain border $border"
     }
+}
+
+private fun mapPushTests() {
+    val lim = org.starficz.combataitweaks.sim.motion.EngineLimits(60f, 40f, 20f, 0.75f, 20f, 30f)
+    // inside the band (8,850 of 9,000): 1 s of frames gains max(60, 80, 25) = 80 toward the centre, the bleed holding it
+    // at max speed once it is over (CombatMap.advance, _c91.java:127-176, RC7)
+    val b = org.starficz.combataitweaks.sim.motion.Body(0f, 8850f, 0f, 0f, 90f, 0f)
+    repeat(20) { org.starficz.combataitweaks.sim.motion.Motion.mapPush(b, lim, 9000f, 9000f, 0.05f, false) }
+    check(b.vy < -55f && b.vy > -61f && kotlin.math.abs(b.vx) < 1e-3f, "map push: toward the centre, capped near max speed") {
+        "v ${b.vx}, ${b.vy}"
+    }
+    // outside the band: nothing
+    val c = org.starficz.combataitweaks.sim.motion.Body(0f, 8700f, 30f, 40f, 90f, 0f)
+    org.starficz.combataitweaks.sim.motion.Motion.mapPush(c, lim, 9000f, 9000f, 0.05f, false)
+    check(c.vx == 30f && c.vy == 40f, "map push: none 300 inside the edge")
+    // unknown map (older snapshots): nothing
+    val e = org.starficz.combataitweaks.sim.motion.Body(0f, 8900f, 0f, 0f, 90f, 0f)
+    org.starficz.combataitweaks.sim.motion.Motion.mapPush(e, lim, 0f, 0f, 0.05f, false)
+    check(e.vy == 0f, "map push: none without map bounds")
 }
