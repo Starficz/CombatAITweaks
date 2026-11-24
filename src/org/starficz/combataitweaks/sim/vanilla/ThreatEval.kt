@@ -95,6 +95,8 @@ internal class VsState(n: Int) {
     /** This step's missileDir (world angle, NaN: none) and the step it was computed for. */
     var missileDir = Float.NaN
     var missileStep = -1
+    /** The shield AIs' missileDir with its hold ([shieldMissileDir], VentShields.kt); made on first use. */
+    var missileScan: MissileDirScan? = null
 
     // vent module
     var highLimit = -1f
