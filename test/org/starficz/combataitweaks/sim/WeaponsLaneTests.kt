@@ -138,6 +138,23 @@ internal fun weaponsLaneTests() {
     val plain = gun(FloatArray(0))
     near(barrelOffset(plain, Gunnery.WeaponState(plain)), 0f, 0f, "barrels: no offsets captured -> 0")
 
+    // MissileAI.java:47-66: a guided MissileAI missile flies at its source's ship target (fighters' only, in the sim)
+    fun launcher(ai: String, mode: FireMode) = SimWeapon(
+        0f, 0f, 0f, 180f, 360f, 0f, 900f, mode, 200f, 0f, DamageKind.HIGH_EXPLOSIVE,
+        softFlux = false, chargeUp = 0f, burstSize = 1, burstDelay = 0f, burstDuration = 0f, cooldown = 1f,
+        fluxCost = 0f, phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0, disabledFor = 0f,
+        ammo = 10, maxAmmo = 10, ammoPerSecond = 0f, reloadSize = 0f, speed = 400f, spread = 0f,
+        conservative = false, noAim = true, missile = MissileInfo(maxSpeed = 500f, acceleration = 500f, maxTurnRate = 120f,
+            turnAcceleration = 240f, launchSpeed = 50f, maxFlightTime = 5f, flameoutTime = 0f, fadeTime = 0.5f, armingTime = 0f,
+            noCollisionWhileFading = false, reduceDamageWhileFading = false, aiType = ai),
+        sustainedDps = 200f, group = 0, aitAutofire = false)
+    val swarmer = launcher("MISSILE", FireMode.GUIDED_MISSILE)
+    check(Gunnery.MissileTarget.missileFliesAtShipTarget(swarmer, true), "missile target: a fighter's Swarmer -> its target")
+    check(!Gunnery.MissileTarget.missileFliesAtShipTarget(swarmer, false), "missile target: a ship's keeps the weapon's")
+    check(!Gunnery.MissileTarget.missileFliesAtShipTarget(launcher("ROCKET", FireMode.PROJECTILE), true), "missile target: rockets keep theirs")
+    check(!Gunnery.MissileTarget.missileFliesAtShipTarget(launcher("HEATSEEKER", FireMode.GUIDED_MISSILE), true), "missile target: other AIs keep theirs")
+    check(!Gunnery.MissileTarget.missileFliesAtShipTarget(plain, true), "missile target: guns -> no")
+
     // missile guidance (MissileAI.java:216-221, MissileTwoStageSecondUnguidedAI.java:160-165): lead mult 1.5 - 0.5 g,
     // extra g x half the max speed (two-stage: the full max speed), g = min(1, stat); not captured -> 1 and half
     val lt = FloatArray(2)
