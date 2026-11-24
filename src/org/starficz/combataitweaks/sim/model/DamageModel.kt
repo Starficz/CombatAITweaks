@@ -179,6 +179,38 @@ class MissileInfo(
     fun withMaxSpeed(v: Float) = MissileInfo(v, acceleration, maxTurnRate, turnAcceleration, launchSpeed, maxFlightTime,
         flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange, mirv, dem,
         hitpoints, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay)
+
+    /** This flight model under the launcher ship's missile stats (Missile.java:237-301), recursively on MIRV submunitions. */
+    fun withBoost(
+        speed: Bonus,
+        health: Bonus,
+        accel: Bonus = Bonus.NONE,
+        turnRate: Bonus = Bonus.NONE,
+        turnAccel: Bonus = Bonus.NONE,
+        range: Bonus = Bonus.NONE,
+    ): MissileInfo {
+        val m = mirv?.let { mv ->
+            val subM = mv.sub.missile
+            val newSubM = subM?.withBoost(speed, Bonus.NONE, accel, turnRate, turnAccel, range)
+            val newSub = if (newSubM === subM) mv.sub else SubmunitionInfo(mv.sub.damage, mv.sub.emp, mv.sub.kind, newSubM, mv.sub.speed)
+            val newMirvHp = if (mv.hitpoints > 0f && health !== Bonus.NONE) health.apply(mv.hitpoints) else mv.hitpoints
+            if (newSub === mv.sub && newMirvHp == mv.hitpoints) mv
+            else MirvInfo(mv.splitRange, mv.minTimeToSplit, mv.numShots, mv.arc, mv.arcOffset, mv.spreadSpeed,
+                mv.evenSpread, newSub, mv.projectileRange, mv.splitRangeRange, mv.spreadSpeedRange,
+                mv.spreadInaccuracy, mv.canSplitEarly, newMirvHp)
+        }
+        val newSpeed = if (!isMine && speed !== Bonus.NONE) speed.apply(maxSpeed) else maxSpeed
+        val newAcc = if (!isMine && accel !== Bonus.NONE) accel.apply(acceleration) else acceleration
+        val newTurn = if (!isMine && turnRate !== Bonus.NONE) turnRate.apply(maxTurnRate) else maxTurnRate
+        val newTurnAcc = if (!isMine && turnAccel !== Bonus.NONE) turnAccel.apply(turnAcceleration) else turnAcceleration
+        val newFlight = if (!isMine && range !== Bonus.NONE) {
+            maxFlightTime * (1f + range.percent / 100f) * range.mult + range.flat / kotlin.math.max(1f, newSpeed)
+        } else maxFlightTime
+        val newHp = if (hitpoints > 0f && health !== Bonus.NONE) health.apply(hitpoints) else hitpoints
+        return MissileInfo(newSpeed, newAcc, newTurn, newTurnAcc, launchSpeed, newFlight,
+            flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange,
+            m, dem, newHp, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay)
+    }
 }
 
 /** A MIRV's split rules (vanilla MirvAI) and what it splits into. Random ranges are replaced by their midpoints. */
@@ -198,6 +230,8 @@ class MirvInfo(
     val spreadSpeedRange: Float = 0f,
     val spreadInaccuracy: Float = 0f,
     val canSplitEarly: Boolean = false,
+    /** MirvAI behaviorSpec.hitpoints for spawned submunitions; 0 unknown (older snapshots). */
+    val hitpoints: Float = 0f,
 )
 
 class SubmunitionInfo(
@@ -483,6 +517,13 @@ class SimShooter(
     val autofireOn: Int = -1,
     /** Prior flux-level samples (~0.5 s apart, oldest first) leading up to the snapshot. */
     val fluxHistory: FloatArray = FloatArray(0),
+    /** The ship's missile hitpoints bonus (MutableShipStatsAPI.getMissileHealthBonus), on missile/MIRV HP. */
+    val missileHealth: Bonus = Bonus.NONE,
+    /** Missile engine and range bonuses (Missile.java:240-244, :296-297; e.g. ECCM Package). */
+    val missileAccel: Bonus = Bonus.NONE,
+    val missileTurnRate: Bonus = Bonus.NONE,
+    val missileTurnAccel: Bonus = Bonus.NONE,
+    val missileRange: Bonus = Bonus.NONE,
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f

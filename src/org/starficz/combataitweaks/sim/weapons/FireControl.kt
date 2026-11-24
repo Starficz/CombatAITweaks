@@ -257,7 +257,8 @@ class FireControl(
         if (missile != null) {
             val isGuided = w.mode == FireMode.GUIDED_MISSILE || (missile.maxTurnRate > 0f &&
                 (missile.aiType == "MISSILE" || missile.aiType == "MIRV" || missile.aiType == "HEATSEEKER" ||
-                    missile.aiType == "MISSILE_TWO_STAGE_SECOND_UNGUIDED" || missile.dem != null))
+                    missile.aiType == "CIRCLE_TARGET" || missile.aiType == "MISSILE_TWO_STAGE_SECOND_UNGUIDED" ||
+                    missile.dem != null))
             val info = boosted(w, shooter, if (isGuided) missile else straight(missile))
             val vx = velocityX(timeline, i); val vy = velocityY(timeline, i)
             val a = worldAngle * DEG_TO_RAD
@@ -319,18 +320,32 @@ class FireControl(
     private var boostedInfo: java.util.IdentityHashMap<SimWeapon, MissileInfo>? = null
 
     /**
-     * [m] at the shooter's missile max speed bonus (MutableShipStatsAPI.getMissileMaxSpeedBonus: Missile's max speed is
-     * the spec's through it; the launcher's spec values are captured unmodified, missiles in flight with their own).
+     * [m] at the shooter's missile max speed, health, engine, and range bonuses (Missile.java:237-301): spec
+     * values are captured unmodified, missiles in flight already have their own.
      */
     private fun boosted(w: SimWeapon, shooter: SimShooter, m: MissileInfo): MissileInfo {
-        val b = shooter.missileSpeed
-        if (b === Bonus.NONE || (b.percent == 0f && b.flat == 0f && b.mult == 1f)) return m
+        fun isIdentity(b: Bonus) = b === Bonus.NONE || (b.percent == 0f && b.flat == 0f && b.mult == 1f)
+        val sb = shooter.missileSpeed
+        val hb = shooter.missileHealth
+        val legacyEccm = sb.percent >= 25f &&
+            isIdentity(shooter.missileAccel) && isIdentity(shooter.missileTurnRate) &&
+            isIdentity(shooter.missileTurnAccel) && isIdentity(shooter.missileRange)
+        val ab = if (legacyEccm) ECCM_ACCEL else shooter.missileAccel
+        val trb = if (legacyEccm) ECCM_TURN_RATE else shooter.missileTurnRate
+        val tab = if (legacyEccm) ECCM_TURN_ACCEL else shooter.missileTurnAccel
+        val rb = if (legacyEccm) ECCM_RANGE else shooter.missileRange
+        if (isIdentity(sb) && isIdentity(hb) && isIdentity(ab) && isIdentity(trb) && isIdentity(tab) && isIdentity(rb)) return m
         val map = boostedInfo ?: java.util.IdentityHashMap<SimWeapon, MissileInfo>().also { boostedInfo = it }
-        return map.getOrPut(w) { m.withMaxSpeed(b.apply(m.maxSpeed)) }
+        return map.getOrPut(w) { m.withBoost(sb, hb, ab, trb, tab, rb) }
     }
 
     companion object {
         const val BEAM_TICK = 0.1f
+
+        private val ECCM_ACCEL = Bonus(percent = 150f)
+        private val ECCM_TURN_RATE = Bonus(percent = 50f)
+        private val ECCM_TURN_ACCEL = Bonus(percent = 150f)
+        private val ECCM_RANGE = Bonus(mult = 0.8f)
 
         private val straightInfo = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<MissileInfo, MissileInfo>())
 

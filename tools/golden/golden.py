@@ -27,7 +27,8 @@ PROJECT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.dirname(HERE))
 import tune_queue as tq  # noqa: E402
 
-MODEL = "v3plan12"
+# GOLDEN_MODEL: another replay model, e.g. "vanilla" for a vanilla-vs-vanilla capture (no CAT ships: v3plan12 skips those)
+MODEL = os.environ.get("GOLDEN_MODEL") or "v3plan12"
 BUILD = os.path.join(os.environ.get("TEMP", PROJECT), "cat-golden-build")
 
 
@@ -43,7 +44,7 @@ def golden_root():
 
 
 def trace_folders():
-    """(name, folder) per seed: traces.txt lists run folders under work/tune-runs; every seed*-cat-* inside is one."""
+    """(name, folder) per seed: traces.txt lists run folders under work/tune-runs; every seed*-cat-* (or seed*-vanilla-*: a vanilla-vs-vanilla capture) inside is one."""
     runs = os.path.join(work(), "tune-runs")
     out = []
     # GOLDEN_TRACES: another list file (same format) to replay instead, e.g. an A/B arm's runs
@@ -57,7 +58,7 @@ def trace_folders():
         tag = re.search(r"-(n\d+\w*)-", line + "-")
         tag = tag.group(1) if tag else line
         for seed in sorted(os.listdir(run_dir)):
-            m = re.match(r"seed(\d+)-cat-", seed)
+            m = re.match(r"seed(\d+)-(?:cat|vanilla)-", seed)
             if m:
                 out.append((f"{tag}_s{m.group(1)}", os.path.join(run_dir, seed)))
     return out

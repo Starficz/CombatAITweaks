@@ -298,6 +298,11 @@ object SnapshotCodec {
         w.key("attackLocks"); w.floats(x.attackLocks)
         w.key("autofireOn"); w.int(x.autofireOn)
         w.key("fluxHistory"); w.floats(x.fluxHistory)
+        w.key("missileHealth"); encBonus(w, x.missileHealth)
+        w.key("missileAccel"); encBonus(w, x.missileAccel)
+        w.key("missileTurnRate"); encBonus(w, x.missileTurnRate)
+        w.key("missileTurnAccel"); encBonus(w, x.missileTurnAccel)
+        w.key("missileRange"); encBonus(w, x.missileRange)
         w.endObj()
     }
 
@@ -328,6 +333,11 @@ object SnapshotCodec {
         attackLocks = if (o.has("attackLocks")) o.floats("attackLocks") else FloatArray(0),
         autofireOn = if (o.has("autofireOn")) o.i("autofireOn") else -1,
         fluxHistory = if (o.has("fluxHistory")) o.floats("fluxHistory") else FloatArray(0),
+        missileHealth = if (o.has("missileHealth")) decBonus(o.obj("missileHealth")) else Bonus.NONE,
+        missileAccel = if (o.has("missileAccel")) decBonus(o.obj("missileAccel")) else Bonus.NONE,
+        missileTurnRate = if (o.has("missileTurnRate")) decBonus(o.obj("missileTurnRate")) else Bonus.NONE,
+        missileTurnAccel = if (o.has("missileTurnAccel")) decBonus(o.obj("missileTurnAccel")) else Bonus.NONE,
+        missileRange = if (o.has("missileRange")) decBonus(o.obj("missileRange")) else Bonus.NONE,
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {
@@ -592,6 +602,7 @@ object SnapshotCodec {
         w.key("spreadSpeedRange"); w.num(x.spreadSpeedRange)
         w.key("spreadInaccuracy"); w.num(x.spreadInaccuracy)
         w.key("canSplitEarly"); w.bool(x.canSplitEarly)
+        w.key("hitpoints"); w.num(x.hitpoints)
         w.endObj()
     }
 
@@ -609,6 +620,7 @@ object SnapshotCodec {
         spreadSpeedRange = if (o.has("spreadSpeedRange")) o.f("spreadSpeedRange") else 0f,
         spreadInaccuracy = if (o.has("spreadInaccuracy")) o.f("spreadInaccuracy") else 0f,
         canSplitEarly = if (o.has("canSplitEarly")) o.b("canSplitEarly") else false,
+        hitpoints = if (o.has("hitpoints")) o.f("hitpoints") else 0f,
     )
 
     fun encSubmunitionInfo(w: JsonW, x: SubmunitionInfo) {

@@ -804,10 +804,10 @@ class VanillaSim(
         missilesInbound = { a, within, buf -> missileOfAgent[a.index]?.inbound(a.body.x, a.body.y, a.body.vx, a.body.vy, within, buf) ?: 0 }
         missileHeavy = { a, range ->
             var n = 0
-            for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) n += missileSims[mk].heavyCount(a.body.x, a.body.y, range)
+            for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) n += missileSims[mk].heavyCount(a.body.x, a.body.y, range, a.body.vx, a.body.vy)
             n
         }
-        missileHeavyAt = { a, range -> missileOfAgent[a.index]?.heavyCount(a.body.x, a.body.y, range) ?: 0 }
+        missileHeavyAt = { a, range -> missileOfAgent[a.index]?.heavyCount(a.body.x, a.body.y, range, a.body.vx, a.body.vy) ?: 0 }
         // CAT ships' targets; the oracle's paths (CAT ships on one fly it instead of steering)
         val catTl = Array(agents.size) { k -> if (agents[k].cat) catPaths?.get(agents[k].id) else null }
         val oraclePath = Array(agents.size) { k -> if (agents[k].cat) null else catPaths?.get(agents[k].id) }

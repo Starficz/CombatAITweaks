@@ -9,6 +9,7 @@ import org.starficz.combataitweaks.capture.captureMotion
 import org.starficz.combataitweaks.capture.captureVanilla
 import org.starficz.combataitweaks.capture.captureAvoid
 import org.starficz.combataitweaks.capture.captureHulks
+import org.starficz.combataitweaks.capture.tickCaptureHistory
 import org.starficz.combataitweaks.trace.TraceRecorder
 import org.starficz.combataitweaks.sim.model.DT
 import org.starficz.combataitweaks.sim.motion.Pursuit
@@ -192,7 +193,25 @@ class Planner private constructor() {
         checkCrRetreat(engine)
         val ids = HashSet<String>()
         for (s in engine.ships) if (s.isAlive && !s.isHulk && !s.isRetreating && V3Ships.of(s) != null) ids += s.id
-        if (ids.isEmpty()) return
+        if (ids.isEmpty()) {
+            val rec = TraceRecorder.get(engine)
+            if (rec != null && engine.ships.any { !it.isFighter && !it.isHulk && it.isAlive && it.owner == 0 } &&
+                engine.ships.any { !it.isFighter && !it.isHulk && it.isAlive && it.owner == 1 }) {
+                if (now < lastCapture || now - lastCapture >= Tuning.snapshotInterval) {
+                    lastCapture = now
+                    engine.tickCaptureHistory()
+                }
+                if (rec.snapshotDue(now)) {
+                    try {
+                        capture(engine, emptySet(), now)
+                    } catch (e: Throwable) {
+                        failures++
+                        Global.getLogger(Planner::class.java).error("CAT v3: vanilla trace snapshot capture failed", e)
+                    }
+                }
+            }
+            return
+        }
         ensureThread()
 
         val recorder = TraceRecorder.get(engine)

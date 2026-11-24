@@ -306,6 +306,8 @@ internal fun damage() {
     noFluxDiscipline()
     upkeepAfterHits()
     upkeepOverMax()
+    mirvAndDemTests()
+    eccmMissileTests()
     defenseSystems()
     var worst = 0.0
     for (i in 0 until 3600) {
@@ -1011,4 +1013,212 @@ private fun upkeepOverMax() {
     forcedVolley.aimAt = intArrayOf(0); forcedVolley.hold = booleanArrayOf(false); forcedVolley.force = booleanArrayOf(true)
     forcedVolley.step(0, fallGate)
     check(fastLateral.launched.size == 1, "forcedMissile: force[k]=true launches tight hardpoint missile cleanly")
+}
+
+private fun mirvAndDemTests() {
+    // 7) heavyCount keeps receding DEMs in WAIT (etaMod < 0) and relative-closing missiles, but drops receding DEMs in FIRE
+    val demHeavy = DemInfo(
+        minDelay = 1f, triggerDistance = 725f, preferredMin = 725f, preferredMax = 725f, turnRateBoost = 100f,
+        targetingArc = 10f, targetingTime = 3f, firingTime = 1f, allowedDriftFraction = 0.33f,
+        payloadIsBeam = true, payloadDamage = 8000f, payloadEmp = 0f, payloadKind = DamageKind.ENERGY,
+        payloadSoftFlux = true, payloadDuration = 0.5f,
+    )
+    val demInfo = MissileInfo(maxSpeed = 150f, acceleration = 400f, maxTurnRate = 50f, turnAcceleration = 150f,
+        launchSpeed = 0f, maxFlightTime = 12.5f, flameoutTime = 4f, fadeTime = 0.5f, armingTime = 0f,
+        noCollisionWhileFading = false, reduceDamageWhileFading = false, isMine = false, mineRange = 0f,
+        mirv = null, dem = demHeavy, hitpoints = 600f, radius = 12f, aiType = "MISSILE")
+    val waitSim = MissileSim(defense(id = "P", shieldOn = false), 0, still(10))
+    waitSim.launch(InFlightMissile(500f, 0f, -100f, 0f, 180f, 0f, 1, 4000f, 0f, DamageKind.ENERGY, true, demInfo, 1f, "P", demState = DemState.WAIT))
+    check(waitSim.heavyCount(1000f, 0f, 3500f, 0f, 0f) == 1,
+        "heavyCount: counts receding DEM while etaMod < 0 (DemState.WAIT)")
+    val fireSim = MissileSim(defense(id = "P", shieldOn = false), 0, still(10))
+    fireSim.launch(InFlightMissile(500f, 0f, -100f, 0f, 180f, 0f, 1, 4000f, 0f, DamageKind.ENERGY, true, demInfo, 1f, "P", demState = DemState.FIRE))
+    check(fireSim.heavyCount(1000f, 0f, 3500f, 0f, 0f) == 0,
+        "heavyCount: drops receding DEM once etaMod == 0 (DemState.FIRE)")
+    val relSim = MissileSim(defense(id = "P", shieldOn = false), 0, still(10))
+    val stdInfo = missileInfo(turn = 75f)
+    relSim.launch(InFlightMissile(500f, 0f, -100f, 0f, 180f, 0f, 1, 1000f, 0f, DamageKind.HIGH_EXPLOSIVE, false, stdInfo, 1f, "P"))
+    check(relSim.heavyCount(1000f, 0f, 3500f, 0f, 0f) == 0 && relSim.heavyCount(1000f, 0f, 3500f, -200f, 0f) == 1,
+        "heavyCount: uses relative closing speed with target velocity")
+
+    // 8) CIRCLE_TARGET curves around target instead of flying straight in (Hydra warheads)
+    val circleInfo = MissileInfo(maxSpeed = 200f, acceleration = 400f, maxTurnRate = 200f, turnAcceleration = 800f,
+        launchSpeed = 50f, maxFlightTime = 10f, flameoutTime = 4f, fadeTime = 0.5f, armingTime = 0f,
+        noCollisionWhileFading = false, reduceDamageWhileFading = false, isMine = false, mineRange = 0f,
+        mirv = null, dem = null, hitpoints = 50f, radius = 8f, aiType = "CIRCLE_TARGET")
+    val circleTl = Timeline(40)
+    val circleSim = MissileSim(defense(id = "P", shieldOn = false), 0, circleTl)
+    val liveCircle = ArrayList<String>()
+    circleSim.launch(InFlightMissile(400f, 0f, 0f, 150f, 90f, 0f, 1, 500f, 0f, DamageKind.ENERGY, false, circleInfo, 0.5f, "P"))
+    for (step in 0 until 40) {
+        circleSim.advanceTo(step)
+        if (circleSim.hasLive()) {
+            val out = org.starficz.combataitweaks.sim.FloatList()
+            circleSim.liveTo(out)
+            if (out.size >= 2) liveCircle += "${out[0]},${out[1]}"
+        }
+    }
+    val lastPt = liveCircle.lastOrNull()?.split(",")?.map { it.toFloat() }
+    val endAngleDeg = if (lastPt != null) kotlin.math.abs(Math.toDegrees(kotlin.math.atan2(lastPt[1].toDouble(), lastPt[0].toDouble()))) else 0.0
+    check(circleSim.hits.isEmpty() && endAngleDeg >= 20.0,
+        "circleTarget: orbits laterally around target instead of flying straight into nose (endDeg=$endAngleDeg)") {
+        "hits=${circleSim.hits} last=$lastPt endDeg=$endAngleDeg"
+    }
+
+    // 9) MIRV missile submunitions inherit mirv.hitpoints (surviving light PD instead of 1 HP)
+    val subOneHp = missileInfo(maxSpeed = 350f, hp = 1f)
+    val mirvWithHp = MissileInfo(maxSpeed = 200f, acceleration = 400f, maxTurnRate = 100f, turnAcceleration = 200f,
+        launchSpeed = 50f, maxFlightTime = 10f, flameoutTime = 4f, fadeTime = 0.5f, armingTime = 0f,
+        noCollisionWhileFading = false, reduceDamageWhileFading = false, isMine = false, mineRange = 0f,
+        mirv = MirvInfo(splitRange = 900f, minTimeToSplit = 0f, numShots = 4, arc = 20f, arcOffset = 0f,
+            spreadSpeed = 200f, evenSpread = true, sub = SubmunitionInfo(500f, 0f, DamageKind.HIGH_EXPLOSIVE, subOneHp, 200f),
+            hitpoints = 250f),
+        dem = null, hitpoints = 400f, radius = 14f, aiType = "MIRV")
+    val lightPd = PointDefense(listOf(pdGun(speed = PdWeapon.BEAM_SPEED, dps = 50f, range = 700f)), 50f)
+    val mirvHpSim = MissileSim(defense(id = "P", shieldOn = false), 0, still(400), pd = lightPd)
+    mirvHpSim.launch(InFlightMissile(800f, 0f, -200f, 0f, 180f, 0f, 1, 1500f, 0f, DamageKind.ENERGY, false, mirvWithHp, 0.5f, "P"))
+    mirvHpSim.advanceTo(200)
+    check(mirvHpSim.hits.size == 4 && mirvHpSim.intercepted == 0,
+        "mirvHp: submunitions inherit mirv.hitpoints=250 and survive 50 DPS PD (hits=${mirvHpSim.hits.size}, int=${mirvHpSim.intercepted})") {
+        "hits=${mirvHpSim.hits.size} intercepted=${mirvHpSim.intercepted}"
+    }
+
+    // 10) Legacy snapshot fallback when mirv.hitpoints == 0f and sub.missile.hitpoints == 1f
+    val legacyMirvHigh = MissileInfo(maxSpeed = 200f, acceleration = 400f, maxTurnRate = 100f, turnAcceleration = 200f,
+        launchSpeed = 50f, maxFlightTime = 10f, flameoutTime = 4f, fadeTime = 0.5f, armingTime = 0f,
+        noCollisionWhileFading = false, reduceDamageWhileFading = false, isMine = false, mineRange = 0f,
+        mirv = MirvInfo(splitRange = 900f, minTimeToSplit = 0f, numShots = 4, arc = 20f, arcOffset = 0f,
+            spreadSpeed = 200f, evenSpread = true, sub = SubmunitionInfo(500f, 0f, DamageKind.HIGH_EXPLOSIVE, subOneHp, 200f),
+            hitpoints = 0f),
+        dem = null, hitpoints = 400f, radius = 14f, aiType = "MIRV")
+    val legacyHighSim = MissileSim(defense(id = "P", shieldOn = false), 0, still(400), pd = lightPd)
+    legacyHighSim.launch(InFlightMissile(800f, 0f, -200f, 0f, 180f, 0f, 1, 1500f, 0f, DamageKind.ENERGY, false, legacyMirvHigh, 0.5f, "P"))
+    legacyHighSim.advanceTo(200)
+    check(legacyHighSim.hits.size == 4 && legacyHighSim.intercepted == 0,
+        "mirvHpLegacy: parent HP 400 fallback caps sub HP at 250 so children survive 50 DPS PD") {
+        "hits=${legacyHighSim.hits.size} intercepted=${legacyHighSim.intercepted}"
+    }
+    val legacyMirvMed = MissileInfo(maxSpeed = 200f, acceleration = 400f, maxTurnRate = 100f, turnAcceleration = 200f,
+        launchSpeed = 50f, maxFlightTime = 10f, flameoutTime = 4f, fadeTime = 0.5f, armingTime = 0f,
+        noCollisionWhileFading = false, reduceDamageWhileFading = false, isMine = false, mineRange = 0f,
+        mirv = MirvInfo(splitRange = 900f, minTimeToSplit = 0f, numShots = 2, arc = 10f, arcOffset = 0f,
+            spreadSpeed = 200f, evenSpread = true, sub = SubmunitionInfo(500f, 0f, DamageKind.FRAGMENTATION, subOneHp, 200f),
+            hitpoints = 0f),
+        dem = null, hitpoints = 150f, radius = 14f, aiType = "MIRV")
+    val medPd = PointDefense(listOf(pdGun(speed = PdWeapon.BEAM_SPEED, dps = 160f, range = 700f)), 50f)
+    val legacyMedSim = MissileSim(defense(id = "P", shieldOn = false), 0, still(400), pd = medPd)
+    legacyMedSim.launch(InFlightMissile(800f, 0f, -200f, 0f, 180f, 0f, 1, 1500f, 0f, DamageKind.FRAGMENTATION, false, legacyMirvMed, 0.5f, "P"))
+    legacyMedSim.advanceTo(200)
+    check(legacyMedSim.intercepted >= 1 && legacyMedSim.hits.size < 2,
+        "mirvHpLegacy: parent HP 150 gives 150 HP submunitions (shot down under 160 DPS PD)") {
+        "hits=${legacyMedSim.hits.size} intercepted=${legacyMedSim.intercepted}"
+    }
+
+    // 11) withBoost / FireControl applies missileHealth to parent & MIRV, missileSpeed to parent & subMissile
+    val boostWpn = gun(mode = FireMode.GUIDED_MISSILE, missile = mirvWithHp, damage = 1500f, ammo = 4)
+    val boostedShooter = SimShooter("S", 1, 0f, 0f, 5000f, 500f, 1f, 0f, FloatArray(6) { 1f },
+        listOf(boostWpn), missileSpeed = Bonus(percent = 25f), missileHealth = Bonus(percent = 25f))
+    val boostFc = FireControl(defense(shieldOn = false), 0, still(10))
+    boostFc.shoot(boostWpn, boostedShooter, Timeline(10), 0, 0.05f, 0f, 0f, 0f, 800f, true, 1f)
+    val launchedBoost = boostFc.launched.single().info
+    near(launchedBoost.maxSpeed, 250f, 0.01f, "withBoost: parent maxSpeed +25%")
+    near(launchedBoost.hitpoints, 500f, 0.01f, "withBoost: parent hitpoints +25%")
+    near(launchedBoost.mirv!!.hitpoints, 312.5f, 0.01f, "withBoost: mirv.hitpoints +25%")
+    near(launchedBoost.mirv!!.sub.missile!!.maxSpeed, 437.5f, 0.01f, "withBoost: sub.missile maxSpeed +25%")
+
+    // 12) SnapshotCodec round-trip preserves MirvInfo.hitpoints and SimShooter.missileHealth
+    val encoded = JsonW().also { SnapshotCodec.encSimShooter(it, boostedShooter) }.sb.toString()
+    val decShooter = SnapshotCodec.decSimShooter(JsonR(encoded).parseObj())
+    near(decShooter.missileHealth.percent, 25f, 0.01f, "codec: SimShooter.missileHealth round-trip")
+    near(decShooter.weapons.single().missile!!.mirv!!.hitpoints, 250f, 0.01f, "codec: MirvInfo.hitpoints round-trip")
+}
+
+private fun eccmMissileTests() {
+    val subWarhead = MissileInfo(
+        maxSpeed = 200f, acceleration = 400f, maxTurnRate = 200f, turnAcceleration = 800f,
+        launchSpeed = 50f, maxFlightTime = 10f, flameoutTime = 4f, fadeTime = 0.5f, armingTime = 0f,
+        noCollisionWhileFading = false, reduceDamageWhileFading = false, isMine = false, mineRange = 0f,
+        mirv = null, dem = null, hitpoints = 1f, radius = 8f, aiType = "CIRCLE_TARGET",
+    )
+    val hydraBase = MissileInfo(
+        maxSpeed = 300f, acceleration = 500f, maxTurnRate = 150f, turnAcceleration = 600f,
+        launchSpeed = 75f, maxFlightTime = 7f, flameoutTime = 4f, fadeTime = 0.5f, armingTime = 0f,
+        noCollisionWhileFading = false, reduceDamageWhileFading = false, isMine = false, mineRange = 0f,
+        mirv = MirvInfo(splitRange = 1025f, minTimeToSplit = 1f, numShots = 6, arc = 180f, arcOffset = 180f,
+            spreadSpeed = 250f, evenSpread = true, sub = SubmunitionInfo(500f, 0f, DamageKind.ENERGY, subWarhead, 250f),
+            hitpoints = 250f),
+        dem = null, hitpoints = 400f, radius = 14f, aiType = "MIRV",
+    )
+    val mineInfo = MissileInfo(
+        maxSpeed = 100f, acceleration = 200f, maxTurnRate = 90f, turnAcceleration = 180f,
+        launchSpeed = 0f, maxFlightTime = 5f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f,
+        noCollisionWhileFading = false, reduceDamageWhileFading = false, isMine = true, mineRange = 150f,
+        hitpoints = 100f, radius = 12f, aiType = "PHASE_MINE",
+    )
+
+    // 1) Explicit bonuses apply to parent & sub.missile, while isMine stays unboosted
+    val explBoosted = hydraBase.withBoost(
+        speed = Bonus(percent = 25f), health = Bonus(percent = 25f),
+        accel = Bonus(percent = 150f), turnRate = Bonus(percent = 50f),
+        turnAccel = Bonus(percent = 150f), range = Bonus(mult = 0.8f),
+    )
+    near(explBoosted.maxSpeed, 375f, 0.01f, "eccm explicit: parent maxSpeed")
+    near(explBoosted.acceleration, 1250f, 0.01f, "eccm explicit: parent accel")
+    near(explBoosted.maxTurnRate, 225f, 0.01f, "eccm explicit: parent turnRate")
+    near(explBoosted.turnAcceleration, 1500f, 0.01f, "eccm explicit: parent turnAccel")
+    near(explBoosted.maxFlightTime, 5.6f, 0.01f, "eccm explicit: parent maxFlightTime")
+    val explSub = explBoosted.mirv!!.sub.missile!!
+    near(explSub.maxSpeed, 250f, 0.01f, "eccm explicit: sub maxSpeed")
+    near(explSub.acceleration, 1000f, 0.01f, "eccm explicit: sub accel")
+    near(explSub.maxTurnRate, 300f, 0.01f, "eccm explicit: sub turnRate")
+    near(explSub.turnAcceleration, 2000f, 0.01f, "eccm explicit: sub turnAccel")
+    near(explSub.maxFlightTime, 8.0f, 0.01f, "eccm explicit: sub maxFlightTime")
+    val mineBoosted = mineInfo.withBoost(Bonus(25f), Bonus(25f), Bonus(150f), Bonus(50f), Bonus(150f), Bonus(mult = 0.8f))
+    near(mineBoosted.maxSpeed, 100f, 0.01f, "eccm mine: maxSpeed untouched")
+    near(mineBoosted.acceleration, 200f, 0.01f, "eccm mine: accel untouched")
+    near(mineBoosted.maxFlightTime, 5f, 0.01f, "eccm mine: maxFlightTime untouched")
+
+    // 2) Legacy ECCM fallback infers +150% accel, +50% turnRate, +150% turnAccel, 0.8x range when only missileSpeed >= 25%
+    val w = gun(mode = FireMode.GUIDED_MISSILE, missile = hydraBase, damage = 1500f, ammo = 10)
+    val legacyShooter = SimShooter("LEG", 1, 0f, 0f, 5000f, 500f, 1f, 0f, FloatArray(6) { 1f },
+        listOf(w), missileSpeed = Bonus(percent = 25f), missileHealth = Bonus(percent = 25f))
+    val legacyFc = FireControl(defense(shieldOn = false), 0, still(10))
+    legacyFc.shoot(w, legacyShooter, Timeline(10), 0, 0.05f, 0f, 0f, 0f, 2000f, true, 1f)
+    val legInfo = legacyFc.launched.single().info
+    near(legInfo.acceleration, 1250f, 0.01f, "eccm legacy: inferred parent accel 1250")
+    near(legInfo.maxTurnRate, 225f, 0.01f, "eccm legacy: inferred parent turnRate 225")
+    near(legInfo.turnAcceleration, 1500f, 0.01f, "eccm legacy: inferred parent turnAccel 1500")
+    near(legInfo.maxFlightTime, 5.6f, 0.01f, "eccm legacy: inferred parent maxFlightTime 5.6")
+    near(legInfo.mirv!!.sub.missile!!.maxTurnRate, 300f, 0.01f, "eccm legacy: inferred sub turnRate 300")
+
+    // 3) SnapshotCodec round-trip preserves all 4 engine/range bonuses
+    val eccmShooter = SimShooter("ECCM", 1, 0f, 0f, 5000f, 500f, 1f, 0f, FloatArray(6) { 1f },
+        listOf(w), missileSpeed = Bonus(percent = 25f), missileHealth = Bonus(percent = 25f),
+        missileAccel = Bonus(percent = 150f), missileTurnRate = Bonus(percent = 50f),
+        missileTurnAccel = Bonus(percent = 150f), missileRange = Bonus(mult = 0.8f))
+    val encEccm = JsonW().also { SnapshotCodec.encSimShooter(it, eccmShooter) }.sb.toString()
+    val decEccm = SnapshotCodec.decSimShooter(JsonR(encEccm).parseObj())
+    near(decEccm.missileAccel.percent, 150f, 0.01f, "codec: missileAccel")
+    near(decEccm.missileTurnRate.percent, 50f, 0.01f, "codec: missileTurnRate")
+    near(decEccm.missileTurnAccel.percent, 150f, 0.01f, "codec: missileTurnAccel")
+    near(decEccm.missileRange.mult, 0.8f, 0.001f, "codec: missileRange")
+
+    // 4) Rear-launched ECCM Hydra MIRV (135 deg off target at 2100 u) splits faster (< 3.0s) than unboosted (> 3.2s)
+    fun firstSplitAt(info: MissileInfo): Float {
+        val mSim = MissileSim(defense(id = "T", shieldOn = false, radius = 220f), 0, still(160, x = 2100f))
+        mSim.launch(InFlightMissile(0f, 0f, -53f, 53f, 135f, 0f, 1, 1500f, 0f, DamageKind.ENERGY, false, info, 0f, "T"))
+        for (step in 0 until 120) {
+            mSim.advanceTo(step)
+            val b = org.starficz.combataitweaks.sim.FloatList()
+            mSim.liveTo(b)
+            if (b.size > 2) return (step + 1) * DT
+        }
+        return Float.MAX_VALUE
+    }
+    val plainSplitAt = firstSplitAt(hydraBase)
+    val eccmSplitAt = firstSplitAt(explBoosted)
+    check(eccmSplitAt in 0f..3.6f && eccmSplitAt + 1.0f <= plainSplitAt,
+        "eccm split: 135-deg Hydra splits >=1s faster with ECCM ($eccmSplitAt) vs plain ($plainSplitAt)") {
+        "eccmSplitAt=$eccmSplitAt plainSplitAt=$plainSplitAt"
+    }
 }

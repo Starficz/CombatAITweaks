@@ -269,12 +269,21 @@ class MissileSim(
         return n
     }
 
+    /** Vanilla's Missile.getEtaModifier (DEMScript.java:186-188, 351; MirvAI.java:89-90): negative while a DEM awaits
+     *  firing (so heavyCount keeps orbiting/drifting DEMs even when closing < 0) or on a DEM-carrying MIRV like Hydra. */
+    private fun etaMod(f: Flight): Float {
+        val info = f.m.info
+        if (info.dem != null) return if (f.dem != DemState.FIRE) -f.demTrigger / max(50f, info.maxSpeed) else 0f
+        if (info.mirv?.sub?.missile?.dem != null) return -f.splitRange / max(50f, info.maxSpeed)
+        return 0f
+    }
+
     /**
      * Vanilla's heavy-missile count (N.java Ô00000(ship, 0, 360, range), RC4 :2858-2890) over this sim's live
-     * missiles, for a ship at (x, y): within [range], damage >= 200 (fragmentation x 0.33), and not receding from the
-     * ship (closing speed >= 0) unless it has no engines (unpowered: mines).
+     * missiles, for a ship at (x, y) moving (vx, vy): within [range], damage >= 200 (fragmentation x 0.33), and either
+     * closing relative to the ship or carrying a negative etaModifier (Orbiting/waiting DEMs, Hydra MIRVs) or a mine.
      */
-    fun heavyCount(x: Float, y: Float, range: Float): Int {
+    fun heavyCount(x: Float, y: Float, range: Float, vx: Float = 0f, vy: Float = 0f): Int {
         var n = 0
         for (k in live.indices) {
             val f = live[k]
@@ -285,8 +294,8 @@ class MissileSim(
             val d2 = dx * dx + dy * dy
             if (d2 > range * range) continue
             val d = sqrt(d2)
-            val closing = if (d > 1e-3f) (f.vx * dx + f.vy * dy) / d else 0f
-            if (closing >= 0f || f.m.info.isMine) n++
+            val closing = if (d > 1e-3f) ((f.vx - vx) * dx + (f.vy - vy) * dy) / d else 0f
+            if (closing >= 0f || etaMod(f) < 0f || f.m.info.isMine) n++
         }
         return n
     }
@@ -326,7 +335,7 @@ class MissileSim(
         val closing = if (d > 1e-3f) ((f.vx - vx) * dx + (f.vy - vy) * dy) / d else 0f
         val speed = sqrt(f.vx * f.vx + f.vy * f.vy)
         val v = closing + max(0f, f.m.info.maxSpeed - speed)
-        return if (v > 1f) d / v else 1000f
+        return if (v > 1f) d / v + etaMod(f) else 1000f
     }
 
     /** The distance from (x, y) to the nearest live step-wise missile in flight (launched, not yet over). */
@@ -605,6 +614,12 @@ class MissileSim(
             val ux = cos(a); val uy = sin(a)
             val subMissile = sub.missile
             if (subMissile != null) {
+                val subHp = when {
+                    mirv.hitpoints > 0f -> mirv.hitpoints
+                    subMissile.hitpoints > 1f -> subMissile.hitpoints
+                    f.m.info.hitpoints > 1f -> min(f.m.info.hitpoints, 250f)
+                    else -> subMissile.hitpoints
+                }
                 queue += InFlightMissile(
                     x = f.x, y = f.y,
                     vx = f.vx + ux * spd, vy = f.vy + uy * spd,
@@ -612,7 +627,8 @@ class MissileSim(
                     facing = normalizeAngle(angleOf(tx - f.x, ty - f.y)), angularVelocity = 0f,
                     owner = f.m.owner, damage = sub.damage, emp = sub.emp, kind = sub.kind, softFlux = false,
                     info = subMissile, flightTime = start, targetId = target.shipId,
-                    conservative = f.m.conservative, sourceId = f.m.sourceId, spawnX = f.x, spawnY = f.y, friendlyFire = f.m.friendlyFire,
+                    conservative = f.m.conservative, sourceId = f.m.sourceId, spawnX = f.x, spawnY = f.y,
+                    friendlyFire = f.m.friendlyFire, hitpoints = subHp,
                 )
                 audit?.missileChild(f.m, queue.last())
             } else {
@@ -684,6 +700,7 @@ class MissileSim(
                 dampTurn(f, info.turnAcceleration)
                 false
             } else if (info.aiType == "HEATSEEKER") { heatseek(f, tx, ty, dist, i); false }
+            else if (info.aiType == "CIRCLE_TARGET") { circleTarget(f, info, tx, ty, dist); false }
             else steer(f, info, tx, ty, tvx, tvy, dist)
             if (brake == null) { f.x += f.vx * DT; f.y += f.vy * DT } else thrust(f, info, brake)
         }
@@ -936,6 +953,28 @@ class MissileSim(
         } else f.finalApproach = true
         val side = sign(shortestRotation(f.facing, bearing))
         turnToward(f, bearing - side * off, info.maxTurnRate, info.turnAcceleration)
+    }
+
+    /** CircleTargetAI (CircleTargetAI.java:90-119, RC4): approaches with course offset outside angledApproachDist,
+     *  then curves smoothly up to 90 deg off the bearing to orbit around target.hitRadius + circleRadius. */
+    private fun circleTarget(f: Flight, info: MissileInfo, tx: Float, ty: Float, dist: Float) {
+        if (f.flight >= f.nextRoll) {
+            f.nextRoll = f.flight + 1f + 2f * f.roll()
+            f.offset = (15f + 15f * f.roll()) * (if (f.roll() < 0.5f) -1f else 1f)
+        }
+        val circleR = if (info.dem != null) 25f else 250f
+        val angledR = if (info.dem != null) 1050f else 450f
+        val rCircle = target.hitRadius + circleR
+        val rAngle = target.hitRadius + angledR
+        val bearing = angleOf(tx - f.x, ty - f.y)
+        val velAng = if (f.vx * f.vx + f.vy * f.vy >= 100f) angleOf(f.vx, f.vy) else f.facing
+        val side = -sign(shortestRotation(velAng, bearing))
+        val desired = when {
+            dist > rAngle -> bearing + f.offset
+            dist >= rCircle -> bearing + ((rAngle - dist) / max(1f, rAngle - rCircle)) * 90f * side
+            else -> bearing + 90f * side
+        }
+        turnToward(f, desired, info.maxTurnRate, info.turnAcceleration)
     }
 
     /** Thrust along the facing (and the brake along the velocity first when [brake]), capped, then the move. */

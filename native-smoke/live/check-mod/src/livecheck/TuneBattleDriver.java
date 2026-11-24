@@ -454,6 +454,7 @@ public class TuneBattleDriver extends BaseEveryFrameCombatPlugin {
     }
 
     private void startRound(Round r) {
+        System.setProperty("cat.vanilla", r.cat ? "false" : "true");
         if (r.settings != null) {
             // server mode: this job's CAT settings on top of the launch values, before any CAT ship is spawned
             List<String> bad = org.starficz.combataitweaks.config.Tuning.INSTANCE.apply(r.settings);

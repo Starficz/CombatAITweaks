@@ -798,7 +798,11 @@ object V3Ships {
     /** Custom-data key on a v3 ship: its [FrameAI]. */
     const val MARK = "cat_v3"
 
-    fun of(ship: ShipAPI): FrameAI? = ship.customData[MARK] as? FrameAI
+    /**
+     * [ship]'s frame AI while v3 flies it: null once its ship AI is no longer a [V3ShipAI] (the player took the
+     * flagship off autopilot, which sets its AI to none), so the planner stops counting it as a CAT ship.
+     */
+    fun of(ship: ShipAPI): FrameAI? = if (ship.shipAI is V3ShipAI) ship.customData[MARK] as? FrameAI else null
 
     /**
      * Gives [ship] v3's AI when it isn't already running [V3ShipAI]: on its first frame, or again if the game
@@ -806,9 +810,11 @@ object V3Ships {
      * the rest), so vanilla's part behaves as it would have.
      */
     fun install(engine: CombatEngineAPI, ship: ShipAPI) {
-        if (ship.shipAI is V3ShipAI || engine.playerShip === ship) return
+        // the flagship too while on autopilot: the game gives it a ship AI when autopilot turns on and sets it to none
+        // when it turns off (CombatState.setAutopilot), so a ship with no AI (piloted by the player) is never taken
+        if (ship.shipAI is V3ShipAI) return
         val current = ship.shipAI ?: return
-        val frame = of(ship) ?: FrameAI(ship)
+        val frame = ship.customData[MARK] as? FrameAI ?: FrameAI(ship)
         // a copy of the game's config without vanilla's turn to spread damage over undamaged armor (shield down /
         // venting): CAT sets the facing while it steers, and the sim never models that turn for CAT ships; this also
         // keeps it out of the frames vanilla flies the ship (no orders, stale orders, no target). The user, 2026-11-19.

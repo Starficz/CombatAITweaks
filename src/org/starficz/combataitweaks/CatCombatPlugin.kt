@@ -33,11 +33,13 @@ class CatCombatPlugin : BaseEveryFrameCombatPlugin() {
     }
 
     /**
-     * Ships enabled in the refit dialog, plus every SCY hull: the config dialog says those must use this AI, but
-     * before, only SCY ships the player had opened and saved in the dialog got it (and no NPC ones).
+     * Every player-side ship (owner 0: the player's fleet and allies, in the campaign, missions and the simulator;
+     * the flagship only while on autopilot, V3Ships.install), plus ships enabled in the refit dialog and every
+     * SCY hull on any side. Phase ships keep vanilla's AI (CAT doesn't fly phase cloaks).
      */
     private fun wantsCatAI(ship: ShipAPI): Boolean {
+        if (System.getProperty("cat.vanilla") == "true") return false
         if (ship.hullSpec.isPhase) return false
-        return ship.variant.hasTag(ENABLE_CAT_AI_TAG) || ship.hullSpec.sourceMod?.id == "SCY"
+        return ship.owner == 0 || ship.variant.hasTag(ENABLE_CAT_AI_TAG) || ship.hullSpec.sourceMod?.id == "SCY"
     }
 }

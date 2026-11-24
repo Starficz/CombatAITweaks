@@ -206,6 +206,15 @@ private fun ShipAPI.sampleFluxHistory(): FloatArray {
     return out
 }
 
+/** Keeps flux-slope rings and learned system effects fresh when tracing a vanilla-only battle without CAT ships. */
+fun CombatEngineAPI.tickCaptureHistory() {
+    for (ship in ships) {
+        if (!ship.isCapturedForPrediction() || ship.isFighter) continue
+        SystemEffects.learn(ship)
+        ship.sampleFluxHistory()
+    }
+}
+
 private fun ShipAPI.toShooter(): SimShooter? {
     if (isHoldFire) return null
     // the system's effect on the weapons (plan §11b): weapons are captured with it off, plus its boost
@@ -247,6 +256,11 @@ private fun ShipAPI.toShooter(): SimShooter? {
         energyBonusMinLevel = stats.energyWeaponFluxBasedBonusDamageMinLevel.value(),
         rangedSpec = runCatching { hasListenerOfClass(RangedSpecialization.RangedSpecDamageDealtMod::class.java) }.getOrDefault(false),
         missileSpeed = stats.missileMaxSpeedBonus.toBonus(),
+        missileHealth = stats.missileHealthBonus.toBonus(),
+        missileAccel = stats.missileAccelerationBonus.toBonus(),
+        missileTurnRate = stats.missileMaxTurnRateBonus.toBonus(),
+        missileTurnAccel = stats.missileTurnAccelerationBonus.toBonus(),
+        missileRange = stats.missileWeaponRangeBonus.toBonus(),
         aimAccuracy = 2f - stats.autofireAimAccuracy.modifiedValue.coerceIn(0f, 1f),
         pdBestLeading = stats.dynamic.getValue(Stats.PD_BEST_TARGET_LEADING, 0f) >= 1f,
         attackLocks = AttackLocks.of(this, engineTm),
@@ -620,7 +634,7 @@ private fun buildMissileInfo(spec: MissileSpecAPI, live: MissileAPI?): MissileIn
         reduceDamageWhileFading = spec.isReduceDamageWhileFading,
         isMine = mine,
         mineRange = if (live != null && live.isMine) live.mineExplosionRange else 0f,
-        mirv = behavior?.let { parseMirv(it) },
+        mirv = behavior?.let { parseMirv(it, live) },
         dem = behavior?.let { parseDem(it) },
         hitpoints = live?.maxHitpoints ?: spec.hullSpec?.hitpoints ?: 0f,
         radius = live?.collisionRadius ?: spec.hullSpec?.collisionRadius?.takeIf { it > 0f } ?: 15f,
@@ -647,7 +661,7 @@ private fun JSONObject.rolled(key: String, default: Float): Float {
     return optDouble(key, default.toDouble()).toFloat()
 }
 
-private fun parseMirv(b: JSONObject): MirvInfo? {
+private fun parseMirv(b: JSONObject, live: MissileAPI? = null): MirvInfo? {
     if (b.optString("behavior") != "MIRV") return null
     val projId = b.optString("projectileSpec", null) ?: return null
     val settings = Global.getSettings()
@@ -657,6 +671,10 @@ private fun parseMirv(b: JSONObject): MirvInfo? {
         ?: subMissile?.damage?.type ?: subProj?.damage?.type ?: DamageType.HIGH_EXPLOSIVE
     val baseDamage = subMissile?.damage?.baseDamage ?: subProj?.damage?.baseDamage ?: 0f
     val spreadSpeed = (b.optDouble("spreadSpeed", 0.0) + b.optDouble("spreadSpeedRange", 0.0) / 2.0).toFloat()
+    val rawHp = b.optDouble("hitpoints", 0.0).toFloat()
+    val mirvHp = if (rawHp > 0f && live?.source != null) {
+        live.source.mutableStats.missileHealthBonus.computeEffective(rawHp)
+    } else rawHp
     val sub = SubmunitionInfo(
         damage = if (b.has("damage")) b.optDouble("damage").toFloat() else baseDamage,
         emp = if (b.has("emp")) b.optDouble("emp").toFloat() else 0f,
@@ -678,6 +696,7 @@ private fun parseMirv(b: JSONObject): MirvInfo? {
         spreadSpeedRange = b.optDouble("spreadSpeedRange", 0.0).toFloat(),
         spreadInaccuracy = b.optDouble("spreadInaccuracy", 0.0).toFloat(),
         canSplitEarly = b.optBoolean("canSplitEarly", false),
+        hitpoints = mirvHp,
     )
 }
 
