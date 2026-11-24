@@ -660,18 +660,65 @@ private fun VanillaSim.hostilesBeyond(a: Agent, t: Agent, maxD: Float): Int {
     return n
 }
 
-/** The total burst damage of its weapons pointing within 45 deg of [t] (null.java:485-511, its best group). */
+/**
+ * The best weapon group's burst damage on [t] (null.java:485-511, RC7): per group, its weapons pointing within 45 deg of
+ * [t], each its derived burst damage, else max(damage per shot, DPS); the largest group, x the target's hull damage
+ * taken. The sim summed every weapon and took a burst beam's DPS for its burst. Weapons of an unknown group (-1, older
+ * snapshots) count as one group.
+ */
 private fun VanillaSim.volleyOn(a: Agent, t: Agent): Float {
     val g = gunFor(a) ?: return 0f
     val brg = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
-    var s = 0f
     val ws = g.shooter.weapons
+    val sums = FloatArray(8)
     for (k in ws.indices) {
         if (!weaponPointsAt(g, k, a.body.facing, brg, 45f)) continue
         val w = ws[k]
-        s += if (w.burstSize > 1) w.damage * w.burstSize else max(w.damage, w.sustainedDps)
+        sums[(w.group + 1).coerceIn(0, 7)] += volleyDamage(w)
     }
-    return s * (t.def?.armor?.hullDamageTakenMult ?: 1f)
+    return (sums.maxOrNull() ?: 0f) * (t.def?.armor?.hullDamageTakenMult ?: 1f)
+}
+
+/** One weapon's part of [volleyOn]: its derived burst damage ([derivedBurstDamage]), else max(damage per shot, DPS). */
+internal fun volleyDamage(w: SimWeapon): Float {
+    val bd = derivedBurstDamage(w)
+    return if (bd > 0f) bd else max(w.damage, w.sustainedDps)
+}
+
+/**
+ * A weapon's derived burst damage (WeaponSpreadsheetLoader.java:337-405, RC7), -1 none: a burst beam's DPS over its
+ * burst with a third of its ramps; a projectile burst of 2-100 shots whose burst delay is under the refire delay, its
+ * shots; anything else (continuous beams, single shots) none.
+ */
+internal fun derivedBurstDamage(w: SimWeapon): Float = when {
+    w.mode == FireMode.BEAM -> -1f
+    w.mode == FireMode.BURST_BEAM -> w.damage * w.burstDuration
+    w.burstSize in 2..100 && w.burstDelay < w.cooldown -> w.damage * w.burstSize
+    else -> -1f
+}
+
+/**
+ * The phase AI's weapon-scan DPS in burst mode (C.java:867-889, RC7, the spec's derived stats): the burst damage over
+ * its duration (a burst beam: charge-up + charge-down + burst; a projectile burst: the charge + the delays), else one
+ * shot over min(1 / rate of fire, [look]) (at least 0.05 s); the duration capped at twice [look]. A continuous beam has
+ * no burst damage and no damage per shot, so it keeps its sustained DPS. The sim gave it its DPS over 0.05 s (20x: a
+ * Shrike's tactical lasers read 1,500 each, so a 900-hp Shade stayed critical and cloaked a whole forecast;
+ * vv-capture10 seed 8, 1199.7).
+ */
+internal fun scanBurstDps(wp: SimWeapon, look: Float): Float {
+    if (wp.mode == FireMode.BEAM) return wp.sustainedDps
+    var bDmg = derivedBurstDamage(wp)
+    var bDur: Float
+    if (bDmg > 0f) {
+        bDur = if (wp.mode == FireMode.BURST_BEAM) (if (wp.beamBurst > 0f) wp.rampUp + wp.rampDown + wp.beamBurst else wp.burstDuration)
+        else wp.chargeUp + wp.burstDelay * (wp.burstSize - 1)
+    } else {
+        val n = max(1, wp.burstSize)
+        bDmg = wp.damage
+        bDur = max(0.05f, min((wp.burstDelay * (n - 1) + wp.chargeUp + wp.cooldown) / n, look))
+    }
+    if (bDur > look * 2f) bDur = look * 2f
+    return if (bDmg > 0f && bDur > 0f) bDmg / bDur else wp.sustainedDps
 }
 
 /** The cloak / uncloak choice (null.java:549-630). */
