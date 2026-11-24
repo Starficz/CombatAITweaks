@@ -314,6 +314,7 @@ class FireControl(
                 damage = w.damage * vsSize, emp = w.emp * vsSize, kind = w.kind, softFlux = w.softFlux,
                 info = info, flightTime = -time, targetId = target.shipId, conservative = w.conservative,
                 sourceId = shooter.shipId, spawnX = mx, spawnY = my, friendlyFire = w.missileFf,
+                spreadAim = w.hint(WeaponHint.MISSILE_SPREAD),
             )
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, onTarget, 1f, null, launched[launched.size - 1])
             return
@@ -436,7 +437,7 @@ class FireControl(
                 reduceDamageWhileFading = m.reduceDamageWhileFading, isMine = m.isMine, mineRange = m.mineRange,
                 mirv = m.mirv, dem = m.dem, hitpoints = m.hitpoints, radius = m.radius, aiType = m.aiType,
                 flameoutCollides = m.flameoutCollides, dudChance = m.dudChance, mineTrigger = m.mineTrigger, mineDelay = m.mineDelay,
-                shieldBonus = m.shieldBonus)
+                shieldBonus = m.shieldBonus, spriteW = m.spriteW, spriteH = m.spriteH)
         }
 
         /** Velocity at frame [i] from the timeline's positions. */

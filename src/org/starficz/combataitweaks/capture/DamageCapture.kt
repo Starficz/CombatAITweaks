@@ -683,6 +683,8 @@ private fun buildMissileInfo(spec: MissileSpecAPI, live: MissileAPI?): MissileIn
         mineDelay = behavior?.takeIf { it.optString("behavior") == "PROXIMITY_FUSE" }?.optDouble("delay", 0.0)?.toFloat() ?: 0f,
         shieldBonus = if (spec.onFireEffect is com.fs.starfarer.api.impl.combat.SquallOnFireEffect)
             com.fs.starfarer.api.impl.combat.SquallOnFireEffect.DAMAGE else 0f,
+        spriteW = missileSprite(spec, live)?.first ?: 0f,
+        spriteH = missileSprite(spec, live)?.second ?: 0f,
     )
 }
 
@@ -1235,3 +1237,11 @@ private fun ShipAPI.rayCellsFor(armor: ArmorInfo?): IntArray {
     g.rayCells = cells
     return cells
 }
+
+/** A missile's sprite size (width, height): the live missile's sprite, else its hull spec's sprite; null: unknown. */
+private fun missileSprite(spec: MissileSpecAPI, live: MissileAPI?): Pair<Float, Float>? = runCatching {
+    live?.spriteAPI?.let { return@runCatching it.width to it.height }
+    val name = spec.hullSpec?.spriteName ?: return@runCatching null
+    val sp = com.fs.starfarer.api.Global.getSettings().getSprite(name) ?: return@runCatching null
+    sp.width to sp.height
+}.getOrNull()

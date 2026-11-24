@@ -640,6 +640,8 @@ object SnapshotCodec {
         w.key("mineTrigger"); w.num(x.mineTrigger)
         w.key("mineDelay"); w.num(x.mineDelay)
         w.key("shieldBonus"); w.num(x.shieldBonus)
+        w.key("spriteW"); w.num(x.spriteW)
+        w.key("spriteH"); w.num(x.spriteH)
         w.endObj()
     }
 
@@ -667,6 +669,8 @@ object SnapshotCodec {
         mineTrigger = if (o.has("mineTrigger")) o.f("mineTrigger") else 0f,
         mineDelay = if (o.has("mineDelay")) o.f("mineDelay") else 0f,
         shieldBonus = if (o.has("shieldBonus")) o.f("shieldBonus") else 0f,
+        spriteW = if (o.has("spriteW")) o.f("spriteW") else 0f,
+        spriteH = if (o.has("spriteH")) o.f("spriteH") else 0f,
     )
 
     fun encMirvInfo(w: JsonW, x: MirvInfo) {
@@ -924,6 +928,7 @@ object SnapshotCodec {
         w.key("spawnX"); w.num(x.spawnX)
         w.key("spawnY"); w.num(x.spawnY)
         w.key("friendlyFire"); w.bool(x.friendlyFire)
+        w.key("spreadAim"); w.bool(x.spreadAim)
         w.endObj()
     }
 
@@ -951,6 +956,7 @@ object SnapshotCodec {
         spawnX = if (o.has("spawnX")) o.f("spawnX") else Float.NaN,
         spawnY = if (o.has("spawnY")) o.f("spawnY") else Float.NaN,
         friendlyFire = if (o.has("friendlyFire")) o.b("friendlyFire") else false,
+        spreadAim = if (o.has("spreadAim")) o.b("spreadAim") else false,
     )
 
     fun encArmorInfo(w: JsonW, x: ArmorInfo) {

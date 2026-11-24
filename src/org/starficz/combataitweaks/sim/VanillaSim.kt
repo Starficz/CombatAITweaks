@@ -742,7 +742,8 @@ class VanillaSim(
             missiles[a.id] = MissileSim(a.def, a.owner, a.tl, pd = inputs.pointDefense[a.id],
                 fleetPd = if (fleet == null) pdOfSide[a.owner] ?: emptyList() else null)
                 .also { it.pdFleet = fleet; it.audit = audit; it.firedBy = firedBy
-                    sinkOf[a.id]?.let { sk -> it.hitShape = HitShape { x, y, i -> sk.collisionRadius(x, y, i) } } }
+                    sinkOf[a.id]?.let { sk -> it.hitShape = HitShape { x, y, i -> sk.collisionRadius(x, y, i) }
+                        it.aimShape = HitShape { x, y, i -> sk.effRadius(x, y, i, withShield = false) } } }
         }
         // missiles without a target (rockets, unguided second stages) and two-stage missiles past their aiming fly on
         // straight: see unguidedSink

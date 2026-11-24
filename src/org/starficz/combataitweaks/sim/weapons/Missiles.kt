@@ -99,6 +99,14 @@ class MissileSim(
      */
     internal var hitShape: HitShape? = null
 
+    /**
+     * The target's radius toward a point at step i, its hull only (vanilla's OO0O.java:3297 effective radius with no
+     * shield: [FireControl.effRadius]); null: its collision radius. MISSILE_SPREAD's aim offset reads it.
+     */
+    internal var aimShape: HitShape? = null
+    /** The step [stepFlight] is on (the aim shape's step). */
+    private var curStep = 0
+
     /** Per-side spatial index for fleet PD; set by `VanillaSim` to avoid per-missile track allocations. */
     internal var pdFleet: PdFleet? = null
     private val pdFire = pd?.takeIf { it.weapons.isNotEmpty() }?.let {
@@ -187,6 +195,8 @@ class MissileSim(
         var shotSum = 0f
         /** MissileTwoStageSecondUnguidedAI: seconds spent aiming, and the heading it locked (NaN: still aiming). */
         var seekElapsed = 0f
+        /** MISSILE_SPREAD's offset multiplier in [-1, 1], rolled at its first aim (NaN: not yet). */
+        var spreadMult = Float.NaN
         var fixedHeading = if (m.twoStageLocked()) m.facing else Float.NaN
     }
 
@@ -229,6 +239,7 @@ class MissileSim(
         val lifespan = info.maxFlightTime + info.flameoutTime
         val tracks = f.tracks
         val pf = pdFleet
+        curStep = i
         if (f.flight < 0f) { f.flight += DT; return false }
         // destroyed by a hostile missile it ran into ([missileClash])
         if (f.clashed) { intercepted++; audit?.missileEnd(m, FireAudit.Fate.BLOCKED); return true }
@@ -674,7 +685,7 @@ class MissileSim(
             val m = f.m
             val moved = InFlightMissile(f.x, f.y, f.vx, f.vy, f.facing, f.angVel, m.owner, m.damage, m.emp, m.kind, m.softFlux,
                 info, f.flight, to.target.shipId, m.conservative, f.dem, f.demElapsed, m.sourceId, f.hp, m.radius,
-                m.spawnX, m.spawnY, m.friendlyFire)
+                m.spawnX, m.spawnY, m.friendlyFire, m.spreadAim)
             to.live += Flight(moved).also { nf -> nf.tracks = to.tracksFor(moved); nf.next = f.next; nf.seeking = false }
             live[k] = live[live.size - 1]; live.removeAt(live.size - 1)
         }
@@ -1086,6 +1097,24 @@ class MissileSim(
         val t = (gap / s).coerceIn(0f, 10f)
         leadX = tx + rx * t
         leadY = ty + ry * t
+        if (f.m.spreadAim) spreadAim(f, tx, ty)
+    }
+
+    /**
+     * MISSILE_SPREAD (MissileAI.java:223-240, MissileTwoStageSecondUnguidedAI.java:167-184, RC7; Squall, Breach): the
+     * aim point moves sideways, square to the line from the target to the missile, by m x 0.67 x the target's hull
+     * radius toward a point 1000 + its collision radius out that side of the lead point (OO0O.java:3297, no shield);
+     * m uniform in [-1, 1], rolled once per missile. A salvo's aim points spread across the target, so some of a
+     * Squall salvo's locked headings miss a ship that moves.
+     */
+    private fun spreadAim(f: Flight, tx: Float, ty: Float) {
+        val side = (angleOf(f.x - tx, f.y - ty) + 90f) * DEG_TO_RAD
+        val ux = cos(side); val uy = sin(side)
+        val reach = target.collisionRadius + 1000f
+        val r = aimShape?.radius(leadX + ux * reach, leadY + uy * reach, curStep) ?: target.collisionRadius
+        if (f.spreadMult.isNaN()) f.spreadMult = (f.roll() - 0.5f) * 2f
+        val off = f.spreadMult * 0.67f * r
+        leadX += ux * off; leadY += uy * off
     }
 
     /**
@@ -1123,8 +1152,7 @@ class MissileSim(
      * warheads): while aiming it only turns to MissileAI's lead point (no thrust, no course offset) and holds its flight
      * time at 0; once facing within 1 deg of it after 0.5 s, or after 3 s, or when the target phases, it locks its
      * heading and flies it at full thrust for its whole flight time. Returns null while aiming (no thrust), else false.
-     * Not ported: MISSILE_SPREAD's aim offset across the target (:178-194, up to 0.67 x the targeting radius sideways;
-     * the hint is captured now, not yet used). Before: flown as MissileAI (acquire within 10 deg, then homing with the
+     * MISSILE_SPREAD's aim offset across the target: [spreadAim]. Before: flown as MissileAI (acquire within 10 deg, then homing with the
      * 15-30 deg course offset), flight time counted from launch: vv-capture8 Squalls hit 0.61 of launches vs real 0.44,
      * ran out 0.13 vs 0.36 (seed 4's atlas2 vs frigates: hit 0.70 vs 0.33); with this 0.39 / 0.31.
      */

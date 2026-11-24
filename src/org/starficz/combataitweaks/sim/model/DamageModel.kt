@@ -185,11 +185,18 @@ class MissileInfo(
      * n=vv-capture7 Squall raw 100 on hull, 250 on shields); 0 none.
      */
     val shieldBonus: Float = 0f,
+    /**
+     * The missile's sprite size (width, height): vanilla collides a missile without bounds as a triangle scaled to its
+     * collision radius, 1.5 R h / max(w, h) long and 1.5 R w / max(w, h) wide (entities/Missile.java:286-299), so
+     * head-on a Harpoon is about +-5.5 su wide, not +-16; 0: unknown (older snapshots).
+     */
+    val spriteW: Float = 0f,
+    val spriteH: Float = 0f,
 ) {
     /** This flight model at another max speed (a launcher's missiles under its ship's missile speed bonus). */
     fun withMaxSpeed(v: Float) = MissileInfo(v, acceleration, maxTurnRate, turnAcceleration, launchSpeed, maxFlightTime,
         flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange, mirv, dem,
-        hitpoints, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus)
+        hitpoints, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus, spriteW, spriteH)
 
     /** This flight model under the launcher ship's missile stats (Missile.java:237-301), recursively on MIRV submunitions. */
     fun withBoost(
@@ -220,7 +227,7 @@ class MissileInfo(
         val newHp = if (hitpoints > 0f && health !== Bonus.NONE) health.apply(hitpoints) else hitpoints
         return MissileInfo(newSpeed, newAcc, newTurn, newTurnAcc, launchSpeed, newFlight,
             flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange,
-            m, dem, newHp, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus)
+            m, dem, newHp, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus, spriteW, spriteH)
     }
 }
 
@@ -745,6 +752,8 @@ class InFlightMissile(
     val spawnY: Float = Float.NaN,
     /** Its collision class hits the launching side's ships too (MISSILE_FF, HITS_SHIPS_AND_ASTEROIDS...). */
     val friendlyFire: Boolean = false,
+    /** Its launcher has the MISSILE_SPREAD hint ([WeaponHint.MISSILE_SPREAD]): its AI aims off the target's centre. */
+    val spreadAim: Boolean = false,
 )
 
 const val IN_FLIGHT = "in flight"
