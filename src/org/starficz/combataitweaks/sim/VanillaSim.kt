@@ -726,8 +726,9 @@ class VanillaSim(
                 fleetPd = if (fleet == null) pdOfSide[a.owner] ?: emptyList() else null)
                 .also { it.pdFleet = fleet; it.audit = audit; it.firedBy = firedBy }
         }
-        // missiles without a target (rockets, unguided second stages) fly on straight: see unguidedSink
-        for (m in inputs.missiles) (if (m.targetId == null) unguidedSink(missiles, m) else missiles[m.targetId])?.launch(m)
+        // missiles without a target (rockets, unguided second stages) and two-stage missiles past their aiming fly on
+        // straight: see unguidedSink
+        for (m in inputs.missiles) (if (m.fliesStraight()) unguidedSink(missiles, m) else missiles[m.targetId!!])?.launch(m)
         // projectiles already in flight at the snapshot: position, velocity and time left
         val shots = inputs.shots.map { floatArrayOf(it.x, it.y, it.timeLeft) }.toMutableList()
         val shotInfo = inputs.shots.toMutableList()
