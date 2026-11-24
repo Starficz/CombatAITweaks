@@ -230,6 +230,7 @@ internal class AttackState(weapons: List<SimWeapon>, locks: FloatArray = FloatAr
 internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, missiles: Boolean, guns: Boolean) {
     java.util.Arrays.fill(g.force, false)
     val st = g.atk
+    SimDebug.attackLog?.let { log -> if (i % 10 == 0) atkLog(log, g, a, i) }
     if (st.manual == null) st.manual = BooleanArray(g.shooter.weapons.size).also { m -> for (k in g.manual) m[k] = true }
     if (st.primaryRange < 0f) atkRanges(st, g.shooter.weapons, a.ship.collisionRadius)
     // the ship target: the snapshot's at first; cleared once it's gone (BasicShipAI.java:272-274)
@@ -263,6 +264,19 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
     }
     if (time < st.nextEval) return
     atkSelect(g, a, time, i, missiles || guns, guns)
+}
+
+/** [SimDebug.attackLog]: the plan now, as "weapon group:target id prefix" ("-": none). */
+private fun VanillaSim.atkLog(log: HashMap<String, Array<String?>>, g: Gun, a: Agent, i: Int) {
+    val st = g.atk
+    val row = log.getOrPut(a.id) { arrayOfNulls(steps / 10 + 1) }
+    val k = i / 10
+    if (k >= row.size) return
+    row[k] = if (st.group < 0) "-" else {
+        val wg = g.shooter.weapons[st.groups[st.group][0]].group
+        val tid = if (st.fighter >= 0) fighterList[st.fighter].ship.id else if (g.planAgent >= 0) agents[g.planAgent].id else "?"
+        "$wg:${tid.take(8)}"
+    }
 }
 
 /**

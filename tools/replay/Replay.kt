@@ -973,6 +973,12 @@ private fun nearField(s: Snapshot, id: String, f: ShipForecast, real: Reality, f
     return ",\"nS\":[$sb],\"nR\":[$rb],\"fe\":${if (fn == 0) -1 else (fe / fn).roundToInt()}"
 }
 
+/** REPLAY_SHIPDUMP's attack-module plan every 0.5 s ("ap": "group:target" or "-"), when its module ran. */
+private fun attackField(id: String): String {
+    val row = org.starficz.combataitweaks.sim.SimDebug.attackLog?.get(id) ?: return ""
+    return ",\"ap\":[" + row.joinToString(",") { if (it == null) "null" else "\"$it\"" } + "]"
+}
+
 /** REPLAY_SHIPDUMP's phase fields of a phase ship: share of steps phased over (1, 10] s, and phased at +5 s. */
 private fun phaseField(id: String): String {
     val log = org.starficz.combataitweaks.sim.SimDebug.phaseLog?.get(id) ?: return ""
@@ -1025,7 +1031,7 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
         ",\"tF\":%.0f,\"tR\":%.0f,\"bF\":%.0f,\"bR\":%.0f,\"mF\":%.0f,\"mR\":%.0f".format(f.rawAll?.getOrNull(i) ?: -1f, tR,
             o?.let { it.rawShieldUp - it.rawArcMiss } ?: -1f, bR, o?.rawArcMiss ?: -1f, mR) +
         ",\"vRr\":%.0f,\"oRr\":%.0f,\"why\":{$why}".format(vR, oR)
-    w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f,\"su\":[${f.sysStarts.filter { it >= 0f && it <= h }.joinToString(",") { "%.2f".format(it) }}]${phaseField(id)}${nearField(s, id, f, real, fc)}}".format(
+    w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f,\"su\":[${f.sysStarts.filter { it >= 0f && it <= h }.joinToString(",") { "%.2f".format(it) }}]${phaseField(id)}${attackField(id)}${nearField(s, id, f, real, fc)}}".format(
         s.time, ff, fr, lf, lr, f.flux?.let { it[i] / f.maxFlux } ?: -1f, r1.flux / maxOf(1f, r1.maxFlux),
         f.hullLost?.get(i) ?: -1f, hl, f.armorLost?.get(i) ?: -1f, al, f.raw?.get(i) ?: -1f, rr,
         hypot(f.x[i] - r1.x, f.y[i] - r1.y), r0.flux / maxOf(1f, r0.maxFlux)).dropLast(1) + extra + "}")
@@ -1108,6 +1114,7 @@ fun main(args: Array<String>) {
             if (org.starficz.combataitweaks.sim.SimDebug.ship != null) println("debug snapshot %.2f".format(s.time))
             org.starficz.combataitweaks.sim.SimDebug.downRaw?.clear()
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.phaseLog = HashMap()
+            if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.attackLog = HashMap()
             val forecasts = models.associate { m ->
                 val c0 = cpu.currentThreadCpuTime; val w0 = System.nanoTime()
                 val r = m.run(s)
