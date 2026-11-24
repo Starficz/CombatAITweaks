@@ -1241,9 +1241,8 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     // 0.18 -> 0.20 (0.23); totals unchanged.
     val lp = floatArrayOf(t.body.x, t.body.y)
     val off = abs(shortestRotation(b.facing, angleOf(lp[0] - b.x, lp[1] - b.y)))
-    // facing the target: within (30 + tol) / 2 with tol 5 when its weapons are on it (|off| <= 5 frigate, 11 others:
-    // maneuvers/V.java:36-62), else 30 (A.java:375-384): either way within 30 deg
-    val facingTgt = off <= 30f
+    // facing the target: within (30 + tol) / 2 ([dashFacingTol], A.java:375-384, 462)
+    val facingTgt = off <= dashFacingTol(a)
     val band = d > 0.25f * range && d <= 0.7f * range
     // lead: the target's miss distance from the dash segment, 1.3 rr .. 0.75 gun range + rr, within +-80 deg
     val gun = a.ranges?.maxGun ?: a.ship.weaponReach
@@ -1301,6 +1300,34 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     // the dodge: a dangerous volume within 1,000 the shield can't take (A.java:590-605)
     return burnDodge(a, time)
 }
+
+/**
+ * The dash AIs' aimed-test tolerance (A.java:375-384, 462; ifsuper.java:337-344, 419, RC7): the target within
+ * (30 + tol) / 2 of the facing, tol 5 when maneuvers/V.java's best weapon facing for a point at the ship's radius
+ * (V.super(ship, target, radius + 100): [broadsideSweep] at r0 = radius) is within 5 deg (frigates) or 11 deg (others)
+ * of the nose, else 30: 17.5 deg for a ship whose guns bear forward, 30 for a broadside one. The sim took 30 for all.
+ */
+internal fun VanillaSim.dashFacingTol(a: Agent): Float {
+    if (!a.dashFacingTol.isNaN()) return a.dashFacingTol
+    val ws = a.shooter?.weapons
+    val off = if (ws == null) 0f else {
+        val sc = broadsideSweep(a, ws, a.ship.collisionRadius)
+        val nose = sc[0]; val bestL = sc[1]; val dirL = sc[2]; val bestR = sc[3]; val dirR = sc[4]
+        when {
+            nose >= bestL - 0.5f && nose >= bestR - 0.5f -> 0f
+            bestL <= 0f && bestR <= 0f -> 0f
+            bestL > bestR -> dirL
+            bestR > bestL -> dirR - 360f
+            else -> min(dirL, 360f - dirR)
+        }
+    }
+    a.dashFacingTol = dashFacingTolOf(off, a.ship.hullClass == HullClass.FRIGATE)
+    return a.dashFacingTol
+}
+
+/** [dashFacingTol]'s rule: best facing [off] from the nose within 5 (frigate) / 11 deg -> 17.5, else 30. */
+internal fun dashFacingTolOf(off: Float, frigate: Boolean): Float =
+    (30f + if (abs(off) <= (if (frigate) 5f else 11f)) 5f else 30f) / 2f
 
 /**
  * Vanilla's microburn AI (systems.md §8.2-8.3, system.a / _c78.java), for a ship with no orders, not retreating:
@@ -1391,10 +1418,12 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Tgt?, time:
     val lp = dashLead(a, t, if (burst) range else dashSpeed)
     val off = abs(shortestRotation(b.facing, angleOf(lp[0] - b.x, lp[1] - b.y)))
     val offT = abs(shortestRotation(b.facing, angleOf(t.body.x - b.x, t.body.y - b.y)))
-    // within 30 deg (the aimed test's tolerance: maneuvers/V.java, _c78.java:338-346)
-    val facingTgt = off <= 30f
+    // within (30 + tol) / 2 ([dashFacingTol], ifsuper.java:337-344, 419, RC7)
+    val facingTgt = off <= dashFacingTol(a)
     val band = d > 0.25f * range && d <= 0.7f * range
-    val gun = a.ranges?.maxGun ?: a.ship.weaponReach
+    // the attack module's weapon range (AttackAIModule.õ00000: the best non-missile group's shortest range, ranges.gun)
+    // for the lead, far, far3 and longer-reach tests (ifsuper.java:426, 484-496, RC7); the sim read the longest gun
+    val gun = a.ranges?.gun ?: a.ship.weaponReach
     val along = ((lp[0] - b.x) * ux + (lp[1] - b.y) * uy).coerceIn(0f, reachEnd)
     val miss = length(b.x + ux * along - lp[0], b.y + uy * along - lp[1])
     val lead = miss > 1.3f * rr && miss < 0.75f * gun + rr && off <= 80f

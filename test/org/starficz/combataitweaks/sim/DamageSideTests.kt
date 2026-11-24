@@ -8,6 +8,7 @@ package org.starficz.combataitweaks.sim
 import org.starficz.combataitweaks.sim.damage.SourceMods
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.criticalLapseRule
+import org.starficz.combataitweaks.sim.vanilla.dashFacingTolOf
 import org.starficz.combataitweaks.sim.vanilla.derivedBurstDamage
 import org.starficz.combataitweaks.sim.vanilla.scanBurstDps
 import org.starficz.combataitweaks.sim.vanilla.volleyDamage
@@ -21,6 +22,7 @@ internal fun damageSideTests() {
     criticalLapseTests()
     phaseCruiseTests()
     phaseBurstTests()
+    dashFacingTests()
 }
 
 private fun phaseCruiseTests() {
@@ -108,4 +110,12 @@ private fun phaseBurstTests() {
     // null.java:485-511: a beam's volley is its DPS, a burst beam's its burst
     near(volleyDamage(laser), 75f, 1e-3f, "volley: a beam its DPS")
     near(volleyDamage(burstGun(FireMode.BURST_BEAM, 400f, burstDuration = 1.5f)), 600f, 1e-3f, "volley: a burst beam its burst")
+}
+
+private fun dashFacingTests() {
+    // A.java:375-384, 462 / ifsuper.java:337-344, 419: (30 + tol) / 2, tol 5 when the best weapon facing is near the nose
+    near(dashFacingTolOf(0f, false), 17.5f, 1e-4f, "dash facing: forward guns, 17.5 deg")
+    near(dashFacingTolOf(10f, false), 17.5f, 1e-4f, "dash facing: a non-frigate within 11 deg is forward")
+    near(dashFacingTolOf(10f, true), 30f, 1e-4f, "dash facing: a frigate past 5 deg is broadside, 30 deg")
+    near(dashFacingTolOf(-90f, false), 30f, 1e-4f, "dash facing: broadside guns, 30 deg")
 }

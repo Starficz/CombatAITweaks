@@ -373,6 +373,8 @@ class VanillaSim(
         internal var fleeFrom = -1
         internal var fleeReadyAt = -1f
         internal var fleeNext = 0f
+        /** [dashFacingTol]'s value, once worked out (it reads only fixed per-run data); NaN: not yet. */
+        internal var dashFacingTol = Float.NaN
         var broadsideNext = 0f
         /** AI Tweaks `WeaponGroups.findGroups` cache ([aitAttackFacing]). */
         internal var aitGroupsCache: List<AitWeaponGroup>? = null
