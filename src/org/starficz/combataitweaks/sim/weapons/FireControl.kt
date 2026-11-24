@@ -1024,8 +1024,10 @@ class Gunnery(
             if (time < w.disabledFor) continue
             val dis = disabled
             if (dis != null && k < dis.size && dis[k]) { disable(w, st); continue }
-            // the spread tracker decays while the weapon isn't firing (trackers/J.java:31-44)
-            if (w.minSpread >= 0f && st.phase != WeaponPhase.FIRING) st.spread = max(w.minSpread, st.spread - w.spreadDecay * dtShip)
+            // the spread tracker decays only while the weapon is idle (trackers/J.java:31-44, called with its cooldown
+            // tracker's state == idle: O0oO.java:805, 824, RC7): not in the charge-up or the cooldown between shots, so
+            // sustained fire builds the spread to its max (a heavy autocannon's 1 s cooldown used to take 10 of its 18 deg)
+            if (w.minSpread >= 0f && st.phase == WeaponPhase.READY) st.spread = max(w.minSpread, st.spread - w.spreadDecay * dtShip)
 
             val sink = sinkOf(k)
             if (sink !== lastSink) {
