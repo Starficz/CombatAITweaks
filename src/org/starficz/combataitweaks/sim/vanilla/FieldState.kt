@@ -32,6 +32,13 @@ internal class FieldState(snap: Snapshot) {
     val gh = 2 * oy
     val grid = Array(2) { BooleanArray(if (fogOn) gw * gh else 0) }
 
+    /**
+     * Per ship (by id): seen by the other side at the capture or since in the run (the side's seen-enemies list,
+     * CombatFleetManager.getSeenEnemies: a target in it stays valid in the fog, OO0O.java:3483-3505, RC7). The capture
+     * has only its visibility then, not the list: one seen earlier but hidden at the capture reads as never seen.
+     */
+    val seen = HashMap<String, Boolean>().also { m -> for (sh in snap.ships) m[sh.id] = !sh.fogHidden }
+
     /** A step's drift of the hulks. */
     fun drift() { for (k in 0 until n) { x[k] += vx[k] * DT; y[k] += vy[k] * DT } }
 
@@ -92,7 +99,10 @@ internal fun VanillaSim.updateFog() {
             fs.reveal(side, f.body.x, f.body.y, f.ship.sightRadius)
         }
     }
-    for (a in agents) if (a.owner in 0..1) a.hidden = !fs.visible(1 - a.owner, a.body.x, a.body.y)
+    for (a in agents) if (a.owner in 0..1) {
+        a.hidden = !fs.visible(1 - a.owner, a.body.x, a.body.y)
+        if (!a.hidden) fs.seen[a.id] = true
+    }
     for (f in fighterList) if (f.ship.owner in 0..1) f.hidden = !fs.visible(1 - f.ship.owner, f.body.x, f.body.y)
 }
 

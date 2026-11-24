@@ -1124,7 +1124,7 @@ fun main(args: Array<String>) {
                 }
                 w.flush()
             }
-            // REPLAY_POSDUMP=<file>: per model x non-fighter ship x snapshot, sim and real position every second to +10 s
+            // REPLAY_POSDUMP=<file>: per model x non-fighter ship x snapshot, sim and real position (and facing) every second to +10 s
             // (null when the trace lacks it), for per-ship position-error rankings offline
             posDump?.let { w ->
                 val per = (1f / DT).roundToInt()
@@ -1134,7 +1134,8 @@ fun main(args: Array<String>) {
                     val pts = (0..10).joinToString(",") { k ->
                         val i = minOf(f.x.size - 1, maxOf(0, k * per - 1)); val r = real.at(id, s.time + k)
                         val sx = if (k == 0) r0.x else f.x[i]; val sy = if (k == 0) r0.y else f.y[i]
-                        if (r == null) "[%.0f,%.0f,null,null]".format(sx, sy) else "[%.0f,%.0f,%.0f,%.0f]".format(sx, sy, r.x, r.y)
+                        val sf = if (k == 0) r0.facing else f.facing?.get(i) ?: Float.NaN
+                        if (r == null) "[%.0f,%.0f,null,null,%.0f,null]".format(sx, sy, sf) else "[%.0f,%.0f,%.0f,%.0f,%.0f,%.0f]".format(sx, sy, r.x, r.y, sf, r.facing)
                     }
                     val cls = s.ships.firstOrNull { it.id == id }?.hullClass?.name ?: "?"
                     val tg = f.targets?.let { ts -> (0..10).joinToString(",") { k -> ts.getOrNull(maxOf(0, k * per - 1))?.let { "\"${it.take(8)}\"" } ?: "null" } } ?: ""
