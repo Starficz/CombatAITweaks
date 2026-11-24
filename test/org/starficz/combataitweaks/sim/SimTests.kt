@@ -66,6 +66,7 @@ fun main() {
     policyTests()
     retreatResumeTests()
     attackLockTests()
+    attackPlanTests()
     captureRuleTests()
     fluxTradeTests()
     safeRetargetTests()

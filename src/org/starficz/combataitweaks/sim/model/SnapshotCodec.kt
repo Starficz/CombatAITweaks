@@ -218,6 +218,60 @@ object SnapshotCodec {
         mineLive = if (o.has("mineLive")) o.f("mineLive") else -1f,
     )
 
+    fun encAttackPlan(w: JsonW, x: AttackPlan) {
+        w.beginObj()
+        w.key("state"); w.int(x.state)
+        w.key("timer"); w.num(x.timer)
+        w.key("limit"); w.num(x.limit)
+        w.key("group"); w.int(x.group)
+        w.key("targetId"); x.targetId.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("duration"); w.num(x.duration)
+        w.key("elapsed"); w.num(x.elapsed)
+        w.key("ammoAtStart"); w.num(x.ammoAtStart)
+        w.key("maxShots"); w.num(x.maxShots)
+        w.key("aimTime"); w.num(x.aimTime)
+        w.key("aimClock"); w.num(x.aimClock)
+        w.key("speed"); w.num(x.speed)
+        w.key("minRange"); w.num(x.minRange)
+        w.key("burst"); w.num(x.burst)
+        w.key("altIndex"); w.int(x.altIndex)
+        w.key("strike"); w.bool(x.strike)
+        w.key("allDoNotAim"); w.bool(x.allDoNotAim)
+        w.key("friendlyFire"); w.bool(x.friendlyFire)
+        w.key("usesFlux"); w.bool(x.usesFlux)
+        w.key("onTarget"); w.num(x.onTarget)
+        w.key("offTarget"); w.num(x.offTarget)
+        w.key("onTargetId"); x.onTargetId.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("pullTimer"); w.num(x.pullTimer)
+        w.endObj()
+    }
+
+    fun decAttackPlan(o: JObj): AttackPlan = AttackPlan(
+        state = o.i("state"),
+        timer = o.f("timer"),
+        limit = o.f("limit"),
+        group = if (o.has("group")) o.i("group") else -1,
+        targetId = if (o.has("targetId")) (if (o.isNull("targetId")) null else o.s("targetId")) else null,
+        duration = if (o.has("duration")) o.f("duration") else 0f,
+        elapsed = if (o.has("elapsed")) o.f("elapsed") else 0f,
+        ammoAtStart = if (o.has("ammoAtStart")) o.f("ammoAtStart") else 0f,
+        maxShots = if (o.has("maxShots")) o.f("maxShots") else Float.MAX_VALUE,
+        aimTime = if (o.has("aimTime")) o.f("aimTime") else 0f,
+        aimClock = if (o.has("aimClock")) o.f("aimClock") else 0f,
+        speed = if (o.has("speed")) o.f("speed") else Float.MAX_VALUE,
+        minRange = if (o.has("minRange")) o.f("minRange") else 0f,
+        burst = if (o.has("burst")) o.f("burst") else 0f,
+        altIndex = if (o.has("altIndex")) o.i("altIndex") else -1,
+        strike = if (o.has("strike")) o.b("strike") else false,
+        allDoNotAim = if (o.has("allDoNotAim")) o.b("allDoNotAim") else false,
+        friendlyFire = if (o.has("friendlyFire")) o.b("friendlyFire") else false,
+        usesFlux = if (o.has("usesFlux")) o.b("usesFlux") else false,
+        onTarget = if (o.has("onTarget")) o.f("onTarget") else 0f,
+        offTarget = if (o.has("offTarget")) o.f("offTarget") else 0f,
+        onTargetId = if (o.has("onTargetId")) (if (o.isNull("onTargetId")) null else o.s("onTargetId")) else null,
+        pullTimer = if (o.has("pullTimer")) o.f("pullTimer") else 0f,
+    )
+
     fun encBackOffTraits(w: JsonW, x: BackOffTraits) {
         w.beginObj()
         w.key("base"); w.num(x.base)
@@ -303,6 +357,7 @@ object SnapshotCodec {
         w.key("missileTurnRate"); encBonus(w, x.missileTurnRate)
         w.key("missileTurnAccel"); encBonus(w, x.missileTurnAccel)
         w.key("missileRange"); encBonus(w, x.missileRange)
+        w.key("attackPlan"); x.attackPlan.let { n -> if (n == null) w.nul() else { encAttackPlan(w, n) } }
         w.endObj()
     }
 
@@ -338,6 +393,7 @@ object SnapshotCodec {
         missileTurnRate = if (o.has("missileTurnRate")) decBonus(o.obj("missileTurnRate")) else Bonus.NONE,
         missileTurnAccel = if (o.has("missileTurnAccel")) decBonus(o.obj("missileTurnAccel")) else Bonus.NONE,
         missileRange = if (o.has("missileRange")) decBonus(o.obj("missileRange")) else Bonus.NONE,
+        attackPlan = if (o.has("attackPlan")) (if (o.isNull("attackPlan")) null else decAttackPlan(o.obj("attackPlan"))) else null,
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {

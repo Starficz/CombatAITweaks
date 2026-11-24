@@ -131,6 +131,8 @@ internal class AttackState(weapons: List<SimWeapon>, locks: FloatArray = FloatAr
     var alt = -1; var rot = 0
     /** Vanilla's alternating trigger pull timer (a module field: kept across plans), and the next selection. */
     var pull = 0.15f; var nextEval = 0f
+    /** The captured plan ([SimShooter.attackPlan]) has been taken up ([atkResume], on the module's first step). */
+    var resumed = false
     /**
      * The ship target (an index in the gun's targets; -1 none; -2 not set yet): vanilla's AI sets it only here, to the
      * plan's target while it fires, and clears it on an abort; autofire prefers it (AAM.java:294, :308).
@@ -231,6 +233,7 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
     if (st.manual == null) st.manual = BooleanArray(g.shooter.weapons.size).also { m -> for (k in g.manual) m[k] = true }
     if (st.primaryRange < 0f) atkRanges(st, g.shooter.weapons, a.ship.collisionRadius)
     // the ship target: the snapshot's at first; cleared once it's gone (BasicShipAI.java:272-274)
+    if (!st.resumed) { st.resumed = true; atkResume(g, a, time) }
     if (st.shipTarget == -2) atkShipTarget(g, a, a.ship.shipTargetId?.let { g.index[it] } ?: -1)
     else if (st.shipTarget >= 0 && g.targets[st.shipTarget].gone) atkShipTarget(g, a, -1)
     if (st.group >= 0) {
@@ -260,6 +263,44 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
     }
     if (time < st.nextEval) return
     atkSelect(g, a, time, i, missiles || guns, guns)
+}
+
+/**
+ * The attack module as captured ([SimShooter.attackPlan]; [org.starficz.combataitweaks.capture.AttackPlanCapture]),
+ * taken up on its first step: in FIRE, its plan goes on (same group and target, fire clock, duration, ammo at the start
+ * and shot budget, aim time and clock, flags, and what is left of its 3 s + aim time window: the state timer's limit
+ * less the timer, AAM.java:257-273); in WAIT, the next selection when the wait ends; SELECT selects at once. Without a
+ * capture (older snapshots), or with a plan whose group or target the sim doesn't have, the module starts fresh: a
+ * selection at once. Before 2026-11-23 every snapshot started fresh, so one taken mid-volley got a new window and shot
+ * budget: a Pegasus fired a second Dragonfire volley there that the real plan's timeout cut off (vv-capture2 seed 2).
+ */
+private fun VanillaSim.atkResume(g: Gun, a: Agent, time: Float) {
+    val p = inputs.shooterById[a.id]?.attackPlan ?: return
+    val st = g.atk
+    val left = max(0f, p.limit - p.timer)
+    st.pull = p.pullTimer
+    when (p.state) {
+        AttackPlan.WAIT -> st.nextEval = time + left
+        AttackPlan.FIRE -> {
+            val id = p.targetId ?: return
+            val ti = g.index[id] ?: return
+            var gi = -1
+            for (k in st.groups.indices) if (g.shooter.weapons[st.groups[k][0]].group == p.group) { gi = k; break }
+            if (gi < 0) return
+            val agent = agents.firstOrNull { it.id == id }?.index ?: -1
+            val fighter = if (agent >= 0) -1 else fighterList.indexOfFirst { it.ship.id == id }
+            if (agent < 0 && fighter < 0) return
+            st.group = gi; st.ti = ti; g.planAgent = agent; st.fighter = fighter
+            st.dur = p.duration; st.maxShots = p.maxShots; st.aim = p.aimTime; st.aimed = p.aimClock; st.elapsed = p.elapsed
+            st.until = time + left
+            st.strike = p.strike; st.ff = p.friendlyFire; st.noAim = p.allDoNotAim; st.alt = p.altIndex
+            st.speed = p.speed; st.minRange = p.minRange; st.flux = p.usesFlux; st.burst = p.burst
+            st.ammo0 = p.ammoAtStart.toInt()
+            java.util.Arrays.fill(st.aimArr, -1)
+            for (k in st.groups[gi]) st.aimArr[k] = ti
+            g.volley.aimAt = st.aimArr; g.volley.aimPending = true
+        }
+    }
 }
 
 /** Sets [g]'s ship target ([AttackState.shipTarget]) and, for a ship the vanilla AI flies, autofire's priority target. */

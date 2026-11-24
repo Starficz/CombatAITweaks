@@ -10,7 +10,7 @@ import re
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "org", "starficz", "combataitweaks", "sim")
 OUT = os.path.join(ROOT, "model", "SnapshotCodec.kt")
 
-CLASSES = ["SimShip", "SystemInfo", "BackOffTraits", "SimParams", "DamageInputs", "SimShooter", "SimWeapon", "WeaponBoost",
+CLASSES = ["SimShip", "SystemInfo", "AttackPlan", "BackOffTraits", "SimParams", "DamageInputs", "SimShooter", "SimWeapon", "WeaponBoost",
            "ShooterSystem", "MissileInfo", "MirvInfo", "SubmunitionInfo", "DemInfo", "SystemThreat", "InFlightShot",
            "InFlightMissile", "ArmorInfo", "Bonus", "DefenseSystem", "ShipFit", "SimDefense", "DamageRules", "PointDefense", "PdWeapon",
            "VanillaInfo", "WeaponInfo", "PhaseInfo", "BayInfo", "Obstacle"]
