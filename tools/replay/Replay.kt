@@ -40,6 +40,8 @@ class ShipForecast(
     val rawAll: FloatArray? = null,
     /** Its vent starts, s from the snapshot (vanilla models; REPLAY_SHIPDUMP). */
     val vents: List<Float> = emptyList(),
+    /** Raw landed on it per source id, [projectile, missile, beam] (vanilla models; REPLAY_SHIPDUMP with REPLAY_RAWBY). */
+    val rawByDel: Map<String, FloatArray> = emptyMap(),
 )
 
 /** A forecast model under test. */
@@ -84,7 +86,7 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         return results.mapValues { (_, r) ->
             ShipForecast(r.owner, r.timeline.x, r.timeline.y, r.outcome?.flux, r.maxFlux, r.outcome?.hullLost,
                 r.outcome?.armorLost, r.outcome?.overloadStart ?: -1f, r.raw, r.fired, r.landed, r.timeline.facing, r.sysStarts,
-                targets = r.targets, outcome = r.outcome, vents = r.vents, rawAll = r.rawAll)
+                targets = r.targets, outcome = r.outcome, vents = r.vents, rawAll = r.rawAll, rawByDel = r.rawByDel)
         }
     }
 }
@@ -996,6 +998,19 @@ private fun attackField(id: String): String {
     return ",\"ap\":[" + row.joinToString(",") { if (it == null) "null" else "\"$it\"" } + "]"
 }
 
+private val rawByOn = System.getenv("REPLAY_RAWBY") == "1"
+
+/** REPLAY_SHIPDUMP with REPLAY_RAWBY=1: raw landed on it per source (id prefix), [projectile, missile, beam], sim and real. */
+private fun rawByField(id: String, f: ShipForecast, s: Snapshot, real: Reality, h: Float): String {
+    if (!rawByOn) return ""
+    fun j(m: Map<String, FloatArray>) = m.entries.filter { it.value.sum() > 0f }
+        .joinToString(",") { (k, v) -> "\"${k.take(8)}\":[%.0f,%.0f,%.0f]".format(v[0], v[1], v[2]) }
+    val rm = HashMap<String, FloatArray>()
+    for (e in real.hitAll[id] ?: emptyList<Reality.HitRec>()) if (e.t > s.time && e.t <= s.time + h)
+        rm.getOrPut(e.src ?: "-") { FloatArray(3) }[when (e.del) { "M" -> 1; "B" -> 2; else -> 0 }] += e.raw
+    return ",\"sby\":{${j(f.rawByDel)}},\"rby\":{${j(rm)}}"
+}
+
 /** REPLAY_SHIPDUMP's phase fields of a phase ship: share of steps phased over (1, 10] s, and phased at +5 s. */
 private fun phaseField(id: String): String {
     val log = org.starficz.combataitweaks.sim.SimDebug.phaseLog?.get(id) ?: return ""
@@ -1049,7 +1064,8 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
         f.vents.firstOrNull() ?: -1f, ventR, o?.overloadStart ?: -1f, ovlR) +
         ",\"tF\":%.0f,\"tR\":%.0f,\"bF\":%.0f,\"bR\":%.0f,\"mF\":%.0f,\"mR\":%.0f".format(f.rawAll?.getOrNull(i) ?: -1f, tR,
             o?.let { it.rawShieldUp - it.rawArcMiss } ?: -1f, bR, o?.rawArcMiss ?: -1f, mR) +
-        ",\"vRr\":%.0f,\"oRr\":%.0f,\"phR\":%.2f,\"why\":{$why}".format(vR, oR, if (phN > 0) phR.toFloat() / phN else -1f)
+        ",\"vRr\":%.0f,\"oRr\":%.0f,\"phR\":%.2f,\"why\":{$why}".format(vR, oR, if (phN > 0) phR.toFloat() / phN else -1f) +
+        rawByField(id, f, s, real, h)
     w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f,\"su\":[${f.sysStarts.filter { it >= 0f && it <= h }.joinToString(",") { "%.2f".format(it) }}]${phaseField(id)}${attackField(id)}${nearField(s, id, f, real, fc)}}".format(
         s.time, ff, fr, lf, lr, f.flux?.let { it[i] / f.maxFlux } ?: -1f, r1.flux / maxOf(1f, r1.maxFlux),
         f.hullLost?.get(i) ?: -1f, hl, f.armorLost?.get(i) ?: -1f, al, f.raw?.get(i) ?: -1f, rr,

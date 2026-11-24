@@ -855,6 +855,9 @@ class VanillaSim(
                         val pt = aim.remove(h)
                         // a projectile lands only if the target is where it was aimed (within its hit radius)
                         if (pt != null && length(a.body.x - pt[0], a.body.y - pt[1]) > hr) { audit?.leadMiss(h); continue }
+                        // a phased ship takes no hits: shots and missiles pass through it (the stepper drops them too,
+                        // Defense.applyHit), so none count as raw on it or as the shooter's landed
+                        if (st.phased) continue
                         a.rawByAcc.getOrPut(h.sourceId) { FloatArray(1) }[0] += h.damage
                         a.rawByDel.getOrPut(h.sourceId) { FloatArray(3) }[when (h.delivery) { Delivery.MISSILE -> 1; Delivery.BEAM -> 2; else -> 0 }] += h.damage
                         a.shieldInNow += st.shieldFluxOf(h)
