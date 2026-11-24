@@ -92,6 +92,50 @@ class VanillaInfo(
     val aitHullmods: List<String> = emptyList(),
     /** Vanilla's burn drive AI's own state, for a BURN_DRIVE_TOGGLE system ([BurnAiState]); null: none, unreadable, or older snapshots. */
     val burnAi: BurnAiState? = null,
+    /** Its AI's current maneuver's class (BasicShipAI.getCurrentManeuver, simple name, obfuscated for some); "" none or older snapshots. */
+    val maneuver: String = "",
+    /**
+     * BasicShipAI's avoidingCollision at the capture (BasicShipAI.java:359-366, RC7): the flocking AI is steering clear
+     * of a collision, so the maneuver doesn't steer this frame (:364); false also for older snapshots.
+     */
+    val avoidingCollision: Boolean = false,
+    /** Vanilla's strafe maneuver's hidden state while it runs one ([StrafeState]); null: another maneuver, unreadable, or older snapshots. */
+    val strafe: StrafeState? = null,
+)
+
+/**
+ * Vanilla's strafe maneuver (obf combat/ai/movement/maneuvers/StrafeTargetManeuverV2.java, RC7) between frames: no API
+ * reads it. Times are engine seconds (its clocks run on the ship's time, divided by its base time mult as the attack
+ * plan's).
+ */
+class StrafeState(
+    /** Its target (`Öo0000`, re-picked by the slow update, :380-400); null: none. */
+    val targetId: String?,
+    /**
+     * The side it orbits / escapes to (`ÔÓ0000`): from OO0O at construction and each slow update (:101, :383, :390),
+     * else +-1 by the ship counts to either side (:451-461), 0 none.
+     */
+    val side: Float,
+    /** The escape heading (`ØÒ0000`, :416, read at :1262 and :1388); NaN: none (Float.MAX_VALUE in vanilla). */
+    val escapeHeading: Float,
+    /** The turn direction override (`while.Object`, :1203-1205, :1231-1233); 0 none. */
+    val turnDir: Float,
+    /** The re-pick's flag (`while.super`, from the pick at :385-388): the :1200 and :1220 branches need it false, :1259 runs when true. */
+    val pickFlag: Boolean,
+    /** Ships behind it within max(1500, distance + 500) (`class.Object`, :408-414): :1261-1262 escapes along [escapeHeading]. */
+    val blockedBehind: Boolean,
+    /** A shieldless, cloakless ship's coin (`ÔÔ0000 = random > 0.75`, :369): its turn-to-armor needs it (:525-526). */
+    val armorCoin: Boolean,
+    /** Turn its undamaged armor toward the threat (`ØÓ0000`, :499-545): flux / overload / hull checks; :1220 needs it false. */
+    val turnToArmor: Boolean,
+    /** Its shield covers the threats' spread (`õÔ0000`, :578-660); false: it can't face them all (:1200, :1220 need it true). */
+    val shieldCovers: Boolean,
+    /** The slow update's tracker (`interface.super`, 0.5-1 s, :380-381): seconds left and the current interval; -1 unknown. */
+    val slowLeft: Float = -1f,
+    val slowInterval: Float = -1f,
+    /** The orbit update's tracker (`new.new`, 1-2 units at 5x, :375-377: 0.2-0.4 s), in seconds; -1 unknown. */
+    val orbitLeft: Float = -1f,
+    val orbitInterval: Float = -1f,
 )
 
 /**
