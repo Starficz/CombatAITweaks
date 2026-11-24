@@ -614,7 +614,7 @@ internal fun VanillaSim.missileAvoidScan(a: Agent, tau0: Float): Boolean {
     val shieldUp = st?.shieldUp == true
     val shieldAt = if (omni && !vs.desired.isNaN()) vs.desired else b.facing + (a.def?.shieldOffset ?: 0f)
     val shieldHalf = max(0f, (a.def?.shieldArc ?: 0f) - 10f) / 2f
-    forEachHostileMissile(a) { mx, my, mvx, mvy, mr, _, damage, maxSpeed, etaMod, _, isMine, mineRange, _ ->
+    forEachHostileMissile(a) { mx, my, mvx, mvy, mr, _, damage, maxSpeed, etaMod, _, isMine, mineRange, _, _ ->
         val d = length(b.x - mx, b.y - my)
         var r = rs + mr
         if (isMine) r += mineRange + max(50f, mineRange * 0.25f)

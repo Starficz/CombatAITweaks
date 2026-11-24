@@ -39,10 +39,22 @@ fun interface LiveMissileVisitor {
      * One live missile: position and velocity (world, engine units), collision radius, owner, damage per hit (with the
      * shooter's damage-vs-size), max speed, vanilla's Missile.getEtaModifier (negative for a waiting DEM or a DEM-carrying
      * MIRV, else 0), the target ship's id (null: none), whether it is a mine, its blast range, and its seconds to the
-     * blast once primed (NaN: not a primed mine).
+     * blast once primed (NaN: not a primed mine), and whether vanilla counts it guided ([isGuidedMissile]).
      */
     fun visit(x: Float, y: Float, vx: Float, vy: Float, radius: Float, owner: Int, damage: Float, maxSpeed: Float,
-              etaModifier: Float, targetId: String?, isMine: Boolean, mineRange: Float, untilBlast: Float)
+              etaModifier: Float, targetId: String?, isMine: Boolean, mineRange: Float, untilBlast: Float, isGuided: Boolean)
+}
+
+/**
+ * Vanilla's Missile.isGuided(): its AI is a GuidedMissileAI (Missile.java:688-690, RC7). The spec's missile type picks
+ * the AI (loading/specs/_c130.java:118-150): MISSILE (DEMs too), MISSILE_TWO_STAGE_SECOND_UNGUIDED, HEATSEEKER,
+ * CIRCLE_TARGET and MIRV are; ROCKET isn't; mines fly a GuidedProximityFuseAI (guided). Read by the flare AI's arc
+ * (E.java:96-115: 180 deg guided, 90 unguided). Unknown type (older snapshots): it turns.
+ */
+fun MissileInfo.isGuidedMissile(): Boolean = when (aiType) {
+    "MISSILE", "MISSILE_TWO_STAGE_SECOND_UNGUIDED", "HEATSEEKER", "CIRCLE_TARGET", "MIRV" -> true
+    "" -> isMine || maxTurnRate > 0f
+    else -> isMine
 }
 
 class MissileSim(
@@ -348,7 +360,7 @@ class MissileSim(
             val m = f.m; val info = m.info
             val untilBlast = if (info.isMine && !f.primedAt.isNaN()) max(0f, info.mineDelay - (f.flight - f.primedAt)) else Float.NaN
             visit.visit(f.x, f.y, f.vx, f.vy, m.radius, m.owner, m.damage, info.maxSpeed, etaMod(f), m.targetId,
-                info.isMine, if (info.mineRange > 0f) info.mineRange else info.mineTrigger, untilBlast)
+                info.isMine, if (info.mineRange > 0f) info.mineRange else info.mineTrigger, untilBlast, info.isGuidedMissile())
         }
     }
 
@@ -480,11 +492,17 @@ class MissileSim(
         return n
     }
 
-    /** Appends the positions of the missiles [nearestLive] measures to [out], as x, y pairs. */
-    fun liveTo(out: FloatList) {
+    /**
+     * Appends the positions of the missiles [nearestLive] measures to [out], as x, y pairs, and to [guided] (when given)
+     * 1 or 0 per missile in the same order: whether vanilla counts it guided ([isGuidedMissile]).
+     */
+    fun liveTo(out: FloatList, guided: FloatList? = null) {
         for (k in live.indices) {
             val f = live[k]
-            if (f.flight >= 0f) { out += f.x; out += f.y }
+            if (f.flight >= 0f) {
+                out += f.x; out += f.y
+                if (guided != null) guided += if (f.m.info.isGuidedMissile()) 1f else 0f
+            }
         }
     }
 

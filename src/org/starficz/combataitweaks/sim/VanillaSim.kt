@@ -757,15 +757,18 @@ class VanillaSim(
         val missileOwner = Array(missileEntries.size) { agentById[missileEntries[it].key]?.owner }
         // per step, per side: the live missiles flying at its ships (launches and flights only move after the guns)
         val liveByOwner = HashMap<Int, FloatList>()
+        val guidedByOwner = HashMap<Int, FloatList>()
         var liveAt = -1
         fun liveFor(own: Int, i: Int): FloatList {
-            if (liveAt != i) { liveByOwner.clear(); liveAt = i }
+            if (liveAt != i) { liveByOwner.clear(); guidedByOwner.clear(); liveAt = i }
             return liveByOwner.getOrPut(own) {
-                FloatList().also { l -> for (mk in missileSims.indices) if (missileOwner[mk] == own) missileSims[mk].liveTo(l) }
+                val g = FloatList().also { guidedByOwner[own] = it }
+                FloatList().also { l -> for (mk in missileSims.indices) if (missileOwner[mk] == own) missileSims[mk].liveTo(l, g) }
             }
         }
         var stepNow = 0
         missileXY = { own -> liveFor(own, stepNow) }
+        missileGuided = { own -> liveFor(own, stepNow); guidedByOwner[own]!! }
         missileZap = { own, x, y, reach ->
             var best = -1; var bestD = reach
             for (mk in missileSims.indices) if (missileOwner[mk] == own) {
@@ -1285,6 +1288,8 @@ class VanillaSim(
 
     /** Hostile live missiles' positions (x, y pairs) flying at side [own]'s ships this step; set by [run]. */
     internal var missileXY: (Int) -> FloatList = { FloatList() }
+    /** For each of [missileXY]'s missiles, in its order: 1 when vanilla counts it guided ([isGuidedMissile]), else 0; set by [run]. */
+    internal var missileGuided: (Int) -> FloatList = { FloatList() }
     /** An EMP arc on the nearest hostile live missile (flying at side own's ships) within reach of (x, y); set by [run]. */
     internal var missileZap: (own: Int, x: Float, y: Float, reach: Float) -> Boolean = { _, _, _, _ -> false }
     /** Hostile live missiles: missileDir's candidate for a ship ([MissileSim.imminent]: out[0] bearing, out[1] score); set by [run]. */
