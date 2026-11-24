@@ -897,6 +897,7 @@ internal fun VanillaSim.empSystem(g: Gun, a: Agent, idx: IntArray, i: Int, time:
         g.empNextArc = time + 0.25f * (0.25f + 0.75f * (rnd(a.id + "arc" + i))) / 0.8f / max(0.01f, a.tm())
         empArc(g, a, idx, i, fighters, rnd(a.id + "pick" + i))
     }
+    if (a.phased) { empPhaseCut(g, a, time, threat); return }
     if (a.down() || time + DT < g.sysNext || time < g.empNextEval || travelBlocksSystem(a, time)) return
     g.empNextEval = time + 0.25f + 0.25f * (rnd(a.id + i))
     if (empTrigger(a, fighters, empRange(threat)) == -2) return
@@ -920,6 +921,25 @@ internal fun VanillaSim.empSystem(g: Gun, a: Agent, idx: IntArray, i: Int, time:
         noFiring = noFire), on)
     g.sysNext = time + DT + threat.cycle
     a.sysStarts += time
+}
+
+/**
+ * A phased ship's EMP emitter (a Shade's): the cloak blocks the system command while it is on (the cloak spec has no
+ * firing, systems/return.java:431-439: blockCommandForOneFrame(USE_SYSTEM) for the ship's phase cloak), and cuts a running
+ * emitter straight to its cooldown (systems/P.java:82-90: an active system with threat amount > 0, the emp's 4, that
+ * can't be used while the right-click system is on: chargeTracker to COOLDOWN, the full cooldown ahead). The sim kept
+ * arcing and re-used it phased (Shade 0.35 uses per 10 s vs 0.15 real on capture9; real uses cut 0.3-0.9 s in).
+ */
+private fun VanillaSim.empPhaseCut(g: Gun, a: Agent, time: Float, threat: SystemThreat) {
+    if (time >= g.empArcUntil) return
+    g.empArcUntil = time
+    val tm = max(0.01f, a.tm())
+    g.sysNext = time + DT + (if (threat.cooldownDur >= 0f) threat.cooldownDur else 3f) / tm
+    a.doNotVentUntil = min(a.doNotVentUntil, time + 0.3f)
+    val st = a.stepper ?: return
+    val d = a.def ?: return
+    if (st.systemOn) st.useSystem(DefenseSystem(0f, 0f, d.shieldDamageTakenMult, d.armor?.armorDamageTakenMult ?: 1f,
+        d.armor?.hullDamageTakenMult ?: 1f, d.upkeep), 0f)
 }
 
 /**
