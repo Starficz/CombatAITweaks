@@ -345,6 +345,10 @@ class VanillaSim(
         var escThreat = -1
         var moveX = 0f
         var moveY = 0f
+        /** The move-to maneuver's picture of the enemy ([org.starficz.combataitweaks.sim.vanilla.MoveSteer]), made on first use. */
+        internal var moveSteer: org.starficz.combataitweaks.sim.vanilla.MoveSteer? = null
+        /** Its task after an objective's ownership change ([org.starficz.combataitweaks.sim.vanilla.objectiveTasks]); null: the snapshot's assignment. */
+        internal var task: String? = null
         var retreatOrder = info?.retreating == true
         var travel = false
         /** AVOIDING_BORDER until; collision avoidance active until, its heading (NaN none), its next check. */
@@ -1228,6 +1232,7 @@ class VanillaSim(
             stepNow = i
             now = time
             steer?.beginStep(i, time)
+            objectivesStep(time)
             moveStep(i, time)
             fireStep(i, time)
             val stepEnd = (i + 1) * DT
@@ -1628,6 +1633,9 @@ class VanillaSim(
 
     /** This step's sim time (set by [run] at each step's start): what the hooks without a time argument read. */
     internal var now = 0f
+    /** The map objectives' capture states (Objectives.kt), and the ownership changes forecast in this run. */
+    internal val objStates: Array<org.starficz.combataitweaks.sim.vanilla.ObjState> by lazy { objectiveStates() }
+    val objectiveFlips = ArrayList<org.starficz.combataitweaks.sim.vanilla.ObjectiveFlip>()
 
     /** The run's v3 steering, while [run] runs (null otherwise). */
     internal var steering: CatSteering? = null

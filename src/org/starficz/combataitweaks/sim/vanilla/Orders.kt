@@ -93,7 +93,7 @@ private val MOVE_ORDERS = setOf("CAPTURE", "CONTROL", "ASSAULT", "DEFEND", "RALL
  */
 private fun VanillaSim.taskMove(a: Agent, time: Float): Boolean {
     val inf = a.info ?: return false
-    val kind = inf.assignment
+    val kind = taskKind(a)
     if (kind !in MOVE_ORDERS || inf.assignmentX.isNaN()) return false
     val tx = inf.assignmentX; val ty = inf.assignmentY
     val d = length(tx - a.body.x, ty - a.body.y)
@@ -111,7 +111,8 @@ private fun VanillaSim.taskMove(a: Agent, time: Float): Boolean {
     if (kind == "CAPTURE" || kind == "ASSAULT") {
         var closest = true
         for (o in agents) if (o !== a && o.owner == a.owner && alive(o) && length(o.body.x - tx, o.body.y - ty) < d) { closest = false; break }
-        direct = closest && lvl <= 0.5f && nearT > d + 500f
+        // (not on an objective it already holds: _c66.java:299)
+        direct = closest && lvl <= 0.5f && nearT > d + 500f && objectiveAt(tx, ty)?.owner != a.owner
     }
     if (!direct) {
         val vs = vsOf(a)
@@ -289,6 +290,8 @@ internal fun VanillaSim.setMoveTo(a: Agent, x: Float, y: Float, dur: Float) {
     a.mv = MV_MOVE
     a.inPursuit = false
     a.moveX = x; a.moveY = y
+    // a new move-to maneuver reads the enemy afresh (ooOo's constructor, _c65.java:31-37, RC7)
+    a.moveSteer?.next = 0f
     a.maneuverLeft = max(0.5f, dur + jitter(a, 0f))
 }
 
@@ -417,18 +420,8 @@ internal fun VanillaSim.pickSlot(a: Agent, e: Agent, time: Float) {
     a.slotX = cos(ang).toFloat() * r; a.slotY = sin(ang).toFloat() * r
 }
 
-/** A move to a point (maneuvers ooOO / ooOo, RC7): full speed there, facing the way it goes. */
-internal fun VanillaSim.moveToMove(a: Agent, time: Float) {
-    val dt = DT * a.tm()
-    val cmd = strafeCmd
-    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
-    val h = angleOf(a.moveX - a.body.x, a.moveY - a.body.y)
-    val far = length(a.moveX - a.body.x, a.moveY - a.body.y) > 100f
-    if (far) moveInDirection(a, h, cmd) else cmd.decel = true
-    a.backingOff = false
-    mobility(a, time, length(a.moveX - a.body.x, a.moveY - a.body.y) > 1500f)
-    applyAndTurn(a, cmd, if (far) h else a.body.facing, dt, time)
-}
+/** A move to a point (maneuvers ooOo, RC7): [moveToSteer] (Objectives.kt). */
+internal fun VanillaSim.moveToMove(a: Agent, time: Float) = moveToSteer(a, time)
 
 // ---------------------------------------------------------------------------------------------- retreat
 

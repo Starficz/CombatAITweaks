@@ -81,8 +81,13 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         val paths = if (!oracle && !oracleAll) null
             else reality?.let { r -> ids.mapNotNull { id -> r.path(id, s.time, s.params.steps)?.let { id to it } }.toMap() }
         val audit = auditOut?.let { FireAudit() }
-        val results = VanillaSim(s, params, paths, audit = audit).run()
+        val sim = VanillaSim(s, params, paths, audit = audit)
+        val results = sim.run()
         if (audit != null) auditOut!!.write(folder, s, audit, results)
+        // REPLAY_OBJDUMP=<file>: the objectives' forecast ownership changes per snapshot (Objectives.kt)
+        objDump?.let { w -> if (s.objectives.isNotEmpty()) synchronized(w) {
+            w.println("{\"f\":\"$folder\",\"s\":${s.time},\"flips\":[" + sim.objectiveFlips.joinToString(",") {
+                "[\"${it.id}\",${it.time},${it.from},${it.to}]" } + "]}"); w.flush() } }
         return results.mapValues { (_, r) ->
             ShipForecast(r.owner, r.timeline.x, r.timeline.y, r.outcome?.flux, r.maxFlux, r.outcome?.hullLost,
                 r.outcome?.armorLost, r.outcome?.overloadStart ?: -1f, r.raw, r.fired, r.landed, r.timeline.facing, r.sysStarts,
@@ -955,6 +960,7 @@ fun loadSnapshots(folder: File): List<Snapshot> {
     }
 }
 
+private val objDump = System.getenv("REPLAY_OBJDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
 private val dumpIds = System.getenv("REPLAY_SHIPDUMP_IDS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
 
 /**
