@@ -700,7 +700,7 @@ class VanillaSim(
         val pdOfSide = HashMap<Int, ArrayList<PdFire>>()
         for (a in agents) {
             val pd = inputs.pointDefense[a.id]?.takeIf { it.weapons.isNotEmpty() } ?: continue
-            pdOfSide.getOrPut(a.owner) { ArrayList() } += pdFireFor(a, pd)
+            pdOfSide.getOrPut(a.owner) { ArrayList() } += pdFireFor(a, pd, firedBy)
         }
         // fighters' PD guns too (n57: ~5-9 % of missile damage taken in carrier fights)
         for (f in fighters) {
