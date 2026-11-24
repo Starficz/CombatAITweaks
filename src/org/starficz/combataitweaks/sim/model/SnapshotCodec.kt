@@ -57,6 +57,8 @@ object SnapshotCodec {
         w.key("shipTargetId"); x.shipTargetId.let { n -> if (n == null) w.nul() else { w.str(n) } }
         w.key("fogHidden"); w.bool(x.fogHidden)
         w.key("sightRadius"); w.num(x.sightRadius)
+        w.key("seenLeft"); w.num(x.seenLeft)
+        w.key("travel"); x.travel.let { n -> if (n == null) w.nul() else { encTravelDriveInfo(w, n) } }
         w.endObj()
     }
 
@@ -108,6 +110,8 @@ object SnapshotCodec {
         shipTargetId = if (o.has("shipTargetId")) (if (o.isNull("shipTargetId")) null else o.s("shipTargetId")) else null,
         fogHidden = if (o.has("fogHidden")) o.b("fogHidden") else false,
         sightRadius = if (o.has("sightRadius")) o.f("sightRadius") else -1f,
+        seenLeft = if (o.has("seenLeft")) o.f("seenLeft") else 0f,
+        travel = if (o.has("travel")) (if (o.isNull("travel")) null else decTravelDriveInfo(o.obj("travel"))) else null,
     )
 
     fun encSystemInfo(w: JsonW, x: SystemInfo) {
@@ -1246,6 +1250,7 @@ object SnapshotCodec {
         w.key("aitShipAi"); w.str(x.aitShipAi)
         w.key("aitHef"); w.bool(x.aitHef)
         w.key("aitHullmods"); run { w.beginArr(); for (e in x.aitHullmods) { w.str(e) }; w.endArr() }
+        w.key("burnAi"); x.burnAi.let { n -> if (n == null) w.nul() else { encBurnAiState(w, n) } }
         w.endObj()
     }
 
@@ -1291,6 +1296,7 @@ object SnapshotCodec {
         aitShipAi = if (o.has("aitShipAi")) o.s("aitShipAi") else "",
         aitHef = if (o.has("aitHef")) o.b("aitHef") else false,
         aitHullmods = if (o.has("aitHullmods")) o.arr("aitHullmods").map { it as String } else emptyList(),
+        burnAi = if (o.has("burnAi")) (if (o.isNull("burnAi")) null else decBurnAiState(o.obj("burnAi"))) else null,
     )
 
     fun encWeaponInfo(w: JsonW, x: WeaponInfo) {
@@ -1417,6 +1423,56 @@ object SnapshotCodec {
         vy = if (o.has("vy")) o.f("vy") else 0f,
         radius = o.f("radius"),
         ord = if (o.has("ord")) o.i("ord") else 2,
+    )
+
+    fun encTravelDriveInfo(w: JsonW, x: TravelDriveInfo) {
+        w.beginObj()
+        w.key("state"); w.int(x.state)
+        w.key("effectLevel"); w.num(x.effectLevel)
+        w.key("stateLeft"); w.num(x.stateLeft)
+        w.key("inTime"); w.num(x.inTime)
+        w.key("activeDur"); w.num(x.activeDur)
+        w.key("outTime"); w.num(x.outTime)
+        w.key("speedAdd"); w.num(x.speedAdd)
+        w.key("accelAdd"); w.num(x.accelAdd)
+        w.key("decelAdd"); w.num(x.decelAdd)
+        w.key("turnAccelAdd"); w.num(x.turnAccelAdd)
+        w.key("turnRateAdd"); w.num(x.turnRateAdd)
+        w.endObj()
+    }
+
+    fun decTravelDriveInfo(o: JObj): TravelDriveInfo = TravelDriveInfo(
+        state = o.i("state"),
+        effectLevel = o.f("effectLevel"),
+        stateLeft = o.f("stateLeft"),
+        inTime = o.f("inTime"),
+        activeDur = o.f("activeDur"),
+        outTime = o.f("outTime"),
+        speedAdd = o.f("speedAdd"),
+        accelAdd = o.f("accelAdd"),
+        decelAdd = o.f("decelAdd"),
+        turnAccelAdd = o.f("turnAccelAdd"),
+        turnRateAdd = o.f("turnRateAdd"),
+    )
+
+    fun encBurnAiState(w: JsonW, x: BurnAiState) {
+        w.beginObj()
+        w.key("sinceOn"); w.num(x.sinceOn)
+        w.key("angleAtOn"); w.num(x.angleAtOn)
+        w.key("blockedAtOn"); w.bool(x.blockedAtOn)
+        w.key("steady"); w.num(x.steady)
+        w.key("checkClock"); w.num(x.checkClock)
+        w.key("dashSpeed"); w.num(x.dashSpeed)
+        w.endObj()
+    }
+
+    fun decBurnAiState(o: JObj): BurnAiState = BurnAiState(
+        sinceOn = o.f("sinceOn"),
+        angleAtOn = o.f("angleAtOn"),
+        blockedAtOn = o.b("blockedAtOn"),
+        steady = o.f("steady"),
+        checkClock = o.f("checkClock"),
+        dashSpeed = o.f("dashSpeed"),
     )
 
 }
