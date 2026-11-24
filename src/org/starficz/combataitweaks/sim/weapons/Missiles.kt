@@ -1267,6 +1267,49 @@ internal fun missileClash(sims: Array<MissileSim>) {
         }
     }
 }
+/**
+ * The sim a missile in flight at the snapshot without a target flies in: RocketAI only thrusts ahead (RocketAI.java:
+ * 15-20, RC7), a two-stage missile's second stage is unguided, a MissileAI that lost its target flies on until it
+ * re-acquires. Straight on: the first hostile ship its path meets within its remaining flight (both on their current
+ * velocities; a missile not yet up to speed at its max speed along its facing), else the one it passes closest. Ships
+ * crossed on the way still take it ([missileBlockers]). The sim used to drop them all (vv-capture7: Annihilator and
+ * Breach salvos in flight landed nothing; 0.43 M of the 2.1 M in-flight damage).
+ */
+internal fun VanillaSim.unguidedSink(sims: Map<String, MissileSim>, m: InFlightMissile): MissileSim? {
+    val info = m.info
+    if (info.isMine || info.dem != null) return null
+    val life = info.maxFlightTime + (if (info.flameoutCollides) info.flameoutTime else 0f) - m.flightTime
+    if (life <= 0f) return null
+    var vx = m.vx; var vy = m.vy
+    if (vx * vx + vy * vy < 0.81f * info.maxSpeed * info.maxSpeed) {
+        val rad = Math.toRadians(m.facing.toDouble())
+        vx = (cos(rad) * info.maxSpeed).toFloat(); vy = (sin(rad) * info.maxSpeed).toFloat()
+    }
+    var best: MissileSim? = null; var bestT = Float.MAX_VALUE
+    var near: MissileSim? = null; var nearD = Float.MAX_VALUE
+    for (a in agents) {
+        if (a.owner == m.owner || a.owner !in 0..1 || !alive(a)) continue
+        val sim = sims[a.id] ?: continue
+        val r = (a.def?.hitRadius ?: continue) + m.radius
+        val dx = m.x - a.body.x; val dy = m.y - a.body.y
+        val dvx = vx - a.body.vx; val dvy = vy - a.body.vy
+        val a2 = dvx * dvx + dvy * dvy
+        val b = dx * dvx + dy * dvy
+        val c = dx * dx + dy * dy - r * r
+        val t = when {
+            c <= 0f -> 0f
+            a2 <= 1e-6f || b >= 0f -> Float.MAX_VALUE
+            else -> { val disc = b * b - a2 * c; if (disc < 0f) Float.MAX_VALUE else (-b - sqrt(disc)) / a2 }
+        }
+        if (t <= life && t < bestT) { bestT = t; best = sim }
+        val tc = if (a2 <= 1e-6f) 0f else (-b / a2).coerceIn(0f, life)
+        val qx = dx + dvx * tc; val qy = dy + dvy * tc
+        val q = qx * qx + qy * qy - r * r
+        if (q < nearD) { nearD = q; near = sim }
+    }
+    return best ?: near
+}
+
 /** [MissileRetarget] over the vanilla sim's ships: the nearest live ship hostile to the missile with a missile sim. */
 internal fun VanillaSim.nearestMissileSim(sims: Map<String, MissileSim>): MissileRetarget {
     val simAt = Array(agents.size) { sims[agents[it].id] }
