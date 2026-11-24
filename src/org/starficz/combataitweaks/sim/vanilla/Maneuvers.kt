@@ -48,6 +48,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
     if (time >= a.nextVentCheck) {
         a.nextVentCheck = time + 0.75f
         ventModule(a, time)
+        DecisionLog.out?.let { decisionEvent(a, time, "vent") }
     }
     // the maneuver: a new pick when it ends (decisions.md §1)
     a.maneuverLeft -= dt
@@ -56,7 +57,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
         MV_MOVE, MV_RETREAT -> false
         else -> { val c = tgtCode(a); c == -1 || !codeAlive(c) }
     }
-    if (a.maneuverLeft <= 0f || tgtGone) pickManeuver(a, time)
+    if (a.maneuverLeft <= 0f || tgtGone) { pickManeuver(a, time); DecisionLog.out?.let { decisionEvent(a, time, "pick") } }
     SimDebug.ship?.let { pre -> if (a.id.startsWith(pre) && ((time / DT).toInt() % 10 == 0)) debugManeuver(a, time) }
     SimDebug.mvLog?.let { log -> mvLogStep(log, a, time) }
     when (a.mv) {
@@ -74,10 +75,12 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
             a.badTarget = false
             cluster(a, time)?.let { (t, bad) -> setTgtCode(a, t); a.badTarget = bad }
         }
+        DecisionLog.out?.let { decisionEvent(a, time, "repick") }
     }
     if (time >= a.nextSlow) {
         a.nextSlow = time + 0.75f
         slowGeometry(a, time)
+        DecisionLog.out?.let { decisionEvent(a, time, "slow") }
     }
     if (a.inPursuit) pursue(a, time) else { orbitUpdate(a, time); strafe(a, time) }
 }

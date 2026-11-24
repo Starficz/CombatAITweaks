@@ -1254,6 +1254,7 @@ class VanillaSim(
             val stepEnd = (i + 1) * DT
             hitStep(i, time, stepEnd)
             defenceStep(i, time)
+            DecisionLog.out?.let { decisionSample(i, time, guns) }
             landEnd = stepEnd; landStep = i
             landHits(i, time, stepEnd)
         }
