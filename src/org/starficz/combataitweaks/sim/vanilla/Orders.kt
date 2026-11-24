@@ -324,7 +324,7 @@ private fun VanillaSim.pickSlot(a: Agent, e: Agent) {
     val base = escortFacing(e)
     val assigned = orderEscortee(a) == e.index
     val r = a.ship.collisionRadius + e.ship.collisionRadius + (if (assigned || a.info?.carrier == true) 300f else 600f) +
-        100f + (if (a.ship.isPhaseShip) 100f else 0f)
+        100f + (if (a.ship.reallyPhaseShip ?: a.ship.isPhaseShip) 100f else 0f)  // isReallyPhaseShip (EscortTargetManeuverV3.java:440)
     var bestOcc = Int.MAX_VALUE; var bestD = Float.MAX_VALUE
     for (k in 0 until 12) {
         val off = (if (k % 2 == 0) 1f else -1f) * (15f + 30f * (k / 2))

@@ -739,7 +739,8 @@ internal fun VanillaSim.inDanger(a: Agent, time: Float): Boolean {
         (shield && !st.shieldUp && time >= a.safeVentUntil) || (!shield && flux > 0.95f)
     if (!d) return false
     if (def.shield == ShieldKind.FRONT && (def.armor?.rating ?: 0f) <= 50f * a.ord()) return false
-    if (a.ship.isPhaseShip && flux < 0.85f) return false
+    // (isReallyPhaseShip: a damper "phase" ship such as the Vanguard is not one; older snapshots: isPhaseShip)
+    if ((a.ship.reallyPhaseShip ?: a.ship.isPhaseShip) && flux < 0.85f) return false
     if (!shield && !a.ship.isPhaseShip) {
         val h = ((a.index * 92821) xor ((time * 4f).toInt() * 68917)) and 0xFFFF
         if (h / 65535f >= 0.25f) return false

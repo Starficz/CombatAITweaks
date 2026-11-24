@@ -14,7 +14,9 @@ import org.starficz.combataitweaks.sim.vanilla.pickManeuver
 import org.starficz.combataitweaks.sim.vanilla.updateFog
 import org.starficz.combataitweaks.sim.vanilla.sampleStats
 import org.starficz.combataitweaks.sim.vanilla.stalledBackOff
+import org.starficz.combataitweaks.sim.vanilla.clearScan
 import org.starficz.combataitweaks.sim.vanilla.threatEval
+import org.starficz.combataitweaks.sim.vanilla.weaponScan
 import org.starficz.combataitweaks.sim.vanilla.vsOf
 
 internal fun vanillaMotionTests() {
@@ -28,6 +30,7 @@ internal fun vanillaMotionTests() {
     seenListTests()
     travelDriveTests()
     threatFadeTests()
+    fighterScanTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -259,4 +262,45 @@ private fun threatFadeTests() {
     }
     check(!allPassive(300f), "threat entry: a gun reaching with its projectile's fade is an active threat")
     check(allPassive(0f), "threat entry: without the fade the same gun is out of reach")
+}
+
+private fun fighterScanTests() {
+    // a hostile fighter's gun aimed at the destroyer 800 away counts in the weapon scan (C.java:726-735: every Ship
+    // object, fighters included); 6,000 away it doesn't
+    fun scanned(fx: Float): Float {
+        val gunW = SimWeapon(
+            0f, 0f, 0f, 120f, 360f, 0f, 900f, FireMode.PROJECTILE, 100f, 0f, DamageKind.KINETIC,
+            softFlux = false, chargeUp = 0f, burstSize = 1, burstDelay = 0f, burstDuration = 0f, cooldown = 1f,
+            fluxCost = 50f, phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0, disabledFor = 0f,
+            ammo = -1, maxAmmo = -1, ammoPerSecond = 0f, reloadSize = 0f, speed = 1000f, spread = 2f,
+            conservative = false, noAim = false, missile = null, sustainedDps = 100f, group = 0, aitAutofire = false,
+        )
+        val d = ship("D", owner = 1, hull = HullClass.DESTROYER, radius = 50f, maxSpeed = 0f, accel = 0f, decel = 0f)
+        val c = ship("C", owner = 0, x = fx + 400f, hull = HullClass.DESTROYER, radius = 80f, maxSpeed = 0f, accel = 0f, decel = 0f)
+        val w = ship("W", owner = 0, x = fx, facing = 180f, hull = HullClass.FIGHTER, radius = 15f, maxSpeed = 0f, accel = 0f,
+            decel = 0f, carrier = "C")
+        val bay = BayInfo("FIGHTER", 1, listOf("W"), 10f, 1f, -1f, 0, 4000f, 1000f)
+        fun vi(bays: List<BayInfo>) = VanillaInfo(personality = "steady", recklessMode = false, weapons = listOf(gun(700f)),
+            threatRange = 900f, projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f, bays = bays)
+        val snap = Snapshot(
+            time = 100f, ships = listOf(d, c, w), params = SimParams(2),
+            targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
+            inputs = DamageInputs(listOf(SimShooter("W", 0, 0f, 0f, 1000f, 100f, 1f, 0f, FloatArray(6) { 1f }, listOf(gunW))),
+                emptyList(), emptyList(),
+                mapOf("D" to motionDef("D", 1, HullClass.DESTROYER, 50f), "C" to motionDef("C", 0, HullClass.DESTROYER, 80f)),
+                DamageRules()),
+            cat = emptySet(), vanilla = mapOf("D" to vi(emptyList()), "C" to vi(listOf(bay))),
+        )
+        val sim = VanillaSim(snap)
+        sim.run()
+        val a = sim.agents.first { it.id == "D" }
+        return with(sim) {
+            val vs = vsOf(a)
+            vs.clearScan()
+            weaponScan(a, vs, 0f, 0f, 360f, 5000f, 1f, assumeFiring = true, burst = false, missiles = false)
+            vs.dps.sum()
+        }
+    }
+    check(scanned(800f) > 0f, "weapon scan: a hostile fighter's gun in reach counts")
+    check(scanned(6000f) == 0f, "weapon scan: one beyond the scan range doesn't")
 }
