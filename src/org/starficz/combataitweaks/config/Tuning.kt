@@ -36,6 +36,7 @@ object Tuning {
         VENT("Venting"),
         FRAME("The frame AI"),
         SYSTEMS("Ship systems"),
+        V4("v4's tactical layer (plan2; docs/v4-design.md §6)"),
     }
 
     /** One CAT behaviour value. [exposed]: safe to show players (the refit dialog, later). */
@@ -645,6 +646,7 @@ object Tuning {
     init {
         SystemTuning.ensureRegistered()
         JudgeTuning.ensureRegistered()
+        V4Tuning.ensureRegistered()
         reset()
     }
 

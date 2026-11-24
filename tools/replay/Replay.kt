@@ -1056,6 +1056,213 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
         hypot(f.x[i] - r1.x, f.y[i] - r1.y), r0.flux / maxOf(1f, r0.maxFlux)).dropLast(1) + extra + "}")
 }
 
+// ======================================================================== v4 (plan2), M0 of docs/v4-design.md §12
+// The tactical layer replayed on CAT captures (models "v4", "v4-cold") and its decisions measured against v3.5's
+// ("v4-measure": regret, winner's curse, stability; docs/v4-design.md §11). Knobs: Tuning.v4*; env below.
+
+/** The v4 models' worker pool (REPLAY_WORKERS, as V3Plan's: the caller's thread runs the first task). */
+private val v4Pool = (System.getenv("REPLAY_WORKERS")?.toIntOrNull() ?: 1).let { w ->
+    if (w <= 1) null else java.util.concurrent.Executors.newFixedThreadPool(w - 1) { r -> Thread(r).apply { isDaemon = true } }
+}
+
+/** [ShipForecast]s from one sim's results (the main table's input). */
+private fun v4Forecasts(r: Map<String, VanillaSim.Result>): Map<String, ShipForecast> = r.mapValues { (_, x) ->
+    ShipForecast(x.owner, x.timeline.x, x.timeline.y, x.outcome?.flux, x.maxFlux, x.outcome?.hullLost,
+        x.outcome?.armorLost, x.outcome?.overloadStart ?: -1f, x.raw, x.fired, x.landed, x.timeline.facing, x.sysStarts, x.outcome)
+}
+
+/**
+ * v4's tactical layer on each snapshot ([org.starficz.combataitweaks.plan2.Tactical]); [carry]: warm start from the
+ * previous snapshot's intents (reset when the snapshot time goes back: a new folder). The forecast is the published
+ * intents' sim under the game's rolls.
+ */
+class V4Model(override val name: String, private val carry: Boolean) : Model {
+    private val tac = org.starficz.combataitweaks.plan2.Tactical(v4Pool, carry = carry)
+    private var lastTime = Float.MAX_VALUE
+    override fun run(s: Snapshot): Map<String, ShipForecast> {
+        if (s.vanilla.isEmpty() || s.cat.isEmpty()) return emptyMap()
+        if (s.time < lastTime) tac.reset()
+        lastTime = s.time
+        val d = tac.run(s)
+        return v4Forecasts(VanillaSim(s, VanillaSimParams(), catPolicy = d.options.policy(d.intents)).run())
+    }
+}
+
+/** v3's published decision as v4 intents: what each CAT ship does in the next second (the frame AI's reading). */
+fun v3Intents(search: Search, opts: org.starficz.combataitweaks.plan2.Options): Map<String, org.starficz.combataitweaks.plan2.Intent> {
+    val pub = search.published()
+    val sys = search.sysOrders()
+    return opts.ships.keys.associateWith { id ->
+        val back = search.unsaveable(id) || (pub[id] ?: NEVER) < Tuning.retreatBuffer
+        val b = search.chosenOf(id)
+        val flux = when {
+            b == Branch.VENT -> org.starficz.combataitweaks.plan2.FluxUse.VENT
+            b.bleed() > 0f -> org.starficz.combataitweaks.plan2.FluxUse.BLEED
+            else -> org.starficz.combataitweaks.plan2.FluxUse.NORMAL
+        }
+        opts.normalize(id, org.starficz.combataitweaks.plan2.Intent(
+            if (back) org.starficz.combataitweaks.plan2.Stance.BACK else org.starficz.combataitweaks.plan2.Stance.PRESS,
+            search.targetOf(id), flux,
+            if (sys[id]?.action == SysAction.USE) org.starficz.combataitweaks.plan2.SysUse.USE else org.starficz.combataitweaks.plan2.SysUse.HOLD))
+    }
+}
+
+/**
+ * The M0 measurement (docs/v4-design.md §11.1). Every snapshot: v4 (warm, as published in game) and v3plan12 (the
+ * golden model: a cold 12-sim search, then verification) decide; their intents are kept for stability (flips of
+ * stance / target between consecutive snapshots). Every REPLAY_V4_EVERY-th snapshot (default 2) also:
+ * - a reference search: v4's machinery at REPLAY_V4_REF_SIMS sims (480), REPLAY_V4_REF_K salts (4, salts 201..) and
+ *   REPLAY_V4_REF_PASS candidates a pass (20),
+ *   started from the best on its own salts of the default, v4's and v3's intents;
+ * - fresh salts (REPLAY_V4_FRESH, 6; salts 101..): the default (press the nearest), v4's start and published intents,
+ *   v3's intents and the reference's, every CAT ship's value (plan2 Score.ship) summed per draw;
+ * - v3's own frame: its plan sim under the game's rolls and under the fresh salts (its value curse, as v3plan12-resim).
+ * One JSON line per snapshot to REPLAY_V4DUMP (pooled by a script), a summary on stderr at the end.
+ */
+class V4Measure : Model {
+    override val name = "v4-measure"
+    private val tac = org.starficz.combataitweaks.plan2.Tactical(v4Pool)
+    private val every = System.getenv("REPLAY_V4_EVERY")?.toIntOrNull() ?: 2
+    private val refSims = System.getenv("REPLAY_V4_REF_SIMS")?.toIntOrNull() ?: 480
+    private val refK = System.getenv("REPLAY_V4_REF_K")?.toIntOrNull() ?: 4
+    private val refPass = System.getenv("REPLAY_V4_REF_PASS")?.toIntOrNull() ?: 20
+    private val fresh = (101 until 101 + (System.getenv("REPLAY_V4_FRESH")?.toIntOrNull() ?: 6)).toList()
+    private val dump = System.getenv("REPLAY_V4DUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true), true) }
+    private var lastTime = Float.MAX_VALUE
+    private var n = 0
+    private var prev: Pair<Map<String, String>, Map<String, String>>? = null
+    /** Per model ("v4", "v3"): stance flips, target flips, ship pairs compared. */
+    private val flips = HashMap<String, IntArray>()
+    /**
+     * Per measured snapshot: regret v4 / v3, curse v4 value / gain, curse v3 own frame, fresh gains v4 / v3 / ref over
+     * the default; fresh values v4, v3 (own frame), v3 (intent frame), ref, default.
+     */
+    private val rows = ArrayList<DoubleArray>()
+    private val verdicts = java.util.TreeMap<String, Int>()
+    /** Per model ("v4", "v3"): ship-snapshots pressing, holding range, backing off; venting, bleeding; system used. */
+    private val stances = HashMap<String, IntArray>()
+
+    override fun run(s: Snapshot): Map<String, ShipForecast> {
+        if (s.vanilla.isEmpty() || s.cat.isEmpty()) return emptyMap()
+        if (s.time < lastTime) { tac.reset(); prev = null; n = 0 }
+        lastTime = s.time
+        val d4 = tac.run(s)
+        for (t in d4.tried) verdicts.merge(t.cand.part.name + " " + t.verdict.name, 1, Int::plus)
+        val opts = d4.options
+        val p3 = VanillaSimParams()
+        val search = Search(p3, true, v4Pool)
+        val ns = search.run(s, 12)
+        search.verify(s, ns + 1)
+        val i3 = v3Intents(search, opts)
+        stability(opts, d4.intents, i3)
+        for ((m, im) in listOf("v4" to d4.intents, "v3" to i3)) {
+            val a = stances.getOrPut(m) { IntArray(6) }
+            for (i in im.values) {
+                a[i.stance.ordinal]++
+                if (i.flux == org.starficz.combataitweaks.plan2.FluxUse.VENT) a[3]++
+                if (i.flux == org.starficz.combataitweaks.plan2.FluxUse.BLEED) a[4]++
+                if (i.sys == org.starficz.combataitweaks.plan2.SysUse.USE) a[5]++
+            }
+        }
+        if (n++ % every == 0) measure(s, opts, d4, search, p3, i3)
+        return emptyMap()
+    }
+
+    private fun eff(opts: org.starficz.combataitweaks.plan2.Options, m: Map<String, org.starficz.combataitweaks.plan2.Intent>) =
+        m.mapValues { (id, i) -> i.stance.code + "|" + (i.target ?: opts.ships[id]?.nearest ?: "-") }
+
+    private fun stability(opts: org.starficz.combataitweaks.plan2.Options, i4: Map<String, org.starficz.combataitweaks.plan2.Intent>,
+                          i3: Map<String, org.starficz.combataitweaks.plan2.Intent>) {
+        val now = eff(opts, i4) to eff(opts, i3)
+        prev?.let { (p4, p3) ->
+            for ((m, a, b) in listOf(Triple("v4", p4, now.first), Triple("v3", p3, now.second))) {
+                val acc = flips.getOrPut(m) { IntArray(3) }
+                for ((id, x) in b) {
+                    val y = a[id] ?: continue
+                    acc[2]++
+                    if (x.substringBefore('|') != y.substringBefore('|')) acc[0]++
+                    if (x.substringAfter('|') != y.substringAfter('|')) acc[1]++
+                }
+            }
+        }
+        prev = now
+    }
+
+    private fun refSearch(s: Snapshot, opts: org.starficz.combataitweaks.plan2.Options,
+                          seeds: List<Map<String, org.starficz.combataitweaks.plan2.Intent>>): org.starficz.combataitweaks.plan2.Decision {
+        val ref = org.starficz.combataitweaks.plan2.Tactical(v4Pool, sims = refSims, k = refK, saltBase = 201, passCands = refPass, carry = false)
+        val sv = ref.rollout.draws(opts, seeds.flatMap { m -> ref.salts.map { m to it } })
+        val seedScore = seeds.indices.map { j -> org.starficz.combataitweaks.plan2.Score.score(DoubleArray(refK) { sv[j * refK + it].value(opts.ships.keys) }) }
+        return ref.run(s, seeds[seedScore.indices.maxBy { seedScore[it] }])
+    }
+
+    private fun v3Own(s: Snapshot, opts: org.starficz.combataitweaks.plan2.Options, search: Search, p3: VanillaSimParams): Pair<Double, Double> {
+        fun value(r: Map<String, VanillaSim.Result>) = opts.ships.keys.sumOf { org.starficz.combataitweaks.plan2.Score.ship(it, r).value.toDouble() }
+        val own0 = value(search.planSim(s).results)
+        val ownF = fresh.map { k -> p3.rollSalt = k; try { value(search.planSim(s).results) } finally { p3.rollSalt = 0 } }.average()
+        return own0 to ownF
+    }
+
+    private fun measure(s: Snapshot, opts: org.starficz.combataitweaks.plan2.Options, d4: org.starficz.combataitweaks.plan2.Decision,
+                        search: Search, p3: VanillaSimParams, i3: Map<String, org.starficz.combataitweaks.plan2.Intent>) {
+        val def = opts.ships.keys.associateWith { opts.normalize(it, null) }
+        val dr = refSearch(s, opts, listOf(def, d4.intents, i3))
+        val sets = listOf(def, d4.start, d4.intents, i3, dr.intents)
+        val fd = tac.rollout.draws(opts, sets.flatMap { m -> fresh.map { m to it } })
+        val kf = fresh.size
+        val v = Array(sets.size) { j -> DoubleArray(kf) { fd[j * kf + it].value(opts.ships.keys) } }
+        fun mean(a: DoubleArray) = org.starficz.combataitweaks.plan2.Score.mean(a)
+        // REPLAY_V4DEBUG=<time>: that snapshot's per-ship values, start and published, planning and fresh salts
+        System.getenv("REPLAY_V4DEBUG")?.toFloatOrNull()?.takeIf { kotlin.math.abs(it - s.time) < 0.05f }?.let {
+            for ((nm, m) in listOf("start" to d4.start, "v4" to d4.intents)) for (salt in tac.salts + fresh) {
+                val dr0 = tac.rollout.draw(opts, m, salt)
+                System.err.println("v4debug %.2f %s salt %d: ".format(s.time, nm, salt) + dr0.ships.entries.sortedBy { it.key }
+                    .joinToString(" ") { (id, x) -> id.take(6) + (if (x.died) "D" else "") + (if (x.overloaded) "O" else "") + "=%.0f".format(x.value) })
+            }
+            for (t in d4.tried) System.err.println("v4debug tried ${t.cand.id.take(6)} ${t.cand.intent.code()} cl ${t.cluster} gain %.0f ${t.verdict}".format(t.gain))
+        }
+        val (v3own0, v3ownF) = v3Own(s, opts, search, p3)
+        val f4 = d4.forecastValue(); val fg4 = d4.forecastGain()
+        rows += doubleArrayOf(mean(v[4]) - mean(v[2]), mean(v[4]) - mean(v[3]), f4 - mean(v[2]),
+            fg4 - (mean(v[2]) - mean(v[1])), v3own0 - v3ownF, mean(v[2]) - mean(v[0]), mean(v[3]) - mean(v[0]), mean(v[4]) - mean(v[0]),
+            mean(v[2]), v3ownF, mean(v[3]), mean(v[4]), mean(v[0]))
+        val changed4 = d4.intents.count { (id, i) -> i != def[id] }
+        val changed3 = i3.count { (id, i) -> i != def[id] }
+        val agree = d4.intents.count { (id, i) -> i == i3[id] }
+        dump?.println(("{\"t\":%.2f,\"cat\":%d,\"cl\":%d,\"sims4\":%d,\"pass4\":%d,\"simsRef\":%d,\"ch4\":%d,\"ch3\":%d,\"agree\":%d," +
+            "\"fDef\":[%s],\"fStart\":[%s],\"f4\":[%s],\"f3\":[%s],\"fRef\":[%s],\"fc4\":%.1f,\"fg4\":%.1f,\"v3own0\":%.1f,\"v3ownF\":%.1f," +
+            "\"i4\":\"%s\",\"i3\":\"%s\",\"iRef\":\"%s\"}").format(s.time, opts.ships.size, opts.members.size, d4.sims, d4.passes, dr.sims,
+            changed4, changed3, agree, *v.map { a -> a.joinToString(",") { "%.1f".format(it) } }.toTypedArray(), f4, fg4, v3own0, v3ownF,
+            codes(d4.intents), codes(i3), codes(dr.intents)))
+    }
+
+    private fun codes(m: Map<String, org.starficz.combataitweaks.plan2.Intent>) =
+        m.entries.sortedBy { it.key }.joinToString(" ") { it.key.take(6) + "=" + it.value.code() }
+
+    fun report() {
+        fun ms(k: Int): String {
+            val x = rows.map { it[k] }
+            if (x.isEmpty()) return "-"
+            val m = x.average()
+            val se = if (x.size > 1) kotlin.math.sqrt(x.sumOf { (it - m) * (it - m) } / (x.size - 1) / x.size) else 0.0
+            return "%.0f +- %.0f".format(m, se)
+        }
+        System.err.println("v4-measure: ${rows.size} measured snapshots; mean +- SE over snapshots (fleet value, plan2 Score units)")
+        System.err.println("  regret (ref - model, fresh salts): v4 ${ms(0)}  v3plan12 ${ms(1)}")
+        System.err.println("  curse: v4 value (forecast - fresh) ${ms(2)}, v4 gain (forecast gain - fresh gain) ${ms(3)}, v3 own frame (plan sim - fresh re-sims) ${ms(4)}")
+        System.err.println("  fresh gain over the default (press nearest): v4 ${ms(5)}  v3 ${ms(6)}  ref ${ms(7)}")
+        System.err.println("  fresh value: v4 ${ms(8)}  v3 own frame ${ms(9)}  v3 intent frame ${ms(10)}  ref ${ms(11)}  default ${ms(12)}")
+        for ((m, a) in stances) System.err.println("  intents $m: press %d hold %d back %d, vent %d bleed %d, system %d".format(a[0], a[1], a[2], a[3], a[4], a[5]))
+        for ((m, a) in flips) System.err.println("  stability $m: stance flips %d, target flips %d over %d ship-snapshot pairs (%.1f%% / %.1f%%)"
+            .format(a[0], a[1], a[2], 100.0 * a[0] / maxOf(1, a[2]), 100.0 * a[1] / maxOf(1, a[2])))
+        System.err.println("  v4 candidates by part and verdict: " + verdicts.entries.joinToString(", ") { "${it.key} ${it.value}" })
+    }
+}
+
+/** The v4 models (appended to main's list). */
+fun v4Models(): List<Model> = listOf(V4Model("v4", true), V4Model("v4-cold", false), V4Measure())
+// ======================================================================== end v4 (plan2)
+
 val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)
 
 fun main(args: Array<String>) {
@@ -1078,7 +1285,7 @@ fun main(args: Array<String>) {
         V3Plan("v3plan12-resim", maxSims = 12, resims = 3),
         // the sim-budget study (BudgetStudy), shipped settings, the reference last
         V3Plan("v3plan12s", maxSims = 12, study = budget), V3Plan("v3plan24s", maxSims = 24, study = budget),
-        V3Plan("v3plan48s", maxSims = 48, study = budget), V3Plan("v3plan96s", maxSims = 96, study = budget))
+        V3Plan("v3plan48s", maxSims = 48, study = budget), V3Plan("v3plan96s", maxSims = 96, study = budget)) + v4Models()
     // REPLAY_MODELS=name,name runs only those models
     val only = System.getenv("REPLAY_MODELS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
     val models = if (only == null) allModels else allModels.filter { it.name in only }
@@ -1359,6 +1566,7 @@ fun main(args: Array<String>) {
     posDump?.close()
     shipDump?.close()
     for (m in models) if (m is V3Plan) m.report()
+    for (m in models) if (m is V4Measure) m.report()
     budget.print()
     for (m in models) if (m is ClusterSizes) m.report()
     if (closing.isNotEmpty()) {

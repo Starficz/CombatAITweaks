@@ -21,6 +21,22 @@ enum class SysAction(val code: String) {
     TURN_AND_BURN("t"),
 }
 
+/**
+ * What the sim reads of v4's intents (plan2, docs/v4-design.md §6.1) beyond what [CatPolicy] already carries (retreat,
+ * bleed, vent now, system orders). Read once per run per CAT ship.
+ */
+interface CatIntents {
+    /** The enemy [id] flies at and fires on while it lives (its rule's pick after); null: its rule's pick. */
+    fun pinned(id: String): String?
+    /** Distance (su) [id] keeps beyond its approach range ([org.starficz.combataitweaks.sim.motion.Pursuit]); 0: press. */
+    fun standoff(id: String): Float
+    /**
+     * The contingency rule (§6.1): the hull level under which [id] backs off for the rest of the run, as it does after
+     * an overload that starts in the run; NaN: no contingency (backing off already).
+     */
+    fun hullFloor(id: String): Float
+}
+
 /** Planner command for one ship's mobility system, tagged with the snapshot time it was issued at. */
 data class SysOrder(val action: SysAction, val issuedAt: Float = -1f, val heading: Float = Float.NaN)
 
@@ -78,6 +94,8 @@ class CatPolicy(
     private val ventNow: Set<String> = emptySet(),
     /** Active-search `t = 0` mobility system commands per ship id. */
     private val sysOrders: Map<String, SysOrder> = emptyMap(),
+    /** v4's intents (plan2, docs/v4-design.md §6.1): a pinned target, a stand-off and the contingency rule. Null: v3. */
+    val intents: CatIntents? = null,
 ) {
     fun retreatAt(id: String): Float = (retreatAt[id] ?: NEVER).let { if (it >= NEVER) it else it - retreatLead }
     fun ventAt(id: String): Float = ventAt[id] ?: NEVER

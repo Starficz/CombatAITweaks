@@ -86,6 +86,7 @@ fun main() {
     travelDriveGateTests()
     flareAndCollisionTests()
     captureGapTests()
+    v4Tests()
     println()
     println("UNIT TESTS: $passed ok, $failed failed")
     if (failed > 0) kotlin.system.exitProcess(1)

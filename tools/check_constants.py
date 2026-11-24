@@ -12,7 +12,7 @@ import re
 import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "org", "starficz", "combataitweaks")
-FOLDERS = [os.path.join(ROOT, d) for d in ("plan", "frame", "planner")]
+FOLDERS = [os.path.join(ROOT, d) for d in ("plan", "plan2", "frame", "planner")]
 
 # file name -> constant -> why it isn't a behaviour value
 ALLOWED = {

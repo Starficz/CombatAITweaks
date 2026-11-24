@@ -1400,6 +1400,25 @@ class VanillaSim(
         }
         /** Each agent's target rule (non-CAT ships: closest, unused). */
         private val rules = Array(agents.size) { k -> if (agents[k].cat) policy.rule(agents[k].id) else TargetRule.CLOSEST }
+        /**
+         * v4's intents ([CatPolicy.intents], plan2): the pinned target (agent index, -1 none), the stand-off (su) and
+         * the contingency's hull floor (NaN: none); [backedOff]: the contingency fired, it retreats for the rest of the run.
+         */
+        private val pinIdx = IntArray(agents.size) { k -> policy.intents?.takeIf { agents[k].cat }?.pinned(agents[k].id)
+            ?.let { e -> agents.indexOfFirst { it.id == e } } ?: -1 }
+        private val standoffOf = FloatArray(agents.size) { k -> if (agents[k].cat) policy.intents?.standoff(agents[k].id) ?: 0f else 0f }
+        private val floorOf = FloatArray(agents.size) { k -> if (agents[k].cat) policy.intents?.hullFloor(agents[k].id) ?: Float.NaN else Float.NaN }
+        val backedOff = BooleanArray(agents.size)
+        private val wasOvl = BooleanArray(agents.size)
+        /** The contingency rule: an overload begun in the run, or hull under the floor, latches [backedOff]. */
+        private fun contingency(a: Agent, i: Int) {
+            val k = a.index
+            if (floorOf[k].isNaN()) return
+            val ovl = a.overloadLeft() > 0f
+            val hull = (a.stepper?.hull ?: a.def?.hull ?: 1f) / max(1f, a.def?.maxHull ?: 1f)
+            if ((ovl && !wasOvl[k] && i > 0) || hull < floorOf[k]) backedOff[k] = true
+            wasOvl[k] = ovl
+        }
         /** The rules' view of the ships, only when some steered ship flies a rule other than closest. */
         private val scene = if (agents.any { steers(it) && rules[it.index] != TargetRule.CLOSEST }) TargetScene(agents.size) else null
         /** Sustained dps of each agent's non-PD weapons (the rules' damage rate; constant over the run). */
@@ -1432,6 +1451,7 @@ class VanillaSim(
 
         /** [a]'s target by its rule at step [i] (the rule's pick in reach, else the closest). */
         private fun pickTarget(a: Agent, i: Int): Int {
+            pinIdx[a.index].let { if (it >= 0 && alive(agents[it])) return it }
             val sc = scene
             val rule = rules[a.index]
             val skip = avoidIdx[a.index]
@@ -1473,6 +1493,7 @@ class VanillaSim(
 
         /** Retreating from its retreat time until its post-retreat vent is over and the shield is back up, else advancing. */
         fun mode(a: Agent, time: Float): SteerMode {
+            if (backedOff[a.index]) return SteerMode.RETREAT
             if (time < retreatAtOf[a.index]) return SteerMode.ADVANCE
             val over = ventOver[a.index]
             return if (over >= 0f && time >= over + (a.def?.unfoldTime ?: 0f)) SteerMode.ADVANCE else SteerMode.RETREAT
@@ -1480,6 +1501,7 @@ class VanillaSim(
 
         fun move(a: Agent, i: Int, time: Float) {
             if (!alive(a)) { Motion.step(a.body, a.lim, 0f, 0f, true, DT); return }
+            contingency(a, i)
             val venting = a.venting()
             val pastRetreat = time >= retreatAtOf[a.index]
             if (retreatFlux[a.index] < 0f && pastRetreat) retreatFlux[a.index] = if (venting) 1f else a.flux()
@@ -1495,7 +1517,7 @@ class VanillaSim(
                 val self = viewIdx[a.index]
                 val t = target[a.index]
                 val mode = mode(a, time)
-                val range = if (t >= 0) Pursuit.approachDistance(a.ship, agents[t].ship.collisionRadius) else 0f
+                val range = if (t >= 0) Pursuit.approachDistance(a.ship, agents[t].ship.collisionRadius) + standoffOf[a.index] else 0f
                 lastRange[a.index] = range
                 Steer.velocity(view, self, mode, if (t >= 0) viewIdx[t] else -1, range, a.lim.maxSpeed, out)
                 out.copyInto(desired[a.index])

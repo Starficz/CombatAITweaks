@@ -31,6 +31,7 @@ New-Item -ItemType Directory -Force -Path "$OutDir\classes" | Out-Null
 $sources = @((Join-Path $Project 'src\org\starficz\combataitweaks\sim'),
     (Join-Path $Project 'src\org\starficz\combataitweaks\config'),
     (Join-Path $Project 'src\org\starficz\combataitweaks\plan'),
+    (Join-Path $Project 'src\org\starficz\combataitweaks\plan2'),
     (Join-Path $Project 'test')) | ForEach-Object {
     Get-ChildItem -LiteralPath $_ -Recurse -Filter *.kt -File } | ForEach-Object { $_.FullName }
 $argFile = Join-Path $OutDir 'kotlinc.args'
