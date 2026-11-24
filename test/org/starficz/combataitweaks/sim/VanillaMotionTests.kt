@@ -209,7 +209,7 @@ private fun missileAvoidTests() {
     fun scan(dmg: Float, vx: Float): Boolean {
         val sim = destroyerVsFrigate(listOf(gun(700f)))
         val d = sim.agents.first { it.id == "D" }
-        sim.forEachHostileMissile = { _, v -> v.visit(300f, 0f, vx, 0f, 10f, 0, dmg, 600f, 0f, "D", false, 0f, Float.NaN, true) }
+        sim.forEachHostileMissile = { _, v -> v.visit(300f, 0f, vx, 0f, 10f, 0, dmg, 600f, 0f, "D", false, 0f, Float.NaN, true, DamageKind.HIGH_EXPLOSIVE) }
         return with(sim) { missileAvoidScan(d, 2f) }
     }
     check(scan(800f, -500f), "missile avoidance: a closing missile due within tau triggers it")

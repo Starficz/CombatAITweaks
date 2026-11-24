@@ -929,7 +929,7 @@ private fun pointDefense() {
         "${counter.heavyCount(0f, 0f, 1500f)}" }
     // the read-only live view (the collision-avoidance scan): every live missile, as the sim flies it, unchanged
     var seen = 0; var nearX = Float.MAX_VALUE; var dmg = 0f
-    counter.forEachLive { x, _, _, _, _, _, damage, _, _, _, _, _, _, _ -> seen++; nearX = minOf(nearX, x); dmg += damage }
+    counter.forEachLive { x, _, _, _, _, _, damage, _, _, _, _, _, _, _, _ -> seen++; nearX = minOf(nearX, x); dmg += damage }
     check(seen == 3 && nearX <= 1000f && abs(dmg - 1100f) < 0.01f, "missiles: the live view lists every live missile") {
         "$seen $nearX $dmg" }
     check(counter.heavyCount(0f, 0f, 1500f) == 1, "missiles: the live view changes nothing")
@@ -941,10 +941,11 @@ private fun pointDefense() {
         !typed("ROCKET").isGuidedMissile() && typed("").isGuidedMissile() && !typed("", turn = 0f).isGuidedMissile(),
         "missiles: guided as vanilla's AI types make them")
     var guided = 0
-    counter.forEachLive { _, _, _, _, _, _, _, _, _, _, _, _, _, g -> if (g) guided++ }
+    var he = 0
+    counter.forEachLive { _, _, _, _, _, _, _, _, _, _, _, _, _, g, k -> if (g) guided++; if (k == DamageKind.HIGH_EXPLOSIVE) he++ }
     val xy = FloatList(); val gl = FloatList()
     counter.liveTo(xy, gl)
-    check(guided == 3 && gl.size == 3 && xy.size == 6, "missiles: the live view and list carry the guided flag")
+    check(guided == 3 && he == 3 && gl.size == 3 && xy.size == 6, "missiles: the live view and list carry the guided flag")
 }
 
 /** Vanilla autofire under DO_NOT_USE_FLUX (AutofireManagerV2.java:88, :231): flux-using groups off, others untouched. */

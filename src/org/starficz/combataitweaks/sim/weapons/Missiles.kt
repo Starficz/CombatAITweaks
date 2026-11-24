@@ -39,10 +39,12 @@ fun interface LiveMissileVisitor {
      * One live missile: position and velocity (world, engine units), collision radius, owner, damage per hit (with the
      * shooter's damage-vs-size), max speed, vanilla's Missile.getEtaModifier (negative for a waiting DEM or a DEM-carrying
      * MIRV, else 0), the target ship's id (null: none), whether it is a mine, its blast range, and its seconds to the
-     * blast once primed (NaN: not a primed mine), and whether vanilla counts it guided ([isGuidedMissile]).
+     * blast once primed (NaN: not a primed mine), whether vanilla counts it guided ([isGuidedMissile]) and its damage
+     * type (Missile.getDamageType: the danger scan, C.java:404-684).
      */
     fun visit(x: Float, y: Float, vx: Float, vy: Float, radius: Float, owner: Int, damage: Float, maxSpeed: Float,
-              etaModifier: Float, targetId: String?, isMine: Boolean, mineRange: Float, untilBlast: Float, isGuided: Boolean)
+              etaModifier: Float, targetId: String?, isMine: Boolean, mineRange: Float, untilBlast: Float, isGuided: Boolean,
+              kind: DamageKind)
 }
 
 /**
@@ -360,7 +362,7 @@ class MissileSim(
             val m = f.m; val info = m.info
             val untilBlast = if (info.isMine && !f.primedAt.isNaN()) max(0f, info.mineDelay - (f.flight - f.primedAt)) else Float.NaN
             visit.visit(f.x, f.y, f.vx, f.vy, m.radius, m.owner, m.damage, info.maxSpeed, etaMod(f), m.targetId,
-                info.isMine, if (info.mineRange > 0f) info.mineRange else info.mineTrigger, untilBlast, info.isGuidedMissile())
+                info.isMine, if (info.mineRange > 0f) info.mineRange else info.mineTrigger, untilBlast, info.isGuidedMissile(), m.kind)
         }
     }
 
