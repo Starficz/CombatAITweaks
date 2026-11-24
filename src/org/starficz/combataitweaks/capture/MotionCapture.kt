@@ -42,6 +42,13 @@ private const val ENGINE_DAMAGE_PENALTY = "engine_damage_penalty"
 /** The microburn's post-use boost's modifier id (MicroBurnStats.PBBoostPostSystemUse.BONUS_ID, data/shipsystems/scripts). */
 private const val MICROBURN_POST_BOOST = "PBBoostPostSystemUse_bonus"
 
+/**
+ * Vanilla ships' targeting radii ([captureVanillaRadii]): toward this many of the nearest enemies each, besides its
+ * maneuver and ship targets. A capture bound, not behaviour: vanilla re-picks targets within 2,200-2,700 su, and a
+ * fight's ships hardly see more than this many enemies in reach.
+ */
+private const val RADII_NEAREST = 8
+
 /** Toggle systems (burn drive toggle and the like) have no fixed active time; assume they stay on this long. */
 private const val TOGGLE_ACTIVE_TIME = 10f
 
@@ -59,7 +66,8 @@ fun ShipAPI.isCapturedForPrediction(): Boolean {
  */
 fun CombatEngineAPI.captureMotion(protectedIds: Set<String>): MotionCapture {
     val captured = ships.filter { it.isCapturedForPrediction() }
-    val simShips = captured.map { it.toSimShip() }
+    val seen = arrayOf(seenEnemies(0), seenEnemies(1))
+    val simShips = captured.map { it.toSimShip(if (it.owner in 0..1) seen[1 - it.owner] else emptyMap()) }
 
     val settings = Global.getSettings()
     val radii = HashMap<String, Map<String, Float>>()
@@ -72,10 +80,68 @@ fun CombatEngineAPI.captureMotion(protectedIds: Set<String>): MotionCapture {
         ownRadii[p.id] = listOfNotNull(maneuverTarget, p.shipTarget).filter { it !== p }
             .associate { it.id to settings.getTargetingRadius(p.location, it, false) }
     }
+    captureVanillaRadii(captured, radii)
     return MotionCapture(simShips, radii, ownRadii)
 }
 
-private fun ShipAPI.toSimShip(): SimShip {
+/**
+ * Every vanilla ship's targeting radius toward its targets, into [radii] as (target id, observer id) -> radius, the
+ * shape the sim's `radii(a, t)` reads (VanillaSim.kt: `targetingRadius[t.id][a.id]`, capped at t's collision radius
+ * there, as OO0O.java:3260-3266, RC7). Vanilla's maneuvers hold their range plus the target's bounds reach toward
+ * them (OO0O.java:3297-3381: the sprite's ellipse along the bearing + 10), not its collision radius; without these the
+ * sim held every strafe of a vanilla ship ~27-29 su long (vv-capture3). Observers: the non-fighter ships (station
+ * modules aside); targets: its maneuver target, its ship target and its [RADII_NEAREST] nearest non-fighter enemies.
+ * Pairs already measured (toward CAT ships) are kept. Cost: at most observers x ([RADII_NEAREST] + 2) calls of
+ * getTargetingRadius (closed form, no allocation), the entries a snapshot adds to its `targetingRadius`.
+ * @return the calls made.
+ */
+internal fun captureVanillaRadii(captured: List<ShipAPI>, radii: HashMap<String, Map<String, Float>>): Int {
+    val settings = Global.getSettings()
+    val ships = captured.filter { !it.isFighter }
+    val add = HashMap<String, HashMap<String, Float>>()
+    var calls = 0
+    for (a in ships) {
+        if (a.isStationModule) continue
+        val near = ships.filter { it.owner != a.owner && it.owner in 0..1 }
+            .sortedBy { MathUtils.getDistanceSquared(it.location, a.location) }.take(RADII_NEAREST)
+        val picks = LinkedHashSet<ShipAPI>(near)
+        VanillaTarget.of(a)?.let { picks += it }
+        a.shipTarget?.let { picks += it }
+        for (t in picks) {
+            if (t === a || t.isFighter || radii[t.id]?.containsKey(a.id) == true) continue
+            add.getOrPut(t.id) { HashMap() }[a.id] = settings.getTargetingRadius(a.location, t, false)
+            calls++
+        }
+    }
+    for ((t, m) in add) radii[t] = radii[t]?.let { it + m } ?: m
+    return calls
+}
+
+/**
+ * Side [owner]'s seen-enemies list: enemy ship id -> seconds left on it (CombatFleetManager.getSeenEnemies, public
+ * on the implementation, not in CombatFleetManagerAPI: obf combat/CombatFleetManager.java:426-457, RC4; a
+ * TimeoutTracker of deployed fleet members). Empty when unreadable (another game version).
+ */
+private fun CombatEngineAPI.seenEnemies(owner: Int): Map<String, Float> {
+    if (seenBroken) return emptyMap()
+    val fm = getFleetManager(owner) ?: return emptyMap()
+    return runCatching {
+        @Suppress("UNCHECKED_CAST")
+        val tracker = org.starficz.combataitweaks.ReflectionUtils.invoke(fm, "getSeenEnemies")
+            as? com.fs.starfarer.api.util.TimeoutTracker<Any> ?: return emptyMap()
+        val out = HashMap<String, Float>()
+        for (item in tracker.items) {
+            val id = (item as? com.fs.starfarer.api.combat.DeployedFleetMemberAPI)?.ship?.id ?: continue
+            out[id] = tracker.getRemaining(item)
+        }
+        out
+    }.getOrElse { seenBroken = true; emptyMap() }
+}
+
+/** The seen-enemies read failed once (another game version): stop trying. */
+private var seenBroken = false
+
+private fun ShipAPI.toSimShip(seen: Map<String, Float>): SimShip {
     val weapons = captureWeaponInfo()
     val parent = if (isStationModule) parentStation else null
     val flags = shipAI?.aiFlags
@@ -167,6 +233,36 @@ private fun ShipAPI.toSimShip(): SimShip {
         fogHidden = owner in 0..1 && Global.getCombatEngine()?.getFogOfWar(1 - owner)?.isVisible(this) == false,
         // (fighters: their own; the sim lets only its wing leaders reveal)
         sightRadius = if (isDrone || isStationModule) 0f else mutableStats.sightRadiusMod.computeEffective(3000f),
+        seenLeft = seen[id] ?: 0f,
+        travel = travelEffect?.let { captureTravel(it, leftOut) },
+    )
+}
+
+/**
+ * The travel drive on now ([TravelDriveInfo]): its state and its share of each engine stat, the stat with the drive's
+ * modifiers ([travelEffect]) minus without ([leftOut] holds them both). Null when the drive isn't in IN, ACTIVE or OUT.
+ */
+private fun ShipAPI.captureTravel(travelEffect: String, leftOut: List<String>): TravelDriveInfo? {
+    val d = travelDrive ?: return null
+    val st = when (d.state) {
+        ShipSystemAPI.SystemState.IN -> 1
+        ShipSystemAPI.SystemState.ACTIVE -> 2
+        ShipSystemAPI.SystemState.OUT -> 3
+        else -> return null
+    }
+    val keep = leftOut - travelEffect
+    fun com.fs.starfarer.api.combat.MutableStat.add() = valueWithout(keep) - valueWithout(leftOut)
+    val ms = mutableStats
+    return TravelDriveInfo(
+        state = st, effectLevel = d.effectLevel,
+        stateLeft = when (st) {
+            1 -> d.chargeUpDur * (1f - d.effectLevel)
+            2 -> (d.getOnTimeRemaining() - d.chargeDownDur).coerceAtLeast(0f)
+            else -> d.chargeDownDur * d.effectLevel
+        },
+        inTime = d.chargeUpDur, activeDur = d.chargeActiveDur, outTime = d.chargeDownDur,
+        speedAdd = ms.maxSpeed.add(), accelAdd = ms.acceleration.add(), decelAdd = ms.deceleration.add(),
+        turnAccelAdd = ms.turnAcceleration.add(), turnRateAdd = ms.maxTurnRate.add(),
     )
 }
 
@@ -483,6 +579,7 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             aitShipAi = if (aitOn) AitCapture.shipAiKind(ship) else "",
             aitHef = aitOn && AitCapture.isAitHef(ship),
             aitHullmods = if (aitOn) AitCapture.aitHullmods(ship) else emptyList(),
+            burnAi = ship.system?.specAPI?.let { BurnAiCapture.of(ship, SystemAiType.of(it), ship.baseTimeMult()) },
         )
     }
     return out

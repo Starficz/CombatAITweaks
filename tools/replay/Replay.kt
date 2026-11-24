@@ -781,7 +781,9 @@ class Reality(folder: File) {
               /** Hull points (the dealt audit's deaths). */
               val hp: Float = 0f,
               /** Shield on (ShieldAPI.isOn). */
-              val sh: Boolean = false)
+              val sh: Boolean = false,
+              /** Phased (ShipAPI.isPhased; traces since vv-capture, false before). */
+              val ph: Boolean = false)
 
     val ships = HashMap<String, ArrayList<Rec>>()
     /** Per shooter: (time, projectile damage fired over the second before) per fire record. */
@@ -807,7 +809,7 @@ class Reality(folder: File) {
                     ships.getOrPut(o.s("id")) { ArrayList() } += Rec(o.f("t"), o.f("x"), o.f("y"), o.fOr("f", 0f), o.fOr("flux", 0f),
                         o.fOr("maxFlux", 1f), o.has("ovl") && o.b("ovl"), o.has("vent") && o.b("vent"), o.i("own"),
                         if (o.has("st")) o.sOrNull("st") else null, o.has("ftr") && o.map["ftr"] == true, o.has("sys") && o.map["sys"] == true,
-                        o.fOr("hp", 0f), o.has("sh") && o.map["sh"] == true)
+                        o.fOr("hp", 0f), o.has("sh") && o.map["sh"] == true, o.map["ph"] == true)
                 }
                 line.startsWith("{\"k\":\"dmg\"") -> runCatching {
                     val o = JsonR(line).parseObj()
@@ -1124,7 +1126,7 @@ fun main(args: Array<String>) {
                 }
                 w.flush()
             }
-            // REPLAY_POSDUMP=<file>: per model x non-fighter ship x snapshot, sim and real position every second to +10 s
+            // REPLAY_POSDUMP=<file>: per model x non-fighter ship x snapshot, sim and real position (and facing) every second to +10 s
             // (null when the trace lacks it), for per-ship position-error rankings offline
             posDump?.let { w ->
                 val per = (1f / DT).roundToInt()
@@ -1134,7 +1136,8 @@ fun main(args: Array<String>) {
                     val pts = (0..10).joinToString(",") { k ->
                         val i = minOf(f.x.size - 1, maxOf(0, k * per - 1)); val r = real.at(id, s.time + k)
                         val sx = if (k == 0) r0.x else f.x[i]; val sy = if (k == 0) r0.y else f.y[i]
-                        if (r == null) "[%.0f,%.0f,null,null]".format(sx, sy) else "[%.0f,%.0f,%.0f,%.0f]".format(sx, sy, r.x, r.y)
+                        val sf = if (k == 0) r0.facing else f.facing?.get(i) ?: Float.NaN
+                        if (r == null) "[%.0f,%.0f,null,null,%.0f,null]".format(sx, sy, sf) else "[%.0f,%.0f,%.0f,%.0f,%.0f,%.0f]".format(sx, sy, r.x, r.y, sf, r.facing)
                     }
                     val cls = s.ships.firstOrNull { it.id == id }?.hullClass?.name ?: "?"
                     val tg = f.targets?.let { ts -> (0..10).joinToString(",") { k -> ts.getOrNull(maxOf(0, k * per - 1))?.let { "\"${it.take(8)}\"" } ?: "null" } } ?: ""

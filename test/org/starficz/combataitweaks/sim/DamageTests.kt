@@ -902,6 +902,12 @@ private fun pointDefense() {
     counter.advanceTo(0)
     check(counter.heavyCount(0f, 0f, 1500f) == 1, "missiles: the heavy count takes only damage >= 200 within range") {
         "${counter.heavyCount(0f, 0f, 1500f)}" }
+    // the read-only live view (the collision-avoidance scan): every live missile, as the sim flies it, unchanged
+    var seen = 0; var nearX = Float.MAX_VALUE; var dmg = 0f
+    counter.forEachLive { x, _, _, _, _, _, damage, _, _, _, _, _, _ -> seen++; nearX = minOf(nearX, x); dmg += damage }
+    check(seen == 3 && nearX <= 1000f && abs(dmg - 1100f) < 0.01f, "missiles: the live view lists every live missile") {
+        "$seen $nearX $dmg" }
+    check(counter.heavyCount(0f, 0f, 1500f) == 1, "missiles: the live view changes nothing")
 }
 
 /** Vanilla autofire under DO_NOT_USE_FLUX (AutofireManagerV2.java:88, :231): flux-using groups off, others untouched. */

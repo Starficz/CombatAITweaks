@@ -84,6 +84,14 @@ internal class VsState(n: Int) {
     /** Omni shield facing relative to the hull (NaN: from the snapshot), seconds without an aim point. */
     var rel = Float.NaN
     var noAimFor = 0f
+    /**
+     * Missile collision avoidance ([missileAvoidScan]): avoiding missiles since the last check, and the missile cones
+     * its evasion heading keeps out of (centre, width pairs; [avoidN] of them).
+     */
+    var avoidMissiles = false
+    var avoidN = 0
+    var avoidCones = FloatArray(32)
+
     /** This step's missileDir (world angle, NaN: none) and the step it was computed for. */
     var missileDir = Float.NaN
     var missileStep = -1

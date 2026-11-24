@@ -33,6 +33,18 @@ fun interface MissileBlockers {
  * - Mines drift and go off within their range.
  * - Projectiles in flight are swept against the target's path.
  */
+/** [MissileSim.forEachLive]'s per-missile view (no allocation). */
+fun interface LiveMissileVisitor {
+    /**
+     * One live missile: position and velocity (world, engine units), collision radius, owner, damage per hit (with the
+     * shooter's damage-vs-size), max speed, vanilla's Missile.getEtaModifier (negative for a waiting DEM or a DEM-carrying
+     * MIRV, else 0), the target ship's id (null: none), whether it is a mine, its blast range, and its seconds to the
+     * blast once primed (NaN: not a primed mine).
+     */
+    fun visit(x: Float, y: Float, vx: Float, vy: Float, radius: Float, owner: Int, damage: Float, maxSpeed: Float,
+              etaModifier: Float, targetId: String?, isMine: Boolean, mineRange: Float, untilBlast: Float)
+}
+
 class MissileSim(
     private val target: SimDefense,
     private val targetOwner: Int,
@@ -321,6 +333,21 @@ class MissileSim(
             n++
         }
         return n
+    }
+
+    /**
+     * Read-only: each live step-wise missile in flight (launched, not yet over) of this sim, for the collision-avoidance
+     * scan (CollisionAnalysisModule.java:300-430, 555-667, RC7). Changes nothing.
+     */
+    fun forEachLive(visit: LiveMissileVisitor) {
+        for (k in live.indices) {
+            val f = live[k]
+            if (!(f.flight >= 0f)) continue
+            val m = f.m; val info = m.info
+            val untilBlast = if (info.isMine && !f.primedAt.isNaN()) max(0f, info.mineDelay - (f.flight - f.primedAt)) else Float.NaN
+            visit.visit(f.x, f.y, f.vx, f.vy, m.radius, m.owner, m.damage, info.maxSpeed, etaMod(f), m.targetId,
+                info.isMine, if (info.mineRange > 0f) info.mineRange else info.mineTrigger, untilBlast)
+        }
     }
 
     /** The soonest live missile's ETA at (x, y) (vanilla's ETA, as [threatCount]), or Float.MAX_VALUE. */

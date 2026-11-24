@@ -8,7 +8,10 @@ import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.MV_MOVE
 import org.starficz.combataitweaks.sim.vanilla.escapeHeading
 import org.starficz.combataitweaks.sim.vanilla.fallbackTarget
+import org.starficz.combataitweaks.sim.vanilla.missileAvoidScan
+import org.starficz.combataitweaks.sim.vanilla.missileEvasionHeading
 import org.starficz.combataitweaks.sim.vanilla.pickManeuver
+import org.starficz.combataitweaks.sim.vanilla.updateFog
 import org.starficz.combataitweaks.sim.vanilla.sampleStats
 import org.starficz.combataitweaks.sim.vanilla.stalledBackOff
 
@@ -18,6 +21,8 @@ internal fun vanillaMotionTests() {
     borderFirstPickTests()
     borderEscapeTests()
     mapPushTests()
+    exploreTests()
+    missileAvoidTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -128,4 +133,57 @@ private fun mapPushTests() {
     val e = org.starficz.combataitweaks.sim.motion.Body(0f, 8900f, 0f, 0f, 90f, 0f)
     org.starficz.combataitweaks.sim.motion.Motion.mapPush(e, lim, 0f, 0f, 0.05f, false)
     check(e.vy == 0f, "map push: none without map bounds")
+}
+
+/** A destroyer at the origin with a 3,000 sight; an enemy frigate 6,000 east, [hidden] from it at the capture. */
+private fun fogged(hidden: Boolean): VanillaSim {
+    fun sh(id: String, own: Int, x: Float, hc: HullClass, fog: Boolean) = SimShip(
+        id, own, hc, 50f, x, 0f, 0f, 0f, 0f, 0f, 60f, 40f, 20f, 20f, 30f, 1f, 60f, 0f, 0f, false, null,
+        700f, 700f, 0f, if (id == "D") "F" else null, null, null, 0f, null, 0f, 0f, 0f,
+        gunReach = 700f, fogHidden = fog, sightRadius = 3000f)
+    val vi = VanillaInfo(personality = "steady", recklessMode = false, weapons = listOf(gun(700f)), threatRange = 900f,
+        projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f, deployedFor = 300f)
+    val snap = Snapshot(
+        time = 400f, ships = listOf(sh("D", 1, 0f, HullClass.DESTROYER, false), sh("F", 0, 6000f, HullClass.FRIGATE, hidden)),
+        params = SimParams(20), targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
+        inputs = DamageInputs(emptyList(), emptyList(), emptyList(),
+            mapOf("D" to motionDef("D", 1, HullClass.DESTROYER, 50f), "F" to motionDef("F", 0, HullClass.FRIGATE, 50f)), DamageRules()),
+        cat = emptySet(), vanilla = mapOf("D" to vi), mapHalfW = 9000f, mapHalfH = 9000f,
+    )
+    return VanillaSim(snap)
+}
+
+private fun exploreTests() {
+    // a target the side has never seen, hidden in the fog: the explore maneuver (BasicShipAI.java:936-941, RC7)
+    val a = fogged(hidden = true)
+    with(a) { updateFog() }
+    val d = a.agents.first { it.id == "D" }
+    with(a) { pickManeuver(d, 0f) }
+    check(d.mv == MV_MOVE, "explore: a never-seen target in the fog sends the ship exploring") { "mv ${d.mv}" }
+    // seen at the capture, then lost in the fog: it stays a valid target (the seen-enemies list, OO0O.java:3483-3505)
+    val b = fogged(hidden = false)
+    with(b) { updateFog() }
+    val d2 = b.agents.first { it.id == "D" }
+    check(b.agents.first { it.id == "F" }.hidden, "explore: the frigate 6,000 away is out of the 3,000 sight")
+    with(b) { pickManeuver(d2, 0f) }
+    check(d2.mv != MV_MOVE, "explore: a target seen at the capture is not explored for") { "mv ${d2.mv}" }
+}
+
+private fun missileAvoidTests() {
+    // the evasion heading (CollisionAnalysisModule.java:555-667): per free gap its centre turned 45 toward the wish
+    val blocked = BooleanArray(72)
+    for (k in 0 until 10) blocked[k] = true          // 0-50 deg
+    for (k in 36 until 46) blocked[k] = true         // 180-230 deg
+    near(missileEvasionHeading(blocked, 60f, 45f), 70f, 0.01f, "missile evasion: the nearer gap's centre (115) turned 45 toward the wish (60)")
+    // the scan: a missile 300 away closing at 500 with 800 damage triggers; one with 200 damage (under its distance) or
+    // opening away doesn't
+    fun scan(dmg: Float, vx: Float): Boolean {
+        val sim = destroyerVsFrigate(listOf(gun(700f)))
+        val d = sim.agents.first { it.id == "D" }
+        sim.forEachHostileMissile = { _, v -> v.visit(300f, 0f, vx, 0f, 10f, 0, dmg, 600f, 0f, "D", false, 0f, Float.NaN) }
+        return with(sim) { missileAvoidScan(d, 2f) }
+    }
+    check(scan(800f, -500f), "missile avoidance: a closing missile due within tau triggers it")
+    check(!scan(200f, -500f), "missile avoidance: not one farther than its damage")
+    check(!scan(800f, 500f), "missile avoidance: not one flying away")
 }
