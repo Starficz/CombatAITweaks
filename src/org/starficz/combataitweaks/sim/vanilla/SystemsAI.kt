@@ -90,6 +90,21 @@ internal fun VanillaSim.boostTick(a: Agent) {
 private const val CARRIER_FLUX_FLOOR = 0.01f
 private const val CARRIER_FLUX_FLOOR_CAP = 100f
 
+/**
+ * A 0..1 roll for the system AIs' vanilla randoms (IntervalTracker intervals, Math.random picks): [VanillaSim.hash]
+ * of [s] (salted by the run's roll salt) with its bits mixed (murmur3's fmix64). The raw String hash % 1000 of
+ * `id + (time * k).toInt()` moved by 0.001 per step of the int, so a ship's "random" 0.25-0.5 s interval was the
+ * same every evaluation (capture3: a Monitor's fortress checks exactly 0.30 s apart) and the burn AIs' 5 % rolls came
+ * as 1.25 s runs every 25 s.
+ */
+internal fun VanillaSim.rnd(s: String): Float {
+    var h = hash(s)
+    h = h xor (h ushr 33); h *= -0x00ae502812aa7333L
+    h = h xor (h ushr 33); h *= -0x3b314601e57a13adL
+    h = h xor (h ushr 33)
+    return ((h ushr 40) and 0xFFFFFFL).toFloat() / 16777216f
+}
+
 internal fun VanillaSim.tickMobility(a: Agent, run: MobilityRun) {
     // the system's clock runs on the ship's time (a time-mult ship's charge-up, active time and cooldown are shorter)
     run.advance(DT * a.tm())
@@ -118,7 +133,7 @@ internal fun VanillaSim.tickMobility(a: Agent, run: MobilityRun) {
 internal fun VanillaSim.mobilityAI(a: Agent, time: Float, target: Int, desiredFacing: Float, dvx: Float, dvy: Float,
                        engaged: Boolean, backOff: Boolean) {
     val run = a.mob ?: return
-    if (!run.due(time)) return
+    if (!run.due(time, rnd(a.id + "mob" + (time * 8f).toInt()))) return
     if (!run.on && (!run.ready() || a.down())) return
     val st = a.stepper
     if (!run.on && st != null && st.flux + run.info.fluxPerUse > st.maxFlux) return
@@ -389,7 +404,7 @@ internal fun VanillaSim.aboutToExplode(a: Agent, t: Agent, cooldown: Float): Boo
  */
 internal fun VanillaSim.droneStrikeAI(g: Gun, a: Agent, time: Float, i: Int, fighters: Array<Fighter>, threat: SystemThreat): Int {
     if (time < g.dsNextEval) return -1
-    fun roll(salt: Int) = (hash(a.id + (i * 7 + salt)) % 1000) / 1000f
+    fun roll(salt: Int) = rnd(a.id + (i * 7 + salt))
     g.dsNextEval = time + 0.125f + 0.125f * roll(1)
     if (a.down()) return -1
     val maxD = g.dsMax
@@ -611,7 +626,7 @@ internal fun VanillaSim.fortressAI(a: Agent, fs: Fortress, time: Float, incoming
     // the 0.25-0.5 s interval runs on in the first second; one elapsing then is lost (IntervalTracker: elapsed for
     // one frame), not held to the second's end (intsuper.java:65-74)
     if (time >= fs.nextEval) {
-        fs.nextEval = time + 0.25f + 0.25f * ((hash(a.id + (time * 8f).toInt()) % 1000) / 1000f)
+        fs.nextEval = time + 0.25f + 0.25f * (rnd(a.id + (time * 8f).toInt()))
         if (fs.onTime > 0f && fs.onTime < 1f && a.flux() < 0.99f) return
         if (!st.shieldUp || a.down()) return
         val level = a.flux()
@@ -690,11 +705,11 @@ internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Fl
  */
 internal fun VanillaSim.empSystem(g: Gun, a: Agent, idx: IntArray, i: Int, time: Float, fighters: Array<Fighter>, threat: SystemThreat) {
     if (time >= g.empArcFrom && time < g.empArcUntil && time >= g.empNextArc && alive(a)) {
-        g.empNextArc = time + 0.25f * (0.25f + 0.75f * ((hash(a.id + "arc" + i) % 1000) / 1000f)) / 0.8f / max(0.01f, a.tm())
-        empArc(g, a, idx, i, fighters, (hash(a.id + "pick" + i) % 1000) / 1000f)
+        g.empNextArc = time + 0.25f * (0.25f + 0.75f * (rnd(a.id + "arc" + i))) / 0.8f / max(0.01f, a.tm())
+        empArc(g, a, idx, i, fighters, rnd(a.id + "pick" + i))
     }
     if (a.down() || time + DT < g.sysNext || time < g.empNextEval) return
-    g.empNextEval = time + 0.25f + 0.25f * ((hash(a.id + i) % 1000) / 1000f)
+    g.empNextEval = time + 0.25f + 0.25f * (rnd(a.id + i))
     if (empTrigger(a, fighters, empRange(threat)) == -2) return
     val st = a.stepper
     if (st != null && st.flux + threat.fluxPerUse > st.maxFlux) return
@@ -786,7 +801,7 @@ internal fun VanillaSim.disruptorAI(a: Agent, dz: Disruptor, time: Float) {
         dz.hitAt = -1f
     }
     if (time < dz.nextEval || dz.hitAt >= 0f || time < dz.readyAt) return
-    dz.nextEval = time + 0.0625f + 0.0625f * ((hash(a.id + (time * 16f).toInt()) % 1000) / 1000f)
+    dz.nextEval = time + 0.0625f + 0.0625f * (rnd(a.id + (time * 16f).toInt()))
     // a phased ship can't use its system (Harbingers are phased much of the time: n52 sim 1.2-1.3 uses per 10 s vs 0.1-0.3)
     if (a.down() || a.phased) return
     val ti = targetOf(a)
@@ -840,7 +855,7 @@ internal fun VanillaSim.entropyAI(a: Agent, en: Entropy, time: Float) {
         if (time >= en.until || !alive(a)) { ts?.takenMult = 1f; en.target = -1 }
     }
     if (time < en.nextEval) return
-    en.nextEval = time + 0.25f + 0.25f * ((hash(a.id + "ea" + (time * 4f).toInt()) % 1000) / 1000f)
+    en.nextEval = time + 0.25f + 0.25f * (rnd(a.id + "ea" + (time * 4f).toInt()))
     if (time < en.readyAt || a.down() || a.phased) return
     val ti = targetOf(a)
     if (ti < 0) return
@@ -883,7 +898,7 @@ internal fun VanillaSim.temporalShellAI(a: Agent, ts: TemporalShell, time: Float
     a.sysTm = (if (time >= ts.from && time < ts.until) ts.maxTm else 1f) / ts.capturedFactor
     if (time < ts.end) a.doNotVentUntil = max(a.doNotVentUntil, ts.end + 0.3f)
     if (time < ts.nextEval) return
-    ts.nextEval = time + 0.25f + 0.25f * ((hash(a.id + "ts" + (time * 4f).toInt()) % 1000) / 1000f)
+    ts.nextEval = time + 0.25f + 0.25f * (rnd(a.id + "ts" + (time * 4f).toInt()))
     if (time < ts.end || time < ts.readyAt || a.down() || !alive(a)) return
     val st = a.stepper ?: return
     if (st.flux + ts.info.fluxPerUse > st.maxFlux) return
@@ -1027,7 +1042,7 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Agent?, ti
     val far2 = d > 0.5f * look + rr
     val far3 = d > range + rr + 0.5f * gun
     // R1: a flyby strike at a bigger target (or 5% of the time)
-    if ((tgtBigger || hash(a.id + (time * 4f).toInt()) % 100 >= 95) && band && lead) return true
+    if ((tgtBigger || rnd(a.id + (time * 4f).toInt()) >= 0.95f) && band && lead) return true
     // R2
     if (danger && !behind && !far3) return false
     // R3: a long dash at a faced target (DO_NOT_BACK_OFF 5 s)
@@ -1152,7 +1167,7 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Agent?, tim
     val edge = d - a.ship.collisionRadius - t.ship.collisionRadius
     val pathOK2 = enemyAhead2 <= 0 && !missile && !ff && !(off <= 10f && edge < range)
     val want = !low && selfLower && (tgtSmaller || ((a.def?.armor?.rating ?: 0f) > 1.2f * (t.def?.armor?.rating ?: 0f) && sameSize) || behind)
-    if ((tgtBigger || hash(a.id + (time * 4f).toInt()) % 100 >= 95) && band && lead && pathOK && ahead2) return true
+    if ((tgtBigger || rnd(a.id + (time * 4f).toInt()) >= 0.95f) && band && lead && pathOK && ahead2) return true
     if (danger && !behind && !far3) return false
     if ((want || (far3 && selfLowFlux)) && far1 && facingTgt && pathOK && ahead) { a.doNotBackOffUntil = time + 5f; return true }
     if (want && ((sameSize && selfLowFlux && tgtHighFlux) || tgtSmaller) && (far1 || (far2 && tgtSmaller && armorOk && !low)) && facingTgt && pathOK2 && ahead) return true
@@ -1198,7 +1213,7 @@ internal fun VanillaSim.displacerTick(a: Agent, ds: Displacer, time: Float) {
 internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, heading: Float, retreating: Boolean, target: Int) {
     if (ds.teleporter) { teleporterAI(a, ds, time, heading, retreating, target); return }
     if (time < ds.nextEval) return
-    val interval = 0.25f + 0.25f * ((hash(a.id + (time * 4f).toInt()) % 1000) / 1000f)
+    val interval = 0.25f + 0.25f * (rnd(a.id + (time * 4f).toInt()))
     ds.nextEval = time + interval
     val hull = a.stepper?.hull ?: return
     val maxHull = max(1f, a.def?.maxHull ?: 1f)
@@ -1304,7 +1319,7 @@ internal fun VanillaSim.displacerDestOk(a: Agent, x: Float, y: Float): Boolean {
  */
 internal fun VanillaSim.teleporterAI(a: Agent, ds: Displacer, time: Float, heading: Float, retreating: Boolean, target: Int) {
     if (time < ds.nextEval) return
-    val interval = 0.25f + 0.25f * ((hash(a.id + (time * 4f).toInt()) % 1000) / 1000f)
+    val interval = 0.25f + 0.25f * (rnd(a.id + (time * 4f).toInt()))
     ds.nextEval = time + interval
     val st = a.stepper ?: return
     val maxHull = max(1f, a.def?.maxHull ?: 1f)
@@ -1319,7 +1334,7 @@ internal fun VanillaSim.teleporterAI(a: Agent, ds: Displacer, time: Float, headi
     }
     val useLevel = ds.fluxPerUse / max(1f, st.maxFlux)
     if (hopDefensive(a, time, threatLevel(a), hullDrop, 1f - useLevel - 0.1f)) {
-        val dir0 = if (a.backingOff) b.facing + 180f else if (!heading.isNaN()) heading else 360f * ((hash(a.id + "tp" + (time * 4f).toInt()) % 1000) / 1000f)
+        val dir0 = if (a.backingOff) b.facing + 180f else if (!heading.isNaN()) heading else 360f * (rnd(a.id + "tp" + (time * 4f).toInt()))
         // B.java:98-104: the spec's random range + its range, or + the target's threat range + 300 + its radius
         val ring = a.ship.collisionRadius + ds.randomRange + (if (t != null) t.threatRange() + 300f + t.ship.collisionRadius else ds.range)
         for (k in 0..11) {
@@ -1368,7 +1383,7 @@ private fun VanillaSim.teleportAttack(a: Agent, ds: Displacer, time: Float, t: A
     }
     if (best <= 0f) return
     // Misc.getPointAtRadius(p, 50): a point 50 from it (vanilla's random direction; the sim's seeded)
-    val j = Math.toRadians(360.0 * ((hash(a.id + "tpj" + (time * 4f).toInt()) % 1000) / 1000.0))
+    val j = Math.toRadians(360.0 * (rnd(a.id + "tpj" + (time * 4f).toInt()).toDouble()))
     bx += cos(j).toFloat() * 50f; by += sin(j).toFloat() * 50f
     if (abs(shortestRotation(angleOf(b.x - t.body.x, b.y - t.body.y), angleOf(bx - t.body.x, by - t.body.y))) < 30f &&
         length(bx - b.x, by - b.y) < a.ship.collisionRadius + 100f) return

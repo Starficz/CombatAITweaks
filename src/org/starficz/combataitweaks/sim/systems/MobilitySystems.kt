@@ -329,11 +329,11 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
             fwd(base.turnAcceleration, 3), fwd(base.maxTurnRate, 4))
     }
 
-    /** Whether the AI evaluates at [time] (every 0.25-0.5 s, per ship). */
-    fun due(time: Float): Boolean {
+    /** Whether the AI evaluates at [time] (every 0.25-0.5 s: [roll] 0..1 picks it, IntervalTracker's random). */
+    fun due(time: Float, roll: Float = phase): Boolean {
         if (time < nextEval) return false
         // a burning burn drive's active checks run on an interval advanced at twice the rate (A.java:637)
-        nextEval = time + (0.25f + 0.25f * phase) * (if (kind == MobilityKind.BURN && on) 0.5f else 1f)
+        nextEval = time + (0.25f + 0.25f * roll) * (if (kind == MobilityKind.BURN && on) 0.5f else 1f)
         return true
     }
 
