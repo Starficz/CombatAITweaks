@@ -678,16 +678,26 @@ internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<
         vs.fluxHoldT = 0f; vs.onT = 0f; vs.frontFluxT = 0f
         return
     }
+    // REPLAY_REALSHIELD_VANILLA: the trace's shield state instead of the rules below (a replay oracle; off in the game)
+    SimDebug.realShieldVanilla?.get(a.id)?.let { real ->
+        val k = (time / DT).toInt()
+        if (k in real.indices) { dbgWhy(a, "oracle"); st.shieldDown = !real[k]; return }
+    }
     val on = !st.shieldDown
     capturedFlags(a, vs)
-    if (time < a.noShieldUntil) { if (on) shieldOff(a, vs, time); return }
+    dbgWhy(a, "ai")
+    if (time < a.noShieldUntil) { dbgWhy(a, "bleed"); if (on) shieldOff(a, vs, time); return }
     if (evalDrop(a, time, incoming) && on) {
+        dbgWhy(a, "evalDrop")
         shieldOff(a, vs, time)
         if (def.shield == ShieldKind.OMNI) vs.fluxHoldT = 0f else vs.frontFluxT = 0f
         return
     }
     if (def.shield == ShieldKind.OMNI) omniShieldAi(a, vs, time, on) else frontShieldAi(a, vs, time, on)
 }
+
+/** REPLAY_SHIPDUMP's tally ([SimDebug.downRaw]): the shield AI's reason the shield is down this step. */
+private fun dbgWhy(a: Agent, why: String) { if (SimDebug.downRaw != null) SimDebug.downWhy[a.id] = why }
 
 private fun VanillaSim.shieldOff(a: Agent, vs: VsState, time: Float) {
     a.stepper?.shieldDown = true
@@ -713,10 +723,11 @@ private fun VanillaSim.omniShieldAi(a: Agent, vs: VsState, time: Float, on: Bool
     val def = a.def ?: return
     // KEEP_SHIELDS_ON: an up shield stays up through these rules (J.java:73-76, :97, :284)
     val keep = on && time < vs.keepShieldsUntil
-    if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { if (on && !keep) shieldOff(a, vs, time); return }
+    if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { dbgWhy(a, "dnuf"); if (on && !keep) shieldOff(a, vs, time); return }
     val md = missileDirOf(a, (time / DT + 0.5f).toInt())
     val signal = (vs.total > 0f && !vs.allPassiveA) || !md.isNaN() || time - a.lastDamage <= 0.5f ||
         (vs.hasIncomingShield && vs.minEta < def.unfoldTime + 1f)
+    if (!signal) dbgWhy(a, "nosignal")
     if (!signal && on && !keep) { shieldOff(a, vs, time); vs.fluxHoldT = 0f; return }
     val aim = aimShipOf(a, vs)
     var wantUp = signal && !vs.drop
@@ -727,8 +738,10 @@ private fun VanillaSim.omniShieldAi(a: Agent, vs: VsState, time: Float, on: Bool
         if (aim >= 0 && st.maxFlux - st.flux < st.maxFlux * lim && vs.fluxHoldT > a.ord()) { wantUp = false; conserve = true }
     } else vs.fluxHoldT = 0f
     val lowHull = st.hull < 150f * a.ord()
+    if (conserve) dbgWhy(a, "conserve") else if (signal && vs.drop) dbgWhy(a, "drop")
+    else if (signal && !on && !idle(a, vs, time)) dbgWhy(a, "out")
     if (on && !(lowHull && signal) && !keep) {
-        if (wantUp) { if (omniMisaligned(a, vs, aim)) shieldOff(a, vs, time) }
+        if (wantUp) { if (omniMisaligned(a, vs, aim)) { dbgWhy(a, "misaligned"); shieldOff(a, vs, time) } }
         else if (conserve) shieldOff(a, vs, time)
     } else if (!on && idle(a, vs, time) && (wantUp || (lowHull && signal))) {
         st.shieldDown = false
@@ -786,14 +799,16 @@ private fun VanillaSim.frontShieldAi(a: Agent, vs: VsState, time: Float, on: Boo
     val dt = DT * a.tm()
     if (on && time < vs.keepShieldsUntil) return
     if (on) vs.onT += dt else vs.onT = 0f
-    if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { if (on) shieldOff(a, vs, time); return }
+    if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { dbgWhy(a, "dnuf"); if (on) shieldOff(a, vs, time); return }
     val imminent = (vs.hasIncomingShield && vs.minEta < def.unfoldTime + 1f) || time - a.lastDamage <= 0.5f
     val active = vs.total > 0f && !vs.allPassiveB
     val missile = !missileDirOf(a, (time / DT + 0.5f).toInt()).isNaN()
+    if (!active && !imminent && !missile) dbgWhy(a, "nosignal")
     if (on && !active && !imminent && !missile && vs.onT > 0.5f) { shieldOff(a, vs, time); return }
     if (!on || active || missile || imminent) vs.onT = 0f
     val lowHull = st.hull < 50f * a.ord()
     val free = st.maxFlux - st.flux
+    if (!on && (active || imminent || missile)) dbgWhy(a, if (free < 0.2f * st.maxFlux && !lowHull) "flux" else if (!idle(a, vs, time)) "out" else "ai")
     if ((free >= 0.2f * st.maxFlux || lowHull) && !on && idle(a, vs, time)) {
         if (active || imminent || missile) st.shieldDown = false
     } else if (free / max(1f, st.maxFlux) < 0.5f) {
@@ -1248,16 +1263,41 @@ private fun VanillaSim.nearestWithin(a: Agent, r: Float): Float {
 }
 
 /**
- * Vanilla's DO_NOT_USE_FLUX, approximated (shields.md §5.1: set by the threat-flee maneuver while the ship doesn't
- * face within 30 deg of the threat, not by the strafe's back-off): backing off (CAT ships: retreating) and facing
- * more than 30 deg away from [t] (or no target). It stops manual fire and drops a shield.
+ * Vanilla's DO_NOT_USE_FLUX, approximated (shields.md §5.1): in RC7 only the threat-flee maneuver sets it, while the
+ * ship doesn't face within 30 deg of the threat (maneuvers/G.java:75-81); the back-off maneuver's set is dead code
+ * (O0oO.java:29-31: its flag is never true). Here: backing off (CAT ships: retreating) and facing more than 30 deg
+ * away from [t]; a vanilla ship only when the threat evaluator could have picked the flee for it ([fleeEligible]).
+ * It stops manual fire and drops a shield.
  */
 internal fun VanillaSim.doNotUseFlux(a: Agent, time: Float, t: Agent?): Boolean {
     val backing = if (a.cat) steering?.mode(a, time) == SteerMode.RETREAT else a.backingOff
     if (!backing) return false
-    if (t == null) return true
+    if (!a.cat) {
+        if (t == null || !fleeEligible(a.ship.cruiseSpeed, a.ship.maxTurnRate, a.def?.shield, a.ship.hullClass, t.ship.hullClass,
+                (a.stepper?.engineMult ?: 1f) <= 0f)) return false
+    } else if (t == null) return true
     return abs(shortestRotation(a.body.facing, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))) > 30f
 }
+
+/**
+ * The threat evaluator's static gates on the flee maneuver (_c57.java:140-178, RC7; 2026-11-23, vv-damage): only a
+ * slow ship (top speed <= 40 or turn rate <= 20), not an omni shield, engines working, its threat not a capital or a
+ * fighter, and not a capital fleeing a frigate. (The rest, a threat within 30 deg of its facing, the threat its
+ * target, its 12-22 s timer, aren't modelled.) The strafe's back-off alone never sets DO_NOT_USE_FLUX: the sim used to
+ * drop every backing-off ship's shield facing away (vv-capture3: 10 % of the raw past the shields at matched raw,
+ * a Monitor's whole loss).
+ */
+internal fun fleeEligible(topSpeed: Float, turnRate: Float, shield: ShieldKind?, own: HullClass, threat: HullClass,
+                          enginesOut: Boolean): Boolean {
+    if (topSpeed > FLEE_MAX_SPEED && turnRate > FLEE_MAX_TURN) return false
+    if (shield == ShieldKind.OMNI || enginesOut) return false
+    if (threat == HullClass.CAPITAL || threat == HullClass.FIGHTER) return false
+    return !(own == HullClass.CAPITAL && threat == HullClass.FRIGATE)
+}
+
+/** _c57.java:141: getMaxSpeed() > 40 and getMaxTurnRate() > 20 rule the flee out. */
+private const val FLEE_MAX_SPEED = 40f
+private const val FLEE_MAX_TURN = 20f
 
 /**
  * PhaseCloakStats.getSpeedMult at full effect: hard flux at the ship's floor level ([PhaseInfo.minSpeedFlux], 0.5 base)

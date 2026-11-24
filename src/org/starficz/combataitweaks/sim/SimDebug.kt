@@ -10,6 +10,15 @@ object SimDebug {
     @Volatile @JvmField var ship: String? = null
     /** Per weapon of the debug ship: [shots, damage] fired in the current sim run (thread-confined: one replay thread). */
     @JvmField val firedByWeapon = java.util.IdentityHashMap<SimWeapon, FloatArray>()
+    /** Every ship's defence outcome with detail (shield up, shield flux: REPLAY_SHIPDUMP), not CAT ships' only. */
+    @Volatile @JvmField var detailAll = false
+    /**
+     * REPLAY_SHIPDUMP: raw that landed past the shield, by "shipId|reason" (vent, ovl, phase, arc: up but missed, or the
+     * shield AI's reason it is down: [downWhy]); null: off. Thread-confined (one replay thread).
+     */
+    @JvmField var downRaw: HashMap<String, FloatArray>? = null
+    /** Each ship's shield AI reason its shield is down this step (with [downRaw] only). */
+    @JvmField val downWhy = HashMap<String, String>()
     /**
      * The runner's REPLAY_SHIPDUMP diagnostics: per ship id, whether it was phased in each sim step (thread-confined;
      * null: off, the game and every other run).
@@ -23,6 +32,12 @@ object SimDebug {
      * the game and in every other run.
      */
     @Volatile @JvmField var realShield: Map<String, BooleanArray>? = null
+    /**
+     * The same oracle for vanilla ships (REPLAY_REALSHIELD_VANILLA, the Vanilla models): per vanilla ship id, its trace
+     * shield state per sim step; the vanilla shield AIs follow it instead of deciding (raised only when not overloaded,
+     * venting or phased). Null in the game and in every other run.
+     */
+    @Volatile @JvmField var realShieldVanilla: Map<String, BooleanArray>? = null
     /** The runner's ablation REPLAY_NOFORECAST=1: the sim's CAT shield rule ignores the planner's forecast (seen fire only). */
     @Volatile @JvmField var noForecast = false
     /** The runner's REPLAY_SHIELDWHY=1: the sim's CAT shield rule tallies its reason per step ([DefenseOutcome.upWhy]). */

@@ -36,6 +36,10 @@ class ShipForecast(
     val outcome: DefenseOutcome? = null,
     /** Its target per step (vanilla models; REPLAY_POSDUMP). */
     val targets: Array<String?>? = null,
+    /** Raw landed on it per step, every delivery (vanilla models; REPLAY_SHIPDUMP). */
+    val rawAll: FloatArray? = null,
+    /** Its vent starts, s from the snapshot (vanilla models; REPLAY_SHIPDUMP). */
+    val vents: List<Float> = emptyList(),
 )
 
 /** A forecast model under test. */
@@ -62,6 +66,13 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         // REPLAY_FREE=<id prefix>,...: with oracleAll, those ships still fly the sim's own rules (one ship's own motion
         // error among neighbours on their real paths)
         val free = System.getenv("REPLAY_FREE")?.split(',')?.filter { it.isNotBlank() } ?: emptyList()
+        // REPLAY_REALSHIELD_VANILLA=<seconds>: every vanilla ship's shield follows the trace from the snapshot + that shift
+        // (0: the real schedule; another: the placebo), the vanilla shield AIs' decisions aside (SimDebug.realShieldVanilla)
+        System.getenv("REPLAY_REALSHIELD_VANILLA")?.toFloatOrNull()?.let { shift ->
+            val r = reality
+            org.starficz.combataitweaks.sim.SimDebug.realShieldVanilla = if (r == null) null
+                else s.vanilla.keys.mapNotNull { id -> r.shieldPath(id, s.time + shift, s.params.steps)?.let { id to it } }.toMap()
+        }
         // REPLAY_ORACLE_IDS=<prefix>,...: v-oracle flies these ships on their real paths instead of the CAT ships
         val ids = if (oracleAll) s.ships.filter { sh -> !sh.isFighter && !sh.isModule && free.none { sh.id.startsWith(it) } }.map { it.id }
             else oracleIds?.let { p -> s.ships.filter { sh -> !sh.isFighter && p.any { sh.id.startsWith(it) } }.map { it.id } } ?: s.cat.toList()
@@ -73,7 +84,7 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         return results.mapValues { (_, r) ->
             ShipForecast(r.owner, r.timeline.x, r.timeline.y, r.outcome?.flux, r.maxFlux, r.outcome?.hullLost,
                 r.outcome?.armorLost, r.outcome?.overloadStart ?: -1f, r.raw, r.fired, r.landed, r.timeline.facing, r.sysStarts,
-                targets = r.targets)
+                targets = r.targets, outcome = r.outcome, vents = r.vents, rawAll = r.rawAll)
         }
     }
 }
@@ -795,7 +806,7 @@ class Reality(folder: File) {
     /** Per target: (time, hull lost, armor lost) per damage record, in time order. */
     val dmg = HashMap<String, ArrayList<FloatArray>>()
     /** Per target: every hit record, all deliveries (beams too): the dealt audit's raw shares. */
-    class HitRec(val t: Float, val src: String?, val raw: Float, val del: String? = null)
+    class HitRec(val t: Float, val src: String?, val raw: Float, val del: String? = null, val shield: Boolean = false)
     val hitAll = HashMap<String, ArrayList<HitRec>>()
     /** In-game plan records: snapshot time -> ship id -> (px, py). */
     val plans = HashMap<Int, Map<String, Pair<FloatArray, FloatArray>>>()
@@ -813,11 +824,11 @@ class Reality(folder: File) {
                 }
                 line.startsWith("{\"k\":\"dmg\"") -> runCatching {
                     val o = JsonR(line).parseObj()
-                    dmg.getOrPut(o.s("tgt")) { ArrayList() } += floatArrayOf(o.f("t"), o.fOr("hl", 0f), o.fOr("ar", 0f))
+                    dmg.getOrPut(o.s("tgt")) { ArrayList() } += floatArrayOf(o.f("t"), o.fOr("hl", 0f), o.fOr("ar", 0f), o.fOr("sh", 0f))
                 }
                 line.startsWith("{\"k\":\"hit\"") -> runCatching {
                     val o = JsonR(line).parseObj()
-                    hitAll.getOrPut(o.s("tgt")) { ArrayList() } += HitRec(o.f("t"), o.sOrNull("src"), o.fOr("raw", 0f), o.sOrNull("del"))
+                    hitAll.getOrPut(o.s("tgt")) { ArrayList() } += HitRec(o.f("t"), o.sOrNull("src"), o.fOr("raw", 0f), o.sOrNull("del"), line.contains("\"shield\":true"))
                     // beams aside, DEM payload beams ("D") too: the sim's raw leaves every beam out, its DEM payloads
                     // included (2026-11-23: 90 % of the raw on a Pegasus under Hydra and Dragonfire fire was "D")
                     val del = o.sOrNull("del")
@@ -986,10 +997,38 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
     var ff = 0f; var lf = 0f
     if (f.fired != null) for (k in (1f / DT).roundToInt()..i) { ff += f.fired[k]; lf += f.landed?.get(k) ?: 0f }
     val (hl, al) = real.lost(id, s.time, s.time + h)
+    // the defence side (2026-11-23, vv-damage): armor HP and shield flux taken, shield-up share, vent / overload start
+    var shR = 0f
+    for (d in real.dmg[id] ?: emptyList<FloatArray>()) if (d[0] > s.time && d[0] <= s.time + h && d.size > 3) shR += d[3]
+    var upR = 0; var nR = 0; var ventR = -1f; var ovlR = -1f
+    for (rec in real.ships[id] ?: emptyList<Reality.Rec>()) if (rec.t > s.time && rec.t <= s.time + h) {
+        nR++; if (rec.sh) upR++
+        if (rec.vent && ventR < 0f) ventR = rec.t - s.time
+        if (rec.ovl && ovlR < 0f) ovlR = rec.t - s.time
+    }
+    // raw on it (every delivery): on the shield, and missing a raised shield (sim: outside the arc or still unfolding)
+    var tR = 0f; var bR = 0f; var mR = 0f; var vR = 0f; var oR = 0f
+    for (e in real.hitAll[id] ?: emptyList<Reality.HitRec>()) if (e.t > s.time && e.t <= s.time + h) {
+        tR += e.raw
+        if (e.shield) { bR += e.raw; continue }
+        val rec = real.at(id, e.t)
+        if (rec?.sh == true) mR += e.raw else if (rec?.vent == true) vR += e.raw else if (rec?.ovl == true) oR += e.raw
+    }
+    // the sim's raw past the shield by reason ([SimDebug.downRaw])
+    val why = org.starficz.combataitweaks.sim.SimDebug.downRaw?.entries?.filter { it.key.startsWith("$id|") }
+        ?.joinToString(",") { "\"${it.key.substringAfter('|')}\":%.0f".format(it.value[0]) } ?: ""
+    val o = f.outcome
+    val upF = if (o != null && o.shieldUp.size > i) (0..i).count { o.shieldUp[it] }.toFloat() / (i + 1) else -1f
+    val extra = ",\"ahF\":%.0f,\"ahR\":%.0f,\"sfF\":%.0f,\"sfR\":%.0f,\"upF\":%.2f,\"upR\":%.2f,\"vF\":%.1f,\"vR\":%.1f,\"oF\":%.1f,\"oR\":%.1f".format(
+        o?.armorHpLost?.getOrNull(i) ?: -1f, al, o?.shieldFlux?.getOrNull(i) ?: -1f, shR, upF, if (nR > 0) upR.toFloat() / nR else -1f,
+        f.vents.firstOrNull() ?: -1f, ventR, o?.overloadStart ?: -1f, ovlR) +
+        ",\"tF\":%.0f,\"tR\":%.0f,\"bF\":%.0f,\"bR\":%.0f,\"mF\":%.0f,\"mR\":%.0f".format(f.rawAll?.getOrNull(i) ?: -1f, tR,
+            o?.let { it.rawShieldUp - it.rawArcMiss } ?: -1f, bR, o?.rawArcMiss ?: -1f, mR) +
+        ",\"vRr\":%.0f,\"oRr\":%.0f,\"why\":{$why}".format(vR, oR)
     w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f,\"su\":[${f.sysStarts.filter { it >= 0f && it <= h }.joinToString(",") { "%.2f".format(it) }}]${phaseField(id)}${nearField(s, id, f, real, fc)}}".format(
         s.time, ff, fr, lf, lr, f.flux?.let { it[i] / f.maxFlux } ?: -1f, r1.flux / maxOf(1f, r1.maxFlux),
         f.hullLost?.get(i) ?: -1f, hl, f.armorLost?.get(i) ?: -1f, al, f.raw?.get(i) ?: -1f, rr,
-        hypot(f.x[i] - r1.x, f.y[i] - r1.y), r0.flux / maxOf(1f, r0.maxFlux)))
+        hypot(f.x[i] - r1.x, f.y[i] - r1.y), r0.flux / maxOf(1f, r0.maxFlux)).dropLast(1) + extra + "}")
 }
 
 val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)
@@ -1043,6 +1082,7 @@ fun main(args: Array<String>) {
     val closing = java.util.TreeMap<String, DoubleArray>()
     // REPLAY_SHIPDUMP=<file> (+ REPLAY_SHIPDUMP_IDS=<prefix>,...): one line per ship-snapshot at +10 s (dumpShip)
     val shipDump = System.getenv("REPLAY_SHIPDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
+    if (shipDump != null) { org.starficz.combataitweaks.sim.SimDebug.detailAll = true; org.starficz.combataitweaks.sim.SimDebug.downRaw = HashMap() }
     val ovlDump = System.getenv("REPLAY_OVLDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
     val posDump = System.getenv("REPLAY_POSDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
     // REPLAY_FROM=<s>: skip snapshots taken before this game time (the deploy fly-in, controls locked)
@@ -1066,6 +1106,7 @@ fun main(args: Array<String>) {
             org.starficz.combataitweaks.sim.SimDebug.ship = System.getenv("REPLAY_DEBUG_SHIP")
                 ?.takeIf { dbgSnap == null || kotlin.math.abs(s.time - dbgSnap) < 0.05f }
             if (org.starficz.combataitweaks.sim.SimDebug.ship != null) println("debug snapshot %.2f".format(s.time))
+            org.starficz.combataitweaks.sim.SimDebug.downRaw?.clear()
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.phaseLog = HashMap()
             val forecasts = models.associate { m ->
                 val c0 = cpu.currentThreadCpuTime; val w0 = System.nanoTime()

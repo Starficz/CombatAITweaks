@@ -371,12 +371,25 @@ class DefenseResolver(
                 return
             }
             out.rawShieldUp += hit.damage
+            org.starficz.combataitweaks.sim.SimDebug.downRaw?.let { m ->
+                if (state.sysEffect()) m.getOrPut(defense.shipId + "|blkSys") { FloatArray(1) }[0] += hit.damage }
             // the shooter's damage to shields (Ship.java:4552-4557) and its dealt listeners
             val src = sources?.get(hit.sourceId)
             val amount = if (src == null) shieldFlux else shieldFlux * src.toShields * src.dealt(hit, px, py, defense.hitRadius)
             state.takeOnShield(hit, amount, hit.time)
             if (amount > 0f) out.shieldBy.getOrPut(hit.sourceId) { FloatArray(1) }[0] += amount
             return
+        }
+        org.starficz.combataitweaks.sim.SimDebug.downRaw?.let { m ->
+            val why = when {
+                defense.shield == ShieldKind.NONE -> "none"
+                state.venting -> "vent"
+                state.overloadLeft > 0f -> "ovl"
+                state.phased -> "phase"
+                state.shieldUpNow() -> "arc"
+                else -> org.starficz.combataitweaks.sim.SimDebug.downWhy[defense.shipId] ?: "?"
+            }
+            m.getOrPut(defense.shipId + "|" + why) { FloatArray(1) }[0] += hit.damage
         }
         // raised but missed: outside the arc (or not unfolded that far yet); the facing study's measure
         if (state.shieldUpNow()) {

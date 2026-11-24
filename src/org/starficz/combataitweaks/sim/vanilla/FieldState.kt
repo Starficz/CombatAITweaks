@@ -2,6 +2,7 @@ package org.starficz.combataitweaks.sim.vanilla
 
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.max
 import kotlin.math.sqrt
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
@@ -33,11 +34,30 @@ internal class FieldState(snap: Snapshot) {
     val grid = Array(2) { BooleanArray(if (fogOn) gw * gh else 0) }
 
     /**
-     * Per ship (by id): seen by the other side at the capture or since in the run (the side's seen-enemies list,
-     * CombatFleetManager.getSeenEnemies: a target in it stays valid in the fog, OO0O.java:3483-3505, RC7). The capture
-     * has only its visibility then, not the list: one seen earlier but hidden at the capture reads as never seen.
+     * Per ship (by id): on the other side's seen-enemies list (CombatFleetManager.getSeenEnemies: a target on it stays
+     * valid in the fog, OO0O.java:3483-3505, RC7), until (sim seconds). At the capture: [SimShip.seenAtCapture] for
+     * [SimShip.seenLeft] more (visible: the full top-up); each fog update that sees it tops it up again to 10 s
+     * (frigates, fighters), 20 (destroyers), 30 (cruisers) or 120 (capitals) (CombatFleetManager.java:430-457, RC4).
+     * Older snapshots (no seenLeft anywhere): a ship seen at the capture or since stays on it.
      */
-    val seen = HashMap<String, Boolean>().also { m -> for (sh in snap.ships) m[sh.id] = !sh.fogHidden }
+    val seenTimed = snap.ships.any { it.seenLeft > 0f }
+    val seenUntil = HashMap<String, Float>().also { m ->
+        for (sh in snap.ships) m[sh.id] = when {
+            !sh.seenAtCapture -> -1f
+            !seenTimed -> Float.MAX_VALUE
+            !sh.fogHidden -> max(sh.seenLeft, seenTopUp(sh.hullClass))
+            else -> sh.seenLeft
+        }
+    }
+
+    /** On the seen-enemies list at sim time [time]. */
+    fun seen(id: String, time: Float) = (seenUntil[id] ?: -1f) > time
+
+    /** The seen list's top-up for a ship seen now (CombatFleetManager.java:430-457, RC4). */
+    fun seenTopUp(c: HullClass) = when (c) {
+        HullClass.DESTROYER -> SEEN_DESTROYER; HullClass.CRUISER -> SEEN_CRUISER; HullClass.CAPITAL -> SEEN_CAPITAL
+        else -> SEEN_SMALL
+    }
 
     /** A step's drift of the hulks. */
     fun drift() { for (k in 0 until n) { x[k] += vx[k] * DT; y[k] += vy[k] * DT } }
@@ -76,6 +96,11 @@ internal class FieldState(snap: Snapshot) {
         const val CELL = 500f
         /** Steps between fog updates (vanilla: every frame; the sim's visibility changes are refreshed every 0.25 s). */
         const val FOG_STEPS = 5
+        /** The seen list's top-ups by size (CombatFleetManager.java:430-457, RC4). */
+        const val SEEN_SMALL = 10f
+        const val SEEN_DESTROYER = 20f
+        const val SEEN_CRUISER = 30f
+        const val SEEN_CAPITAL = 120f
     }
 }
 
@@ -85,7 +110,7 @@ internal class FieldState(snap: Snapshot) {
  * visibility to the other side refreshed ([Agent.hidden], [VanillaSim.Fighter.hidden]). Not modelled: objectives'
  * reveals (sensor arrays) and the corner-cheese targets' forced visibility.
  */
-internal fun VanillaSim.updateFog() {
+internal fun VanillaSim.updateFog(time: Float = 0f) {
     val fs = field
     if (!fs.fogOn) return
     for (side in 0..1) {
@@ -101,7 +126,7 @@ internal fun VanillaSim.updateFog() {
     }
     for (a in agents) if (a.owner in 0..1) {
         a.hidden = !fs.visible(1 - a.owner, a.body.x, a.body.y)
-        if (!a.hidden) fs.seen[a.id] = true
+        if (!a.hidden) fs.seenUntil[a.id] = if (fs.seenTimed) max(fs.seenUntil[a.id] ?: -1f, time + fs.seenTopUp(a.ship.hullClass)) else Float.MAX_VALUE
     }
     for (f in fighterList) if (f.ship.owner in 0..1) f.hidden = !fs.visible(1 - f.ship.owner, f.body.x, f.body.y)
 }

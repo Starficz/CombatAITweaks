@@ -23,6 +23,8 @@ internal fun vanillaMotionTests() {
     mapPushTests()
     exploreTests()
     missileAvoidTests()
+    seenListTests()
+    travelDriveTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -135,12 +137,15 @@ private fun mapPushTests() {
     check(e.vy == 0f, "map push: none without map bounds")
 }
 
-/** A destroyer at the origin with a 3,000 sight; an enemy frigate 6,000 east, [hidden] from it at the capture. */
-private fun fogged(hidden: Boolean): VanillaSim {
+/**
+ * A destroyer at the origin with a 3,000 sight; an enemy frigate 6,000 east, [hidden] from it at the capture, with
+ * [seenLeft] s left on the destroyer side's seen list.
+ */
+private fun fogged(hidden: Boolean, seenLeft: Float = 0f): VanillaSim {
     fun sh(id: String, own: Int, x: Float, hc: HullClass, fog: Boolean) = SimShip(
         id, own, hc, 50f, x, 0f, 0f, 0f, 0f, 0f, 60f, 40f, 20f, 20f, 30f, 1f, 60f, 0f, 0f, false, null,
         700f, 700f, 0f, if (id == "D") "F" else null, null, null, 0f, null, 0f, 0f, 0f,
-        gunReach = 700f, fogHidden = fog, sightRadius = 3000f)
+        gunReach = 700f, fogHidden = fog, sightRadius = 3000f, seenLeft = if (id == "F") seenLeft else 0f)
     val vi = VanillaInfo(personality = "steady", recklessMode = false, weapons = listOf(gun(700f)), threatRange = 900f,
         projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f, deployedFor = 300f)
     val snap = Snapshot(
@@ -186,4 +191,35 @@ private fun missileAvoidTests() {
     check(scan(800f, -500f), "missile avoidance: a closing missile due within tau triggers it")
     check(!scan(200f, -500f), "missile avoidance: not one farther than its damage")
     check(!scan(800f, 500f), "missile avoidance: not one flying away")
+}
+
+private fun seenListTests() {
+    // hidden at the capture but still on the seen list (SimShip.seenLeft): a valid target, no exploring
+    val a = fogged(hidden = true, seenLeft = 5f)
+    with(a) { updateFog(0f) }
+    val d = a.agents.first { it.id == "D" }
+    with(a) { pickManeuver(d, 0f) }
+    check(d.mv != MV_MOVE, "seen list: a target hidden at the capture but still on the list is not explored for") { "mv ${d.mv}" }
+    // the list runs out after seenLeft s unseen: then it is explored for (CombatFleetManager.java:430-457)
+    check(a.field.seen("F", 4.9f) && !a.field.seen("F", 5.1f), "seen list: it expires after seenLeft hidden")
+    // older snapshots (no seenLeft anywhere): seen at the capture stays seen
+    val old = fogged(hidden = false)
+    check(old.field.seen("F", 1000f), "seen list: older snapshots keep a ship seen at the capture")
+    check(!fogged(hidden = true).field.seen("F", 0f), "seen list: older snapshots: hidden at the capture is unseen")
+}
+
+private fun travelDriveTests() {
+    val lim = org.starficz.combataitweaks.sim.motion.EngineLimits(60f, 40f, 20f, 0.75f, 20f, 30f)
+    val m = org.starficz.combataitweaks.sim.motion.Motion
+    // captured in OUT at level 0.5 with 1 s left of a 2 s charge-down: +300 acceleration now, no speed share
+    val out = TravelDriveInfo(3, 0.5f, 1f, 2f, 10f, 2f, 0f, 300f, 0f, 0f, 0f)
+    near(m.travelLimits(out, 0f, lim).acceleration, 340f, 0.5f, "travel drive OUT: its acceleration share now")
+    near(m.travelLimits(out, 0.5f, lim).acceleration, 190f, 0.5f, "travel drive OUT: the share runs down with the level")
+    near(m.travelLimits(out, 0.5f, lim).maxSpeed, 60f, 0.01f, "travel drive OUT: the top speed is back to normal")
+    near(m.travelLimits(out, 1.5f, lim).acceleration, 40f, 0.01f, "travel drive OUT: nothing once it has ended")
+    // captured ACTIVE with 1 s left: +600 speed and acceleration until then, then OUT's ramp without the speed
+    val act = TravelDriveInfo(2, 1f, 1f, 2f, 10f, 2f, 600f, 600f, 0f, 0f, 0f)
+    near(m.travelLimits(act, 0.5f, lim).maxSpeed, 660f, 0.5f, "travel drive ACTIVE: its top-speed share")
+    near(m.travelLimits(act, 2f, lim).maxSpeed, 60f, 0.5f, "travel drive: OUT drops the top speed")
+    near(m.travelLimits(act, 2f, lim).acceleration, 340f, 0.5f, "travel drive: OUT halfway, half the acceleration share")
 }

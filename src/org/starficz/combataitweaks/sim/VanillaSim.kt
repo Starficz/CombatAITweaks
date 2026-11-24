@@ -174,7 +174,7 @@ class VanillaSim(
         val moduleTls = modules.associate { it.id to Timeline(steps) }
         val stepper = def?.let {
             DefenseResolver(it, inputs.rules, tl, omni, moduleTls, spreadHits = true, sources = sourceMods)
-                .Stepper(ShieldPlan.NORMAL, id in snap.cat,
+                .Stepper(ShieldPlan.NORMAL, id in snap.cat || SimDebug.detailAll,
                     if (id in snap.cat) catPolicy.ventAt(id) else NEVER,
                     // the game vents a CAT ship only from Tuning.noFlux (the vent test's gate)
                     Tuning.noFlux,
@@ -848,8 +848,11 @@ class VanillaSim(
                         agentById[h.sourceId]?.let { it.dealtAllSum += h.damage }
                         dealtAllBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += h.damage
                         if (h.delivery != Delivery.BEAM) {
-                            a.rawSum += h.damage
-                            landedBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += h.damage
+                            // the audit's raw / landed (Result.raw / landed: the replay alone reads them) as the trace counts it
+                            val tr = SourceMods.traceRaw(h, inputs.shooterById[h.sourceId], a.def?.hullClass,
+                                sourceMods?.get(h.sourceId), a.body.x, a.body.y, hr)
+                            a.rawSum += tr
+                            landedBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += tr
                             audit?.landed(h, landStep, steps, st.shieldUp, a.id)
                         }
                         next = h
@@ -867,6 +870,8 @@ class VanillaSim(
         fun moveStep(i: Int, time: Float) {
             field.drift()
             for (a in agents) { boostTick(a); a.mob?.let { tickMobility(a, it) } ?: run { a.lim = a.baseLim } }
+            // the deployment travel drive's share of the engines while it runs down (Motion.travelLimits)
+            for (a in agents) a.ship.travel?.let { tr -> a.lim = Motion.travelLimits(tr, time, a.lim) }
             for (a in agents) engineDamage(a)
             for (a in agents) a.disp?.let { ds -> displacerTick(a, ds, time) }
             // decisions and movement
@@ -895,7 +900,7 @@ class VanillaSim(
             for (a in agents) if (catTl[a.index] == null && oraclePath[a.index] == null && !a.travel && alive(a))
                 Motion.mapPush(a.body, a.lim, snap.mapHalfW, snap.mapHalfH, DT, (a.stepper?.engineMult ?: 1f) <= 0f)
             if (fighters.isNotEmpty()) flyFighters(fighters, time)
-            if (field.fogOn && i % FieldState.FOG_STEPS == 0) updateFog()
+            if (field.fogOn && i % FieldState.FOG_STEPS == 0) updateFog(time)
             for (a in agents) {
                 a.targets[i] = if (a.cat) catTargets[a.index]?.get(i) else a.target.takeIf { it >= 0 }?.let { agents[it].id }
                 a.tl.x[i] = a.body.x; a.tl.y[i] = a.body.y; a.tl.facing[i] = a.body.facing
