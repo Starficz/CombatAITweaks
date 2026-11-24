@@ -1081,14 +1081,15 @@ fun main(args: Array<String>) {
     // v3.5: the arms of retired switches went with them (docs/vanilla-ai/retired-switches.md, docs/v3-design.md §14);
     // these models stay
     val salt = System.getenv("REPLAY_SALT")?.toIntOrNull() ?: 0
+    val rolls = System.getenv("REPLAY_ROLLS") == "1"
     val allModels = listOf<Model>(Coast, ClusterSizes(),
         // the vanilla-mimic sim with CAT ships advancing on their closest enemy; the oracles fly the CAT ships
         // (v-oracle) or every ship (v-oracle-all) on their real paths, to tell motion error from damage error
         // REPLAY_SALT=<k>: the vanilla models under roll salt k ([VanillaSimParams.rollSalt]): an independent draw of
-        // the sim's own noise, the noise floor of a per-ship comparison
-        Vanilla(VanillaSimParams(rollSalt = salt)),
-        Vanilla(VanillaSimParams(rollSalt = salt), name = "v-oracle", oracle = true),
-        Vanilla(VanillaSimParams(rollSalt = salt), name = "v-oracle-all", oracleAll = true),
+        // the sim's own noise, the noise floor of a per-ship comparison; REPLAY_ROLLS=1: real rolls ([VanillaSimParams.realRolls])
+        Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls)),
+        Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "v-oracle", oracle = true),
+        Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "v-oracle-all", oracleAll = true),
         // the planner (v3plan12: the golden replays' model, tools/golden), and without the safety margin
         V3Plan(), V3Plan("v3plan12", maxSims = 12), V3Plan("v3plan-nomargin", useMargin = false),
         // re-sims of the published plan under other roll salts: the winner's-curse check

@@ -133,7 +133,7 @@ class MissileSim(
     private val missileDistance = if (!tracksMissiles) FloatArray(0)
         else pool?.floats(steps, Float.MAX_VALUE) ?: FloatArray(steps) { Float.MAX_VALUE }
 
-    private class Flight(val m: InFlightMissile) {
+    private inner class Flight(val m: InFlightMissile) {
         var x = m.x; var y = m.y
         var vx = m.vx; var vy = m.vy
         var facing = m.facing
@@ -153,7 +153,7 @@ class MissileSim(
          * per-missile seed (its launch state: vanilla's roll is random, the sim's must replay the same).
          */
         var rng = (java.lang.Float.floatToIntBits(m.x) * 31 + java.lang.Float.floatToIntBits(m.y)) * 31 +
-            java.lang.Float.floatToIntBits(m.flightTime) xor 0x5DEECE66
+            java.lang.Float.floatToIntBits(m.flightTime) xor 0x5DEECE66 xor (rollSalt?.let { (it + 1) * -0x61c88647 } ?: 0)
         var offset = 0f
         var nextRoll = -1f
         /** MissileAI: past acquireAndPrepare (facing within 10 deg of the target once). HeatseekerAI: its final approach. */
@@ -513,7 +513,7 @@ class MissileSim(
             if (f.flight >= 0f && f.cloud != cloud && !info.isMine && info.dem == null && info.maxTurnRate > 0f &&
                 length(f.x - x, f.y - y) <= reach) {
                 f.cloud = cloud
-                val h = ((java.lang.Float.floatToIntBits(f.m.x) * 31 + java.lang.Float.floatToIntBits(f.m.flightTime)) * 31 + cloud) *
+                val h = ((java.lang.Float.floatToIntBits(f.m.x) * 31 + java.lang.Float.floatToIntBits(f.m.flightTime)) * 31 + cloud + (rollSalt?.let { (it + 1) * 40503 } ?: 0)) *
                     1103515245 + 12345
                 if (((h ushr 8) and 0xFFFF) / 65535f < p) {
                     intercepted++
@@ -554,6 +554,8 @@ class MissileSim(
 
     /** The side whose ship this sim's missiles fly at (all of them belong to the other side). */
     internal val targetSide get() = targetOwner
+    /** [VanillaSimParams.realRolls]: salts the missiles' own rolls (course offsets, duds, flares); null: unsalted. */
+    internal var rollSalt: Int? = null
 
     /**
      * [MissileScreen]: this sim's live missiles that a projectile from (mx, my) at world velocity (wx, wy) meets within
@@ -1442,6 +1444,17 @@ internal fun VanillaSim.nearestMissileSim(sims: Map<String, MissileSim>): Missil
     }
 }
 
+/** [MissileScreen] on every target's fire, and [VanillaSimParams.realRolls]' salt ([rolls]; null: off) on guns and missiles. */
+internal fun wireMissileFire(missileSims: Array<MissileSim>, sinks: List<FireControl>, rolls: Int?) {
+    if (rolls != null) {
+        for (sk in sinks) sk.rollSalt = rolls
+        for (ms in missileSims) ms.rollSalt = rolls
+    }
+    if (missileSims.isEmpty()) return
+    val sc = MissileScreen(missileSims, rolls)
+    for (sk in sinks) sk.screen = sc
+}
+
 /**
  * Gunfire aimed at ships hits the hostile missiles on its line of fire (translation of obfuscated code: the collision
  * matrix combat/E/A.java:53-56, 63-68, RC7: RAY and every PROJECTILE class collide with MISSILE_FF / MISSILE_NO_FF,
@@ -1453,7 +1466,12 @@ internal fun VanillaSim.nearestMissileSim(sims: Map<String, MissileSim>): Missil
  * PD weapon's reach (mostly in front of Eagles, Executors and Sunders firing beams and guns at their launchers); sim
  * Locusts shot down 0.21 -> 0.34 (real 0.32), Swarmers 0.36 -> 0.46 (0.42), Annihilators 0.22 -> 0.31 (0.27).
  */
-internal class MissileScreen(private val sims: Array<MissileSim>) {
+internal class MissileScreen(
+    private val sims: Array<MissileSim>,
+    /** [VanillaSimParams.realRolls]: a projectile stops at the first missile it hits on a roll; null: expected shares. */
+    private val rollSalt: Int? = null,
+) {
+    private var rollSeq = 0L
     class Buf {
         var n = 0
         var sim = arrayOfNulls<MissileSim>(16); var k = IntArray(16); var t = FloatArray(16); var p = FloatArray(16)
@@ -1471,7 +1489,7 @@ internal class MissileScreen(private val sims: Array<MissileSim>) {
     fun projectile(owner: Int, i: Int, mx: Float, my: Float, wx: Float, wy: Float, tMax: Float, tanHalf: Float, damage: Float): Float {
         buf.n = 0
         for (s in sims) if (s.targetSide == owner && s.hasLive()) s.screenShot(buf, mx, my, wx, wy, tMax, tanHalf)
-        return spend(i, damage, true)
+        return spend(i, damage, true, owner)
     }
 
     /** A beam tick of [damage] fired by [owner] at step [i] from (mx, my) at (tx, ty): 0 when a missile takes it, else 1. */
@@ -1481,10 +1499,10 @@ internal class MissileScreen(private val sims: Array<MissileSim>) {
         if (len < 1f) return 1f
         buf.n = 0
         for (s in sims) if (s.targetSide == owner && s.hasLive()) s.screenBeam(buf, mx, my, dx / len, dy / len, len)
-        return spend(i, damage, false)
+        return spend(i, damage, false, owner)
     }
 
-    private fun spend(i: Int, damage: Float, travel: Boolean): Float {
+    private fun spend(i: Int, damage: Float, travel: Boolean, owner: Int): Float {
         val b = buf
         if (b.n == 0) return 1f
         // nearest first (few at a time: insertion sort)
@@ -1501,6 +1519,12 @@ internal class MissileScreen(private val sims: Array<MissileSim>) {
         var pass = 1f
         for (a in 0 until b.n) {
             val at = i + (if (travel) max(1, ceil(b.t[a] / DT).toInt()) else 1)
+            val salt = rollSalt
+            if (salt != null && b.p[a] < 1f) {
+                if (org.starficz.combataitweaks.sim.vanilla.roll01(owner * 1_000_003L + i * 7919L + rollSeq++ * 104729L, salt) >= b.p[a]) continue
+                b.sim[a]!!.shotLands(b.k[a], at, damage)
+                return 0f
+            }
             b.sim[a]!!.shotLands(b.k[a], at, damage * pass * b.p[a])
             pass *= 1f - b.p[a]
             if (pass <= 1e-3f) return 0f

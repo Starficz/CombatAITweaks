@@ -48,6 +48,13 @@ class VanillaSimParams(
      * the option whose deterministic sim came out best (2026-11-19, docs/v3-design.md §14 "Damage dealt over-forecast").
      */
     var rollSalt: Int = 0,
+    /**
+     * Combat rolls as real draws under [rollSalt] (2026-11-24, measuring): each projectile hits or misses its target
+     * on a roll of its hit chance (and is stopped by a missile on its line on one), each point-defense shot hits or
+     * misses its missile, and the point defense's picks and the missiles' own rolls are salted. False: expected
+     * values (damage x chance), the PD and missile rolls seeded by ship id and launch state only.
+     */
+    var realRolls: Boolean = false,
 )
 
 /**
@@ -716,7 +723,7 @@ class VanillaSim(
         val pdOfSide = HashMap<Int, ArrayList<PdFire>>()
         for (a in agents) {
             val pd = inputs.pointDefense[a.id]?.takeIf { it.weapons.isNotEmpty() } ?: continue
-            pdOfSide.getOrPut(a.owner) { ArrayList() } += pdFireFor(a, pd, firedBy)
+            pdOfSide.getOrPut(a.owner) { ArrayList() } += pdFireFor(a, pd, firedBy, if (p.realRolls) p.rollSalt else null)
         }
         // fighters' PD guns too (n57: ~5-9 % of missile damage taken in carrier fights)
         for (f in fighters) {
@@ -726,7 +733,8 @@ class VanillaSim(
                     if (w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM) PdWeapon.BEAM_SPEED else w.speed,
                     w.spread, w.sustainedDps, 2f, idleTurnRate = w.idleTurnRate)
             }
-            if (ws.isNotEmpty()) pdOfSide.getOrPut(f.ship.owner) { ArrayList() } += PdFire(PointDefense(ws, f.ship.collisionRadius), f.tl, null, silent = { f.holdFire })
+            if (ws.isNotEmpty()) pdOfSide.getOrPut(f.ship.owner) { ArrayList() } += PdFire(PointDefense(ws, f.ship.collisionRadius), f.tl, null, silent = { f.holdFire },
+                seed = if (p.realRolls) hash(f.id).toInt() else 0, rollSalt = if (p.realRolls) p.rollSalt else null)
         }
         val pdFleetBySide = arrayOf(pdOfSide[0]?.let { PdFleet(it) }, pdOfSide[1]?.let { PdFleet(it) })
         for (a in agents) if (a.def != null) {
@@ -774,11 +782,8 @@ class VanillaSim(
         val missileEntries = missiles.entries.toList()
         val missileSims = Array(missileEntries.size) { missileEntries[it].value }
         val missileOwner = Array(missileEntries.size) { agentById[missileEntries[it].key]?.owner }
-        // gunfire meets the hostile missiles on its line of fire
-        if (missileSims.isNotEmpty()) MissileScreen(missileSims).let { sc ->
-            for (sk in sinkOf.values) sk.screen = sc
-            for (f in fighters) f.sink.screen = sc
-        }
+        // gunfire meets the hostile missiles on its line of fire; real rolls under the roll salt
+        wireMissileFire(missileSims, sinkOf.values + fighters.map { it.sink }, if (p.realRolls) p.rollSalt else null)
         // per step, per side: the live missiles flying at its ships (launches and flights only move after the guns)
         val liveByOwner = HashMap<Int, FloatList>()
         val guidedByOwner = HashMap<Int, FloatList>()

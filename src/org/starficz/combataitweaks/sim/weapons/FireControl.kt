@@ -191,6 +191,9 @@ class FireControl(
 
     /** Hostile missiles on the line of fire take shots and beam ticks aimed at this target ([MissileScreen]); null: none. */
     internal var screen: MissileScreen? = null
+    /** [VanillaSimParams.realRolls]: each projectile hits or misses on a roll of its chance under this salt; null: expected damage. */
+    internal var rollSalt: Int? = null
+    private var rollSeq = 0L
 
     /**
      * One use of the shooter's damage-dealing system at step [i], if this target is inside its threat range and arc
@@ -347,6 +350,12 @@ class FireControl(
             return
         }
         blocking?.let { chance *= it(shooter.owner, mx, my, i) }
+        rollSalt?.let { salt ->
+            val u = org.starficz.combataitweaks.sim.vanilla.roll01((shooter.shipId.hashCode().toLong() shl 32) +
+                target.shipId.hashCode() * 31L + i * 7919L + rollSeq++ * 104729L, salt)
+            if (u >= chance) { audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null); return }
+            chance = 1f
+        }
         // it reaches the rim before the closest approach
         val travel = if (w.speed > 0f) max(0f, tc - sqrt(max(0f, r * r - miss * miss)) / sqrt(w2)) else 0f
         hits += pool.hit(

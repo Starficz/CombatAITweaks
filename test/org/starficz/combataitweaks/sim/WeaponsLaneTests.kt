@@ -71,12 +71,12 @@ internal fun weaponsLaneTests() {
 
     // gunfire on the line of fire (combat/E/A.java:53-56, 63-68): a beam or a projectile aimed past a hostile rocket in
     // its path is stopped by it and the rocket is lost; one 40 su off the line passes
-    fun screened(fire: (MissileScreen) -> Float): Pair<Float, Int> {
+    fun screened(salt: Int? = null, fire: (MissileScreen) -> Float): Pair<Float, Int> {
         val ms = MissileSim(rocketDef(), 0, Timeline(60))
         ms.launch(InFlightMissile(300f, 0f, -400f, 0f, 180f, 0f, 1, 200f, 0f, DamageKind.HIGH_EXPLOSIVE, false, rocketInfo(),
             0.5f, "E", radius = 12f, hitpoints = 50f))
         ms.advanceTo(0)
-        val pass = fire(MissileScreen(arrayOf(ms)))
+        val pass = fire(MissileScreen(arrayOf(ms), salt))
         ms.advanceTo(10)
         return pass to ms.intercepted
     }
@@ -88,4 +88,13 @@ internal fun weaponsLaneTests() {
     screened { it.projectile(0, 0, -100f, 0f, 1000f, 0f, 1f, 0f, 100f) }.let { (pass, lost) ->
         near(pass, 0f, 1e-6f, "screen: the shot meets the rocket head-on"); check(lost == 1, "screen: the shot kills it") }
     screened { it.projectile(0, 0, -100f, 0f, 1000f, 0f, 1f, 0f, 20f) }.let { (_, lost) -> check(lost == 0, "screen: 20 of 50 hp leaves it flying") }
+    // a spread cone wider than the rocket: an expected share passes, or with real rolls (VanillaSimParams.realRolls) all
+    // or nothing, the same draw for the same salt
+    screened { it.projectile(0, 0, -100f, 0f, 1000f, 0f, 1f, 0.1f, 100f) }.let { (pass, _) ->
+        check(pass > 0.3f && pass < 0.8f, "screen: expected share passes a wide cone ($pass)") }
+    val rolled = (0 until 8).map { k -> screened(k) { it.projectile(0, 0, -100f, 0f, 1000f, 0f, 1f, 0.1f, 100f) } }
+    check(rolled.all { (pass, lost) -> (pass == 0f && lost == 1) || (pass == 1f && lost == 0) }, "screen rolls: whole shots")
+    check(rolled.any { it.first == 0f } && rolled.any { it.first == 1f }, "screen rolls: salts draw both outcomes")
+    check(screened(3) { it.projectile(0, 0, -100f, 0f, 1000f, 0f, 1f, 0.1f, 100f) } == rolled[3], "screen rolls: same salt, same draw")
+
 }
