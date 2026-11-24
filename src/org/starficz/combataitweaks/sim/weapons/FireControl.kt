@@ -208,8 +208,20 @@ class FireControl(
             delivery = if (instant) Delivery.PROJECTILE else Delivery.MISSILE,
             softFlux = false, conservative = false, fromX = sx, fromY = sy, sourceId = shooter.shipId,
         )
+        if (instant) (untracedHits ?: java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Hit, Boolean>())
+            .also { untracedHits = it }).add(hits[hits.size - 1])
         return true
     }
+
+    /** Instant system hits (EMP emitter arcs) made this run: the trace records them with no source (`del` E). */
+    private var untracedHits: MutableSet<Hit>? = null
+
+    /**
+     * Whether [h] is a hit the trace attributes to no shooter: an instant system's EMP arc ([systemHit]; the trace's
+     * `del` E with `src` null, vv-capture6: Omen and Shade landed 3.4x and 1.9x real by them). The replay's landed
+     * leaves it out on both sides; raw on the target keeps it, as the trace's raw does.
+     */
+    fun untraced(h: Hit): Boolean = untracedHits?.contains(h) == true
 
     /** Beams deal their damage in 0.1 s ticks (engine time). */
     internal fun beamTick(

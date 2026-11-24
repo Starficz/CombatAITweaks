@@ -208,6 +208,9 @@ private fun systemThreats() {
     check(fire(sys(cycle = 4f)).hits.size == 3, "system: used again after each cycle") { "${fire(sys(cycle = 4f)).hits.size}" }
     check(fire(sys(cycle = 4f, uses = 1)).hits.size == 1, "system: no more uses than its ammo")
     near(fire(sys(speed = 20000f)).hits.first().time, 0.05f, 0.001f, "system: an instant threat lands when used")
+    // the trace credits an EMP arc (instant) to no shooter (del E, src null); a drone strike (travelling) to its ship
+    val arcs = fire(sys(speed = 20000f))
+    check(arcs.untraced(arcs.hits.first()) && !ready.untraced(ready.hits.first()), "system: an instant system's arc is untraced")
 }
 
 /** Skills, shooter stats and components acting through listeners (v3.5 4c damage port, RC7). */
@@ -463,13 +466,13 @@ private fun systemBoosts() {
  * ramp, then 80 per 0.1 s tick). The first model dealt the DPS for the whole 1.25 s firing time (1000).
  */
 private fun demPayload() {
-    fun payload(range: Float = 700f, pd: PointDefense? = null, bomb: Boolean = false): List<Hit> {
+    fun payload(range: Float = 700f, pd: PointDefense? = null, bomb: Boolean = false, laserRange: Float = 0f): List<Hit> {
         val dem = DemInfo(
             minDelay = 0f, triggerDistance = 525f, preferredMin = 525f, preferredMax = 525f, turnRateBoost = 100f,
             targetingArc = 10f, targetingTime = 1f, firingTime = 1.25f, allowedDriftFraction = 0.33f,
             payloadIsBeam = true, payloadDamage = 800f, payloadEmp = 0f, payloadKind = DamageKind.ENERGY,
             payloadSoftFlux = true, payloadStart = 0.05f * 2f / 3f, payloadDuration = 0.9f + 0.3f / 3f,
-            payloadRange = range, payloadCutWithMissile = !bomb,
+            payloadRange = range, payloadCutWithMissile = !bomb, laserDps = 100f, laserBeams = 2, laserRange = laserRange,
         )
         val info = MissileInfo(maxSpeed = 300f, acceleration = 600f, maxTurnRate = 120f, turnAcceleration = 240f,
             launchSpeed = 75f, maxFlightTime = 6f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f,
@@ -484,6 +487,12 @@ private fun demPayload() {
         hits.joinToString { String.format("%.1f", it.damage) }
     }
     check(payload(range = 300f).isEmpty(), "DEM: a payload out of its range from the target's edge deals nothing")
+    // the targeting laser (DEMScript.java:334-336): 2 x 100 DPS soft-flux energy for the 1 s of SIGNAL, within its range
+    val painted = payload(laserRange = 900f)
+    val laser = painted.sumOf { it.damage.toDouble() }.toFloat() - 800f
+    near(laser, 200f, 10.01f, "DEM: the targeting laser paints 2 beams x 100 DPS for the targeting time")
+    check(painted.first().delivery == Delivery.BEAM && painted.first().softFlux, "DEM: the laser is a soft-flux beam")
+    near(payload(laserRange = 100f).sumOf { it.damage.toDouble() }.toFloat(), 800f, 1f, "DEM: no laser out of its range")
 
     // point defense on the DEM holding station 560-600 from the target's edge (a 120 DPS PD beam reaching 700):
     // vanilla removes the drone when the missile dies while firing, so the payload is cut; a bomb-pumped DEM's missile

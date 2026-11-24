@@ -836,6 +836,7 @@ class VanillaSim(
             if (st == null) null else {
                 val q = queueOf[k]
                 val hr = a.def?.hitRadius ?: a.ship.collisionRadius
+                val sk = sinkOf[a.id]
                 val f: () -> Hit? = {
                     var next: Hit? = null
                     while (q != null && q.isNotEmpty() && q.peek().time < landEnd) {
@@ -855,7 +856,8 @@ class VanillaSim(
                             val tr = SourceMods.traceRaw(h, inputs.shooterById[h.sourceId], a.def?.hullClass,
                                 sourceMods?.get(h.sourceId), a.body.x, a.body.y, hr)
                             a.rawSum += tr
-                            landedBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += tr
+                            // the trace credits no shooter for EMP arcs ([FireControl.untraced]): no one's landed
+                            if (sk?.untraced(h) != true) landedBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += tr
                             audit?.landed(h, landStep, steps, st.shieldUp, a.id)
                         }
                         next = h
