@@ -26,6 +26,7 @@ import org.starficz.combataitweaks.sim.vanilla.pickManeuver
 import org.starficz.combataitweaks.sim.vanilla.updateFog
 import org.starficz.combataitweaks.sim.vanilla.sampleStats
 import org.starficz.combataitweaks.sim.vanilla.stalledBackOff
+import org.starficz.combataitweaks.sim.vanilla.fighterMissileHits
 import org.starficz.combataitweaks.sim.vanilla.clearScan
 import org.starficz.combataitweaks.sim.vanilla.threatEval
 import org.starficz.combataitweaks.sim.vanilla.weaponScan
@@ -36,6 +37,7 @@ import org.starficz.combataitweaks.sim.vanilla.fighterHit
 internal fun vanillaMotionTests() {
     fallbackAnySizeTests()
     stalledReachTests()
+    fighterMissileFateTests()
     borderFirstPickTests()
     borderEscapeTests()
     mapPushTests()
@@ -122,6 +124,17 @@ private fun friendTargetTests() {
     val d3 = st.agents.first { it.id == "D" }
     val sk = with(st) { friendTarget(d3) }
     check(sk >= 0 && st.agents[sk].id == "F", "friend target: the ship target before the maneuver target") { "got $sk" }
+}
+
+private fun fighterMissileFateTests() {
+    // missiles aimed at fighters land with the real hit share by launcher (capture9: fighters' 0.36, ships' 0.29)
+    val sim = destroyerVsFrigate(listOf(gun(700f)))
+    for ((src, want) in listOf("D" to 0.29, "talon_x" to 0.36)) {
+        val n = 4000
+        val hits = (0 until n).count { with(sim) { fighterMissileHits(src, "ftr$it", it) } }
+        val share = hits.toDouble() / n
+        check(kotlin.math.abs(share - want) < 0.03, "fighter-aimed missiles from $src hit about $want") { "got $share" }
+    }
 }
 
 private fun stalledReachTests() {

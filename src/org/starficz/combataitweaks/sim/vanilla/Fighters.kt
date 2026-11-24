@@ -8,6 +8,8 @@ import kotlin.math.sin
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
 import org.starficz.combataitweaks.sim.VanillaSim.Companion.FIGHTER_MISSILE_TAKEN
+import org.starficz.combataitweaks.sim.VanillaSim.Companion.FIGHTER_MISSILE_HIT_FROM_FIGHTER
+import org.starficz.combataitweaks.sim.VanillaSim.Companion.FIGHTER_MISSILE_HIT_FROM_SHIP
 import org.starficz.combataitweaks.sim.VanillaSim.Companion.FIGHTER_REFILL
 import org.starficz.combataitweaks.sim.VanillaSim.Companion.FIGHTER_TAKEN
 import org.starficz.combataitweaks.sim.VanillaSim.Companion.FIGHTER_REFILL_FIRST
@@ -268,6 +270,9 @@ internal fun VanillaSim.fighterDamage(fighters: Array<Fighter>, time: Float, ste
         f.consumed = s.hits.size
         for (k in f.launchedConsumed until s.launched.size) {
             val m = s.launched[k]
+            // they don't fly: each lands with the real share of its fate (capture9 mends of missiles aimed at
+            // fighters: from fighters hit 0.36 / pd 0.53 / out 0.11, from ships hit 0.29), else it is lost
+            if (!fighterMissileHits(m.sourceId, f.ship.id, k)) continue
             val d = length(m.x - f.body.x, m.y - f.body.y)
             f.queue += Hit(time + d / max(50f, m.info.maxSpeed), m.damage, m.damage, m.emp, m.kind, Delivery.MISSILE,
                 false, false, m.x, m.y, m.sourceId)
@@ -291,6 +296,15 @@ internal fun VanillaSim.fighterDamage(fighters: Array<Fighter>, time: Float, ste
             }
         }
     }
+}
+
+/**
+ * Whether missile [k] of those aimed at fighter [fighterId] hits it (they don't fly): the real share of hits among
+ * missiles aimed at fighters, by launcher ([FIGHTER_MISSILE_HIT_FROM_SHIP] for a ship's, else a fighter's), as a roll.
+ */
+internal fun VanillaSim.fighterMissileHits(sourceId: String, fighterId: String, k: Int): Boolean {
+    val share = if (agents.any { it.id == sourceId }) FIGHTER_MISSILE_HIT_FROM_SHIP else FIGHTER_MISSILE_HIT_FROM_FIGHTER
+    return hash(sourceId + "|" + fighterId + "|" + k) / 2147483647.0 < share
 }
 
 /** A fighter as a target: no shield, no armor grid (its armor is in [FIGHTER_TAKEN]), its hull. */
