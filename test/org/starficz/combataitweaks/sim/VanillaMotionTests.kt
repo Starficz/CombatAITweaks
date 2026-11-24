@@ -15,6 +15,7 @@ import org.starficz.combataitweaks.sim.vanilla.pickSlot
 import org.starficz.combataitweaks.sim.vanilla.slotBlocked
 import org.starficz.combataitweaks.sim.vanilla.escapeHeading
 import org.starficz.combataitweaks.sim.vanilla.fallbackTarget
+import org.starficz.combataitweaks.sim.vanilla.friendTarget
 import org.starficz.combataitweaks.sim.vanilla.clusterFighter
 import org.starficz.combataitweaks.sim.vanilla.closing
 import org.starficz.combataitweaks.sim.vanilla.tgtOf
@@ -51,6 +52,7 @@ internal fun vanillaMotionTests() {
     avgSpeedTests()
     collisionMassTests()
     fighterTargetTests()
+    friendTargetTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float, frontArc: Float = 0f, hull: Float = 6000f) = SimDefense(
@@ -99,6 +101,19 @@ private fun fallbackAnySizeTests() {
     check(t >= 0 && sim.agents[t].id == "F", "fallback target: a destroyer takes the nearest enemy of any size (the frigate)") {
         "got ${if (t >= 0) sim.agents[t].id else "none"}"
     }
+}
+
+private fun friendTargetTests() {
+    // the ahead-of-friends check reads a friend's target as vanilla does (N.java:760-767, RC7): before the friend's
+    // first pick its captured target, with none its nearest enemy ship (never "no target", which counted every friend)
+    val none = destroyerVsFrigate(listOf(gun(700f)))
+    val d = none.agents.first { it.id == "D" }
+    val nt = with(none) { friendTarget(d) }
+    check(nt >= 0 && none.agents[nt].id == "F", "friend target: none captured -> its nearest enemy ship") { "got $nt" }
+    val live = destroyerVsFrigate(listOf(gun(700f)), live = "C")
+    val d2 = live.agents.first { it.id == "D" }
+    val lt = with(live) { friendTarget(d2) }
+    check(lt >= 0 && live.agents[lt].id == "C", "friend target: before its first pick, the captured target") { "got $lt" }
 }
 
 private fun stalledReachTests() {
