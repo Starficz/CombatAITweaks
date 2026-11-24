@@ -81,6 +81,7 @@ fun main() {
     burnResumeTests()
     slotDamperTests()
     damperDecisionTests()
+    travelDriveGateTests()
     captureGapTests()
     println()
     println("UNIT TESTS: $passed ok, $failed failed")

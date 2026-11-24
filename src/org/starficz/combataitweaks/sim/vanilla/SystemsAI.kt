@@ -46,7 +46,7 @@ import org.starficz.combataitweaks.sim.weapons.*
 internal fun VanillaSim.mobility(a: Agent, time: Float, want: Boolean) {
     val sys = a.ship.system ?: return
     if (a.mob != null || a.disp != null || a.temporal != null) return
-    if (!want || time < a.sysActiveUntil || time < a.sysReadyAt || a.down()) return
+    if (!want || time < a.sysActiveUntil || time < a.sysReadyAt || a.down() || travelBlocksSystem(a, time)) return
     if (sys.burstPotential <= 0f && sys.activeSpeedIncrease <= 0f) return
     a.sysActiveUntil = time + sys.activeTime
     a.sysReadyAt = time + sys.activeTime + sys.cooldown
@@ -63,7 +63,7 @@ internal fun VanillaSim.mobility(a: Agent, time: Float, want: Boolean) {
  * overloaded. The sim used to keep a ship captured at zero flux boosted all horizon, firing or not (n46-n47: sim
  * frigates and destroyers ended 160-330 closer to their enemies than real at +10 s).
  */
-internal fun VanillaSim.boostTick(a: Agent) {
+internal fun VanillaSim.boostTick(a: Agent, time: Float) {
     val st = a.stepper
     val maxF = max(1f, st?.maxFlux ?: 1f)
     // a ship with launch bays whose fighters aren't pulled back is held at a flux floor (Ship.java:2574-2597, RC4):
@@ -82,7 +82,11 @@ internal fun VanillaSim.boostTick(a: Agent) {
     // increase that takes flux above it (shield upkeep, firing, hits) resets it; venting / overloaded reset it
     val rose = st != null && st.risePeak >= 0f && st.risePeak / maxF > level
     val zero = !floor && st != null && !a.down() && st.flux / maxF <= level + 1e-4f
-    a.zeroFor = if (zero && !rose) a.zeroFor + DT else 0f
+    // the deployment travel drive's flux per second (traveldrive: 1) while IN / ACTIVE raises flux every frame, which
+    // resets the timer at a zero minimum level (D.java:408-413, RC7): the boost comes 1 s into its charge-down
+    // (capture5 seed 6 Eagle 05c86fb7: +50 about 1 s after ACTIVE ends; the sim had it at once)
+    val driving = level <= 0f && a.ship.travel?.let { time < travelOnLeft(it) } == true
+    a.zeroFor = if (zero && !rose && !driving) a.zeroFor + DT else 0f
     a.baseLim = if (zero && a.zeroFor >= BOOST_DELAY) a.boostedLim else a.cruiseLim
 }
 
@@ -126,6 +130,33 @@ internal fun VanillaSim.tickMobility(a: Agent, run: MobilityRun) {
 }
 
 /**
+ * The deployment travel drive blocks the ship system (Ship.java:1891-1939, RC7: USE_SYSTEM is blocked every frame the
+ * drive is active, IN, ACTIVE or OUT, and while its timer runs with an engine-flame system): from the capture to the end
+ * of its charge-down ([TravelDriveInfo]: the state's time left, then ACTIVE's timer and the 2-s OUT). The phase slot's
+ * command (the Vanguard's damper) isn't blocked. The sim fired a fly-in Eagle's jets with the drive still on
+ * (capture5 seed 6, 215.0: the drive's 1 s ACTIVE + 2 s OUT left; reality's jets at +3.6 s).
+ */
+internal fun travelBlocksSystem(a: Agent, time: Float): Boolean {
+    val tr = a.ship.travel ?: return false
+    return time < travelLeft(tr)
+}
+
+/** Seconds from the capture to the end of the travel drive's ACTIVE (its flux per second stops in OUT). */
+internal fun travelOnLeft(tr: TravelDriveInfo): Float = when (tr.state) {
+    1 -> tr.stateLeft + tr.activeDur
+    2 -> tr.stateLeft
+    else -> 0f
+}
+
+/** Seconds from the capture to the end of the travel drive's charge-down. */
+internal fun travelLeft(tr: TravelDriveInfo): Float = when (tr.state) {
+    1 -> tr.stateLeft + tr.activeDur + tr.outTime
+    2 -> tr.stateLeft + tr.outTime
+    3 -> tr.stateLeft
+    else -> 0f
+}
+
+/**
  * Vanilla's AI for [a]'s mobility system ([MobilityRun.wantsUse], [MobilityRun.wantsStop]) at its evaluation
  * times, on the maneuver's wished facing and velocity (NaN: none) and its target agent ([target], -1: none).
  * Activation needs the system ready, the ship not venting or overloaded, and the flux to pay for it.
@@ -134,7 +165,7 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, target: Int, desiredFa
                        engaged: Boolean, backOff: Boolean) {
     val run = a.mob ?: return
     if (!run.due(time, rnd(a.id + "mob" + (time * 8f).toInt()))) return
-    if (!run.on && (!run.ready() || a.down())) return
+    if (!run.on && (!run.ready() || a.down() || travelBlocksSystem(a, time))) return
     val st = a.stepper
     if (!run.on && st != null && st.flux + run.info.fluxPerUse > st.maxFlux) return
     val v = mobView
@@ -716,7 +747,7 @@ internal fun VanillaSim.fortressAI(a: Agent, fs: Fortress, time: Float, incoming
         val cost = fps + if (fs.on) inc else inc * full
         val without = if (fs.on) inc / full else inc
         if (fs.on && without * 1.5f < cost) fs.turnOff()
-        else if (!fs.on && cost < without && fs.turnOn()) a.sysStarts += time
+        else if (!fs.on && cost < without && !travelBlocksSystem(a, time) && fs.turnOn()) a.sysStarts += time
         applyFortressStage(fs, st, stages)
     }
 }
@@ -783,7 +814,7 @@ internal fun VanillaSim.empSystem(g: Gun, a: Agent, idx: IntArray, i: Int, time:
         g.empNextArc = time + 0.25f * (0.25f + 0.75f * (rnd(a.id + "arc" + i))) / 0.8f / max(0.01f, a.tm())
         empArc(g, a, idx, i, fighters, rnd(a.id + "pick" + i))
     }
-    if (a.down() || time + DT < g.sysNext || time < g.empNextEval) return
+    if (a.down() || time + DT < g.sysNext || time < g.empNextEval || travelBlocksSystem(a, time)) return
     g.empNextEval = time + 0.25f + 0.25f * (rnd(a.id + i))
     if (empTrigger(a, fighters, empRange(threat)) == -2) return
     val st = a.stepper
@@ -878,7 +909,7 @@ internal fun VanillaSim.disruptorAI(a: Agent, dz: Disruptor, time: Float) {
     if (time < dz.nextEval || dz.hitAt >= 0f || time < dz.readyAt) return
     dz.nextEval = time + 0.0625f + 0.0625f * (rnd(a.id + (time * 16f).toInt()))
     // a phased ship can't use its system (Harbingers are phased much of the time: n52 sim 1.2-1.3 uses per 10 s vs 0.1-0.3)
-    if (a.down() || a.phased) return
+    if (a.down() || a.phased || travelBlocksSystem(a, time)) return
     val ti = targetOf(a)
     if (ti < 0) return
     val t = agents[ti]
@@ -931,7 +962,7 @@ internal fun VanillaSim.entropyAI(a: Agent, en: Entropy, time: Float) {
     }
     if (time < en.nextEval) return
     en.nextEval = time + 0.25f + 0.25f * (rnd(a.id + "ea" + (time * 4f).toInt()))
-    if (time < en.readyAt || a.down() || a.phased) return
+    if (time < en.readyAt || a.down() || a.phased || travelBlocksSystem(a, time)) return
     val ti = targetOf(a)
     if (ti < 0) return
     val t = agents[ti]
@@ -974,7 +1005,7 @@ internal fun VanillaSim.temporalShellAI(a: Agent, ts: TemporalShell, time: Float
     if (time < ts.end) a.doNotVentUntil = max(a.doNotVentUntil, ts.end + 0.3f)
     if (time < ts.nextEval) return
     ts.nextEval = time + 0.25f + 0.25f * (rnd(a.id + "ts" + (time * 4f).toInt()))
-    if (time < ts.end || time < ts.readyAt || a.down() || !alive(a)) return
+    if (time < ts.end || time < ts.readyAt || a.down() || !alive(a) || travelBlocksSystem(a, time)) return
     val st = a.stepper ?: return
     if (st.flux + ts.info.fluxPerUse > st.maxFlux) return
     val ti = targetOf(a)
@@ -1303,7 +1334,7 @@ internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, headin
     val maxHull = max(1f, a.def?.maxHull ?: 1f)
     val hullDrop = ds.lastHull >= 0f && (ds.lastHull - hull) / maxHull / interval > 0.01f
     ds.lastHull = hull
-    if (!ds.ready(time) || !alive(a)) return
+    if (!ds.ready(time) || !alive(a) || travelBlocksSystem(a, time)) return
     // DO_NOT_VENT every frame it is ready under a high threat below 0.99 flux (_c71.java:59-61): to the next
     // evaluation + the flag's 0.5 s
     if (a.flux() < 0.99f && threatLevel(a) > 0.5f) a.doNotVentUntil = max(a.doNotVentUntil, ds.nextEval + 0.5f)

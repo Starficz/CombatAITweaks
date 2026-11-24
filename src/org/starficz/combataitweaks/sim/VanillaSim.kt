@@ -870,7 +870,7 @@ class VanillaSim(
         /** Mobility ticks, decisions and movement, fighters, and this step's paths. */
         fun moveStep(i: Int, time: Float) {
             field.drift()
-            for (a in agents) { boostTick(a); a.mob?.let { tickMobility(a, it) } ?: run { a.lim = a.baseLim } }
+            for (a in agents) { boostTick(a, time); a.mob?.let { tickMobility(a, it) } ?: run { a.lim = a.baseLim } }
             // the deployment travel drive's share of the engines while it runs down (Motion.travelLimits)
             for (a in agents) a.ship.travel?.let { tr -> a.lim = Motion.travelLimits(tr, time, a.lim) }
             for (a in agents) engineDamage(a)

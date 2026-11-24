@@ -6,6 +6,8 @@ package org.starficz.combataitweaks.sim
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.systems.*
 import org.starficz.combataitweaks.sim.vanilla.damperDecision
+import org.starficz.combataitweaks.sim.vanilla.travelLeft
+import org.starficz.combataitweaks.sim.vanilla.travelOnLeft
 
 internal fun fortressTests() {
     val info = SystemInfo(0f, 0f, 0f, 0f, 0f, id = "fortressshield", aiType = "FORTRESS_SHIELD", inTime = 1.5f, outTime = 1.5f,
@@ -76,4 +78,15 @@ internal fun damperDecisionTests() {
         "damper: low hull blocks the shielded big-shot rule, the temporal shell's doesn't")
     check(d(shielded = true, pressure = 1000f, tCov = true) && !d(shielded = true, pressure = 100f, dyingNear = true, tCov = true),
         "damper: shielded pressure; a dying target the shield covers doesn't count")
+}
+
+// The deployment travel drive blocks the ship system to the end of its charge-down (Ship.java:1891-1939), and its flux
+// per second holds the zero-flux boost's timer at 0 until ACTIVE ends (capture5 seed 6 Eagle 05c86fb7).
+internal fun travelDriveGateTests() {
+    val active = TravelDriveInfo(2, 1f, 1f, 2f, 1f, 2f, 600f, 600f, 0f, 0f, 0f)
+    check(travelLeft(active) == 3f && travelOnLeft(active) == 1f, "travel drive: ACTIVE 1 s left blocks the system 3 s, the boost timer 1 s")
+    val charging = TravelDriveInfo(1, 0.5f, 1f, 2f, 4f, 2f, 300f, 300f, 0f, 0f, 0f)
+    check(travelLeft(charging) == 7f && travelOnLeft(charging) == 5f, "travel drive: IN, the ACTIVE to come, then OUT")
+    val out = TravelDriveInfo(3, 0.5f, 1f, 2f, 0f, 2f, 0f, 300f, 0f, 0f, 0f)
+    check(travelLeft(out) == 1f && travelOnLeft(out) == 0f, "travel drive: OUT blocks the system, not the boost timer")
 }

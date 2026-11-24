@@ -148,6 +148,7 @@ private fun VanillaSim.due(a: Agent, s: SupportSystem, time: Float, min: Float =
 }
 
 private fun VanillaSim.useSupport(a: Agent, s: SupportSystem, time: Float): Boolean {
+    if (travelBlocksSystem(a, time)) return false
     val st = a.stepper
     if (st != null && st.flux + s.info.fluxPerUse > st.maxFlux) return false
     if (s.info.fluxPerUse > 0f) st?.addFlux(s.info.fluxPerUse)
