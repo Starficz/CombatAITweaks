@@ -1192,6 +1192,55 @@ internal fun VanillaSim.lowHull(a: Agent) = (a.stepper?.hull ?: Float.MAX_VALUE)
 internal fun VanillaSim.burnSizeDrop(a: Agent) = (if (armorFine(a)) 0 else 1) + (if (lowHull(a)) 1 else 0)
 
 /**
+ * The order the dash AIs read (A.java:181-232, ifsuper.java:172-223, RC7): the fleet member's assignment's target
+ * location (a ship target's live position; none when it is gone) as [DashOrder.x]/[DashOrder.y], NaN none; the
+ * facing test (within 5 deg, never for an AVOID task), CAPTURE (switch index 6 = CombatTaskType ordinal 5: no attack
+ * dash without high threat) and the order's distance. Null: no order.
+ */
+internal class DashOrder(val x: Float, val y: Float, val d: Float, val facing: Boolean, val capture: Boolean)
+
+internal fun VanillaSim.dashOrder(a: Agent): DashOrder? {
+    val inf = a.info ?: return null
+    val kind = taskKind(a)
+    if (kind.isEmpty()) return null
+    var x = inf.assignmentX; var y = inf.assignmentY
+    inf.assignmentTargetId?.let { id ->
+        val e = agents.firstOrNull { it.id == id } ?: return@let
+        if (!alive(e)) return null
+        x = e.body.x; y = e.body.y
+    }
+    if (x.isNaN() || y.isNaN()) return null
+    val b = a.body
+    val facing = dashOrderFacing(kind, shortestRotation(b.facing, angleOf(x - b.x, y - b.y)))
+    return DashOrder(x, y, length(x - b.x, y - b.y), facing, kind == "CAPTURE")
+}
+
+/** [dashOrder]'s facing test: the order location within 5 deg of the facing; an AVOID task never counts (var15 / var14). */
+internal fun dashOrderFacing(kind: String, off: Float): Boolean = kind != "AVOID" && abs(off) <= 5f
+
+/** An AVOID task's ship within 4,000 and 5 deg of the facing blocks the dash (A.java:362-371, ifsuper.java:321-330). */
+internal fun VanillaSim.avoidAhead(a: Agent): Boolean {
+    val set = avoided(a.owner) ?: return false
+    val b = a.body
+    for (e in agents) {
+        if (!set[e.index] || e.owner == a.owner || !alive(e)) continue
+        val dx = e.body.x - b.x; val dy = e.body.y - b.y
+        if (dx * dx + dy * dy <= 4000f * 4000f && abs(shortestRotation(b.facing, angleOf(dx, dy))) <= 5f) return true
+    }
+    return false
+}
+
+/**
+ * The maneuver heading gate (A.java:453-466, ifsuper.java:390-401, RC7): moving to a location, escorting or
+ * retreating, a dash at a target waits while the maneuver's heading is over 20 deg off the facing.
+ */
+internal fun VanillaSim.dashHeadingOff(a: Agent): Boolean {
+    if (a.mv != MV_MOVE && a.mv != MV_ESCORT && a.mv != MV_RETREAT) return false
+    val want = mobView.desiredFacing
+    return !want.isNaN() && abs(shortestRotation(a.body.facing, want)) > 20f
+}
+
+/**
  * Vanilla's burn drive toggle activation (A.java:375-605, systems.md §9.2), for a ship with no orders, not
  * retreating: the coast-out rule with no target, then the attack dashes R1-R6 and the dodge (left out: its
  * dangerous-volume scan). Path safety and the surround test are [MobilityView.pathSafe] ([dashPathSafe],
@@ -1212,7 +1261,15 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     if (t?.agent != null && aboutToExplode(a, t.agent, run.info.cooldownDur)) return false
     // BACK_OFF: only facing away (>= 100 deg) from the target
     if (backOff) { if (t == null) return false; if (abs(shortestRotation(angleOf(t.body.x - b.x, t.body.y - b.y), b.facing)) < 100f) return false }
+    // an order location not within 5 deg of the facing: no dash (A.java:349-356; RUN_QUICKLY not modelled); facing a
+    // far one (beyond the reach + 500), settled at full speed: dash to it (A.java:373-376)
+    val ord = dashOrder(a)
+    if (ord != null && !ord.facing) return false
+    if (avoidAhead(a)) return false
+    val ordFar = ord != null && ord.d > range + 500f
+    if (ordFar && settledFull) return true
     if (t == null) {
+        if (ord != null && !ordFar) return false
         // coast out: no threat, the maneuver's heading within 5 deg of the facing (none wished counts: A.java:385-389),
         // settled at full speed, not engaged
         val v = mobView
@@ -1221,6 +1278,9 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
         // (then the dodge: A.java:590-605)
         return (threatLevel(a) <= 0f && settledFull && aligned) || burnDodge(a, time)
     }
+    // a CAPTURE order dashes at a target only under high threat (A.java:400, var14); the maneuver's heading gate
+    if (ord != null && ord.capture && !vsOf(a).underThreat()) return false
+    if (dashHeadingOff(a)) return false
     val flux = a.flux(); val tf = t.flux()
     // moving well away from the enemy centroid lifts the flux guard (A.java:345, var41)
     if (!movingAwayFromEnemies(a, look) && flux > 0.75f) return false
@@ -1398,10 +1458,21 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Tgt?, time:
     }
     val ahead = a.reckless || allied + a.weight() >= 2f * enemy + (if (t == null) 0f else t.agent?.weight() ?: 1f)
     val ahead2 = a.reckless || allied >= 2f * enemy
+    // the order block (ifsuper.java:310-320, 332-335, RC7): an order location not within 5 deg of the facing, no use;
+    // facing one beyond the reach + 750, settled at full speed with the path clear: burst to it
+    val ord = dashOrder(a)
+    if (ord != null && !ord.facing) return false
+    if (avoidAhead(a)) return false
+    val ordFar = ord != null && ord.d > range + 750f
+    if (ordFar && settledFull && pathOK && ahead) return true
     if (t == null) {
+        if (ord != null && !ordFar) return false
         // (1) coast out: no threat, settled at full speed, not engaged
         return (threatLevel(a) <= 0f && pathOK && ahead && settledFull && !a.backingOff) || (pathOK && ahead && burnDodge(a, time))
     }
+    // a CAPTURE order bursts at a target only under high threat (ifsuper.java:376, var13); the heading gate
+    if (ord != null && ord.capture && !vsOf(a).underThreat()) return false
+    if (dashHeadingOff(a)) return false
     val flux = a.flux(); val tf = t.flux()
     if (flux > 0.75f) return false
     val armorOk = armorFine(a); val low = lowHull(a)

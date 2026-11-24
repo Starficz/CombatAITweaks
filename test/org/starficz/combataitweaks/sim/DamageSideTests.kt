@@ -9,6 +9,7 @@ import org.starficz.combataitweaks.sim.damage.SourceMods
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.criticalLapseRule
 import org.starficz.combataitweaks.sim.vanilla.dashFacingTolOf
+import org.starficz.combataitweaks.sim.vanilla.dashOrderFacing
 import org.starficz.combataitweaks.sim.vanilla.derivedBurstDamage
 import org.starficz.combataitweaks.sim.vanilla.scanBurstDps
 import org.starficz.combataitweaks.sim.vanilla.volleyDamage
@@ -118,4 +119,8 @@ private fun dashFacingTests() {
     near(dashFacingTolOf(10f, false), 17.5f, 1e-4f, "dash facing: a non-frigate within 11 deg is forward")
     near(dashFacingTolOf(10f, true), 30f, 1e-4f, "dash facing: a frigate past 5 deg is broadside, 30 deg")
     near(dashFacingTolOf(-90f, false), 30f, 1e-4f, "dash facing: broadside guns, 30 deg")
+    // A.java:229-232: the order location within 5 deg; an AVOID task never faces
+    check(dashOrderFacing("CAPTURE", 4f), "dash order: within 5 deg faces it")
+    check(!dashOrderFacing("CAPTURE", -6f), "dash order: 6 deg off doesn't")
+    check(!dashOrderFacing("AVOID", 0f), "dash order: an AVOID task never faces")
 }
