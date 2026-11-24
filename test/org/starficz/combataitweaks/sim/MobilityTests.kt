@@ -24,6 +24,16 @@ private fun base() = EngineLimits(60f, 40f, 40f, 0.75f, 20f, 20f)
 
 internal fun mobilityTests() {
     run {
+        // the jets' quiet rule (W.java:98-112): no target, not engaged (no orders: never), over half speed, no threat
+        val r = MobilityRun(jets(), MobilityKind.JETS, 0f)
+        val v = view(); v.speed = 60f; v.vy = 60f; v.facing = 90f; v.desiredFacing = 90f; v.engaged = false
+        check(r.wantsUse(v), "mobility: quiet jets with no target, not engaged, at speed")
+        v.engaged = true
+        check(!r.wantsUse(v), "mobility: an engaged ship doesn't take the quiet rule")
+        v.engaged = false; v.targetDist = 3000f
+        check(!r.wantsUse(v), "mobility: a system target blocks the quiet rule")
+    }
+    run {
         val r = MobilityRun(jets(), MobilityKind.JETS, 0f)
         check(r.ready(), "mobility: idle jets are ready")
         r.use()

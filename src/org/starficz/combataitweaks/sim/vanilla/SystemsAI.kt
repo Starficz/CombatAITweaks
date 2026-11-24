@@ -134,6 +134,16 @@ internal fun VanillaSim.tickMobility(a: Agent, run: MobilityRun) {
 }
 
 /**
+ * The ship system AI's target (BasicShipAI.java:418-433, RC7: TARGET_FOR_SHIP_SYSTEM): the ship's target, or none
+ * (-1) when its side neither sees it nor has it on the seen-enemies list (OO0O.java:3483-3505).
+ */
+internal fun VanillaSim.systemTarget(a: Agent, target: Int, time: Float): Int {
+    if (target < 0 || !field.fogOn) return target
+    val t = agents[target]
+    return if (t.hidden && !field.seen(t.id, time)) -1 else target
+}
+
+/**
  * The deployment travel drive blocks the ship system (Ship.java:1891-1939, RC7: USE_SYSTEM is blocked every frame the
  * drive is active, IN, ACTIVE or OUT, and while its timer runs with an engine-flame system): from the capture to the end
  * of its charge-down ([TravelDriveInfo]: the state's time left, then ACTIVE's timer and the 2-s OUT). The phase slot's
@@ -165,8 +175,9 @@ internal fun travelLeft(tr: TravelDriveInfo): Float = when (tr.state) {
  * times, on the maneuver's wished facing and velocity (NaN: none) and its target agent ([target], -1: none).
  * Activation needs the system ready, the ship not venting or overloaded, and the flux to pay for it.
  */
-internal fun VanillaSim.mobilityAI(a: Agent, time: Float, target: Int, desiredFacing: Float, dvx: Float, dvy: Float,
+internal fun VanillaSim.mobilityAI(a: Agent, time: Float, shipTarget: Int, desiredFacing: Float, dvx: Float, dvy: Float,
                        engaged: Boolean, backOff: Boolean) {
+    val target = systemTarget(a, shipTarget, time)
     val run = a.mob ?: return
     if (!run.due(time, rnd(a.id + "mob" + (time * 8f).toInt()))) return
     if (!run.on && (!run.ready() || a.down() || travelBlocksSystem(a, time))) return
@@ -180,8 +191,12 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, target: Int, desiredFa
     v.collisionRadius = a.ship.collisionRadius
     v.desiredFacing = desiredFacing; v.desiredVx = dvx; v.desiredVy = dvy
     v.flux = a.flux(); v.hardFlux = a.hard()
-    v.engaged = engaged; v.backOff = backOff
-    v.threatened = threatLevel(a) > 0f
+    // BasicShipAI.isEngaged is the order response module's (_c66.java:132-344, RC7): set only while an assignment is
+    // sidetracked; no orders in the sim, so never. The sim passed "not backing off", which kept the jets' quiet rule
+    // (W.java:98-112) off: a deploying Falcon cruising to the fight used its jets at +3.1-3.7 s in reality, never in the sim
+    v.engaged = false; v.backOff = backOff
+    // the quiet rule's threat test (W.java:101-105): some threat and not every entry passive (_c57 Ö00000)
+    v.threatened = threatLevel(a) > 0f && !vsOf(a).allPassiveA
     v.useLevel = if (st != null) run.info.fluxPerUse / max(1f, st.maxFlux) else 0f
     v.backingOffAvg = a.backOffAvg; v.hardSlope = a.hardSlope
     // the nearest enemy ship (frigate or bigger): moving away faster than 20 su/s?
@@ -1331,7 +1346,8 @@ internal fun VanillaSim.displacerTick(a: Agent, ds: Displacer, time: Float) {
  * Not modelled: orders (not captured);
  * PURSUING as [Agent.pursuing] (a CAT ship: CAT's own pursuit, [catPursuing]). A teleporter runs [teleporterAI].
  */
-internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, heading: Float, retreating: Boolean, target: Int) {
+internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, heading: Float, retreating: Boolean, shipTarget: Int) {
+    val target = systemTarget(a, shipTarget, time)
     if (ds.teleporter) { teleporterAI(a, ds, time, heading, retreating, target); return }
     if (time < ds.nextEval) return
     val interval = 0.25f + 0.25f * (rnd(a.id + (time * 4f).toInt()))
@@ -1357,7 +1373,7 @@ internal fun VanillaSim.displacerAI(a: Agent, ds: Displacer, time: Float, headin
     fun use() { ds.use(time, a.tm(), dx, dy); a.sysStarts += time }
     val lvl = threatLevel(a)
     // coast out with every charge: no target, not engaged, nothing threatening (_c71.java:114-119)
-    if (ds.full && aligned20 && target < 0 && lvl <= 0f) { use(); return }
+    if (ds.full && aligned20 && target < 0 && (lvl <= 0f || vsOf(a).allPassiveA)) { use(); return }
     if (retreating && aligned20) { use(); return }
     // the defensive hop (_c71.java:146-157; the threat level: [threatLevel])
     if (hopDefensive(a, time, lvl, hullDrop, 0.8f)) { use(); return }
