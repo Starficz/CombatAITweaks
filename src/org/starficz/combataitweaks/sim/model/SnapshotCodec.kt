@@ -60,6 +60,7 @@ object SnapshotCodec {
         w.key("seenLeft"); w.num(x.seenLeft)
         w.key("travel"); x.travel.let { n -> if (n == null) w.nul() else { encTravelDriveInfo(w, n) } }
         w.key("reallyPhaseShip"); x.reallyPhaseShip.let { n -> if (n == null) w.nul() else { w.bool(n) } }
+        w.key("mass"); w.num(x.mass)
         w.key("slotSystem"); x.slotSystem.let { n -> if (n == null) w.nul() else { encSystemInfo(w, n) } }
         w.endObj()
     }
@@ -115,6 +116,7 @@ object SnapshotCodec {
         seenLeft = if (o.has("seenLeft")) o.f("seenLeft") else 0f,
         travel = if (o.has("travel")) (if (o.isNull("travel")) null else decTravelDriveInfo(o.obj("travel"))) else null,
         reallyPhaseShip = if (o.has("reallyPhaseShip")) (if (o.isNull("reallyPhaseShip")) null else o.b("reallyPhaseShip")) else null,
+        mass = if (o.has("mass")) o.f("mass") else 0f,
         slotSystem = if (o.has("slotSystem")) (if (o.isNull("slotSystem")) null else decSystemInfo(o.obj("slotSystem"))) else null,
     )
 
@@ -170,6 +172,7 @@ object SnapshotCodec {
         w.key("mineHp"); w.num(x.mineHp)
         w.key("mineRadius"); w.num(x.mineRadius)
         w.key("mineLive"); w.num(x.mineLive)
+        w.key("slotAngles"); w.floats(x.slotAngles)
         w.endObj()
     }
 
@@ -224,6 +227,7 @@ object SnapshotCodec {
         mineHp = if (o.has("mineHp")) o.f("mineHp") else -1f,
         mineRadius = if (o.has("mineRadius")) o.f("mineRadius") else -1f,
         mineLive = if (o.has("mineLive")) o.f("mineLive") else -1f,
+        slotAngles = if (o.has("slotAngles")) o.floats("slotAngles") else FloatArray(0),
     )
 
     fun encAttackPlan(w: JsonW, x: AttackPlan) {
@@ -727,6 +731,9 @@ object SnapshotCodec {
         w.key("payloadCutWithMissile"); w.bool(x.payloadCutWithMissile)
         w.key("triggerAngle"); w.num(x.triggerAngle)
         w.key("rollHalf"); w.floats(x.rollHalf)
+        w.key("laserDps"); w.num(x.laserDps)
+        w.key("laserBeams"); w.int(x.laserBeams)
+        w.key("laserRange"); w.num(x.laserRange)
         w.endObj()
     }
 
@@ -751,6 +758,9 @@ object SnapshotCodec {
         payloadCutWithMissile = if (o.has("payloadCutWithMissile")) o.b("payloadCutWithMissile") else true,
         triggerAngle = if (o.has("triggerAngle")) o.f("triggerAngle") else 0f,
         rollHalf = if (o.has("rollHalf")) o.floats("rollHalf") else FloatArray(0),
+        laserDps = if (o.has("laserDps")) o.f("laserDps") else 0f,
+        laserBeams = if (o.has("laserBeams")) o.i("laserBeams") else 0,
+        laserRange = if (o.has("laserRange")) o.f("laserRange") else 0f,
     )
 
     fun encSystemThreat(w: JsonW, x: SystemThreat) {

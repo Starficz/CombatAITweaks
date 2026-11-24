@@ -282,6 +282,13 @@ class DemInfo(
     val triggerAngle: Float = 0f,
     /** Launchers: DEMScript's roll ranges (half-widths) of minDelay, triggerDistance, preferredMin, preferredMax, targetingTime; empty: rolled already. */
     val rollHalf: FloatArray = FloatArray(0),
+    /**
+     * The drone's targeting laser during SIGNAL (DEMScript.java:334-336, only when its range and the targeting time are
+     * above 0): damage per second of one beam, the number of beams (fire offsets) and its range; 0: none / unknown.
+     */
+    val laserDps: Float = 0f,
+    val laserBeams: Int = 0,
+    val laserRange: Float = 0f,
 )
 
 enum class DemState { WAIT, TURN_TO_TARGET, SIGNAL, FIRE, DONE }

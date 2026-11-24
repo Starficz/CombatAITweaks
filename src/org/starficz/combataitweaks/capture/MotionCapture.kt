@@ -240,6 +240,7 @@ private fun ShipAPI.toSimShip(seen: Map<String, Float>): SimShip {
         seenLeft = seen[id] ?: 0f,
         travel = travelEffect?.let { captureTravel(it, leftOut) },
         reallyPhaseShip = isReallyPhaseShip,
+        mass = mass,
         slotSystem = phaseCloak?.takeIf { realCloak() == null }?.toSystemInfo(this),
     )
 }
@@ -446,6 +447,7 @@ private fun ShipSystemAPI.toSystemInfo(ship: ShipAPI?): SystemInfo? {
             else -> 0f
         },
         fluxPerUse = fluxPerUse, fluxPerSecond = fluxPerSecond,
+        slotAngles = ship?.allWeapons?.filter { it.slot?.isSystemSlot == true }?.map { it.slot.angle }?.toFloatArray() ?: FloatArray(0),
         aiType = aiType,
         // the reach the vanilla AI reads: the AIs' own statics (AcausalDisruptorStats / EntropyAmplifierStats.getMaxRange,
         // whatever the script), the mine strike's AI info provider (MineStrikeStats.getRange without one), else the spec's
