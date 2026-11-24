@@ -1275,6 +1275,9 @@ class VanillaSim(
          */
         val FIGHTER_TAKEN = floatArrayOf(0.41f, 0.70f, 0.27f, 0.65f, 0.5f)
         const val FIGHTER_MISSILE_TAKEN = 0.85f
+        /** The share of missiles aimed at a fighter that hit it, by launcher (capture9 mends, all seeds: Swarmers). */
+        const val FIGHTER_MISSILE_HIT_FROM_FIGHTER = 0.36f
+        const val FIGHTER_MISSILE_HIT_FROM_SHIP = 0.29f
         /** Seconds from a death to the carrier's first refill, and between refills. */
         const val FIGHTER_REFILL_FIRST = 3f
         const val FIGHTER_REFILL = 6.5f
