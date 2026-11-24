@@ -107,12 +107,8 @@ class PdFire(
      */
     private var taken = EMPTY
 
-    /**
-     * A tracker for one missile with [hitpoints], [radius] and sprite (spriteW, spriteH) ([MissileBounds]; 0: its
-     * circle); null when its hitpoints aren't known.
-     */
-    fun track(hitpoints: Float, radius: Float, spriteW: Float = 0f, spriteH: Float = 0f): Track? =
-        if (hitpoints <= 0f || n == 0) null else Track(hitpoints, radius, spriteW, spriteH)
+    /** A tracker for one missile with [hitpoints] and [radius]; null when its hitpoints aren't known. */
+    fun track(hitpoints: Float, radius: Float): Track? = if (hitpoints <= 0f || n == 0) null else Track(hitpoints, radius)
 
     /** Farthest any PD weapon reaches from the ship's centre (range + mount offset): missiles beyond it are skipped. */
     private val reach = pd.weapons.maxOfOrNull { it.range + sqrt(it.mountX * it.mountX + it.mountY * it.mountY) } ?: 0f
@@ -123,10 +119,7 @@ class PdFire(
     internal fun isSilentAt(i: Int): Boolean = (i >= offFrom && i < offUntil) || silent?.invoke() == true
     internal fun resolveBeforeStep(i: Int) = resolveBefore(i)
 
-    inner class Track(private var hp: Float, private val radius: Float, internal val spriteW: Float = 0f,
-        internal val spriteH: Float = 0f) {
-        /** The missile's facing this step (its triangle's orientation), set before it registers. */
-        @JvmField internal var facing: Float = 0f
+    inner class Track(private var hp: Float, private val radius: Float) {
         // made when the missile first comes within reach: most missiles of most branches never do
         private var inRange = EMPTY
         private var firing = EMPTY
@@ -199,8 +192,7 @@ class PdFire(
                 taken[slot] = 1f
                 firing[k] += DT
                 val kNow = max(1f, w.inaccuracy - firing[k] / 15f)
-                val p = hitChance(w, kNow, mx, my, sx, sy, ux, uy, pd.shipRadius, x, y, vx, vy, ax, ay, radius, out,
-                    spriteW, spriteH, facing)
+                val p = hitChance(w, kNow, mx, my, sx, sy, ux, uy, pd.shipRadius, x, y, vx, vy, ax, ay, radius, out)
                 if (p <= 0f) continue
                 // lands no earlier than the next step (this step's hits are already counted)
                 val land = i + max(1, ceil(out[0] / DT).toInt())
@@ -292,7 +284,7 @@ class PdFire(
             cTrack[cCount] = t; cK[cCount] = k
             val o = cCount * STRIDE
             cData[o] = x; cData[o + 1] = y; cData[o + 2] = vx; cData[o + 3] = vy; cData[o + 4] = ax; cData[o + 5] = ay
-            cData[o + 6] = mx; cData[o + 7] = my; cData[o + 8] = facing; cData[o + 9] = t.facing
+            cData[o + 6] = mx; cData[o + 7] = my; cData[o + 8] = facing
             cCount++
         }
     }
@@ -384,7 +376,7 @@ class PdFire(
         onTarget[k] += DT
         val kNow = max(1f, w.inaccuracy - onTarget[k] / 15f)
         val p = hitChance(w, kNow, mx, my, sx, sy, ux, uy, pd.shipRadius, x, y, cData[o + 2], cData[o + 3], cData[o + 4],
-            cData[o + 5], t.missileRadius, out, t.spriteW, t.spriteH, cData[o + 9])
+            cData[o + 5], t.missileRadius, out)
         if (p <= 0f) return
         val share = if (rollSalt == null) p
             else if (org.starficz.combataitweaks.sim.vanilla.roll01((seed.toLong() shl 24) + (k.toLong() shl 16) + s * 7919L + rollSeq++ * 104729L, rollSalt) < p) 1f
@@ -396,37 +388,10 @@ class PdFire(
         /** Seconds a missile must be in range and arc before a PD weapon fires at it (the first-come engagement). */
         const val ACQUIRE = 0.3f
         /** Floats per step-wise candidate. */
-        private const val STRIDE = 10
-        /** A PD projectile's own radius, added to the missile's circle. */
+        private const val STRIDE = 9
+        /** A PD projectile's own radius, added to the missile's. */
         const val SHOT_RADIUS = 5f
-        /**
-         * A PD projectile's reach across its path against a missile's triangle: its bounds' crossbar, width / 4
-         * (BallisticProjectile.java:95-106, RC7): 0.9-2.8 su for vanilla's PD shots (Vulcan 3.5 wide, IR pulse 11), 1.5
-         * for a typical 6; the shot's width isn't captured.
-         */
-        const val SHOT_HALF_WIDTH = 1.5f
-        /** A projectile's bounds trail it by its speed x this (BallisticProjectile.java:101: 3 frames at 30 fps). */
-        const val SHOT_FRAMES = 0.1f
-        private val bounds = ThreadLocal.withInitial { Array(3) { FloatArray(2) } }
         private val EMPTY = FloatArray(0)
-
-        /**
-         * Vanilla's lead time to a missile at (x, y) moving at (rvx, rvy) relative to the ship at (sx, sy), for shots
-         * of [speed] with inaccuracy [k] (OO0O.java:3103-3182, RC7; see the class comment): seconds the aim point
-         * sits ahead along the relative velocity.
-         */
-        fun leadTime(k: Float, speed: Float, sx: Float, sy: Float, shipRadius: Float, x: Float, y: Float, rvx: Float, rvy: Float,
-            radius: Float): Float {
-            if (speed >= PdWeapon.BEAM_SPEED) return 0f
-            val cx = x - sx; val cy = y - sy
-            val cd = max(1e-3f, sqrt(cx * cx + cy * cy))
-            val d = max(0f, cd - (shipRadius + radius) * 0.75f)
-            val closing = -(cx * rvx + cy * rvy) / cd
-            var denom = k * (closing + speed)
-            if (denom <= 10f) denom = 20f
-            val t = d / denom
-            return ((d - k * closing * t) / denom).coerceIn(0f, 10f)
-        }
 
         /**
          * The chance one shot from [w] (fired from its mount (mx, my) on a ship at (sx, sy) moving at (ux, uy)) hits a
@@ -436,7 +401,6 @@ class PdFire(
         fun hitChance(
             w: PdWeapon, k: Float, mx: Float, my: Float, sx: Float, sy: Float, ux: Float, uy: Float, shipRadius: Float,
             x: Float, y: Float, vx: Float, vy: Float, ax: Float, ay: Float, radius: Float, out: FloatArray,
-            spriteW: Float = 0f, spriteH: Float = 0f, facing: Float = 0f,
         ): Float {
             val rvx = vx - ux; val rvy = vy - uy
             // turret tracking: the missile's angular rate seen from the mount
@@ -446,7 +410,15 @@ class PdFire(
             val track = if (omega <= w.turnRate) 1f else w.turnRate / omega
             if (w.speed >= PdWeapon.BEAM_SPEED) { out[0] = 0f; return track }
 
-            val t = leadTime(k, w.speed, sx, sy, shipRadius, x, y, rvx, rvy, radius)
+            // vanilla's lead point, from the ship's centre (translation of obfuscated code, see the class comment)
+            val cx = x - sx; val cy = y - sy
+            val cd = max(1e-3f, sqrt(cx * cx + cy * cy))
+            val d = max(0f, cd - (shipRadius + radius) * 0.75f)
+            val closing = -(cx * rvx + cy * rvy) / cd
+            var denom = k * (closing + w.speed)
+            if (denom <= 10f) denom = 20f
+            var t = d / denom
+            t = ((d - k * closing * t) / denom).coerceIn(0f, 10f)
             val aimX = x + rvx * t; val aimY = y + rvy * t
 
             // the shot: the ship's velocity plus its speed toward the aim point, from the mount
@@ -464,18 +436,8 @@ class PdFire(
             out[0] = tc
 
             // the spread across the missile's width at that distance
-            val spreadR = w.speed * tc * tan(w.spread / 2f * DEG_TO_RAD)
-            if (MissileBounds.known(spriteW, spriteH)) {
-                // its triangle across the shot's path relative to it, against the shot's bounds (its trailing segment
-                // and crossbar: BallisticProjectile.java:95-106)
-                val ql = sqrt(q2); val nx = -qy / ql; val ny = qx / ql
-                val b = bounds.get()
-                MissileBounds.across(radius, spriteW, spriteH, facing, nx, ny, 0f, b[0])
-                MissileBounds.shotSpan(nx, ny, ddx / dl, ddy / dl, w.speed * SHOT_FRAMES, SHOT_HALF_WIDTH, b[1])
-                MissileBounds.band(missX * nx + missY * ny, b[0], b[1], b[2])
-                return MissileBounds.share(b[2][0], b[2][1], spreadR) * track
-            }
             val r = radius + SHOT_RADIUS
+            val spreadR = w.speed * tc * tan(w.spread / 2f * DEG_TO_RAD)
             val p = if (spreadR < 1f) { if (miss <= r) 1f else 0f }
                     else max(0f, min(miss + r, spreadR) - max(miss - r, -spreadR)) / (2f * spreadR)
             return p * track

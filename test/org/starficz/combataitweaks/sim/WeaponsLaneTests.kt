@@ -11,10 +11,7 @@ import org.starficz.combataitweaks.sim.weapons.Gunnery
 import org.starficz.combataitweaks.sim.weapons.HitShape
 import org.starficz.combataitweaks.sim.weapons.barrelOffset
 import org.starficz.combataitweaks.sim.weapons.leadTerms
-import org.starficz.combataitweaks.sim.weapons.MissileBounds
 import org.starficz.combataitweaks.sim.weapons.MissileScreen
-import org.starficz.combataitweaks.sim.weapons.PdFire
-import org.starficz.combataitweaks.sim.weapons.PdWeapon
 import org.starficz.combataitweaks.sim.weapons.MissileSim
 import org.starficz.combataitweaks.sim.weapons.fliesStraight
 import org.starficz.combataitweaks.sim.weapons.twoStageLocked
@@ -60,9 +57,9 @@ internal fun weaponsLaneTests() {
             armor = null, rayCells = IntArray(SimDefense.RAYS) { -1 }, hull = 5000f, maxHull = 5000f,
             modules = emptyList(), owner = 0, system = null,
         )
-    fun rocketInfo(sw: Float = 0f, sh: Float = 0f) = MissileInfo(maxSpeed = 400f, acceleration = 1000f, maxTurnRate = 0f,
-            turnAcceleration = 0f, launchSpeed = 100f, maxFlightTime = 4f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f,
-            noCollisionWhileFading = false, reduceDamageWhileFading = false, aiType = "ROCKET", spriteW = sw, spriteH = sh)
+    fun rocketInfo() = MissileInfo(maxSpeed = 400f, acceleration = 1000f, maxTurnRate = 0f, turnAcceleration = 0f,
+            launchSpeed = 100f, maxFlightTime = 4f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f,
+            noCollisionWhileFading = false, reduceDamageWhileFading = false, aiType = "ROCKET")
     fun rocketHits(shape: HitShape?): Int {
         val def = rocketDef(); val rocket = rocketInfo()
         val ms = MissileSim(def, 0, Timeline(60))
@@ -99,9 +96,9 @@ internal fun weaponsLaneTests() {
 
     // gunfire on the line of fire (combat/E/A.java:53-56, 63-68): a beam or a projectile aimed past a hostile rocket in
     // its path is stopped by it and the rocket is lost; one 40 su off the line passes
-    fun screened(salt: Int? = null, sw: Float = 0f, sh: Float = 0f, fire: (MissileScreen) -> Float): Pair<Float, Int> {
+    fun screened(salt: Int? = null, fire: (MissileScreen) -> Float): Pair<Float, Int> {
         val ms = MissileSim(rocketDef(), 0, Timeline(60))
-        ms.launch(InFlightMissile(300f, 0f, -400f, 0f, 180f, 0f, 1, 200f, 0f, DamageKind.HIGH_EXPLOSIVE, false, rocketInfo(sw, sh),
+        ms.launch(InFlightMissile(300f, 0f, -400f, 0f, 180f, 0f, 1, 200f, 0f, DamageKind.HIGH_EXPLOSIVE, false, rocketInfo(),
             0.5f, "E", radius = 12f, hitpoints = 50f))
         ms.advanceTo(0)
         val pass = fire(MissileScreen(arrayOf(ms), salt))
@@ -141,6 +138,23 @@ internal fun weaponsLaneTests() {
     val plain = gun(FloatArray(0))
     near(barrelOffset(plain, Gunnery.WeaponState(plain)), 0f, 0f, "barrels: no offsets captured -> 0")
 
+    // MissileAI.java:47-66: a guided MissileAI missile flies at its source's ship target (fighters' only, in the sim)
+    fun launcher(ai: String, mode: FireMode) = SimWeapon(
+        0f, 0f, 0f, 180f, 360f, 0f, 900f, mode, 200f, 0f, DamageKind.HIGH_EXPLOSIVE,
+        softFlux = false, chargeUp = 0f, burstSize = 1, burstDelay = 0f, burstDuration = 0f, cooldown = 1f,
+        fluxCost = 0f, phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0, disabledFor = 0f,
+        ammo = 10, maxAmmo = 10, ammoPerSecond = 0f, reloadSize = 0f, speed = 400f, spread = 0f,
+        conservative = false, noAim = true, missile = MissileInfo(maxSpeed = 500f, acceleration = 500f, maxTurnRate = 120f,
+            turnAcceleration = 240f, launchSpeed = 50f, maxFlightTime = 5f, flameoutTime = 0f, fadeTime = 0.5f, armingTime = 0f,
+            noCollisionWhileFading = false, reduceDamageWhileFading = false, aiType = ai),
+        sustainedDps = 200f, group = 0, aitAutofire = false)
+    val swarmer = launcher("MISSILE", FireMode.GUIDED_MISSILE)
+    check(Gunnery.MissileTarget.missileFliesAtShipTarget(swarmer, true), "missile target: a fighter's Swarmer -> its target")
+    check(!Gunnery.MissileTarget.missileFliesAtShipTarget(swarmer, false), "missile target: a ship's keeps the weapon's")
+    check(!Gunnery.MissileTarget.missileFliesAtShipTarget(launcher("ROCKET", FireMode.PROJECTILE), true), "missile target: rockets keep theirs")
+    check(!Gunnery.MissileTarget.missileFliesAtShipTarget(launcher("HEATSEEKER", FireMode.GUIDED_MISSILE), true), "missile target: other AIs keep theirs")
+    check(!Gunnery.MissileTarget.missileFliesAtShipTarget(plain, true), "missile target: guns -> no")
+
     // missile guidance (MissileAI.java:216-221, MissileTwoStageSecondUnguidedAI.java:160-165): lead mult 1.5 - 0.5 g,
     // extra g x half the max speed (two-stage: the full max speed), g = min(1, stat); not captured -> 1 and half
     val lt = FloatArray(2)
@@ -150,39 +164,4 @@ internal fun weaponsLaneTests() {
     leadTerms(0f, 400f, true, lt); near(lt[1], 400f, 1e-3f, "guidance 0: two-stage full max speed")
     leadTerms(0.5f, 400f, false, lt); near(lt[0], 1.25f, 1e-6f, "guidance 0.5: mult 1.25"); near(lt[1], 100f, 1e-3f, "guidance 0.5: extra 100")
     leadTerms(2f, 400f, false, lt); near(lt[0], 1f, 1e-6f, "guidance 2: capped at 1"); near(lt[1], 200f, 1e-3f, "guidance 2: extra half")
-
-    // missile bounds (entities/Missile.java:286-299, RC7): a triangle scaled to the collision radius by the sprite; a
-    // Harpoon (R 16, sprite 10 x 22) is +-5.45 su across its facing and +-12 along it
-    val bb = FloatArray(2)
-    MissileBounds.across(16f, 10f, 22f, 0f, 0f, 1f, 0f, bb)
-    near(bb[0], -5.4545f, 1e-3f, "bounds: Harpoon across, left"); near(bb[1], 5.4545f, 1e-3f, "bounds: Harpoon across, right")
-    MissileBounds.across(16f, 10f, 22f, 0f, 1f, 0f, 1f, bb)
-    near(bb[0], -13f, 1e-3f, "bounds: Harpoon along (+1 pad), tail"); near(bb[1], 13f, 1e-3f, "bounds: Harpoon along (+1 pad), nose")
-    MissileBounds.across(16f, 10f, 22f, 90f, 1f, 0f, 0f, bb)
-    near(bb[1], 5.4545f, 1e-3f, "bounds: turned 90 deg, across is x")
-    // a projectile's bounds (BallisticProjectile.java:95-106): its trailing segment (speed x 0.1) spans the band when its
-    // facing crosses the relative path
-    MissileBounds.shotSpan(0.6f, 0.8f, 1f, 0f, 100f, 1.5f, bb)
-    near(bb[0], -60f, 1e-3f, "shot span: the tail 100 back"); near(bb[1], 2.1f, 1e-3f, "shot span: nose + crossbar")
-    MissileBounds.shotSpan(0f, 1f, 1f, 0f, 100f, 1.5f, bb)
-    near(bb[0], -1.5f, 1e-4f, "shot span: along its path, the crossbar only"); near(bb[1], 1.5f, 1e-4f, "shot span: +crossbar")
-    near(MissileBounds.share(-5f, 5f, 0.5f), 1f, 0f, "bounds share: a point shot on the line hits")
-    near(MissileBounds.share(2f, 5f, 0.5f), 0f, 0f, "bounds share: a point shot off it misses")
-    near(MissileBounds.share(-5f, 5f, 20f), 0.25f, 1e-6f, "bounds share: 10 su of a 40 su spread")
-    // a beam 8 su off a rocket's line: inside its 12 su circle, outside its triangle (sprite 6 x 20: +-2.7 across)
-    screened { it.beam(0, 0, -100f, 8f, 600f, 8f, 100f) }.let { (_, lost) -> check(lost == 1, "screen circle: 8 su off blocks") }
-    screened(sw = 6f, sh = 20f) { it.beam(0, 0, -100f, 8f, 600f, 8f, 100f) }.let { (pass, lost) ->
-        near(pass, 1f, 1e-6f, "screen triangle: 8 su off passes"); check(lost == 0, "screen triangle: the rocket lives") }
-    screened(sw = 6f, sh = 20f) { it.beam(0, 0, -100f, 2f, 600f, 2f, 100f) }.let { (_, lost) -> check(lost == 1, "screen triangle: 2 su off blocks") }
-
-    // PD on the triangle: a head-on missile under a wide spread is hit less often than its circle (+5 shot radius)
-    val pdw = PdWeapon(0f, 0f, 0f, 360f, 1000f, 600f, 1000f, 20f, 100f, 1f)
-    val o1 = FloatArray(1)
-    val pCircle = PdFire.hitChance(pdw, 1f, 0f, 0f, 0f, 0f, 0f, 0f, 50f, 400f, 0f, -400f, 0f, 0f, 0f, 16f, o1)
-    val pTri = PdFire.hitChance(pdw, 1f, 0f, 0f, 0f, 0f, 0f, 0f, 50f, 400f, 0f, -400f, 0f, 0f, 0f, 16f, o1, 10f, 22f, 180f)
-    check(pTri > 0f && pTri < pCircle * 0.5f, "pd triangle: head-on Harpoon narrower than its circle ($pTri vs $pCircle)")
-    // vanilla's lead (OO0O.java:3103-3182): a missile moving away at 600 leads far out (k 2, shots 1000), one closing barely
-    check(PdFire.leadTime(2f, 1000f, 0f, 0f, 50f, 500f, 0f, 600f, 0f, 10f) > 1.3f, "pd lead: a departing missile leads > 1.3 s")
-    check(PdFire.leadTime(2f, 1000f, 0f, 0f, 50f, 500f, 0f, -600f, 0f, 10f) < 0.15f, "pd lead: a closing one < 0.15 s")
-    near(PdFire.leadTime(2f, PdWeapon.BEAM_SPEED, 0f, 0f, 50f, 500f, 0f, 600f, 0f, 10f), 0f, 0f, "pd lead: beams don't lead")
 }

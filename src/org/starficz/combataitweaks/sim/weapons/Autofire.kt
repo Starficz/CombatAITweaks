@@ -57,6 +57,8 @@ class Volley(
         aitLead, hasShield, aitDamageRules, aitNeedlerFix, aitStrictLessVsShields, aitFinisherBeams, aitHef,
         aitStagger, staggerThreshold,
     )
+    // a fighter's guided missiles fly at its target ([Gunnery.MissileTarget])
+    init { gunnery.fighterGun = discipline?.fighter == true }
     /** The shooter's time mult this step (a phase ship's changes as it cloaks). */
     var timeMult: Float
         get() = gunnery.timeMult

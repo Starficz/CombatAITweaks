@@ -509,6 +509,21 @@ class Gunnery(
 ) {
     internal class SyncState(val count: Int, var lastAttack: Float)
 
+    object MissileTarget {
+        /**
+         * Whether a guided missile of [w] flies at its shooter's target rather than the weapon's: vanilla's MissileAI
+         * (ai/missile/MissileAI.java:47-66, RC7) takes the source's getShipTarget whenever it has one; only without one
+         * does it keep the weapon's aim (its target point; nearest for ANTI_FTR). Fighters only ([fighterGun]): a
+         * Swarmer on a Talon or Broadsword aimed at fighters 0.54 of the time in the sim, 0.38 in reality (0.47 with
+         * this). For ships the same rule moved Swarmers 0.24 -> 0.20 (real 0.18) but made raw, hull and landed per-ship
+         * error worse (Mora, Atlas Mk.II), so ships keep the weapon's target until their ship target is checked.
+         */
+        fun missileFliesAtShipTarget(w: SimWeapon, fighterGun: Boolean): Boolean {
+            val m = w.missile ?: return false
+            return fighterGun && m.aiType == "MISSILE" && w.mode == FireMode.GUIDED_MISSILE
+        }
+    }
+
     internal class WeaponState(w: SimWeapon) {
         var phase = w.phase
         var timeLeft = w.phaseTimeLeft
@@ -1172,6 +1187,19 @@ class Gunnery(
         return st.syncInSync
     }
 
+    /**
+     * The target a guided missile of [w] fired at the weapon's own target [sink] flies at: the shooter's target
+     * ([shipSink]) where [missileFliesAtShipTarget], else [sink].
+     */
+    private fun missileSink(w: SimWeapon, sink: FireControl): FireControl {
+        if (!MissileTarget.missileFliesAtShipTarget(w, fighterGun)) return sink
+        val s = shipSink ?: return sink
+        return if (s.gone) sink else s
+    }
+
+    /** Whether the shooter is a fighter (the vanilla sim sets it). */
+    internal var fighterGun = false
+
     /** One weapon's projectile / burst-beam state machine through this step's [budget0] (its ship's seconds). */
     private fun runCycle(w: SimWeapon, st: WeaponState, gate: FluxGate, sink: FireControl?, canEngage: Boolean, aimed: Boolean,
                          inRange: Boolean, silenced: Boolean, budget0: Float, time: Float, i: Int, mx: Float, my: Float,
@@ -1222,8 +1250,9 @@ class Gunnery(
                                         // the shot leaves part way through the step
                                         val shotTime = time - budget / timeMult
                                         if (sink != null) {
-                                            sink.shotSpread = st.spread
-                                            sink.shoot(w, shooter, timeline, i, shotTime, mx, my, sf + st.angle + barrelOffset(w, st), dist,
+                                            val into = missileSink(w, sink)
+                                            into.shotSpread = st.spread
+                                            into.shoot(w, shooter, timeline, i, shotTime, mx, my, sf + st.angle + barrelOffset(w, st), dist,
                                                 aimed && inRange, dmg)
                                         }
                                         // the spread grows per shot up to its max (trackers/J.java:59-75)

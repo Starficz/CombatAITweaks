@@ -6,12 +6,12 @@ package org.starficz.combataitweaks.sim
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.AttackState
 
-private fun grouped(group: Int, weaponId: String = "", range: Float = 800f) = SimWeapon(
+private fun grouped(group: Int, weaponId: String = "", range: Float = 800f, size: Int = 0) = SimWeapon(
     mountX = 0f, mountY = 0f, slotAngle = 0f, arc = 30f, turnRate = 90f, angle = 0f, range = range, mode = FireMode.PROJECTILE,
     damage = 100f, emp = 0f, kind = DamageKind.ENERGY, softFlux = false, chargeUp = 0f, burstSize = 1, burstDelay = 0.1f,
     burstDuration = 0f, cooldown = 1f, fluxCost = 0f, phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0,
     disabledFor = 0f, ammo = -1, maxAmmo = 0, ammoPerSecond = 0f, reloadSize = 0f, speed = 1000f, spread = 0f,
-    conservative = false, noAim = false, missile = null, sustainedDps = 100f, group = group, weaponId = weaponId,
+    conservative = false, noAim = false, missile = null, sustainedDps = 100f, group = group, weaponId = weaponId, size = size,
 )
 
 internal fun attackLockTests() {
@@ -30,4 +30,12 @@ internal fun attackLockTests() {
     check(!AttackState.sameWeapon(grouped(0, "dragon"), grouped(0, "hydra")), "same weapon: different ids differ")
     check(AttackState.sameWeapon(grouped(0, range = 800f), grouped(0, range = 820f)), "same weapon: no ids, ranges within 5 % match")
     check(!AttackState.sameWeapon(grouped(0, range = 800f), grouped(0, range = 900f)), "same weapon: no ids, ranges 12 % apart don't")
+
+    // the selection when nothing is found (AAM.java:664-713): the heaviest group off autofire; all on autofire: none
+    // (a missing group past the ship's last scores 1000, over any group on autofire)
+    fun sized(group: Int, size: Int) = grouped(group, size = size)
+    val gs = AttackState(listOf(sized(0, 1), sized(1, 2), sized(2, 3)))
+    check(AttackState.nullPick(gs.groups, listOf(sized(0, 1), sized(1, 2), sized(2, 3))) { false } == 2, "null pick: heaviest manual group")
+    check(AttackState.nullPick(gs.groups, listOf(sized(0, 1), sized(1, 2), sized(2, 3))) { it == 2 } == 1, "null pick: autofire groups lose to manual ones")
+    check(AttackState.nullPick(gs.groups, listOf(sized(0, 1), sized(1, 2), sized(2, 3))) { true } == -1, "null pick: all on autofire -> none")
 }
