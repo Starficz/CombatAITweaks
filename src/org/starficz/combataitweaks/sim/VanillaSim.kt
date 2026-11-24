@@ -774,6 +774,11 @@ class VanillaSim(
         val missileEntries = missiles.entries.toList()
         val missileSims = Array(missileEntries.size) { missileEntries[it].value }
         val missileOwner = Array(missileEntries.size) { agentById[missileEntries[it].key]?.owner }
+        // gunfire meets the hostile missiles on its line of fire
+        if (missileSims.isNotEmpty()) MissileScreen(missileSims).let { sc ->
+            for (sk in sinkOf.values) sk.screen = sc
+            for (f in fighters) f.sink.screen = sc
+        }
         // per step, per side: the live missiles flying at its ships (launches and flights only move after the guns)
         val liveByOwner = HashMap<Int, FloatList>()
         val guidedByOwner = HashMap<Int, FloatList>()

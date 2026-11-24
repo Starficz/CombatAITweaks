@@ -1,6 +1,7 @@
 package org.starficz.combataitweaks.sim.weapons
 
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -181,6 +182,9 @@ class MissileSim(
         /** A proximity mine primed at this flight time (NaN: not yet); hit by a hostile missile (destroyed). */
         var primedAt = Float.NaN
         var clashed = false
+        /** Gunfire it took on a line of fire ([MissileScreen]): damage landing per step (null: none), and its sum. */
+        var shot: FloatArray? = null
+        var shotSum = 0f
         /** MissileTwoStageSecondUnguidedAI: seconds spent aiming, and the heading it locked (NaN: still aiming). */
         var seekElapsed = 0f
         var fixedHeading = if (m.twoStageLocked()) m.facing else Float.NaN
@@ -248,6 +252,12 @@ class MissileSim(
                 f.hp -= d
                 if (f.hp <= 0f) { intercepted++; audit?.missileEnd(m, FireAudit.Fate.PD); return true }
             }
+        }
+        // gunfire aimed at ships it crossed ([MissileScreen])
+        val sh = f.shot
+        if (sh != null && i < sh.size && sh[i] > 0f) {
+            f.hp -= sh[i]
+            if (f.hp <= 0f) { intercepted++; audit?.missileEnd(m, FireAudit.Fate.PD); return true }
         }
         f.pvx = f.vx; f.pvy = f.vy
         val tx = timeline.x[i]; val ty = timeline.y[i]
@@ -544,6 +554,53 @@ class MissileSim(
 
     /** The side whose ship this sim's missiles fly at (all of them belong to the other side). */
     internal val targetSide get() = targetOwner
+
+    /**
+     * [MissileScreen]: this sim's live missiles that a projectile from (mx, my) at world velocity (wx, wy) meets within
+     * [tMax] s, with the chance it hits each (its spread cone, half-angle tangent [tanHalf], uniform across the missile's
+     * width: a projectile collides as a point, its segment per frame against the missile's circle), added to [buf].
+     */
+    internal fun screenShot(buf: MissileScreen.Buf, mx: Float, my: Float, wx: Float, wy: Float, tMax: Float, tanHalf: Float) {
+        val sp = sqrt(wx * wx + wy * wy)
+        for (k in live.indices) {
+            val f = live[k]
+            if (f.flight < 0f || f.clashed || f.shotSum >= f.hp) continue
+            val px = f.x - mx; val py = f.y - my
+            val qx = f.vx - wx; val qy = f.vy - wy
+            val q2 = qx * qx + qy * qy
+            if (q2 < 1e-3f) continue
+            val tc = -(px * qx + py * qy) / q2
+            if (tc <= 0f || tc > tMax) continue
+            val ex = px + qx * tc; val ey = py + qy * tc
+            val miss = sqrt(ex * ex + ey * ey)
+            val r = f.m.radius
+            val spreadR = sp * tc * tanHalf
+            val p = if (spreadR < 1f) { if (miss <= r) 1f else 0f }
+                else max(0f, min(miss + r, spreadR) - max(miss - r, -spreadR)) / (2f * spreadR)
+            if (p > 0f) buf.add(this, k, tc, p)
+        }
+    }
+
+    /** [MissileScreen]: this sim's live missiles on a beam from (mx, my) along the unit (ux, uy) for [len], added to [buf]. */
+    internal fun screenBeam(buf: MissileScreen.Buf, mx: Float, my: Float, ux: Float, uy: Float, len: Float) {
+        for (k in live.indices) {
+            val f = live[k]
+            if (f.flight < 0f || f.clashed || f.shotSum >= f.hp) continue
+            val px = f.x - mx; val py = f.y - my
+            val along = px * ux + py * uy
+            if (along <= 0f || along > len) continue
+            val side = px * uy - py * ux
+            if (abs(side) <= f.m.radius) buf.add(this, k, along, 1f)
+        }
+    }
+
+    /** [MissileScreen]: [d] of gunfire lands on live missile [k] at step [at]. */
+    internal fun shotLands(k: Int, at: Int, d: Float) {
+        if (at >= steps) return
+        val f = live[k]
+        val a = f.shot ?: FloatArray(steps).also { f.shot = it }
+        a[at] += d; f.shotSum += d
+    }
 
     internal fun hasLive(): Boolean = live.isNotEmpty()
 
@@ -1382,5 +1439,72 @@ internal fun VanillaSim.nearestMissileSim(sims: Map<String, MissileSim>): Missil
             if (d < bestD) { bestD = d; best = s }
         }
         best
+    }
+}
+
+/**
+ * Gunfire aimed at ships hits the hostile missiles on its line of fire (translation of obfuscated code: the collision
+ * matrix combat/E/A.java:53-56, 63-68, RC7: RAY and every PROJECTILE class collide with MISSILE_FF / MISSILE_NO_FF,
+ * hostile only). A shot is stopped by the first missile it meets: each missile in its path, nearest first, takes the
+ * shot's damage times its chance to be hit and the chance the shot got that far; the target gets what passes. A beam
+ * stops at the first missile within its radius of the line to the target. Lost from the missile's next step (a
+ * projectile's: once it gets there); damage already due to kill a missile makes it transparent to later fire.
+ * vv-capture8: 46 % of the Locusts real point defense "shot down" died 600+ units from any hostile ship, out of every
+ * PD weapon's reach (mostly in front of Eagles, Executors and Sunders firing beams and guns at their launchers); sim
+ * Locusts shot down 0.21 -> 0.34 (real 0.32), Swarmers 0.36 -> 0.46 (0.42), Annihilators 0.22 -> 0.31 (0.27).
+ */
+internal class MissileScreen(private val sims: Array<MissileSim>) {
+    class Buf {
+        var n = 0
+        var sim = arrayOfNulls<MissileSim>(16); var k = IntArray(16); var t = FloatArray(16); var p = FloatArray(16)
+        fun add(s: MissileSim, kk: Int, tt: Float, pp: Float) {
+            if (n == k.size) { sim = sim.copyOf(n * 2); k = k.copyOf(n * 2); t = t.copyOf(n * 2); p = p.copyOf(n * 2) }
+            sim[n] = s; k[n] = kk; t[n] = tt; p[n] = pp; n++
+        }
+    }
+    private val buf = Buf()
+
+    /**
+     * A projectile of [damage] fired by [owner] at step [i] from (mx, my) at world velocity (wx, wy), up to [tMax] s:
+     * the share of it that gets past the hostile missiles on its way.
+     */
+    fun projectile(owner: Int, i: Int, mx: Float, my: Float, wx: Float, wy: Float, tMax: Float, tanHalf: Float, damage: Float): Float {
+        buf.n = 0
+        for (s in sims) if (s.targetSide == owner && s.hasLive()) s.screenShot(buf, mx, my, wx, wy, tMax, tanHalf)
+        return spend(i, damage, true)
+    }
+
+    /** A beam tick of [damage] fired by [owner] at step [i] from (mx, my) at (tx, ty): 0 when a missile takes it, else 1. */
+    fun beam(owner: Int, i: Int, mx: Float, my: Float, tx: Float, ty: Float, damage: Float): Float {
+        val dx = tx - mx; val dy = ty - my
+        val len = sqrt(dx * dx + dy * dy)
+        if (len < 1f) return 1f
+        buf.n = 0
+        for (s in sims) if (s.targetSide == owner && s.hasLive()) s.screenBeam(buf, mx, my, dx / len, dy / len, len)
+        return spend(i, damage, false)
+    }
+
+    private fun spend(i: Int, damage: Float, travel: Boolean): Float {
+        val b = buf
+        if (b.n == 0) return 1f
+        // nearest first (few at a time: insertion sort)
+        for (a in 1 until b.n) {
+            var c = a
+            while (c > 0 && b.t[c - 1] > b.t[c]) {
+                val s = b.sim[c]; b.sim[c] = b.sim[c - 1]; b.sim[c - 1] = s
+                var x = b.k[c]; b.k[c] = b.k[c - 1]; b.k[c - 1] = x
+                var y = b.t[c]; b.t[c] = b.t[c - 1]; b.t[c - 1] = y
+                y = b.p[c]; b.p[c] = b.p[c - 1]; b.p[c - 1] = y
+                c--
+            }
+        }
+        var pass = 1f
+        for (a in 0 until b.n) {
+            val at = i + (if (travel) max(1, ceil(b.t[a] / DT).toInt()) else 1)
+            b.sim[a]!!.shotLands(b.k[a], at, damage * pass * b.p[a])
+            pass *= 1f - b.p[a]
+            if (pass <= 1e-3f) return 0f
+        }
+        return pass
     }
 }

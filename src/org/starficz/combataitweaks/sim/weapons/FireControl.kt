@@ -6,6 +6,7 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -188,6 +189,9 @@ class FireControl(
      */
     var blocking: ((owner: Int, fromX: Float, fromY: Float, i: Int) -> Float)? = null
 
+    /** Hostile missiles on the line of fire take shots and beam ticks aimed at this target ([MissileScreen]); null: none. */
+    internal var screen: MissileScreen? = null
+
     /**
      * One use of the shooter's damage-dealing system at step [i], if this target is inside its threat range and arc
      * then: its hit is recorded and true returned. The caller keeps the uses and the cycle (the vanilla sim spends
@@ -236,6 +240,12 @@ class FireControl(
         val tick = st.beamTick
         st.beamTick = 0f
         if (!onTarget) return
+        var pass = 1f
+        screen?.let { sc ->
+            val i = ((time / DT).roundToInt() - 1).coerceIn(0, steps - 1)
+            pass = sc.beam(shooter.owner, i, mx, my, targetTimeline.x[i], targetTimeline.y[i], w.damage * timeMult * tick)
+        }
+        if (pass <= 0f) return
         val perSecond = timeMult * vsSize
         val travel = if (w.speed > 0f) dist / w.speed else 0f
         hits += pool.hit(
@@ -327,6 +337,11 @@ class FireControl(
         val spreadR = w.speed * tc * tan((if (shotSpread >= 0f) shotSpread else w.spread) / 2f * DEG_TO_RAD)
         var chance = if (spreadR < 1f) { if (miss <= r) 1f else 0f }
             else max(0f, min(miss + r, spreadR) - max(miss - r, -spreadR)) / (2f * spreadR)
+        // the hostile missiles it meets on the way to the target take it first
+        screen?.let { sc ->
+            chance *= sc.projectile(shooter.owner, i, mx, my, cos(a) * w.speed + shooterVx, sin(a) * w.speed + shooterVy,
+                tc, tan((if (shotSpread >= 0f) shotSpread else w.spread) / 2f * DEG_TO_RAD), w.damage)
+        }
         if (chance <= 0f) {
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null)
             return

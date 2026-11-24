@@ -8,6 +8,7 @@ package org.starficz.combataitweaks.sim
 import org.starficz.combataitweaks.sim.damage.SourceMods
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.weapons.HitShape
+import org.starficz.combataitweaks.sim.weapons.MissileScreen
 import org.starficz.combataitweaks.sim.weapons.MissileSim
 import org.starficz.combataitweaks.sim.weapons.fliesStraight
 import org.starficz.combataitweaks.sim.weapons.twoStageLocked
@@ -42,8 +43,7 @@ internal fun weaponsLaneTests() {
 
     // collision radius (2026-11-24, vv-capture8): a rocket crossing 40 su off a ship's centre hits its 60 su hit circle
     // but misses a 20 su hull (the shield down on that side); hits land within the radius without the AI's +10 pad
-    fun rocketHits(shape: HitShape?): Int {
-        val def = SimDefense(
+    fun rocketDef() = SimDefense(
             shipId = "E", hullClass = HullClass.FRIGATE, isDrone = false, collisionRadius = 50f, hitRadius = 60f, timeMult = 1f,
             shield = ShieldKind.NONE, shieldArc = 0f, shieldOffset = 0f, shieldOn = false, shieldActiveArc = 0f,
             unfoldTime = 0f, upkeep = 0f, fluxPerDamage = 1f, shieldDamageTakenMult = 1f,
@@ -54,9 +54,11 @@ internal fun weaponsLaneTests() {
             armor = null, rayCells = IntArray(SimDefense.RAYS) { -1 }, hull = 5000f, maxHull = 5000f,
             modules = emptyList(), owner = 0, system = null,
         )
-        val rocket = MissileInfo(maxSpeed = 400f, acceleration = 1000f, maxTurnRate = 0f, turnAcceleration = 0f,
+    fun rocketInfo() = MissileInfo(maxSpeed = 400f, acceleration = 1000f, maxTurnRate = 0f, turnAcceleration = 0f,
             launchSpeed = 100f, maxFlightTime = 4f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f,
             noCollisionWhileFading = false, reduceDamageWhileFading = false, aiType = "ROCKET")
+    fun rocketHits(shape: HitShape?): Int {
+        val def = rocketDef(); val rocket = rocketInfo()
         val ms = MissileSim(def, 0, Timeline(60))
         ms.hitShape = shape
         ms.run(listOf(InFlightMissile(-300f, 40f, 400f, 0f, 0f, 0f, 1, 200f, 0f, DamageKind.HIGH_EXPLOSIVE, false, rocket,
@@ -66,4 +68,24 @@ internal fun weaponsLaneTests() {
     check(rocketHits(null) == 1, "collision: no shape, the hit circle takes it")
     check(rocketHits(HitShape { _, _, _ -> 20f }) == 0, "collision: a 20 su hull misses a rocket 40 su off")
     check(rocketHits(HitShape { _, _, _ -> 35f }) == 1, "collision: a 35 su hull + the rocket's 12 takes it")
+
+    // gunfire on the line of fire (combat/E/A.java:53-56, 63-68): a beam or a projectile aimed past a hostile rocket in
+    // its path is stopped by it and the rocket is lost; one 40 su off the line passes
+    fun screened(fire: (MissileScreen) -> Float): Pair<Float, Int> {
+        val ms = MissileSim(rocketDef(), 0, Timeline(60))
+        ms.launch(InFlightMissile(300f, 0f, -400f, 0f, 180f, 0f, 1, 200f, 0f, DamageKind.HIGH_EXPLOSIVE, false, rocketInfo(),
+            0.5f, "E", radius = 12f, hitpoints = 50f))
+        ms.advanceTo(0)
+        val pass = fire(MissileScreen(arrayOf(ms)))
+        ms.advanceTo(10)
+        return pass to ms.intercepted
+    }
+    screened { it.beam(0, 0, -100f, 0f, 600f, 0f, 100f) }.let { (pass, lost) ->
+        near(pass, 0f, 1e-6f, "screen: the beam stops at the rocket"); check(lost == 1, "screen: the beam kills the rocket") }
+    screened { it.beam(0, 0, -100f, 40f, 600f, 40f, 100f) }.let { (pass, lost) ->
+        near(pass, 1f, 1e-6f, "screen: a beam 40 su off passes"); check(lost == 0, "screen: the rocket off the beam lives") }
+    screened { it.beam(1, 0, -100f, 0f, 600f, 0f, 100f) }.let { (pass, _) -> near(pass, 1f, 1e-6f, "screen: own side's missiles don't block") }
+    screened { it.projectile(0, 0, -100f, 0f, 1000f, 0f, 1f, 0f, 100f) }.let { (pass, lost) ->
+        near(pass, 0f, 1e-6f, "screen: the shot meets the rocket head-on"); check(lost == 1, "screen: the shot kills it") }
+    screened { it.projectile(0, 0, -100f, 0f, 1000f, 0f, 1f, 0f, 20f) }.let { (_, lost) -> check(lost == 0, "screen: 20 of 50 hp leaves it flying") }
 }
