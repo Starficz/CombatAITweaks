@@ -783,7 +783,8 @@ class VanillaSim(
         val missileSims = Array(missileEntries.size) { missileEntries[it].value }
         val missileOwner = Array(missileEntries.size) { agentById[missileEntries[it].key]?.owner }
         // gunfire meets the hostile missiles on its line of fire; real rolls under the roll salt
-        wireMissileFire(missileSims, sinkOf.values + fighters.map { it.sink }, if (p.realRolls) p.rollSalt else null)
+        wireMissileFire(missileSims, sinkOf.values + fighters.map { it.sink }, if (p.realRolls) p.rollSalt else null,
+            { id -> inputs.shooterById[id]?.missileGuidance ?: -1f })
         // per step, per side: the live missiles flying at its ships (launches and flights only move after the guns)
         val liveByOwner = HashMap<Int, FloatList>()
         val guidedByOwner = HashMap<Int, FloatList>()

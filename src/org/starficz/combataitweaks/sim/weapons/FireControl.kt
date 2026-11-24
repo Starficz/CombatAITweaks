@@ -452,6 +452,20 @@ class FireControl(
 }
 
 /**
+ * The angle offset of the barrel that fires this shot, then the next barrel (translation of obfuscated code:
+ * Weapon.fireProjectile, O0oO.java:300-337, and the spec's offsets by slot and next index, _c76.java:88-110, RC7):
+ * each shot leaves at the weapon's angle + its barrel's offset ([SimWeapon.angleOffsets]), barrels in order.
+ * 0 without offsets (older snapshots).
+ */
+internal fun barrelOffset(w: SimWeapon, st: Gunnery.WeaponState): Float {
+    val o = w.angleOffsets
+    if (o.isEmpty()) return 0f
+    val k = st.barrel % o.size
+    st.barrel = (k + 1) % o.size
+    return o[k]
+}
+
+/**
  * Vanilla autofire's lead time (OO0O.java:3103-3183, RC7; [Gunnery.leadFor]): the [gap] (centre distance less 0.75 x
  * both radii) over k x ([closing] + shot [speed]) (20 when <= 10), shortened by the closing speed once, capped at 10 s.
  * k ([acc]) = 1 is a true lead. Shared with CAT's facing ([org.starficz.combataitweaks.plan.Facing]).
@@ -503,6 +517,8 @@ class Gunnery(
         // the reload under way at the snapshot, in ammo (one chunk of reloadSize per full progress)
         var ammoAccrued = w.reloadProgress.coerceIn(0f, 1f) * (if (w.reloadSize > 0f) w.reloadSize else 1f)
         var beamTick = 0f
+        /** The barrel that fires next ([barrelOffset]; the game's index isn't captured: the first). */
+        var barrel = 0
         /** Last step: in range, in arc and aimed at its target (vanilla's fire test, private.java:612-667). */
         var onTarget = false
         /** Its target, and its time on it (private.java:76-94: seconds firing, reset on a new target or 3 s idle). */
@@ -1206,7 +1222,7 @@ class Gunnery(
                                         val shotTime = time - budget / timeMult
                                         if (sink != null) {
                                             sink.shotSpread = st.spread
-                                            sink.shoot(w, shooter, timeline, i, shotTime, mx, my, sf + st.angle, dist,
+                                            sink.shoot(w, shooter, timeline, i, shotTime, mx, my, sf + st.angle + barrelOffset(w, st), dist,
                                                 aimed && inRange, dmg)
                                         }
                                         // the spread grows per shot up to its max (trackers/J.java:59-75)

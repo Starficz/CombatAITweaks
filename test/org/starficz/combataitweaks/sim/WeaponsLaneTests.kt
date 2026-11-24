@@ -7,7 +7,10 @@ package org.starficz.combataitweaks.sim
 
 import org.starficz.combataitweaks.sim.damage.SourceMods
 import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.weapons.Gunnery
 import org.starficz.combataitweaks.sim.weapons.HitShape
+import org.starficz.combataitweaks.sim.weapons.barrelOffset
+import org.starficz.combataitweaks.sim.weapons.leadTerms
 import org.starficz.combataitweaks.sim.weapons.MissileScreen
 import org.starficz.combataitweaks.sim.weapons.MissileSim
 import org.starficz.combataitweaks.sim.weapons.fliesStraight
@@ -97,4 +100,29 @@ internal fun weaponsLaneTests() {
     check(rolled.any { it.first == 0f } && rolled.any { it.first == 1f }, "screen rolls: salts draw both outcomes")
     check(screened(3) { it.projectile(0, 0, -100f, 0f, 1000f, 0f, 1f, 0.1f, 100f) } == rolled[3], "screen rolls: same salt, same draw")
 
+    // barrel angle offsets (Weapon.fireProjectile, O0oO.java:300-337, RC7): each shot at its barrel's offset, in order,
+    // wrapping; none captured -> 0
+    fun gun(offsets: FloatArray) = SimWeapon(
+        0f, 0f, 0f, 180f, 360f, 0f, 900f, FireMode.PROJECTILE, 200f, 0f, DamageKind.HIGH_EXPLOSIVE,
+        softFlux = false, chargeUp = 0f, burstSize = 5, burstDelay = 0.2f, burstDuration = 0f, cooldown = 1f,
+        fluxCost = 0f, phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0, disabledFor = 0f,
+        ammo = -1, maxAmmo = -1, ammoPerSecond = 0f, reloadSize = 0f, speed = 400f, spread = 0f,
+        conservative = false, noAim = false, missile = null, sustainedDps = 200f, group = 0, aitAutofire = false,
+        angleOffsets = offsets)
+    val ann = gun(floatArrayOf(-7f, 7f, 0f, -3.5f, 3.5f))
+    val st = Gunnery.WeaponState(ann)
+    val seq = (0 until 7).map { barrelOffset(ann, st) }
+    check(seq == listOf(-7f, 7f, 0f, -3.5f, 3.5f, -7f, 7f), "barrels: Annihilator offsets in order, wrapping ($seq)")
+    val plain = gun(FloatArray(0))
+    near(barrelOffset(plain, Gunnery.WeaponState(plain)), 0f, 0f, "barrels: no offsets captured -> 0")
+
+    // missile guidance (MissileAI.java:216-221, MissileTwoStageSecondUnguidedAI.java:160-165): lead mult 1.5 - 0.5 g,
+    // extra g x half the max speed (two-stage: the full max speed), g = min(1, stat); not captured -> 1 and half
+    val lt = FloatArray(2)
+    leadTerms(-1f, 400f, false, lt); near(lt[0], 1f, 1e-6f, "guidance: unknown mult 1"); near(lt[1], 200f, 1e-3f, "guidance: unknown extra half")
+    leadTerms(-1f, 400f, true, lt); near(lt[1], 200f, 1e-3f, "guidance: unknown two-stage extra half (today's)")
+    leadTerms(0f, 400f, false, lt); near(lt[0], 1.5f, 1e-6f, "guidance 0: mult 1.5"); near(lt[1], 0f, 1e-3f, "guidance 0: no extra")
+    leadTerms(0f, 400f, true, lt); near(lt[1], 400f, 1e-3f, "guidance 0: two-stage full max speed")
+    leadTerms(0.5f, 400f, false, lt); near(lt[0], 1.25f, 1e-6f, "guidance 0.5: mult 1.25"); near(lt[1], 100f, 1e-3f, "guidance 0.5: extra 100")
+    leadTerms(2f, 400f, false, lt); near(lt[0], 1f, 1e-6f, "guidance 2: capped at 1"); near(lt[1], 200f, 1e-3f, "guidance 2: extra half")
 }

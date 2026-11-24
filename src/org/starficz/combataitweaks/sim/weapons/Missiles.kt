@@ -554,6 +554,8 @@ class MissileSim(
 
     /** The side whose ship this sim's missiles fly at (all of them belong to the other side). */
     internal val targetSide get() = targetOwner
+    /** Its launcher's missile guidance stat by source ship id ([SimShooter.missileGuidance]; < 0: not captured). */
+    internal var guidanceOf: ((String) -> Float)? = null
     /** [VanillaSimParams.realRolls]: salts the missiles' own rolls (course offsets, duds, flares); null: unsalted. */
     internal var rollSalt: Int? = null
 
@@ -1059,14 +1061,16 @@ class MissileSim(
     }
 
     /**
-     * Vanilla MissileAI's aim point (MissileAI.java:214-222, OO0O.java:3103-3180, RC7; guidance bonus 1), into
-     * [leadX], [leadY]: the missile's own velocity damped by k / (T + k) (k = 2 x max speed / acceleration, T the gap
-     * over the closing speed), vM'; the gap to the target less 0.75 x both radii over (vM' 's closing speed on the
-     * target + half the max speed), capped at 10 s, is t; aim at target + (vT - vM') x t. Before v3.5 4b:
-     * the plain intercept at the max speed, the quickest path. (The 15-30 deg course offset is not
-     * ported.)
+     * Vanilla MissileAI's aim point (MissileAI.java:214-222, OO0O.java:3103-3180, RC7), into [leadX], [leadY]: the
+     * missile's own velocity damped by k / (T + k) (k = 2 x max speed / acceleration, T the gap over the closing
+     * speed), vM'; the gap to the target less 0.75 x both radii over (vM' 's closing speed on the target + extra) x m,
+     * capped at 10 s, is t; aim at target + (vT - vM') x t. With the launcher's guidance g = min(1, stat) captured
+     * ([leadTerms]): m = 1.5 - 0.5 g, extra = g x half the max speed, a two-stage missile's seek
+     * (MissileTwoStageSecondUnguidedAI.java:160-165) the full max speed. Not captured: guidance 1, half the max speed
+     * for both. Before v3.5 4b: the plain intercept at the max speed. (The 15-30 deg course offset is not ported.)
      */
-    private fun vanillaLead(f: Flight, info: MissileInfo, tx: Float, ty: Float, tvx: Float, tvy: Float, dist: Float) {
+    private fun vanillaLead(f: Flight, info: MissileInfo, tx: Float, ty: Float, tvx: Float, tvy: Float, dist: Float,
+                            twoStage: Boolean = false) {
         val gap = max(0f, dist - 0.75f * (MISSILE_RADIUS + target.hitRadius))
         val ux = if (dist > 1e-3f) (tx - f.x) / dist else 0f
         val uy = if (dist > 1e-3f) (ty - f.y) / dist else 0f
@@ -1075,8 +1079,9 @@ class MissileSim(
         val k = 2f * info.maxSpeed / max(10f, info.acceleration)
         val damp = k / (tGap + k)
         val rx = tvx - f.vx * damp; val ry = tvy - f.vy * damp
-        // the closing speed of the damped missile on the target (OO0O.java:404-409), plus half the max speed
-        var s = -(rx * ux + ry * uy) + 0.5f * info.maxSpeed
+        // the closing speed of the damped missile on the target (OO0O.java:404-409), plus the extra, times the mult
+        leadTerms(guidanceOf?.invoke(f.m.sourceId) ?: -1f, info.maxSpeed, twoStage, leadOut)
+        var s = (-(rx * ux + ry * uy) + leadOut[1]) * leadOut[0]
         if (s <= 10f) s = 20f
         val t = (gap / s).coerceIn(0f, 10f)
         leadX = tx + rx * t
@@ -1128,7 +1133,7 @@ class MissileSim(
             if (targetPhased) f.fixedHeading = f.facing
             else {
                 f.seekElapsed += DT
-                vanillaLead(f, info, tx, ty, tvx, tvy, dist)
+                vanillaLead(f, info, tx, ty, tvx, tvy, dist, twoStage = true)
                 val bearing = angleOf(leadX - f.x, leadY - f.y)
                 val off = abs(shortestRotation(f.facing, bearing))
                 if ((off < 1f && f.seekElapsed > 0.5f) || f.seekElapsed > 3f) f.fixedHeading = f.facing
@@ -1216,6 +1221,8 @@ class MissileSim(
         f.angVel = f.angVel.coerceIn(-maxRate, maxRate)
         f.facing = normalizeAngle(f.facing + f.angVel * DT)
     }
+
+    private val leadOut = FloatArray(2)
 
     private fun dampTurn(f: Flight, accel: Float) {
         val change = accel * DT
@@ -1444,8 +1451,23 @@ internal fun VanillaSim.nearestMissileSim(sims: Map<String, MissileSim>): Missil
     }
 }
 
+/**
+ * Vanilla's missile lead terms (MissileAI.java:216-221, MissileTwoStageSecondUnguidedAI.java:160-165, RC7) for a launcher
+ * with missile guidance stat [guidance] (< 0: not captured): out[0] the lead mult 1.5 - 0.5 g, out[1] the speed added
+ * to the closing speed, g x half [maxSpeed] (a two-stage missile's seek: the full max speed), g = min(1, guidance).
+ * Not captured: mult 1, half the max speed (guidance 1, both AIs).
+ */
+internal fun leadTerms(guidance: Float, maxSpeed: Float, twoStage: Boolean, out: FloatArray) {
+    if (guidance < 0f) { out[0] = 1f; out[1] = 0.5f * maxSpeed; return }
+    val g = min(1f, guidance)
+    out[0] = 1.5f - 0.5f * g
+    out[1] = if (twoStage) maxSpeed else 0.5f * maxSpeed * g
+}
+
 /** [MissileScreen] on every target's fire, and [VanillaSimParams.realRolls]' salt ([rolls]; null: off) on guns and missiles. */
-internal fun wireMissileFire(missileSims: Array<MissileSim>, sinks: List<FireControl>, rolls: Int?) {
+internal fun wireMissileFire(missileSims: Array<MissileSim>, sinks: List<FireControl>, rolls: Int?,
+                             guidance: ((String) -> Float)? = null) {
+    for (ms in missileSims) ms.guidanceOf = guidance
     if (rolls != null) {
         for (sk in sinks) sk.rollSalt = rolls
         for (ms in missileSims) ms.rollSalt = rolls
