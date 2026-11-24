@@ -650,6 +650,9 @@ class InFlightShot(
     val softFlux: Boolean,
     val timeLeft: Float,
     val delay: Float = 0f,
+    /** The ship that fired it (DamagingProjectileAPI.getSource), so its hits count for that shooter as the trace's
+     *  `src` does; [IN_FLIGHT] when unknown (older snapshots, DEM drone payloads). */
+    val sourceId: String = IN_FLIGHT,
 )
 
 class InFlightMissile(

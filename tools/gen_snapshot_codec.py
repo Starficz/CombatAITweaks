@@ -66,7 +66,7 @@ def constructors():
                     raise SystemExit(f"{name}: not a public val parameter: {p}")
                 default = (mm.group(5) or "").strip()
                 # a literal default is used when an older snapshot lacks the key (fields added later)
-                if not re.match(r"^(true|false|null|\"\"|-?[\d.]+f?|emptyList\(\)|emptyMap\(\)|IntArray\(0\)|FloatArray\(0\)|[A-Z]\w*\.[A-Z_][\w]*)$", default):
+                if not re.match(r"^(true|false|null|\"\"|-?[\d.]+f?|emptyList\(\)|emptyMap\(\)|IntArray\(0\)|FloatArray\(0\)|[A-Z]\w*\.[A-Z_][\w]*|[A-Z][A-Z0-9_]+)$", default):
                     default = None
                 params.append((mm.group(3), mm.group(4).strip(), default))
             found[name] = params

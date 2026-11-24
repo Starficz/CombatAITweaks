@@ -28,6 +28,7 @@ import org.lwjgl.util.vector.Vector2f
 import org.starficz.combataitweaks.ReflectionUtils.get
 import org.starficz.combataitweaks.sim.model.ArmorInfo
 import org.starficz.combataitweaks.sim.model.Bonus
+import org.starficz.combataitweaks.sim.model.IN_FLIGHT
 import org.starficz.combataitweaks.sim.model.DamageInputs
 import org.starficz.combataitweaks.sim.model.DamageKind
 import org.starficz.combataitweaks.sim.model.DamageRules
@@ -134,7 +135,7 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
             x = proj.location.x, y = proj.location.y, vx = proj.velocity.x, vy = proj.velocity.y, owner = proj.owner,
             damage = proj.damageAmount, hitStrength = proj.damageAmount, emp = proj.empAmount,
             kind = proj.damageType.toKind(), delivery = Delivery.PROJECTILE, softFlux = proj.damage?.isSoftFlux == true,
-            timeLeft = timeLeft,
+            timeLeft = timeLeft, sourceId = proj.source?.id ?: IN_FLIGHT,
         )
     }
     return DamageInputs(shooters, shots, missiles, defenses, rules, pointDefense)
@@ -797,6 +798,7 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
         angularVelocity = angularVelocity, owner = owner, damage = damageAmount, emp = empAmount,
         kind = damageType.toKind(), softFlux = false, info = info, flightTime = flightTime, targetId = targetId,
         demState = demState, demElapsed = demElapsed, hitpoints = hitpoints, radius = collisionRadius,
+        sourceId = source?.id ?: IN_FLIGHT,
         spawnX = spawnLocation?.x ?: Float.NaN, spawnY = spawnLocation?.y ?: Float.NaN,
         friendlyFire = CollisionRules.hitsAllies(collisionClass?.name),
     )

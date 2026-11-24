@@ -830,6 +830,7 @@ object SnapshotCodec {
         w.key("softFlux"); w.bool(x.softFlux)
         w.key("timeLeft"); w.num(x.timeLeft)
         w.key("delay"); w.num(x.delay)
+        w.key("sourceId"); w.str(x.sourceId)
         w.endObj()
     }
 
@@ -847,6 +848,7 @@ object SnapshotCodec {
         softFlux = o.b("softFlux"),
         timeLeft = o.f("timeLeft"),
         delay = if (o.has("delay")) o.f("delay") else 0f,
+        sourceId = if (o.has("sourceId")) o.s("sourceId") else IN_FLIGHT,
     )
 
     fun encInFlightMissile(w: JsonW, x: InFlightMissile) {
@@ -895,7 +897,7 @@ object SnapshotCodec {
         conservative = if (o.has("conservative")) o.b("conservative") else false,
         demState = if (o.has("demState")) DemState.valueOf(o.s("demState")) else DemState.WAIT,
         demElapsed = if (o.has("demElapsed")) o.f("demElapsed") else 0f,
-        sourceId = o.s("sourceId"),
+        sourceId = if (o.has("sourceId")) o.s("sourceId") else IN_FLIGHT,
         hitpoints = o.f("hitpoints"),
         radius = o.f("radius"),
         spawnX = if (o.has("spawnX")) o.f("spawnX") else Float.NaN,
