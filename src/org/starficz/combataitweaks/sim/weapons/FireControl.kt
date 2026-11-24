@@ -246,10 +246,14 @@ class FireControl(
         SimDebug.ship?.let { pre -> if (shooter.shipId.startsWith(pre)) SimDebug.firedByWeapon.getOrPut(w) { FloatArray(2) }.let {
             it[0] += 1f; it[1] += w.damage * vsSize } }
         firedBy?.let { m ->
+            // as the trace's fire records count it (TraceRecorder: each projectile's damageAmount when it spawns): no
+            // damage-vs-hull-size bonus (applied on the hit), and a MIRV's warheads when they split ([MissileSim.split]),
+            // not the parent at launch (2026-11-23: a Pegasus' damage-to-capitals 1.2 and its Hydras shot down
+            // before splitting were 20-35 % of its fire excess)
             val mirv = w.missile?.mirv
-            val d = if (mirv != null) mirv.numShots * mirv.sub.damage else w.damage
-            firedDamage = d * vsSize
-            m.getOrPut(shooter.shipId) { FloatArray(steps) }[i] += d * vsSize
+            firedDamage = if (mirv != null) mirv.numShots * mirv.sub.damage else w.damage
+            val row = m.getOrPut(shooter.shipId) { FloatArray(steps) }
+            if (mirv == null) row[i] += w.damage
         }
         val missile = w.missile
         // unguided rockets and torpedoes fly too (straight, from the launch angle): they can miss a target that moves

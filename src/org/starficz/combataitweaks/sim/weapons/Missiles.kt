@@ -74,6 +74,8 @@ class MissileSim(
 
     /** The detached runner's per-shot audit ([FireAudit]); null in the game. */
     var audit: FireAudit? = null
+    /** Damage each shooter fired per step ([FireControl.firedBy]): MIRV warheads count here, when they split. */
+    var firedBy: HashMap<String, FloatArray>? = null
 
     /** Per step: bearing from the target to the nearest powered missile within 600 units closing on it, or NaN. */
     /** Only for omni shields ([FireControl.omniFacing] combines them); empty otherwise. */
@@ -600,6 +602,7 @@ class MissileSim(
     ) {
         val base = f.facing + mirv.arcOffset
         val n = mirv.numShots.coerceAtLeast(1)
+        firedBy?.let { m -> if (i in 0 until steps) m.getOrPut(f.m.sourceId) { FloatArray(steps) }[i] += n * mirv.sub.damage }
         // spawned at the end of step i: simulated from step i + 1
         val start = -((i + 1) * DT)
         val sub = mirv.sub

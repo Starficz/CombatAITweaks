@@ -714,7 +714,7 @@ class VanillaSim(
             val fleet = if (a.owner in 0..1) pdFleetBySide[a.owner] else null
             missiles[a.id] = MissileSim(a.def, a.owner, a.tl, pd = inputs.pointDefense[a.id],
                 fleetPd = if (fleet == null) pdOfSide[a.owner] ?: emptyList() else null)
-                .also { it.pdFleet = fleet; it.audit = audit }
+                .also { it.pdFleet = fleet; it.audit = audit; it.firedBy = firedBy }
         }
         for (m in inputs.missiles) missiles[m.targetId ?: continue]?.launch(m)
         // projectiles already in flight at the snapshot: position, velocity and time left
