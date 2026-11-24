@@ -189,7 +189,7 @@ class VanillaSim(
         /** Its strafe's back-off thresholds ([BackOffTraits.forPersonality]), once (it boxed three floats per strafe step). */
         val backOffTraits = BackOffTraits.forPersonality(personality)
         val reckless = info?.recklessMode == true
-        val aggressive = reckless || personality == "aggressive"
+        val aggressive = reckless || personality == "aggressive" || personality == "reckless"
         val defensive = personality == "steady" || personality == "cautious" || personality == "timid"
         /** DO_NOT_BACK_OFF: captured (all horizon), or set for 5 s by its burn drive's long dash (A.java:570). */
         val doNotBackOffFlag = info?.flags?.contains("DO_NOT_BACK_OFF") == true
@@ -327,6 +327,8 @@ class VanillaSim(
         var slotX = 0f
         var slotY = 0f
         var slotNext = 0f
+        /** Its escort threat (EscortTargetManeuverV3.Óô0000; agent index, -1 none), refreshed with the slot. */
+        var escThreat = -1
         var moveX = 0f
         var moveY = 0f
         var retreatOrder = info?.retreating == true
@@ -1569,6 +1571,9 @@ class VanillaSim(
     internal val field = FieldState(snap)
     /** Each side's AVOID task targets by agent index ([avoided]), resolved on first use. */
     internal val avoidSets = arrayOfNulls<BooleanArray>(2)
+    /** The engine's corner-cheese marks by agent index (until; [cornerCheese]), its next check. */
+    internal var cornerUntil: FloatArray? = null
+    internal var cornerNext = 0f
 
     /** This step's sim time (set by [run] at each step's start): what the hooks without a time argument read. */
     internal var now = 0f

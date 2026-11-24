@@ -247,16 +247,27 @@ internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
     val tf = Math.toRadians(t.body.facing.toDouble())
     val tfx = cos(tf).toFloat(); val tfy = sin(tf).toFloat()
     var behind = (tfx * (a.body.x - t.body.x) + tfy * (a.body.y - t.body.y)) / max(1f, d) < -0.25f
-    // harass: a HARASS assignment, or cautious / timid vs a ship its size or bigger (BasicShipAI.java:947-984)
+    // harass: a HARASS assignment, or cautious / timid / non-combat (isNonCombat(false), unless the target is too) vs
+    // a ship its size or bigger (BasicShipAI.java:947-990)
+    val nc = a.info?.nonCombat == true
+    val tNc = t.info?.nonCombat == true
     val harass0 = (a.info?.assignment == "HARASS" ||
-        ((a.personality == "cautious" || a.personality == "timid") && a.ord() <= t.ord())) && !a.aggressive &&
-        a.info?.automated != true
+        ((a.personality == "cautious" || a.personality == "timid" || nc) && (nc || !tNc) && a.ord() <= t.ord())) &&
+        !a.aggressive && a.info?.automated != true
     if (harass0) a.ventStandoff = false
     // HARASS_MOVE_IN (BasicShipAI.java:1093-1102): behind the target with a friend beyond it, for 3 + size s
     if (harass0 && time >= a.harassMoveInUntil && behind && friendsBeyond(a, t, d) > 0) a.harassMoveInUntil = time + 3f + a.ord()
     val moveIn = harass0 && time < a.harassMoveInUntil
     val harass = harass0 && !moveIn
-    val range = maneuverRange(a, t, harass0, moveIn, time)
+    var range = maneuverRange(a, t, harass0, moveIn, time)
+    // a non-combat ship (isNonCombat(true): carriers, civilians) vs a combat target holds 1,200 outside its reach, at
+    // most 0.9 x its strike wings' range, and doesn't take the safe-vent hold (BasicShipAI.java:1184-1191, 1216-1222,
+    // 1251-1258, RC7): Condors closed 180 su too far (vv4)
+    val ncHold = a.info?.nonCombatOrders == true && (!tNc || (a.info?.carrier != true && t.info?.carrier == true))
+    if (ncHold) {
+        range = min(t.threatRange() + radii + NON_COMBAT_STANDOFF, wingStandoff(a))
+        a.ventStandoff = false
+    }
     val tgtDown = t.disabled(5f, 5f)
     val bearing = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
     val sideReach = 2f * a.ship.collisionRadius + 500f +
@@ -273,6 +284,8 @@ internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
     // keep distance (var155): we outrange it, or harass, or BACK_OFF; not vs a disabled target or in reckless mode
     var keepDist = range > tThreat && tThreat > 0f && !tgtDown
     if (harass) keepDist = true
+    if (ncHold) keepDist = true
+    if (a.info?.nonCombatOrders != true && (t.info?.nonCombat == true || t.retreatOrder)) keepDist = false
     if (a.reckless) keepDist = false
     if (time < a.backOffFlagUntil) keepDist = true
     // B5 cautious advance: enemies outweigh friends toward it, an enemy behind us, an enemy by the target on our side
@@ -757,7 +770,7 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     val helplessT = t.disabled(3f, 4f)
     val cr = a.ship.backOff?.crOffset ?: 0f
     val thr = backOffThreshold(a, t)
-    val corner = a.cornerTarget != null && t.id == a.cornerTarget
+    val corner = a.owner == 1 && cornerCheese(t, time)
     var backOff = time < a.backOffFlagUntil || corner
     if ((a.flux() > 0.9f + 0.2f * cr || a.hard() > thr) && !helplessT) backOff = true
     if (a.badTarget) backOff = true
@@ -829,7 +842,8 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
         hold = max(200f + radii, min(holdBase, turnR))
     }
     // BACK_OFF_MIN_RANGE clamps the hold (movement.md:265): the corner stand-off, a lidar array's ([lidarFlags])
-    if (corner) hold = max(hold, CORNER_STANDOFF + max(0f, a.ship.wingRange - 1500f))
+    // (plus the target's longest wing range over 1,500: N.java:315-323)
+    if (corner) hold = max(hold, CORNER_STANDOFF + max(0f, t.ship.wingRange - 1500f))
     if (time < a.backOffMinUntil) hold = max(hold, a.backOffMinRange)
     val big = a.ship.hullClass == HullClass.CRUISER || a.ship.hullClass == HullClass.CAPITAL
     val engage = ventHold || (!backOff && !a.down()) || (d >= hold && big)
@@ -1088,6 +1102,8 @@ internal fun VanillaSim.aheadOfFriends(a: Agent, t: Agent): Boolean {
     for (f in agents) {
         if (f === a || f.owner != a.owner || !alive(f)) continue
         if (f.target >= 0 && f.target != t.index) continue
+        // not non-combat ships, nor its own escorts (directly or through one escort: OO0O.java:2224-2240)
+        if (f.info?.nonCombatOrders == true || escortsOf(f, a)) continue
         val df = dist(f, t)
         if (df > 4000f) continue
         val w = f.weight()
@@ -1099,6 +1115,14 @@ internal fun VanillaSim.aheadOfFriends(a: Agent, t: Agent): Boolean {
     var thr = when (a.personality) { "cautious" -> 100f; "timid" -> 10f; else -> 300f }
     if (a.def?.shield == ShieldKind.NONE && !a.ship.isPhaseShip) thr *= 0.5f
     return avg - mine > thr && avg > thr
+}
+
+/** [f] escorts [a], directly or by escorting one of its escorts (OO0O.super(Ship, Ship, depth < 2), RC7). */
+internal fun VanillaSim.escortsOf(f: Agent, a: Agent): Boolean {
+    if (f.mv != MV_ESCORT || f.escortee < 0) return false
+    if (f.escortee == a.index) return true
+    val g = agents[f.escortee]
+    return g.mv == MV_ESCORT && g.escortee == a.index
 }
 
 /**
@@ -1483,7 +1507,7 @@ internal fun VanillaSim.leadBearing(a: Agent, t: Agent, proj: Float = a.info?.pr
 private fun VanillaSim.debugManeuver(a: Agent, time: Float) {
     val t = a.target.takeIf { it >= 0 }?.let { agents[it] }
     SimDebug.out("  mv t+%.1f %s mv %d %s left %.1f range %.0f -> %s d %.0f | pos %.0f %.0f v %.0f max %.0f facing %.0f | flux %.2f backOffFlag %s backingOff %s broadside %.0f scan %s".format(
-        time, a.id.take(8), a.mv, if (a.inPursuit) "pursuit" else "strafe", a.maneuverLeft, a.range, t?.id?.take(8) ?: "-",
+        time, a.id.take(8), a.mv, if (a.mv == MV_ESCORT) "escort " + agents[a.escortee].id.take(8) else if (a.inPursuit) "pursuit" else "strafe", a.maneuverLeft, a.range, t?.id?.take(8) ?: "-",
         t?.let { dist(a, it) } ?: 0f, a.body.x, a.body.y, length(a.body.vx, a.body.vy), a.lim.maxSpeed, a.body.facing,
         a.flux(), time < a.backOffFlagUntil, a.backingOff, a.broadside, a.broadsideScan?.joinToString(",") { "%.0f".format(it) }))
 }
@@ -1519,3 +1543,91 @@ internal fun VanillaSim.setExplore(a: Agent, time: Float) {
 
 /** How far ahead the explore move's point lies (under the mobility system's 1,500 far test, over 4 s at top speed). */
 private const val EXPLORE_REACH = 1400f
+
+/** How far outside a combat target's reach a non-combat ship holds (BasicShipAI.java:1186, RC7). */
+private const val NON_COMBAT_STANDOFF = 1200f
+
+/**
+ * OO0O.õ00000 (OO0O.java:163-185, RC7): 0.9 x the shortest range of its wings that aren't support wings (100,000 for a
+ * ship without bays or at 0 CR).
+ */
+private fun wingStandoff(a: Agent): Float {
+    val bays = a.info?.bays ?: return 100000f
+    if (a.ship.cr == 0f) return 100000f   // (cr -1: unknown, older snapshots)
+    var r = 100000f
+    for (b in bays) if (b.role != "SUPPORT" && b.range > 0f) r = min(r, 0.9f * b.range)
+    return r
+}
+
+// ---------------------------------------------------------------------------------------------- corner cheese
+
+/**
+ * The engine's "very recent corner cheese" targets (CombatEngine.checkCornerCheese, CombatEngine.java:3036-3113, RC7):
+ * every 0.5-0.9 s, unless the enemy side (owner 1) outnumbers the player side by too little (its count <= 3, or not
+ * above the player's), each player-side ship that is no frigate, carrier or non-combat ship, not an AVOID target,
+ * not retreating, in a map corner ([inCorner]), not surrounded ([surrounded]) and outnumbered within 7,500 (or near a
+ * bigger enemy combat ship: [couldSurround]) is marked for 1-2 s. Seeded from the captured flag: a vanilla ship
+ * standing off its target marks that target for 1-2 s. Not modelled: the enemy side's full retreat.
+ */
+internal fun VanillaSim.cornerCheese(t: Agent, time: Float): Boolean {
+    val until = cornerUntil ?: FloatArray(agents.size) { -1f }.also { u ->
+        cornerUntil = u
+        for (a in agents) a.cornerTarget?.let { id -> agents.firstOrNull { it.id == id }?.let { u[it.index] = 1f + roll(a, 0f, 41) } }
+        cornerNext = 0.5f + 0.4f * cornerRoll(time)
+    }
+    if (time >= cornerNext) {
+        cornerNext = time + 0.5f + 0.4f * cornerRoll(time)
+        var n1 = 0; var n0 = 0
+        for (e in agents) if (alive(e) && !e.retreatOrder && !e.ship.isFighter) { if (e.owner == 1) n1++ else if (e.owner == 0) n0++ }
+        if (n1 > 3 && n0 < n1) {
+            val avoid = avoided(1)
+            for (s in agents) {
+                if (s.owner != 0 || !alive(s) || s.retreatOrder || s.ship.isFighter || s.ship.hullClass == HullClass.FRIGATE) continue
+                if (s.info?.nonCombat == true || s.info?.carrier == true || avoid?.get(s.index) == true) continue
+                val margin = when (s.ship.hullClass) { HullClass.CAPITAL -> 2500f; HullClass.CRUISER -> 2000f; else -> 1750f }
+                if (inCorner(s.body.x, s.body.y, margin) && !surrounded(s) && couldSurround(s)) until[s.index] = time + 1f + cornerRoll(time + s.index)
+            }
+        }
+    }
+    return time < until[t.index]
+}
+
+/** A deterministic 0..1 roll for the engine's corner timers. */
+private fun VanillaSim.cornerRoll(time: Float): Float = ((hash("corner" + (time * 1000f).toInt()) % 1000 + 1000) % 1000) / 1000f
+
+/** CombatEngine.isInCorner (CombatEngine.java, RC7): within 2 x [margin] of a corner (summed edge distances), or 1,000 of an edge. */
+internal fun VanillaSim.inCorner(x: Float, y: Float, margin: Float): Boolean {
+    val hw = snap.mapHalfW; val hh = snap.mapHalfH
+    if (hw <= 0f || hh <= 0f) return false
+    val dx0 = x + hw; val dx1 = hw - x; val dy0 = y + hh; val dy1 = hh - y
+    val m2 = 2f * margin
+    if (dx0 + dy0 < m2 || dx1 + dy0 < m2 || dx0 + dy1 < m2 || dx1 + dy1 < m2) return true
+    return dx0 < 1000f || dx1 < 1000f || dy0 < 1000f || dy1 < 1000f
+}
+
+/** CombatEngine.isSurrounded: the enemy combat ships within 2,500 spread over more than 140 deg (as seen from [s]). */
+private fun VanillaSim.surrounded(s: Agent): Boolean {
+    var spread = 0f
+    for (e in agents) {
+        if (e.owner == s.owner || e.owner !in 0..1 || !alive(e) || e.retreatOrder || e.ship.isFighter || e.info?.nonCombatOrders == true || dist(s, e) > 2500f) continue
+        val b1 = angleOf(e.body.x - s.body.x, e.body.y - s.body.y)
+        for (f in agents) {
+            if (f.owner != e.owner || !alive(f) || f.retreatOrder || f.ship.isFighter || f.info?.nonCombatOrders == true || dist(s, f) > 2500f) continue
+            spread = max(spread, abs(shortestRotation(b1, angleOf(f.body.x - s.body.x, f.body.y - s.body.y))))
+        }
+    }
+    return spread > 140f
+}
+
+/** CombatEngine.couldPotentiallySurround: within 7,500 a bigger enemy combat ship, or enemies >= its friends + 3. */
+private fun VanillaSim.couldSurround(s: Agent): Boolean {
+    var foes = 0; var friends = 0
+    for (e in agents) {
+        if (!alive(e) || e.retreatOrder || e.ship.isFighter || e.info?.nonCombatOrders == true || e.owner !in 0..1 || dist(s, e) >= 7500f) continue
+        if (e.owner != s.owner) {
+            foes++
+            if (e.info?.nonCombat != true && e.ord() > s.ord()) return true
+        } else if (e !== s) friends++
+    }
+    return foes >= friends + 3
+}
