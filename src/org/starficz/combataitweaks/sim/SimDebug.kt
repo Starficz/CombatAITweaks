@@ -10,6 +10,15 @@ object SimDebug {
     @Volatile @JvmField var ship: String? = null
     /** Per weapon of the debug ship: [shots, damage] fired in the current sim run (thread-confined: one replay thread). */
     @JvmField val firedByWeapon = java.util.IdentityHashMap<SimWeapon, FloatArray>()
+    /** Every ship's defence outcome with detail (shield up, shield flux: REPLAY_SHIPDUMP), not CAT ships' only. */
+    @Volatile @JvmField var detailAll = false
+    /**
+     * REPLAY_SHIPDUMP: raw that landed past the shield, by "shipId|reason" (vent, ovl, phase, arc: up but missed, or the
+     * shield AI's reason it is down: [downWhy]); null: off. Thread-confined (one replay thread).
+     */
+    @JvmField var downRaw: HashMap<String, FloatArray>? = null
+    /** Each ship's shield AI reason its shield is down this step (with [downRaw] only). */
+    @JvmField val downWhy = HashMap<String, String>()
     /** Where the lines go. */
     @JvmField var out: (String) -> Unit = { println(it) }
     /**

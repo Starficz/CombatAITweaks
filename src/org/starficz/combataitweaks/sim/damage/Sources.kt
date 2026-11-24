@@ -94,6 +94,26 @@ class SourceMods private constructor(shooter: SimShooter) {
             return if (neutral) null else SourceMods(shooter)
         }
 
+        /**
+         * [hit]'s raw damage as the trace's hit records count it (TraceRecorder's DamageTakenModifier reads
+         * DamageAPI.getDamage()): Ship.applyDamage runs the damage-dealt listeners (Energy Weapon Mastery, Ranged
+         * Specialization: [dealt]) and then the damage-taken listeners before applyDamageInner, and only
+         * applyDamageInner puts on the shooter's damage-vs-hull-size bonus (Ship.java:4302-4313, 4422-4450, RC7). The
+         * sim's hits carry that bonus from the shot ([FireControl], target class [targetClass]) and its dealt listeners
+         * only at the target ([DefenseResolver]): the replay's landed / raw audit takes the one off and puts the other on.
+         * (MIRV warheads and snapshot shots carry no bonus in the sim: those from a shooter with one count low here.)
+         */
+        fun traceRaw(hit: Hit, shooter: SimShooter?, targetClass: HullClass?, mods: SourceMods?, tx: Float, ty: Float,
+                     radius: Float): Float {
+            var d = hit.damage
+            if (shooter != null && targetClass != null) {
+                val vs = shooter.damageVsSize.getOrElse(targetClass.ordinal) { 1f }
+                if (vs > 0f) d /= vs
+            }
+            if (mods != null) d *= mods.dealt(hit, tx, ty, radius)
+            return d
+        }
+
         /** The mods of every shooter that has some, by ship id; null when none has any. */
         fun map(shooters: List<SimShooter>): HashMap<String, SourceMods>? {
             var out: HashMap<String, SourceMods>? = null

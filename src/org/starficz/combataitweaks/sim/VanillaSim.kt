@@ -174,7 +174,7 @@ class VanillaSim(
         val moduleTls = modules.associate { it.id to Timeline(steps) }
         val stepper = def?.let {
             DefenseResolver(it, inputs.rules, tl, omni, moduleTls, spreadHits = true, sources = sourceMods)
-                .Stepper(ShieldPlan.NORMAL, id in snap.cat,
+                .Stepper(ShieldPlan.NORMAL, id in snap.cat || SimDebug.detailAll,
                     if (id in snap.cat) catPolicy.ventAt(id) else NEVER,
                     // the game vents a CAT ship only from Tuning.noFlux (the vent test's gate)
                     Tuning.noFlux,
@@ -847,8 +847,11 @@ class VanillaSim(
                         agentById[h.sourceId]?.let { it.dealtAllSum += h.damage }
                         dealtAllBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += h.damage
                         if (h.delivery != Delivery.BEAM) {
-                            a.rawSum += h.damage
-                            landedBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += h.damage
+                            // the audit's raw / landed (Result.raw / landed: the replay alone reads them) as the trace counts it
+                            val tr = SourceMods.traceRaw(h, inputs.shooterById[h.sourceId], a.def?.hullClass,
+                                sourceMods?.get(h.sourceId), a.body.x, a.body.y, hr)
+                            a.rawSum += tr
+                            landedBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += tr
                             audit?.landed(h, landStep, steps, st.shieldUp, a.id)
                         }
                         next = h
