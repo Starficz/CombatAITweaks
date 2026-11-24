@@ -29,6 +29,11 @@ object SimDebug {
      * prefix", "-" none; null: not run that step). Thread-confined; null: off.
      */
     @JvmField var attackLog: HashMap<String, Array<String?>>? = null
+    /**
+     * The runner's REPLAY_SHIPDUMP diagnostics: per ship id, its maneuver every 0.5 s (b backing off, P pursuit, s strafe,
+     * e escort, m move, r retreat, - none; null: not run that step). Thread-confined; null: off.
+     */
+    @JvmField var mvLog: HashMap<String, CharArray>? = null
     /** Where the lines go. */
     @JvmField var out: (String) -> Unit = { println(it) }
     /**

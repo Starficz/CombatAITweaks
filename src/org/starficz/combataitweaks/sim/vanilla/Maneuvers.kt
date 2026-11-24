@@ -1,5 +1,6 @@
 package org.starficz.combataitweaks.sim.vanilla
 
+import kotlin.math.roundToInt
 import java.util.PriorityQueue
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -57,6 +58,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
     }
     if (a.maneuverLeft <= 0f || tgtGone) pickManeuver(a, time)
     SimDebug.ship?.let { pre -> if (a.id.startsWith(pre) && ((time / DT).toInt() % 10 == 0)) debugManeuver(a, time) }
+    SimDebug.mvLog?.let { log -> mvLogStep(log, a, time) }
     when (a.mv) {
         MV_RETREAT -> { retreatMove(a, time); return }
         MV_ESCORT -> { escortMove(a, time); return }
@@ -949,7 +951,7 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     if (time < a.backOffMinUntil) hold = max(hold, a.backOffMinRange)
     val big = a.ship.hullClass == HullClass.CRUISER || a.ship.hullClass == HullClass.CAPITAL
     val engage = ventHold || (!backOff && !a.down()) || (d >= hold && big)
-    a.backingOff = !engage || backOff
+    a.backingOff = backingOffFlag(backOff, fluxDisadv, ventHold)
     SimDebug.ship?.let { pre -> if (a.id.startsWith(pre) && ((time / DT).toInt() % 10 == 0)) SimDebug.out(
         "  strafe t+%.1f %s -> %s d %.0f hold %.0f backOff %s (flag %s, flux %.2f hard %.2f thr %.2f, badTarget %s, enemiesBehind %s covers %s fluxDisadv %s inDanger %s) engage %s ventHold %s".format(
         time, a.id.take(8), t.id.take(8), d, hold, backOff, time < a.backOffFlagUntil, a.flux(), a.hard(), thr, a.badTarget,
@@ -957,6 +959,14 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     mobility(a, time, if (engage) d > hold + 500f else inEnemyReach(a))
     strafeMove(a, t, time, d, hold, blast, engage, backOff, helplessT, covers, fluxDisadv)
 }
+
+/**
+ * The strafe's BACKING_OFF flag (set with DO_NOT_PURSUE): a back-off or a flux disadvantage, unless the ship engages
+ * anyway in the safe-vent hold or as a phase ship beyond half its hold (StrafeTargetManeuverV2.java:1032-1041, RC7).
+ * Not "not engaged": a flux disadvantage alone sets it, and a phase ship closing in never has it (trace shares per hull
+ * now match: Pegasus 0.09 -> 0.22, real 0.24; Harbinger 0.41 -> 0.03, real 0.04).
+ */
+internal fun backingOffFlag(backOff: Boolean, fluxDisadv: Boolean, ventHold: Boolean) = (backOff || fluxDisadv) && !ventHold
 
 /**
  * The strafe's movement (StrafeTargetManeuverV2.java:1197-1427, RC7): engaged, the helpless rush, the close-in band
@@ -1624,6 +1634,23 @@ internal fun VanillaSim.leadBearing(a: Agent, t: Tgt, proj: Float = a.info?.proj
     if (spd <= 10f) spd = 20f
     val lt = ((dp - close * (dp / spd)) / spd).coerceIn(0f, 10f)
     return angleOf(t.body.x + rvx * lt - a.body.x, t.body.y + rvy * lt - a.body.y)
+}
+
+/**
+ * [SimDebug.mvLog]: the maneuver every 0.5 s as one letter; 'b' when it backed off at any step of the last 0.5 s (the
+ * trace's BACKING_OFF flag lasts ShipwideAIFlags.FLAG_DURATION, 0.5 s, after its last set).
+ */
+private fun VanillaSim.mvLogStep(log: HashMap<String, CharArray>, a: Agent, time: Float) {
+    val i = (time / DT).roundToInt()
+    val row = log.getOrPut(a.id) { CharArray(steps / 10 + 1) { ' ' } }
+    val k = (i + 9) / 10
+    if (k >= row.size) return
+    if (a.backingOff && a.mv != MV_RETREAT && a.mv != MV_ESCORT && a.mv != MV_MOVE) row[k] = 'b'
+    if (i % 10 != 0 || row[k] == 'b') return
+    row[k] = when (a.mv) {
+        MV_RETREAT -> 'r'; MV_ESCORT -> 'e'; MV_MOVE -> 'm'
+        else -> if (a.target < 0 && a.ftgt < 0) '-' else if (a.inPursuit) 'P' else 's'
+    }
 }
 
 /** The debug ship's maneuver every 0.5 s (SimDebug.ship; the runner's REPLAY_DEBUG_SHIP): kind, target, range, motion. */
