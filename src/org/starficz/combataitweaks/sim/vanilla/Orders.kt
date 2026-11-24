@@ -222,7 +222,8 @@ internal fun VanillaSim.autoEscort(a: Agent, time: Float): Boolean {
     val inf = a.info ?: return false
     if (inf.fullAssault || inf.assignment == "INTERCEPT" || (inf.assignment == "STRIKE" && !inf.carrier)) return false
     val carrier = inf.carrier && !inf.noAutoEscort
-    if (!carrier && (a.aggressive || needsHelp(a, null, time))) return false
+    // (a reckless personality, not only reckless mode, and a non-combat ship: BasicShipAI.java:1013-1017)
+    if (!carrier && (a.aggressive || a.personality == "reckless" || inf.nonCombatOrders || needsHelp(a, null, time))) return false
     if (carrier && inf.assignment == "SEARCH_AND_DESTROY") return false
     for (o in agents) if (o.owner == a.owner && o.mv == MV_ESCORT && o.escortee == a.index && alive(o)) return false
     var best = -1; var bestD = Float.MAX_VALUE
@@ -235,7 +236,10 @@ internal fun VanillaSim.autoEscort(a: Agent, time: Float): Boolean {
         if (carrier) {
             var escorts = 0
             for (o in agents) if (o !== a && o.owner == a.owner && o.mv == MV_ESCORT && o.escortee == x.index && alive(o)) escorts++
-            if (escorts >= 1 || x.ord() + 1 < a.ord()) continue
+            // not a non-combat ship (a carrier hull without COMBAT: a Condor), nor a carrier that is escorting itself
+            // (OO0O.java:2423-2434; the 'void.super' there is N.oo0000 in the skill's decompile)
+            if (escorts >= 1 || x.ord() + 1 < a.ord() || x.info?.nonCombat == true) continue
+            if (x.info?.carrier == true && x.mv == MV_ESCORT) continue
             ok = true
         } else if (nearestHelper(x) != a.index) continue
         if (ok && d < bestD) { best = x.index; bestD = d }
@@ -279,33 +283,57 @@ internal fun VanillaSim.setMoveTo(a: Agent, x: Float, y: Float, dur: Float) {
     a.maneuverLeft = max(0.5f, dur + jitter(a, 0f))
 }
 
-/** Which way the escortee faces its business (EscortTargetManeuverV3.õo0000): toward its target, else its facing. */
-private fun VanillaSim.escortFacing(e: Agent): Float {
-    val t = targetOf(e)
-    return if (t >= 0) angleOf(agents[t].body.x - e.body.x, agents[t].body.y - e.body.y) else e.body.facing
+/**
+ * The escort's threat (EscortTargetManeuverV3.Òo0000 / Öo0000, RC7, on its 0.5-0.7 s refresh): enemy ships at most two
+ * sizes smaller (destroyers always) whose distance to the escort, less 0.7 x both radii, is inside the larger of their
+ * threat range + 100 and its longest gun + 100 (at least 500); else the nearest enemy to the escort. Simplified: of
+ * several, the nearest to the escortee (vanilla takes the one bordering the widest gap in the threats' arc).
+ */
+private fun VanillaSim.escortThreat(a: Agent, e: Agent): Int {
+    val reach = max(500f, (a.ranges?.gun ?: 0f) + 100f)
+    var best = -1; var bestD = Float.MAX_VALUE
+    for (o in agents) {
+        if (o.owner == a.owner || o.owner !in 0..1 || !alive(o)) continue
+        if (o.ord() < a.ord() - 2 && o.ship.hullClass != HullClass.DESTROYER) continue
+        if (dist(a, o) - 0.7f * (a.ship.collisionRadius + o.ship.collisionRadius) >= max(o.threatRange() + 100f, reach)) continue
+        val d = dist(e, o)
+        if (d < bestD) { bestD = d; best = o.index }
+    }
+    return if (best >= 0) best else nearestEnemy(a, 0)
+}
+
+/** Which way the escort places itself and keeps pace (EscortTargetManeuverV3.õo0000): toward its threat, else the escortee's facing. */
+private fun VanillaSim.escortFacing(a: Agent, e: Agent): Float {
+    val t = a.escThreat.takeIf { it >= 0 && alive(agents[it]) } ?: return e.body.facing
+    return angleOf(agents[t].body.x - e.body.x, agents[t].body.y - e.body.y)
 }
 
 /**
- * The escort (EscortTargetManeuverV3.java, RC7): a slot around the escortee (12 at +-15..165 deg from where it faces,
- * at both radii + 400; 700 for a ship escorting on its own initiative), the least crowded (friendly ships within 500)
- * then the nearest, re-picked every 1-2 s; beyond 200 of it, full speed there; within 100, keep with the escortee
- * (brake when it is still). It faces the enemy nearest the escortee within its gun range + radius + 100 (lead
- * point), else the way the escortee faces. Not modelled: the gap search on the way, slot hand-off between escorts.
+ * The escort (EscortTargetManeuverV3.java, RC7): every 0.5-0.7 s its threat ([escortThreat]) and a slot around the
+ * escortee ([pickSlot]); beyond 200 of the slot, full speed there; within 100, keep with the escortee along the threat
+ * direction at its speed (brake when it is still). It faces the enemy nearest the escortee within its gun range +
+ * radius + 100 (lead point), else (within 1000 + radii of the escortee) the threat direction, else the escortee. Not
+ * modelled: the gap search on the way, slot hand-off between escorts.
  */
 internal fun VanillaSim.escortMove(a: Agent, time: Float) {
     val e = agents[a.escortee]
     val dt = DT * a.tm()
-    if (time >= a.slotNext) { a.slotNext = time + 1f + roll(a, time, 10); pickSlot(a, e) }
+    if (time >= a.slotNext) {
+        a.slotNext = time + 0.5f + 0.2f * roll(a, time, 10)
+        a.escThreat = escortThreat(a, e)
+        pickSlot(a, e, time)
+    }
     val px = e.body.x + a.slotX; val py = e.body.y + a.slotY
     val dp = length(px - a.body.x, py - a.body.y)
     val cmd = strafeCmd
     cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    val ef = escortFacing(a, e)
     if (dp > 200f) moveInDirection(a, angleOf(px - a.body.x, py - a.body.y), cmd)
     else if (dp < 100f) {
         if (e.body.speed < 10f && a.body.speed > 5f) cmd.decel = true
         else {
-            val ef = Math.toRadians(escortFacing(e).toDouble())
-            if (cos(ef).toFloat() * a.body.vx + sin(ef).toFloat() * a.body.vy < e.body.speed) moveInDirection(a, escortFacing(e), cmd)
+            val er = Math.toRadians(ef.toDouble())
+            if (cos(er).toFloat() * a.body.vx + sin(er).toFloat() * a.body.vy < e.body.speed) moveInDirection(a, ef, cmd)
         }
     }
     var threat: Agent? = null; var td = (a.ranges?.gun ?: 0f) + a.ship.collisionRadius + 100f
@@ -316,28 +344,68 @@ internal fun VanillaSim.escortMove(a: Agent, time: Float) {
     }
     a.backingOff = false
     mobility(a, time, dp > 1500f)
-    val face = aitOverrideFacing(a, e, threat?.let { leadBearing(a, it) } ?: escortFacing(e))
+    val idle = if (dist(a, e) <= radii(a, e) + 1000f) ef else angleOf(e.body.x - a.body.x, e.body.y - a.body.y)
+    val face = aitOverrideFacing(a, e, threat?.let { leadBearing(a, it) } ?: idle)
     applyAndTurn(a, cmd, face, dt, time, threat?.let { bearingRate(a, it) } ?: 0f)
 }
 
-private fun VanillaSim.pickSlot(a: Agent, e: Agent) {
-    val base = escortFacing(e)
+/** The ship escort's 12 slot offsets from the threat direction, in vanilla's order (EscortTargetManeuverV3.java:420-432). */
+private val SLOT_OFFSETS = floatArrayOf(135f, -135f, 105f, -105f, 45f, -45f, 15f, -15f, 75f, -75f, 165f, -165f)
+
+/** OO0O.super(Ship, Vector2f, Vector2f, float) (OO0O.java:1481-1492): ([px], [py]) within [r] of ([cx], [cy]), or that point in the way there. */
+internal fun slotBlocked(ax: Float, ay: Float, px: Float, py: Float, cx: Float, cy: Float, r: Float): Boolean {
+    if (length(px - cx, py - cy) < r) return true
+    val dc = max(100f, length(cx - ax, cy - ay))
+    val dpp = max(100f, length(px - ax, py - ay))
+    val arc = min(150f, Math.toDegrees((r * 2f / dc).toDouble()).toFloat())
+    return dc < dpp && abs(shortestRotation(angleOf(cx - ax, cy - ay), angleOf(px - ax, py - ay))) <= arc / 2f
+}
+
+/**
+ * The slot (EscortTargetManeuverV3.Óo0000, RC7, ships): 12 points around the escortee (+-15..165 deg off the threat
+ * direction, at both radii + 400; 700 for a ship that is neither ordered to escort nor a carrier). Free ones: no
+ * friendly destroyer-or-bigger (its size or bigger) within 500, the escortee (its radius + 150) not in the way and not
+ * in front of it (the point the slot distance ahead of its facing, within the slot range). A ship holding back (a
+ * carrier, non-combat, timid, flux over 0.9, overloaded / venting, BACK_OFF) takes the free slot farthest from its
+ * threat; the others the free slot nearest the threat direction +-60 (+ 0.01 x its distance from the escort). None
+ * free: the least occupied. Not modelled: the threat-gap shift of those +-60 points, the hard-flux back-off.
+ */
+internal fun VanillaSim.pickSlot(a: Agent, e: Agent, time: Float) {
+    val base = escortFacing(a, e)
     val assigned = orderEscortee(a) == e.index
-    val r = a.ship.collisionRadius + e.ship.collisionRadius + (if (assigned || a.info?.carrier == true) 300f else 600f) +
-        100f + (if (a.ship.reallyPhaseShip ?: a.ship.isPhaseShip) 100f else 0f)  // isReallyPhaseShip (EscortTargetManeuverV3.java:440)
-    var bestOcc = Int.MAX_VALUE; var bestD = Float.MAX_VALUE
+    val carrier = a.info?.carrier == true && a.info.noAutoEscort != true
+    val r0 = (if (assigned || carrier) 300f else 600f) + 100f + (if (a.ship.reallyPhaseShip ?: a.ship.isPhaseShip) 100f else 0f)
+    val r = a.ship.collisionRadius + e.ship.collisionRadius + r0
+    val ef = Math.toRadians(e.body.facing.toDouble())
+    val fx = e.body.x + cos(ef).toFloat() * r; val fy = e.body.y + sin(ef).toFloat() * r
+    val tIdx = a.escThreat.takeIf { it >= 0 && alive(agents[it]) }
+    val back = carrier || a.info?.nonCombatOrders == true || a.personality == "timid" || a.flux() > 0.9f || a.down() ||
+        time < a.backOffFlagUntil
+    val p1 = Math.toRadians((base + 60f).toDouble()); val p2 = Math.toRadians((base - 60f).toDouble())
+    var pick = -1; var pickKey = Float.MAX_VALUE
+    var fallback = 0; var fallbackOcc = Int.MAX_VALUE
     for (k in 0 until 12) {
-        val off = (if (k % 2 == 0) 1f else -1f) * (15f + 30f * (k / 2))
-        val ang = Math.toRadians((base + off).toDouble())
-        val sx = cos(ang).toFloat() * r; val sy = sin(ang).toFloat() * r
+        val ang = Math.toRadians((base + SLOT_OFFSETS[k]).toDouble())
+        val gx = e.body.x + cos(ang).toFloat() * r; val gy = e.body.y + sin(ang).toFloat() * r
         var occ = 0
         for (o in agents) {
             if (o === a || o === e || o.owner != a.owner || !alive(o) || o.ord() < max(3, a.ord())) continue
-            if (length(o.body.x - e.body.x - sx, o.body.y - e.body.y - sy) < 500f) occ++
+            if (length(o.body.x - gx, o.body.y - gy) < 500f) occ++
         }
-        val d = length(e.body.x + sx - a.body.x, e.body.y + sy - a.body.y)
-        if (occ < bestOcc || (occ == bestOcc && d < bestD)) { bestOcc = occ; bestD = d; a.slotX = sx; a.slotY = sy }
+        if (occ < fallbackOcc) { fallbackOcc = occ; fallback = k }
+        if (occ > 0 || slotBlocked(a.body.x, a.body.y, gx, gy, e.body.x, e.body.y, e.ship.collisionRadius + 150f) ||
+            slotBlocked(a.body.x, a.body.y, gx, gy, fx, fy, r0)) continue
+        val key = when {
+            tIdx == null -> if (back) abs(k - 6).toFloat() else k.toFloat()
+            back -> -length(gx - agents[tIdx].body.x, gy - agents[tIdx].body.y)
+            else -> min(length(gx - e.body.x - cos(p1).toFloat() * r, gy - e.body.y - sin(p1).toFloat() * r),
+                length(gx - e.body.x - cos(p2).toFloat() * r, gy - e.body.y - sin(p2).toFloat() * r)) +
+                0.01f * length(gx - a.body.x, gy - a.body.y)
+        }
+        if (key < pickKey) { pickKey = key; pick = k }
     }
+    val ang = Math.toRadians((base + SLOT_OFFSETS[if (pick >= 0) pick else fallback]).toDouble())
+    a.slotX = cos(ang).toFloat() * r; a.slotY = sin(ang).toFloat() * r
 }
 
 /** A move to a point (maneuvers ooOO / ooOo, RC7): full speed there, facing the way it goes. */

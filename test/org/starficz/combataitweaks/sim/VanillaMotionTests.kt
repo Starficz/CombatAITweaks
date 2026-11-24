@@ -5,7 +5,12 @@ package org.starficz.combataitweaks.sim
 // escape heading, the map's push-back at its edges.
 
 import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.vanilla.MV_ESCORT
 import org.starficz.combataitweaks.sim.vanilla.MV_MOVE
+import org.starficz.combataitweaks.sim.vanilla.autoEscort
+import org.starficz.combataitweaks.sim.vanilla.cornerCheese
+import org.starficz.combataitweaks.sim.vanilla.pickSlot
+import org.starficz.combataitweaks.sim.vanilla.slotBlocked
 import org.starficz.combataitweaks.sim.vanilla.escapeHeading
 import org.starficz.combataitweaks.sim.vanilla.fallbackTarget
 import org.starficz.combataitweaks.sim.vanilla.missileAvoidScan
@@ -31,6 +36,10 @@ internal fun vanillaMotionTests() {
     travelDriveTests()
     threatFadeTests()
     fighterScanTests()
+    autoEscortTests()
+    escortSlotTests()
+    nonCombatStandoffTests()
+    cornerCheeseTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -303,4 +312,110 @@ private fun fighterScanTests() {
     }
     check(scanned(800f) > 0f, "weapon scan: a hostile fighter's gun in reach counts")
     check(scanned(6000f) == 0f, "weapon scan: one beyond the scan range doesn't")
+}
+
+/**
+ * Three friendly destroyers ([cHull] for C) and an enemy destroyer 3,000 north of the first: "A" (vanilla [aInfo]) at the origin,
+ * "B" 500 east of the origin and "C" 1,200 south of it ([bInfo], [cInfo]); A at ([ax], [ay]); 100 s into the battle.
+ */
+private fun escortScene(aInfo: VanillaInfo, bInfo: VanillaInfo, cInfo: VanillaInfo, ax: Float = 0f, ay: Float = 0f,
+                        cHull: HullClass = HullClass.DESTROYER): VanillaSim {
+    val ships = listOf(
+        ship("A", owner = 0, x = ax, y = ay, hull = HullClass.DESTROYER, radius = 60f, maxSpeed = 60f),
+        ship("B", owner = 0, x = 500f, hull = HullClass.DESTROYER, radius = 60f, maxSpeed = 60f),
+        ship("C", owner = 0, y = -1200f, facing = 90f, hull = cHull, radius = 60f, maxSpeed = 60f),
+        ship("E", owner = 1, y = 3000f, hull = HullClass.DESTROYER, radius = 60f, maxSpeed = 60f),
+    )
+    val snap = Snapshot(
+        time = 100f, ships = ships, params = SimParams(20), targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
+        inputs = DamageInputs(emptyList(), emptyList(), emptyList(),
+            ships.associate { it.id to motionDef(it.id, it.owner, HullClass.DESTROYER, 60f) }, DamageRules()),
+        cat = emptySet(), vanilla = mapOf("A" to aInfo, "B" to bInfo, "C" to cInfo), mapHalfW = 9000f, mapHalfH = 9000f,
+    )
+    return VanillaSim(snap)
+}
+
+private fun escortInfo(carrier: Boolean, nonCombat: Boolean, personality: String = "steady") = VanillaInfo(
+    personality = personality, recklessMode = false, weapons = listOf(gun(500f)), threatRange = 600f,
+    projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f,
+    carrier = carrier, nonCombat = nonCombat, nonCombatOrders = nonCombat)
+
+private fun autoEscortTests() {
+    // a carrier escorts the nearest combat friendly its size or bigger, not a non-combat one (a Condor) nearer to it
+    // (OO0O.java:2423-2434, RC7)
+    val condor = escortInfo(carrier = true, nonCombat = true)
+    val s = escortScene(condor, condor, escortInfo(carrier = false, nonCombat = false))
+    val a = s.agents.first { it.id == "A" }
+    check(with(s) { autoEscort(a, 0f) } && s.agents[a.escortee].id == "C", "auto-escort: a carrier skips a non-combat ally for a combat one") {
+        "mv ${a.mv} escortee ${if (a.escortee >= 0) s.agents[a.escortee].id else "-"}"
+    }
+    // nor a carrier that is itself escorting (N.oo0000 in the skill's decompile)
+    val s2 = escortScene(condor, condor, escortInfo(carrier = true, nonCombat = false))
+    val c2 = s2.agents.first { it.id == "C" }
+    c2.mv = MV_ESCORT; c2.escortee = s2.agents.first { it.id == "B" }.index
+    val a2 = s2.agents.first { it.id == "A" }
+    check(!with(s2) { autoEscort(a2, 0f) }, "auto-escort: a carrier doesn't escort a carrier that is escorting") { "escortee ${a2.escortee}" }
+    // a reckless officer (personality, not only reckless mode) never escorts on its own initiative (BasicShipAI.java:1013-1017),
+    // a steady one does: C as a capital always needs help
+    for (pers in listOf("steady", "reckless")) {
+        val s3 = escortScene(escortInfo(false, false, pers), escortInfo(false, false), escortInfo(false, false), ay = -600f,
+            cHull = HullClass.CAPITAL)
+        val a3 = s3.agents.first { it.id == "A" }
+        val big = s3.agents.first { it.id == "C" }
+        val ok = with(s3) { autoEscort(a3, 0f) }
+        check(ok == (pers == "steady") && (!ok || a3.escortee == big.index), "auto-escort: $pers officer ${if (pers == "steady") "escorts" else "doesn't escort"} a capital") { "ok $ok" }
+    }
+}
+
+private fun escortSlotTests() {
+    // the slot test: ship at the origin, a point 500 east with a 200 radius
+    check(slotBlocked(0f, 0f, 1000f, 0f, 500f, 0f, 200f), "escort slot: a point on the way blocks the slot past it")
+    check(!slotBlocked(0f, 0f, 0f, 1000f, 500f, 0f, 200f), "escort slot: a point off the way doesn't")
+    check(slotBlocked(0f, 0f, 550f, 0f, 500f, 0f, 200f), "escort slot: a slot within the radius is blocked")
+    // a carrier escorting C (facing north, the enemy 4,200 north of it) takes the free slot farthest from the threat
+    // (behind C); a steady non-carrier one near the threat direction +-60 (EscortTargetManeuverV3.Óo0000, RC7)
+    for (carrier in listOf(true, false)) {
+        val s = escortScene(escortInfo(carrier = carrier, nonCombat = carrier), escortInfo(false, false), escortInfo(false, false),
+            ax = 2000f, ay = -1200f)
+        val a = s.agents.first { it.id == "A" }
+        val c = s.agents.first { it.id == "C" }
+        a.escortee = c.index; a.escThreat = s.agents.first { it.id == "E" }.index
+        with(s) { pickSlot(a, c, 0f) }
+        if (carrier) check(a.slotY < -0.5f * kotlin.math.hypot(a.slotX, a.slotY), "escort slot: a carrier hides behind the escortee") { "slot ${a.slotX} ${a.slotY}" }
+        else check(a.slotY > 0f, "escort slot: a combat escort takes a slot toward the threat") { "slot ${a.slotX} ${a.slotY}" }
+    }
+}
+
+private fun nonCombatStandoffTests() {
+    // a non-combat ship (a Condor) vs a combat target holds 1,200 outside its reach (BasicShipAI.java:1184-1258, RC7)
+    val s = escortScene(escortInfo(carrier = false, nonCombat = true), escortInfo(false, false), escortInfo(false, false))
+    val a = s.agents.first { it.id == "A" }
+    with(s) { pickManeuver(a, 0f) }
+    check(a.mv == 0 && a.range > 1800f, "non-combat standoff: the strafe range is the target's reach + radii + 1,200") { "mv ${a.mv} range ${a.range}" }
+}
+
+/** A player-side cruiser at ([x], [y]) and five enemy destroyers 2,000 north-east of it, on an 18,000 square map. */
+private fun cornerScene(x: Float, y: Float): VanillaSim {
+    val ships = listOf(ship("P", owner = 0, x = x, y = y, hull = HullClass.CRUISER, radius = 120f)) +
+        (0 until 5).map { k -> ship("E$k", owner = 1, x = x + 1400f + 60f * k, y = y + 1400f - 60f * k, hull = HullClass.DESTROYER, radius = 60f) }
+    val snap = Snapshot(
+        time = 300f, ships = ships, params = SimParams(20), targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
+        inputs = DamageInputs(emptyList(), emptyList(), emptyList(),
+            ships.associate { it.id to motionDef(it.id, it.owner, it.hullClass, it.collisionRadius) }, DamageRules()),
+        cat = emptySet(), vanilla = emptyMap(), mapHalfW = 9000f, mapHalfH = 9000f,
+    )
+    return VanillaSim(snap)
+}
+
+private fun cornerCheeseTests() {
+    // CombatEngine.checkCornerCheese (RC7): a player cruiser in a corner, outnumbered and not surrounded, is marked for
+    // 1-2 s; one in mid-map isn't; the mark runs out once it leaves the corner
+    val s = cornerScene(-8500f, -8500f)
+    val p = s.agents.first { it.id == "P" }
+    check(with(s) { cornerCheese(p, 1f) }, "corner cheese: an outnumbered cruiser in a corner is marked")
+    p.body.x = 0f; p.body.y = 0f
+    for (e in s.agents) if (e.owner == 1) { e.body.x += 8500f; e.body.y += 8500f }
+    check(!with(s) { cornerCheese(p, 4f) }, "corner cheese: the mark runs out 1-2 s after it leaves the corner")
+    val m = cornerScene(0f, 0f)
+    check(!with(m) { cornerCheese(m.agents.first { it.id == "P" }, 1f) }, "corner cheese: a cruiser mid-map isn't marked")
 }
