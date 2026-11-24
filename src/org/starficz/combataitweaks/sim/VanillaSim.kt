@@ -345,6 +345,9 @@ class VanillaSim(
         var slotNext = 0f
         /** Its escort threat (EscortTargetManeuverV3.Óô0000; agent index, -1 none), refreshed with the slot. */
         var escThreat = -1
+        /** The widest gap in its threats' arc around the escortee (EscortTargetManeuverV3.ÖØ0000): centre, width; NaN none. */
+        var escGapC = Float.NaN
+        var escGapW = 0f
         var moveX = 0f
         var moveY = 0f
         /** The move-to maneuver's picture of the enemy ([org.starficz.combataitweaks.sim.vanilla.MoveSteer]), made on first use. */
