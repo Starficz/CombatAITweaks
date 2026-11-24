@@ -228,7 +228,8 @@ internal fun VanillaSim.autoEscort(a: Agent, time: Float): Boolean {
     for (o in agents) if (o.owner == a.owner && o.mv == MV_ESCORT && o.escortee == a.index && alive(o)) return false
     var best = -1; var bestD = Float.MAX_VALUE
     for (x in agents) {
-        if (x === a || x.owner != a.owner || !alive(x) || x.ship.isPhaseShip || x.ord() < a.ord()) continue
+        // (the escortee's hull-spec phase flag, Ship.isPhaseShip: a Vanguard's damper slot doesn't count)
+        if (x === a || x.owner != a.owner || !alive(x) || (x.ship.reallyPhaseShip ?: x.ship.isPhaseShip) || x.ord() < a.ord()) continue
         val d = dist(a, x)
         if (d > (if (carrier) 2000f else 1000f) + x.ship.collisionRadius + a.ship.collisionRadius) continue
         if (x.mv == MV_ESCORT && x.escortee == a.index) continue
@@ -699,9 +700,17 @@ internal fun missileEvasionHeading(blocked: BooleanArray, want: Float, skew: Flo
 }
 
 
-private fun avoids(a: Agent, o: Agent): Boolean {
+/**
+ * Which ships the collision module avoids (CollisionAnalysisModule.java:70-165, RC7): not its escort chain; one its size
+ * or bigger, or a smaller one that "matters": its own mass at most 0.75 x the other's, or its hull under 2 x the
+ * other's mass. Older snapshots (no mass): a frigate ignores smaller frigates, bigger ships ignore smaller ships.
+ */
+internal fun VanillaSim.avoids(a: Agent, o: Agent): Boolean {
     if (a.mv == MV_ESCORT && a.escortee == o.index) return false
     if (o.mv == MV_ESCORT && o.escortee == a.index) return false
+    if (o.ord() >= a.ord() && a.ship.mass > 0f) return true
+    if (a.ship.mass > 0f && o.ship.mass > 0f)
+        return a.ship.mass <= 0.75f * o.ship.mass || (a.stepper?.hull ?: Float.MAX_VALUE) < 2f * o.ship.mass
     if (o.ord() < a.ord()) return false
     return !(a.ship.hullClass == HullClass.FRIGATE && o.ship.hullClass == HullClass.FRIGATE && o.ship.collisionRadius < a.ship.collisionRadius)
 }

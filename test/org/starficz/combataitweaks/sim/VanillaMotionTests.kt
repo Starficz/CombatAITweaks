@@ -8,6 +8,7 @@ import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.MV_ESCORT
 import org.starficz.combataitweaks.sim.vanilla.MV_MOVE
 import org.starficz.combataitweaks.sim.vanilla.autoEscort
+import org.starficz.combataitweaks.sim.vanilla.avoids
 import org.starficz.combataitweaks.sim.vanilla.avgSpeedIncrease
 import org.starficz.combataitweaks.sim.vanilla.cornerCheese
 import org.starficz.combataitweaks.sim.vanilla.pickSlot
@@ -42,6 +43,7 @@ internal fun vanillaMotionTests() {
     nonCombatStandoffTests()
     cornerCheeseTests()
     avgSpeedTests()
+    collisionMassTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -435,4 +437,21 @@ private fun avgSpeedTests() {
     near(avgSpeedIncrease("plasmajets"), 80f, 0.01f, "avg speed: an Aurora's plasma jets add 80")
     near(avgSpeedIncrease("fortressshield"), 0f, 0.01f, "avg speed: a system without the hint adds none")
     near(avgSpeedIncrease(null), 0f, 0.01f, "avg speed: no system adds none")
+}
+
+private fun collisionMassTests() {
+    // CollisionAnalysisModule.java:153-165 (RC7): a smaller ship counts when it "matters": our mass at most 0.75 x its
+    fun pair(own: Float, other: Float): Boolean {
+        val ships = listOf(ship("A", hull = HullClass.CRUISER, radius = 120f, mass = own),
+            ship("B", x = 400f, hull = HullClass.FRIGATE, radius = 40f, mass = other))
+        val snap = Snapshot(time = 100f, ships = ships, params = SimParams(20), targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
+            inputs = DamageInputs(emptyList(), emptyList(), emptyList(),
+                ships.associate { it.id to motionDef(it.id, it.owner, it.hullClass, it.collisionRadius) }, DamageRules()),
+            cat = emptySet(), vanilla = emptyMap(), mapHalfW = 9000f, mapHalfH = 9000f)
+        val sim = VanillaSim(snap)
+        return with(sim) { avoids(sim.agents[0], sim.agents[1]) }
+    }
+    check(!pair(8000f, 300f), "collision: a cruiser ignores a light frigate")
+    check(pair(8000f, 11000f), "collision: a cruiser avoids a smaller ship much heavier than itself")
+    check(!pair(0f, 0f), "collision: without masses a cruiser ignores a frigate")
 }
