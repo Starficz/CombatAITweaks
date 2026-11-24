@@ -814,7 +814,8 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
         hold = max(200f + radii, holdBase - press)
     }
     // a phase ship (not a capital, not down) beyond half its hold engages (StrafeTargetManeuverV2.java:1023)
-    if (a.ship.isPhaseShip && !a.down() && a.ship.hullClass != HullClass.CAPITAL && d > 0.5f * hold) ventHold = true
+    // (isPhaseShip there is the hull spec's flag, StrafeTargetManeuverV2.java:1031: not a damper in the phase slot)
+    if ((a.ship.reallyPhaseShip ?: a.ship.isPhaseShip) && !a.down() && a.ship.hullClass != HullClass.CAPITAL && d > 0.5f * hold) ventHold = true
     // out of a nearly dead target's blast (StrafeTargetManeuverV2.java:1064-1087): its explosion + 200 (400 when it
     // closes over 20 on us unshielded) x (1 - hull / 0.35), x (0.5 + 0.5 flux) behind a raised shield
     var blast = 0f
