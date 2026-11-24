@@ -60,11 +60,14 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
     val unfold = if (shield) def.unfoldTime * (if (def.shield == ShieldKind.OMNI) 0.5f else 1f) else 0f
     if (missileThreats(a, ventT + 2f + unfold) > 0) return
     val lowHull = st.hull < 150f * a.ord()
-    val t = if (a.target >= 0) a.target else vs.primary
+    // the target as a code ([tgtCode]): BasicShipAI.target, a ship or a fighter / drone (BasicShipAI.java:353, RC7); none:
+    // the threat evaluator's primary threat (new.java:123-126). The sim took the primary threat for a fighter target
+    val t = if (a.target >= 0) a.target else if (a.ftgt >= 0 && !fighterList[a.ftgt].dead) -2 - a.ftgt else vs.primary
     val close = ventClose(a, vs, ventT, time)
     // the danger fold over the listed threats and the target (-2: none dangerous); nothing close or dangerous: safe
-    // for the vent and a second (new.java:332-335); close with nothing dangerous: not known
-    val safe0 = ventSafe(a, vs, ventT, time, t)
+    // for the vent and a second (new.java:332-335); close with nothing dangerous: not known. A fighter target's own
+    // entry (new.java:146-149) isn't folded: the fold is over ships
+    val safe0 = ventSafe(a, vs, ventT, time, max(-1, t))
     val any = safe0 > -1.5f
     val noDanger = !close && !any
     val known = any || noDanger
@@ -254,8 +257,9 @@ private fun VanillaSim.ventSafe(a: Agent, vs: VsState, ventT: Float, time: Float
  * fire within the vent, and the target isn't beyond 1.2 x its engagement range.
  */
 private fun VanillaSim.ventKillChance(a: Agent, t: Int, own: Int): Boolean {
-    if (t < 0 || (own and W_CAN_FIRE) == 0) return false
-    val e = agents[t]
+    if ((own and W_CAN_FIRE) == 0) return false
+    // a fighter target: never overloaded or venting in the sim, its flux level ~0 (no shields): no kill chance
+    val e = sysTgt(a, t)?.agent ?: return false
     val lowHull = (e.stepper?.hull ?: Float.MAX_VALUE) < 150f * e.ord()
     if (!(e.down() || (e.flux() > 0.8f && lowHull))) return false
     val far = dist(a, e) - (a.ship.collisionRadius + 0.75f * e.ship.collisionRadius) > 1.2f * (a.ranges?.base ?: a.ship.weaponReach)
@@ -273,15 +277,16 @@ private fun VanillaSim.ventQuick(a: Agent, vs: VsState, time: Float, ventT: Floa
     val def = a.def ?: return false
     if (st.flux / max(1f, def.ventRate) >= 3f || !vs.allPassiveA || kill || sysOn || (own and W_BURST) != 0) return false
     if (time - a.lastDamage <= 0.5f || vs.hasIncoming || a.flux() <= 0.2f || missileDir || avoid) return false
-    if (t < 0) return true
-    val e = agents[t]
+    // a ship or a fighter / drone target (a fighter's free flux: [Tgt.fluxAvailable])
+    val e = sysTgt(a, t) ?: return true
     if (a.fluxAvailable() > e.fluxAvailable() || e.flux() > 0.8f) return false
     // in front of its target (within 45 deg of its facing), or the target can't reach it within the vent
     val dx = a.body.x - e.body.x; val dy = a.body.y - e.body.y
     val d = max(1e-3f, length(dx, dy))
     val fr = Math.toRadians(e.body.facing.toDouble())
     val inFront = (dx * Math.cos(fr).toFloat() + dy * Math.sin(fr).toFloat()) / d > 0.71f
-    val reaches = d < vs.reach[t] + a.ship.collisionRadius + e.ship.collisionRadius + 100f && max(e.overloadLeft(), e.ventLeft()) < ventT
+    val reach = if (t >= 0) vs.reach[t] else e.threatRange()
+    val reaches = d < reach + a.ship.collisionRadius + e.ship.collisionRadius + 100f && max(e.overloadLeft(), e.ventLeft()) < ventT
     return inFront || !reaches
 }
 
@@ -290,8 +295,9 @@ private fun VanillaSim.ventQuick(a: Agent, vs: VsState, time: Float, ventT: Floa
  * under heavy threat, its vent ending with the target's (-1 to +3 s): one in four checks.
  */
 private fun VanillaSim.ventMirror(a: Agent, vs: VsState, time: Float, t: Int, own: Int, lowHull: Boolean) {
-    if (t < 0 || lowHull || (own and W_PD) != 0 || vs.underThreat()) return
-    val e = agents[t]
+    if (lowHull || (own and W_PD) != 0 || vs.underThreat()) return
+    // a fighter target never vents
+    val e = sysTgt(a, t)?.agent ?: return
     val st = a.stepper ?: return
     if (!e.venting() || a.flux() <= 0.65f || !(a.hard() > 0.5f || a.flux() > 0.8f)) return
     val mine = st.flux / max(1f, a.def?.ventRate ?: 1f)
