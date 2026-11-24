@@ -385,6 +385,13 @@ class VanillaSim(
         var evalNext = 0f
         /** A front shield's facing shift toward the biggest other threat (StrafeTargetManeuverV2.java:647-660). */
         var coverShift = 0f
+        /**
+         * The cover's missile part, every step ([missileCover]): the shift toward the missile threat replacing
+         * [coverShift] (NaN: none), the facing base on the missile instead of the lead (NaN: none), its cover verdict.
+         */
+        var mslShift = Float.NaN
+        var mslBase = Float.NaN
+        var mslCovers = true
         /** The strafe may take the safe-vent stand-off (pickManeuver's last strafe argument: not when harassing). */
         var ventStandoff = true
         /** The orbit update's next time (every 0.2-0.4 s), and the side out of an ally's line of fire (+1: it crosses on the left). */

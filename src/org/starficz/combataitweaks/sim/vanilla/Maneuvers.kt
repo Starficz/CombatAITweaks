@@ -874,6 +874,7 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     val cr = a.ship.backOff?.crOffset ?: 0f
     val thr = backOffThreshold(a, t)
     val corner = a.owner == 1 && t.agent?.let { cornerCheese(it, time) } == true
+    missileCover(a, t, time)
     var backOff = time < a.backOffFlagUntil || corner
     if ((a.flux() > 0.9f + 0.2f * cr || a.hard() > thr) && !helplessT) backOff = true
     if (a.badTarget) backOff = true
@@ -888,7 +889,9 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
             (a.nearestHist.slope(10f) > 0f || a.nearestHist.slope(2f) > 0f) && !tSmaller && a.flux() > 0.015f &&
             (a.hard() > t.hard() || a.hard() < 0.2f)) fluxDisadv = true
     }
-    val covers = a.covers || a.reckless
+    // the missile part's verdict replaces the ships' when it applies (StrafeTargetManeuverV2.java:645-660: the missile
+    // in place of the biggest other threat decides it; the facing turned onto the missile clears it, covered)
+    val covers = (if (a.mslShift.isNaN() && a.mslBase.isNaN()) a.covers else a.mslCovers) || a.reckless
     if (a.enemiesBehind && !a.reckless && (fluxDisadv || !covers)) backOff = true
     if (a.info?.automated == true && !a.down()) backOff = false
     if (a.down() && !a.doNotBackOff(time)) backOff = true
@@ -1016,7 +1019,7 @@ private fun VanillaSim.strafeMove(a: Agent, t: Tgt, time: Float, d: Float, hold:
     val cap = if (d > holdBase) max(30f, 80f - 30f * (d - holdBase) / max(1f, a.ship.collisionRadius)) else 80f
     // a front shield shifts toward the biggest other threat (StrafeTargetManeuverV2.java:647-660); a crowded ship
     // whose broadside side matches faces away from its escape heading (:744-776)
-    val base = lead + a.coverShift
+    val base = if (!a.mslBase.isNaN()) a.mslBase else lead + (if (a.mslShift.isNaN()) a.coverShift else a.mslShift)
     var desiredFacing = base + a.broadside.coerceIn(-cap, cap)
     if (a.crowded && !a.escapeCentre.isNaN()) {
         val s = shortestRotation(a.escapeCentre + 180f, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))
@@ -1192,6 +1195,58 @@ internal fun VanillaSim.shieldCovers(a: Agent, t: Tgt, time: Float): Boolean {
         return false
     }
     return true
+}
+
+/**
+ * The cover's missile part (StrafeTargetManeuverV2.java:619-660, RC7), every step: with a shield, the collision
+ * module's missile direction ([missileDir], through the flocking AI) when the eval sees danger or it lies within the
+ * cover arc (0.6 x (active arc - 20): none with the shield down) of the lead bearing. It replaces the biggest other
+ * threat (a front shield shifts toward it by min(off - cover / 2, cover / 2), covered when within the cover) when the
+ * target is not passive and (the target is a listed active threat, or the missile is within the cover, or no danger);
+ * otherwise a front shield's facing base turns to the missile itself (covered). Outside the cover in danger: BACK_OFF
+ * for 0.1 s. Before this the sim's cover only looked at ships (a Pegasus under its target's Hydras turned 35 deg off;
+ * the sim held the bearing).
+ */
+internal fun VanillaSim.missileCover(a: Agent, t: Tgt, time: Float) {
+    a.mslShift = Float.NaN; a.mslBase = Float.NaN; a.mslCovers = true
+    val def = a.def ?: return
+    if (def.shield == ShieldKind.NONE) return
+    val md = missileDir(a)
+    if (md.isNaN()) return
+    val arc = a.stepper?.activeArc ?: def.shieldArc
+    val cover = if (arc >= 360f) 360f else max(0f, 0.6f * (arc - 20f))
+    val lead = leadBearing(a, t)
+    val off = abs(shortestRotation(lead, md))
+    val danger = evalDanger(a, time)
+    val vs = vsOf(a)
+    val k = t.agent?.index ?: -1
+    val case = missileCoverCase(off, cover, danger, k >= 0 && vs.listed[k] && !vs.passive[k], k >= 0 && vs.passive[k])
+    if (case == MSL_NONE) return
+    // outside the cover in danger: BACK_OFF for 0.1 s, unless already flagged (:637-639)
+    if (off > cover && danger && time >= a.backOffFlagUntil) a.backOffFlagUntil = time + 0.1f
+    if (case == MSL_REPLACE) {
+        a.mslCovers = off <= cover || a.reckless
+        // uncovered in reckless mode: covered, no shift (:655-658)
+        a.mslShift = if (def.shield == ShieldKind.FRONT && (off <= cover || !a.reckless))
+            max(0f, min(off - cover / 2f, cover * 0.5f)) * Math.signum(shortestRotation(lead, md)) else 0f
+    } else if (def.shield == ShieldKind.FRONT) a.mslBase = md
+    else a.mslShift = 0f
+}
+
+internal const val MSL_NONE = 0
+internal const val MSL_REPLACE = 1
+internal const val MSL_FACE = 2
+
+/**
+ * Which way the strafe's missile cover goes (StrafeTargetManeuverV2.java:625-640): none when the eval sees no danger
+ * and the missile lies outside the cover; else it replaces the biggest other threat ([MSL_REPLACE]) when the target
+ * isn't passive and (it is a listed active threat, or the missile is within the cover, or no danger); else the facing
+ * base turns onto the missile ([MSL_FACE], covered).
+ */
+internal fun missileCoverCase(off: Float, cover: Float, danger: Boolean, activeT: Boolean, passiveT: Boolean): Int = when {
+    !danger && off >= cover -> MSL_NONE
+    (activeT || off <= cover || !danger) && !passiveT -> MSL_REPLACE
+    else -> MSL_FACE
 }
 
 /**
