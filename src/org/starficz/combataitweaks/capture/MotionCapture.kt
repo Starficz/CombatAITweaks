@@ -465,8 +465,12 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             enemyEscaping = getFleetManager(1 - ship.owner)?.let { f -> f.goal == com.fs.starfarer.api.fleet.FleetGoal.ESCAPE ||
                 f.getTaskManager(false)?.isInFullRetreat == true } == true,
             forceEngage = !isSimulation && getFleetManager(ship.owner)?.isCanForceShipsToEngageWhenBattleClearlyLost == true,
-            // command points left or the comm channel open (10 s after any CP spend: BaseBattleStrategy.java:480, 542)
-            canRetreat = (tasks?.commandPointsLeft ?: 0) > 0 || tasks?.isInFullRetreat == true || tasks?.commChannelOpen() == true,
+            // command points left or the comm channel open (10 s after any CP spend: BaseBattleStrategy.java:480, 542),
+            // and the battle lets the AI retreat at all: without BattleCreationContext.aiRetreatAllowed the admiral's
+            // retreat delays never count down (BaseBattleStrategy.java:114-125, RC7), so no ship is ever sent back
+            // (the tuning harness's battles: TuneBattle sets it false)
+            canRetreat = context?.aiRetreatAllowed != false &&
+                ((tasks?.commandPointsLeft ?: 0) > 0 || tasks?.isInFullRetreat == true || tasks?.commChannelOpen() == true),
             ownReserve = getFleetManager(ship.owner)?.reservesCopy?.sumOf { it.memberStrength.toDouble() }?.toFloat() ?: 0f,
             enemyReserve = getFleetManager(1 - ship.owner)?.reservesCopy?.sumOf { it.memberStrength.toDouble() }?.toFloat() ?: 0f,
             visibleToEnemy = getFogOfWar(1 - ship.owner)?.isVisible(ship) != false,

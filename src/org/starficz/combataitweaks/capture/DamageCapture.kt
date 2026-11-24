@@ -264,6 +264,7 @@ private fun ShipAPI.toShooter(): SimShooter? {
         aimAccuracy = 2f - stats.autofireAimAccuracy.modifiedValue.coerceIn(0f, 1f),
         pdBestLeading = stats.dynamic.getValue(Stats.PD_BEST_TARGET_LEADING, 0f) >= 1f,
         attackLocks = AttackLocks.of(this, engineTm),
+        attackPlan = AttackPlanCapture.of(this, engineTm),
         autofireOn = autofireOn,
         fluxHistory = sampleFluxHistory(),
     )

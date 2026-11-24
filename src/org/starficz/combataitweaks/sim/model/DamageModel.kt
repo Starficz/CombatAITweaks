@@ -524,9 +524,60 @@ class SimShooter(
     val missileTurnRate: Bonus = Bonus.NONE,
     val missileTurnAccel: Bonus = Bonus.NONE,
     val missileRange: Bonus = Bonus.NONE,
+    /** Its attack module's state and plan at the snapshot; null: not captured (older snapshots, other AIs). */
+    val attackPlan: AttackPlan? = null,
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f
+}
+
+/**
+ * Vanilla's attack module at the snapshot (AttackAIModule, RC7; [org.starficz.combataitweaks.capture.AttackPlanCapture]):
+ * its state machine and the plan it fires, so a snapshot taken mid-volley continues that volley in the sim instead of
+ * starting a fresh one (a fresh 3 s window and shot budget: n=vv-capture2 seed 2, a Pegasus fired a 2nd Dragonfire
+ * volley in the sim at snapshots taken mid-burst, where the real plan timed out first). Times in engine seconds.
+ */
+class AttackPlan(
+    /** [SELECT], [FIRE] or [WAIT] (AttackAIModule.Oo's constants in order). */
+    val state: Int,
+    /** The state's timer and its limit (AAM.java:257-273): FIRE times out, WAIT ends, when the timer passes the limit. */
+    val timer: Float,
+    val limit: Float,
+    /** The plan (state FIRE): its weapon group index ([SimWeapon.group]; -1 none) and target ship id. */
+    val group: Int = -1,
+    val targetId: String? = null,
+    /** Its fire duration and the fire clock (oOOO: ö00000, Ó00000), the group's ammo at its start and its shot budget. */
+    val duration: Float = 0f,
+    val elapsed: Float = 0f,
+    val ammoAtStart: Float = 0f,
+    val maxShots: Float = Float.MAX_VALUE,
+    /** Its aim time and the module's aim clock (OÒ0000), its mean projectile speed, least range, longest burst. */
+    val aimTime: Float = 0f,
+    val aimClock: Float = 0f,
+    val speed: Float = Float.MAX_VALUE,
+    val minRange: Float = 0f,
+    val burst: Float = 0f,
+    /** An alternating group's chosen weapon (index in the group; -1 all). */
+    val altIndex: Int = -1,
+    /** Its flags: a STRIKE weapon in it, every weapon fired like DO_NOT_AIM, friendly fire matters, it uses flux. */
+    val strike: Boolean = false,
+    val allDoNotAim: Boolean = false,
+    val friendlyFire: Boolean = false,
+    val usesFlux: Boolean = false,
+    /**
+     * The module's time firing at one target (õo0000; sharpens its lead's accuracy, AAM.java:170-190), the time since it
+     * last fired (øo0000) and that target's id; the alternating trigger timer (private.super).
+     */
+    val onTarget: Float = 0f,
+    val offTarget: Float = 0f,
+    val onTargetId: String? = null,
+    val pullTimer: Float = 0f,
+) {
+    companion object {
+        const val SELECT = 0
+        const val FIRE = 1
+        const val WAIT = 2
+    }
 }
 
 /**
