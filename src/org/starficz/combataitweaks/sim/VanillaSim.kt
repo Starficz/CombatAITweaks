@@ -146,13 +146,15 @@ class VanillaSim(
          */
         val boostTurn = if (boostOnAtCapture) min(BOOST_TURN, 0.5f * ship.maxTurnRate) else BOOST_TURN
         /** Older snapshots: a mobility system on at the capture is divided out of the engine stats ([SimShip.engineClean]). */
-        val cruiseLim = EngineLimits(ship.cruiseSpeed, ship.acceleration, ship.deceleration, ship.hullClass.strafeFactor,
+        var cruiseLim = EngineLimits(ship.cruiseSpeed, ship.acceleration, ship.deceleration, ship.hullClass.strafeFactor,
             ship.turnAcceleration, ship.maxTurnRate - if (boostOnAtCapture) boostTurn else 0f).let { raw ->
             if (ship.engineClean) raw
             else ship.system?.let { s -> mobilityKind(s)?.let { k -> MobilityRun(s, k, 0f).unapply(raw) } } ?: raw
         }
-        val boostedLim = EngineLimits(cruiseLim.maxSpeed + boostSpeed, cruiseLim.acceleration, cruiseLim.deceleration,
+        var boostedLim = EngineLimits(cruiseLim.maxSpeed + boostSpeed, cruiseLim.acceleration, cruiseLim.deceleration,
             ship.hullClass.strafeFactor, cruiseLim.turnAcceleration, cruiseLim.maxTurnRate + if (boostSpeed > 0f) boostTurn else 0f)
+        /** The side's top speed bonus from nav buoys (and Coordinated Maneuvers) now, percent (-1 unknown): [navBuoyFlip]. */
+        var navBonus = ship.navBonus
         /** Seconds at zero flux with no rise (vanilla: the boost comes on after 1 s); on at the capture: already past it. */
         var zeroFor = if (boostOnAtCapture) BOOST_DELAY else 0f
         var baseLim = if (boostOnAtCapture) boostedLim else cruiseLim

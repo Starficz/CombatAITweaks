@@ -8,6 +8,7 @@ import kotlin.math.sin
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
 import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.motion.EngineLimits
 
 // Map objectives as vanilla plays them: the move-to maneuver the order response sends ships to a point with (capture,
 // assault, control, defend, and every other move order), the objectives' capture state machine and ownership flips,
@@ -266,6 +267,7 @@ internal fun VanillaSim.objectivesStep(time: Float) {
         }
         if (o.owner != from) {
             objectiveFlips += ObjectiveFlip(o.id, time + DT, from, o.owner)
+            if (o.type == NAV_BUOY) navBuoyFlip(from, o.owner)
             o.convertAt = time + DT + OBJ_REASSIGN_DELAY
         }
         if (o.convertAt in 0f..time) { o.convertAt = -1f; objectiveTasks(o) }
@@ -311,4 +313,36 @@ internal fun VanillaSim.enemyWeightNear(owner: Int, x: Float, y: Float, r: Float
         w += when (e.ship.hullClass) { HullClass.CAPITAL -> 4f; HullClass.CRUISER -> 3f; HullClass.DESTROYER -> 2f; else -> 1f }
     }
     return w
+}
+
+// ---------------------------------------------------------------------------------------------- nav buoys
+
+/** BattleObjectives.NAV_BUOY. */
+internal const val NAV_BUOY = "nav_buoy"
+/** CoordinatedManeuversScript.PER_BUOY: top speed percent per nav buoy held. */
+internal const val NAV_PER_BUOY = 5f
+/** CoordinatedManeuversScript.BASE_MAXIMUM: the bonus's cap (the commanders' COORDINATED_MANEUVERS_MAX adds to it). */
+internal const val NAV_MAX = 20f
+
+/**
+ * A nav buoy changed hands (CoordinatedManeuversScript.updateForSide, every frame): the side that lost it drops
+ * [NAV_PER_BUOY] percent of top speed, the side that took it gains it, capped at [NAV_MAX] (or the captured bonus if
+ * above). Every ship of a side has the same bonus (includeSelf, :133-148), a percent mod on max speed: the cruise and
+ * boosted limits scale by (1 + new / 100) / (1 + old / 100) ([I]: other percent mods on max speed are folded in).
+ */
+internal fun VanillaSim.navBuoyFlip(from: Int, to: Int) {
+    for (a in agents) {
+        if (a.navBonus < 0f || a.ship.isFighter || (a.owner != from && a.owner != to) || a.owner !in 0..1) continue
+        val old = a.navBonus
+        val nb = if (a.owner == to) min(max(NAV_MAX, old), old + NAV_PER_BUOY) else max(0f, old - NAV_PER_BUOY)
+        if (nb == old) continue
+        val f = (1f + nb / 100f) / (1f + old / 100f)
+        a.navBonus = nb
+        val boosted = a.baseLim === a.boostedLim
+        val c = a.cruiseLim; val bl = a.boostedLim
+        a.cruiseLim = EngineLimits(c.maxSpeed * f, c.acceleration, c.deceleration, c.strafeFactor, c.turnAcceleration, c.maxTurnRate)
+        a.boostedLim = EngineLimits(bl.maxSpeed - c.maxSpeed + a.cruiseLim.maxSpeed, bl.acceleration, bl.deceleration, bl.strafeFactor,
+            bl.turnAcceleration, bl.maxTurnRate)
+        a.baseLim = if (boosted) a.boostedLim else a.cruiseLim
+    }
 }

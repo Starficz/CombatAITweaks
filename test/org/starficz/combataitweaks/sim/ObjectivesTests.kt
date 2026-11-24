@@ -18,6 +18,7 @@ internal fun objectivesTests() {
     moveSteerTests()
     captureTests()
     captureStateTests()
+    navBuoyTests()
 }
 
 private fun objDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -38,7 +39,7 @@ private fun objDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
  */
 internal fun objScene(enemies: List<Triple<String, Float, Float>>, enemyClass: HullClass = HullClass.DESTROYER,
                       objs: List<ObjectiveInfo> = emptyList(), asg: String = "", ax: Float = Float.NaN, ay: Float = Float.NaN,
-                      friends: List<Pair<String, Pair<Float, Float>>> = emptyList(), dCap: Pair<Float, Float> = -1f to -1f): VanillaSim {
+                      friends: List<Pair<String, Pair<Float, Float>>> = emptyList(), dCap: Pair<Float, Float> = -1f to -1f, nav: Float = -1f): VanillaSim {
     val ships = ArrayList<SimShip>()
     val defs = HashMap<String, SimDefense>()
     val vis = HashMap<String, VanillaInfo>()
@@ -46,7 +47,7 @@ internal fun objScene(enemies: List<Triple<String, Float, Float>>, enemyClass: H
         weapons = listOf(WeaponInfo(0, WeaponSize.MEDIUM, WeaponKind.BALLISTIC, false, 0f, 120f, 700f, 50f, true, false, false, false, 100f)),
         threatRange = 900f, projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f,
         assignment = a, assignmentX = x, assignmentY = y)
-    ships += ship("D", owner = 1, hull = HullClass.DESTROYER, radius = 60f, maxSpeed = 100f, objCapRange = dCap.first, objCapRate = dCap.second)
+    ships += ship("D", owner = 1, hull = HullClass.DESTROYER, radius = 60f, maxSpeed = 100f, objCapRange = dCap.first, objCapRate = dCap.second, navBonus = nav)
     defs["D"] = objDef("D", 1, HullClass.DESTROYER, 60f); vis["D"] = vi(asg, ax, ay)
     for ((id, p) in friends) {
         ships += ship(id, owner = 1, x = p.first, y = p.second, hull = HullClass.DESTROYER, radius = 60f, maxSpeed = 100f)
@@ -194,4 +195,19 @@ private fun captureStateTests() {
         advance(ew, 3.5f)
         check(ew.objStates[0].owner == 1, "capture EW: range 1000 counts 1000 out, x5 captures within 3.5 s") { "owner ${ew.objStates[0].owner} progress ${ew.objStates[0].progress}" }
     }
+}
+
+private fun navBuoyTests() {
+    // a nav buoy taken: the side's top speed +5 % (CoordinatedManeuversScript.updateForSide, PER_BUOY), the bonus 3 -> 8
+    val obj = ObjectiveInfo("obj0", 3000f, 0f, 100, "nav_buoy", progress = 9.5f, capTime = 10f, capSide = 1, capDir = 1f, capRate = 1f, checkIn = 0.5f)
+    val sim = objScene(listOf(Triple("E1", 9000f, 0f)), objs = listOf(obj), asg = "CAPTURE", ax = 3000f, ay = 0f, nav = 3f)
+    val d = sim.agents.first { it.id == "D" }
+    d.body.x = 3000f; d.body.y = 0f
+    sim.objStates[0].let { o -> o.owner = 100; o.capOwner = 100; o.progress = 0f; o.dir = 0f; o.tick = 0f; o.load(obj) }
+    val before = d.cruiseLim.maxSpeed
+    var t = 0f; while (t < 1.5f) { sim.objectivesStep(t); t += DT }
+    check(sim.objStates[0].owner == 1 && d.navBonus == 8f && abs(d.cruiseLim.maxSpeed - before * 1.08f / 1.03f) < 0.01f,
+        "nav buoy: taken -> the side's bonus +5 %, top speed scaled") { "owner ${sim.objStates[0].owner} bonus ${d.navBonus} speed $before -> ${d.cruiseLim.maxSpeed}" }
+    val e = sim.agents.first { it.id == "E1" }
+    check(e.navBonus == -1f, "nav buoy: the other side (unknown bonus) unchanged") { "${e.navBonus}" }
 }
