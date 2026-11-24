@@ -175,6 +175,9 @@ class FireControl(
         return arc >= 360f || abs(shortestRotation(sf, angleOf(rx, ry))) <= arc / 2f
     }
 
+    /** The collision radius toward (fx, fy) at step [i]: [effRadius] without the AI's pad (shield circle or hull ellipse). */
+    fun collisionRadius(fx: Float, fy: Float, i: Int): Float = effRadius(fx, fy, i) - AI_PAD
+
     /** Hull collision radius toward (fx, fy) at step [i] without vanilla's +10 pad (fighters: [SimDefense.collisionRadius]). */
     fun hullRadius(fx: Float, fy: Float, i: Int): Float =
         if (target.hullClass == HullClass.FIGHTER) target.collisionRadius else effRadius(fx, fy, i, withShield = false) - 10f
@@ -311,7 +314,9 @@ class FireControl(
         // miss, and the share of the spread cone (uniform across) that passes within effR of the centre lands. Vanilla
         // aims at a partial lead (k > 1: OO0O.java:3103-3183) within 0.75 effR, so crossing targets and the cone's edge
         // miss; the sim used to land every aimed shot whose cone covered the shield circle (row 4/6/7 of the audit).
-        val r = effR
+        // the collision radius: vanilla's +10 on the effective radius is the AI's aim and range pad, not the hull's
+        // or the shield's extent (a frigate's flank is ~20-30 % wider with it)
+        val r = max(1f, effR - AI_PAD)
         val px = mx - targetTimeline.x[i]; val py = my - targetTimeline.y[i]
         val a = worldAngle * DEG_TO_RAD
         val wx = cos(a) * w.speed + shooterVx - targetVx; val wy = sin(a) * w.speed + shooterVy - targetVy
@@ -389,6 +394,8 @@ class FireControl(
         /** Vanilla's armor grid margin: 2 cells past the cell holding each sprite edge, half a cell on average. */
         const val GRID_PAD_CELLS = 2.5f
         const val BEAM_TICK = 0.1f
+        /** OO0O.java:3297-3381 (RC7): the effective radius' pad over the shield radius or the hull ellipse. */
+        const val AI_PAD = 10f
 
         private val ECCM_ACCEL = Bonus(percent = 150f)
         private val ECCM_TURN_RATE = Bonus(percent = 50f)
