@@ -9,11 +9,21 @@ import org.starficz.combataitweaks.sim.damage.SourceMods
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.criticalLapseRule
 import org.starficz.combataitweaks.sim.vanilla.fleeEligible
+import org.starficz.combataitweaks.sim.vanilla.phaseCruiseSpeed
 
 internal fun damageSideTests() {
     traceRawTests()
     fleeTests()
     criticalLapseTests()
+    phaseCruiseTests()
+}
+
+private fun phaseCruiseTests() {
+    // null.java:560-568 on H.java:573-579: a ship with its zero-flux boost on counts the boosted speed, one without its base
+    near(phaseCruiseSpeed(110f, 50f, true), 160f, 1e-3f, "phase cruise: boost on counts it")
+    near(phaseCruiseSpeed(110f, 50f, false), 110f, 1e-3f, "phase cruise: boost off, the base cruise")
+    // a zero-flux 110 Harbinger chasing a 100 Fury under fire: 160 - 100 >= 20, no approach cloak
+    check(phaseCruiseSpeed(110f, 50f, true) - phaseCruiseSpeed(100f, 50f, false) >= 20f, "phase cruise: a boosted chaser is faster")
 }
 
 private fun criticalLapseTests() {

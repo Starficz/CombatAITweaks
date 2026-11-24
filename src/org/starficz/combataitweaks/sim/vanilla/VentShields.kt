@@ -526,6 +526,18 @@ private fun VanillaSim.phaseRest(a: Agent, vs: VsState, ph: PhaseInfo, st: Defen
 }
 
 /**
+ * The cruise speed the phase AI's approach compares (null.java:560-568, RC7): the engine's getCruiseSpeed less the
+ * zero-flux boost unless the boost is active. getCruiseSpeed always includes the boost (entities/ship/H.java:573-579:
+ * the max-speed stat, + the boost when it is off), so a ship whose boost is on counts its boosted speed. The sim used
+ * the unboosted cruise on both sides: a zero-flux phase ship chasing a fleeing target saw itself no faster than it
+ * and cloaked to approach, which vanilla doesn't (vv-capture4 seed 8, a Harbinger: phased 0.65 vs 0).
+ */
+internal fun VanillaSim.phaseCruise(e: Agent): Float = phaseCruiseSpeed(e.cruiseLim.maxSpeed, e.boostSpeed, e.baseLim === e.boostedLim)
+
+/** [phaseCruise]'s rule: getCruiseSpeed (cruise + the boost) less the boost unless it is active. */
+internal fun phaseCruiseSpeed(cruise: Float, boost: Float, boostOn: Boolean): Float = (cruise + boost) - if (boostOn) 0f else boost
+
+/**
  * Whether 3 s cloaked near its target lets the critical danger lapse (null.java:318-357, RC7): only when no other ship
  * of its side (not a fighter) is within 3,000 + the target's radius of the target, or the nearest such one is engaging
  * it: the target's own target, or within 30 deg of the target's facing, and closer to it (edge to edge) than both their
@@ -662,12 +674,14 @@ private fun VanillaSim.phaseChoose(a: Agent, vs: VsState, ph: PhaseInfo, st: Def
                                    deepOverlap: Boolean, missileDir: Boolean) {
     val phased = a.phased
     val hard = a.hard()
-    // the attack run's approach (far, the target not closing, low hard flux: 25 % / 50 % of the speed floor's level)
+    // the attack run's approach (far, the target not closing, low hard flux: 25 % / 50 % of the speed floor's level,
+    // the ship's phase_cloak_flux_level_for_min_speed_mod on 0.5: null.java:372-378, 570-577)
     var approach = false; var approachSoft = false
     if (t != null && far) {
         val cl = closing(t, a)
-        val rel = max(cl, a.cruiseLim.maxSpeed - t.cruiseLim.maxSpeed)
-        if (cl < 20f && !a.backingOff && rel < 20f) { approach = hard < 0.125f; approachSoft = hard < 0.25f }
+        val rel = max(cl, phaseCruise(a) - phaseCruise(t))
+        val floor = phaseFloorFlux(ph)
+        if (cl < 20f && !a.backingOff && rel < 20f) { approach = hard < floor * 0.25f; approachSoft = hard < floor * 0.5f }
     }
     if (!(phased || bigShot || far || vs.sinceAttack >= 2f || deadly)) return
     if (!phased && danger) { phaseToggle(a, vs, ph, st, time); return }
