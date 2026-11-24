@@ -1275,9 +1275,11 @@ internal fun VanillaSim.aheadOfFriends(a: Agent, t: Agent): Boolean {
     var sw = 0f; var sd = 0f
     for (f in agents) {
         if (f === a || f.owner != a.owner || !alive(f)) continue
-        // (a friend fighting a fighter fights another target)
-        val fc = tgtCode(f)
-        if (fc != -1 && fc != t.index) continue
+        // its target as vanilla reads it (N.java:760-767, RC7: the ship target, the maneuver target, else its nearest
+        // enemy ship, OO0O.java:624-653); a friend fighting a fighter fights another target. Before its first pick
+        // in the run: the captured ship target or live target (an unpicked -1 counted every friend: a Wolf (H) backed
+        // off at t+0 with 19 weight of "friends" behind it, vv8 seed 1)
+        if (friendTarget(f) != t.index) continue
         // not non-combat ships, nor its own escorts (directly or through one escort: OO0O.java:2224-2240)
         if (f.info?.nonCombatOrders == true || escortsOf(f, a)) continue
         val df = dist(f, t)
@@ -1291,6 +1293,14 @@ internal fun VanillaSim.aheadOfFriends(a: Agent, t: Agent): Boolean {
     var thr = when (a.personality) { "cautious" -> 100f; "timid" -> 10f; else -> 300f }
     if (a.def?.shield == ShieldKind.NONE && !a.ship.isPhaseShip) thr *= 0.5f
     return avg - mine > thr && avg > thr
+}
+
+/** A friend's target for [aheadOfFriends] (N.java:760-767, RC7): an agent index, -1 none, < -1 a fighter. */
+internal fun VanillaSim.friendTarget(f: Agent): Int {
+    var c = tgtCode(f)
+    if (c == -1 && !f.picked) c = f.ship.shipTargetId?.let { id -> agents.indexOfFirst { it.id == id && alive(it) } }?.takeIf { it >= 0 } ?: liveCode(f)
+    if (c == -1) c = nearestEnemy(f, 0)
+    return c
 }
 
 /** [f] escorts [a], directly or by escorting one of its escorts (OO0O.super(Ship, Ship, depth < 2), RC7). */
