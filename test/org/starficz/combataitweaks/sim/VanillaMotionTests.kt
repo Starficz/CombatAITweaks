@@ -13,6 +13,8 @@ import org.starficz.combataitweaks.sim.vanilla.avgSpeedIncrease
 import org.starficz.combataitweaks.sim.vanilla.cornerCheese
 import org.starficz.combataitweaks.sim.vanilla.pickSlot
 import org.starficz.combataitweaks.sim.vanilla.slotBlocked
+import org.starficz.combataitweaks.sim.vanilla.widestFreeGap
+import org.starficz.combataitweaks.sim.vanilla.escortRoute
 import org.starficz.combataitweaks.sim.vanilla.escapeHeading
 import org.starficz.combataitweaks.sim.vanilla.fallbackTarget
 import org.starficz.combataitweaks.sim.vanilla.friendTarget
@@ -429,6 +431,25 @@ private fun autoEscortTests() {
 }
 
 private fun escortSlotTests() {
+    // the threats' widest gap (EscortTargetManeuverV3.Ò00000(List), RC7): one cone leaves the rest of the circle; two
+    // cones at 0 and 90 (20 wide) leave the 250 deg arc centred on 225; a full circle leaves none
+    val g1 = widestFreeGap(floatArrayOf(0f, 20f))!!
+    check(kotlin.math.abs(g1[1] - 340f) < 0.1f && kotlin.math.abs(shortestRotation(g1[0], 180f)) < 0.1f, "escort gap: one cone") { "${g1.toList()}" }
+    val g2 = widestFreeGap(floatArrayOf(0f, 20f, 90f, 20f))!!
+    check(kotlin.math.abs(g2[1] - 250f) < 0.1f && kotlin.math.abs(shortestRotation(g2[0], 225f)) < 0.1f, "escort gap: two cones") { "${g2.toList()}" }
+    check(widestFreeGap(floatArrayOf(0f, 400f)) == null, "escort gap: a covered circle has none")
+    // the way to a slot past the escortee goes around it (EscortTargetManeuverV3.Ò00000(float)): A at the origin, C
+    // 1,200 south facing east: C and its forward line block 267-363 deg from A; a wish of 300 is turned to the edge
+    run {
+        val s = escortScene(escortInfo(false, false), escortInfo(false, false), escortInfo(false, false))
+        val a = s.agents.first { it.id == "A" }
+        val c = s.agents.first { it.id == "C" }
+        c.body.facing = 0f
+        val h = with(s) { escortRoute(a, c, 300f) }
+        check(kotlin.math.abs(shortestRotation(h, 267.1f)) < 0.5f, "escort route: around the escortee, not through it") { "heading $h" }
+        val h2 = with(s) { escortRoute(a, c, 90f) }
+        check(kotlin.math.abs(shortestRotation(h2, 90f)) < 0.1f, "escort route: a clear way is kept") { "heading $h2" }
+    }
     // the slot test: ship at the origin, a point 500 east with a 200 radius
     check(slotBlocked(0f, 0f, 1000f, 0f, 500f, 0f, 200f), "escort slot: a point on the way blocks the slot past it")
     check(!slotBlocked(0f, 0f, 0f, 1000f, 500f, 0f, 200f), "escort slot: a point off the way doesn't")

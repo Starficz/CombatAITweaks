@@ -844,10 +844,13 @@ internal fun VanillaSim.wingAttack(w: Wing, lead: Fighter, ct: Int, hasCarrier: 
     var t = -1
     when (w.role) {
         ROLE_BOMBER -> {
+            // all three scans skip the side's AVOID task targets (OO0O.ÒO0000, super(Ship, true), String(Ship, true)
+            // apply Ó00000, OO0O.java:227-262, 624-686, RC7: a fighter has no orders, so no exemption)
+            val skip = avoided(lead.ship.owner)
             t = wingKeep(w, lead, ct)
-            if (t == -1) t = wingKeep(w, lead, nearestShipTo(x, y, foe, 4))
-            if (t == -1) t = wingKeep(w, lead, nearestShipTo(x, y, foe, 3))
-            if (t == -1 && hasNonStrike(lead)) t = wingKeep(w, lead, nearestShipTo(x, y, foe, 0))
+            if (t == -1) t = wingKeep(w, lead, nearestShipTo(x, y, foe, 4, skip))
+            if (t == -1) t = wingKeep(w, lead, nearestShipTo(x, y, foe, 3, skip))
+            if (t == -1 && hasNonStrike(lead)) t = wingKeep(w, lead, nearestShipTo(x, y, foe, 0, skip))
         }
         ROLE_INTERCEPTOR -> {
             t = wingKeep(w, lead, nearestFighterTo(x, y, foe, Float.MAX_VALUE))
@@ -878,14 +881,15 @@ internal fun VanillaSim.wingKeep(w: Wing, lead: Fighter, t: Int): Int {
     return if (length(b.x - fx, b.y - fy) > reach) -1 else t
 }
 
-/** The nearest live ship of side [side] to (x, y), at least [minOrd] in size (OO0O's target scans), -1: none. */
-internal fun VanillaSim.nearestShipTo(x: Float, y: Float, side: Int, minOrd: Int): Int {
+/** The nearest live ship of side [side] to (x, y), at least [minOrd] in size, not in [skip] (OO0O's target scans), -1: none. */
+internal fun VanillaSim.nearestShipTo(x: Float, y: Float, side: Int, minOrd: Int, skip: BooleanArray? = null): Int {
     if (side != 0 && side != 1) return -1
     val foes = fighterFoes[side]
     var best = -1; var bestD2 = Float.MAX_VALUE
     for (q in 0 until fighterFoeN[side]) {
         val e = agents[foes[q]]
         if (minOrd > 0 && e.ord() < minOrd) continue
+        if (skip != null && skip[e.index]) continue
         val dx = e.body.x - x; val dy = e.body.y - y
         val d2 = dx * dx + dy * dy
         if (d2 < bestD2) { bestD2 = d2; best = e.index }
