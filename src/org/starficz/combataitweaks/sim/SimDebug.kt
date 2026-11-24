@@ -32,6 +32,12 @@ object SimDebug {
      * the game and in every other run.
      */
     @Volatile @JvmField var realShield: Map<String, BooleanArray>? = null
+    /**
+     * The same oracle for vanilla ships (REPLAY_REALSHIELD_VANILLA, the Vanilla models): per vanilla ship id, its trace
+     * shield state per sim step; the vanilla shield AIs follow it instead of deciding (raised only when not overloaded,
+     * venting or phased). Null in the game and in every other run.
+     */
+    @Volatile @JvmField var realShieldVanilla: Map<String, BooleanArray>? = null
     /** The runner's ablation REPLAY_NOFORECAST=1: the sim's CAT shield rule ignores the planner's forecast (seen fire only). */
     @Volatile @JvmField var noForecast = false
     /** The runner's REPLAY_SHIELDWHY=1: the sim's CAT shield rule tallies its reason per step ([DefenseOutcome.upWhy]). */

@@ -678,6 +678,11 @@ internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<
         vs.fluxHoldT = 0f; vs.onT = 0f; vs.frontFluxT = 0f
         return
     }
+    // REPLAY_REALSHIELD_VANILLA: the trace's shield state instead of the rules below (a replay oracle; off in the game)
+    SimDebug.realShieldVanilla?.get(a.id)?.let { real ->
+        val k = (time / DT).toInt()
+        if (k in real.indices) { dbgWhy(a, "oracle"); st.shieldDown = !real[k]; return }
+    }
     val on = !st.shieldDown
     capturedFlags(a, vs)
     dbgWhy(a, "ai")

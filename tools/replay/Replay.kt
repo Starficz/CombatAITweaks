@@ -66,6 +66,13 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         // REPLAY_FREE=<id prefix>,...: with oracleAll, those ships still fly the sim's own rules (one ship's own motion
         // error among neighbours on their real paths)
         val free = System.getenv("REPLAY_FREE")?.split(',')?.filter { it.isNotBlank() } ?: emptyList()
+        // REPLAY_REALSHIELD_VANILLA=<seconds>: every vanilla ship's shield follows the trace from the snapshot + that shift
+        // (0: the real schedule; another: the placebo), the vanilla shield AIs' decisions aside (SimDebug.realShieldVanilla)
+        System.getenv("REPLAY_REALSHIELD_VANILLA")?.toFloatOrNull()?.let { shift ->
+            val r = reality
+            org.starficz.combataitweaks.sim.SimDebug.realShieldVanilla = if (r == null) null
+                else s.vanilla.keys.mapNotNull { id -> r.shieldPath(id, s.time + shift, s.params.steps)?.let { id to it } }.toMap()
+        }
         // REPLAY_ORACLE_IDS=<prefix>,...: v-oracle flies these ships on their real paths instead of the CAT ships
         val ids = if (oracleAll) s.ships.filter { sh -> !sh.isFighter && !sh.isModule && free.none { sh.id.startsWith(it) } }.map { it.id }
             else oracleIds?.let { p -> s.ships.filter { sh -> !sh.isFighter && p.any { sh.id.startsWith(it) } }.map { it.id } } ?: s.cat.toList()
