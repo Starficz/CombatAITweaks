@@ -525,15 +525,9 @@ private fun VanillaSim.scanWeapons(a: Agent, g: VanillaSim.Gun, eR: Float, eDown
         if (beam) vs.scanEta = 0f else vs.scanEta = min(vs.scanEta, hitIn)
         var dps = wp.sustainedDps
         var emp = if (wp.damage > 0f) wp.emp * wp.sustainedDps / wp.damage else 0f
-        if (burst) {
-            val bDur0 = if (wp.mode == FireMode.BURST_BEAM) wp.burstDuration else (wp.burstSize - 1) * wp.burstDelay
-            var bDmg = if (wp.burstSize > 1 || wp.mode == FireMode.BURST_BEAM) (if (beam) wp.damage * bDur0 else wp.damage * wp.burstSize) else 0f
-            var bDur = bDur0
-            if (bDmg <= 0f) { bDur = max(0.05f, min(max(wp.cooldown, 0.05f), look)); bDmg = wp.damage }
-            if (bDur > look * 2f) bDur = look * 2f
-            if (bDmg > 0f && bDur > 0f) dps = bDmg / bDur
-        }
-        if (dps * share > wp.damage) { dps *= share; emp *= share }
+        if (burst) dps = scanBurstDps(wp, look)
+        // the share scales only a DPS above one shot's damage (a beam's derived damagePerShot is 0: C.java:897-900)
+        if (dps * share > (if (beam) 0f else wp.damage)) { dps *= share; emp *= share }
         vs.dps[wp.kind.ordinal] += dps
         vs.dps[5] += emp
         if (wp.firesOneBurst && firing) vs.oneBurst = max(vs.oneBurst, burstLeft(g, q))
