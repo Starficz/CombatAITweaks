@@ -154,6 +154,18 @@ in ADVANCE / HOLD share credit instead of each ship hoarding safe trades.
 - The fleet layer sends freed ships (§5.4) to points as one of the alternatives. An unwinnable wall is often best left
   for a free point.
 
+### 5.7 Feedback from the tactical layer
+
+Each tactical cycle publishes, per cluster and per CAT ship:
+- the expected trade, risk and death probability under the chosen intents (from its K draws);
+- the best alternative's value (what the runner-up candidate scored);
+- progress: enemy hull and armor lost per second against our own, over the horizon;
+- an "unwinnable" flag (every candidate's score below a floor, or a death in most draws).
+
+The fleet layer keeps 20-30 s of this history per engagement. It reads it for the walls and reassignment (§5.4: a wall is
+no progress and rising cost over that window, not one bad forecast) and for enemy tendencies (an enemy that keeps
+retreating, one that keeps pressing).
+
 ## 6. Tactical layer
 
 ### 6.1 Intents (the action set)
@@ -167,9 +179,18 @@ Each CAT ship's intent, held until the next decision (about 1 s):
 | Flux | normal, bleed (shield down to drain hard flux), vent now |
 | System | use now, hold |
 
-- Retreat is the `back off` stance chosen at every re-plan, not a bisected time. The sim's CAT policy flies the stance
-  for the whole horizon, with one contingency rule (a ship that overloads or falls under its hull floor in the sim
-  backs off from then on), so a press intent isn't judged as suicidal when the real ship would re-plan.
+- Retreat is the `back off` stance chosen at every re-plan, not a bisected time.
+- **Rollout continuation.** In the sim, a candidate intent is flown only for the first decision window
+  (`v4Window`, 1 s). After that each CAT ship follows a cheap stand-in for what v4 would choose later, decided every
+  0.5 s: a learned multinomial logistic model (plan2 `RolloutModel`; stance and flux softmaxes, a system logistic, a
+  conditional logit over target candidates) on the ship's own state (flux, hull, armor, incoming raw over the last
+  1.5 s, the threat on it, its target's state, its stance and how long it has held it). It is fitted offline
+  (tools/v4/fit_rollout.py) on v4's own and its reference search's published intents, and refitted on the decisions
+  made under it until agreement and regret settle. Why: M0 flew the intent all horizon with a contingency alone (back
+  off after an overload or under a hull floor); pressing then looked suicidal, and v4 backed off with 34 % of ships
+  against v3's 9 % (M0, p6 captures).
+- **Contingency.** An overload begun in the run or hull under the floor backs the ship off for the rest of the run,
+  over the stand-in: the emergency branch.
 - The goal filters the set: `RETREAT` allows only back off; `HOLD_AREA` forbids stances that leave the area; and so
   on.
 - Everything finer (aim, shield facing, steering, firing) is deterministic policy, identical in the sim and in the
@@ -177,8 +198,13 @@ Each CAT ship's intent, held until the next decision (about 1 s):
 
 ### 6.2 Search
 
-- Split CAT ships into **engagement clusters** (ships that share enemies within weapon reach plus a margin); clusters
-  are planned independently.
+- Split CAT ships into **engagement clusters** (ships that share enemies within weapon reach plus a margin). Clusters
+  only let one pass change several ships at once; they are **not scored independently**. Every candidate is judged on
+  the whole fleet's value, paired draw by draw: a change reaches other clusters through the enemy fire it frees or
+  draws (M0, p6 seed 2 at 57.3 s: one ship backing off moved a death onto a ship of another cluster, and per-cluster
+  scoring forecast a 38,000 gain that fresh salts didn't show). Ships a change doesn't touch give the same value under
+  the same salt, so whole-fleet scoring costs no noise. When a pass changes more than one cluster, the combined intents
+  are simmed again and kept only if they score at least as well as the best single change.
 - Per cluster, start from the incumbent intents (carried from the last snapshot, adjusted by any new goal).
 - **Coordinate ascent:** each candidate changes one ship's intent. All candidates of a pass, under all K salts, run in
   parallel on the worker pool. The best change that passes the acceptance rule (§6.3) is applied; then the next pass,
@@ -206,13 +232,29 @@ Salts only cover the sim's own randomness. Model error is handled two ways:
    measured error (from the vanilla loop's per-hull numbers). The risk term then covers the real spread, not the
    sim's alone. The jitter size is calibrated so the sim's salt spread matches the real error.
 
+### 6.5 Per-battle bias calibration
+
+Each forecast is compared with what happened 10 s later (the snapshots already in hand). Running corrections are kept
+per side and per engagement: a landed-damage scale (sim landed vs real, by delivery) and an evasion factor (sim vs real
+miss share on moving targets). They scale the sim's damage in later forecasts of that battle, and the risk jitter
+(§6.4) widens where the residuals are large. The vanilla-vs-vanilla loop fixes what is systematic across battles; this
+covers what is specific to one battle (its ships, loadouts and officers).
+
 ## 7. Value
 
 One value function, used by both layers:
 - **Horizon value:** dealt − cost over the 10 s rollout, with the user's weights (armor cheap, hull expensive, deaths
   worst; memory `cat-loss-weighting`), pooled per cluster (§5.5).
-- **Terminal value:** the state at +10 s: flux headroom, hull, whether the ship is exposed (enemies in reach without
-  friendly cover) or covered. This stops moves that look good at 10 s and fail at 12 s.
+- **Terminal value:** the state at +10 s, valued by a regression learned from real futures, not hand weights. This
+  stops moves that look good at 10 s and fail at 12 s.
+  - The pairing tool (tools/v4/futures.py) pairs each real captured snapshot with what really happened after it in
+    the trace: own and enemy hull, armor and flux lost, deaths and damage dealt over the next 20 / 40 / 60 s,
+    discounted, per side and per cluster.
+  - V(state) is fitted on those outcomes with the stand-in's feature style (flux, hard flux, hull, armor, threat,
+    support, exposure; per ship, summed per side), holding out whole seeds; its held-out error is reported against
+    the hand-weighted term.
+  - Data: the vanilla-vs-vanilla captures with either side as "own" (vv-capture7, vv-capture8) and the v3.5 CAT runs.
+  - It is real ground truth, unlike the stand-in (§6.1), which imitates v4. Score adds V at the forecast's end.
 - **Fleet terms:** objective control (§5.6), covering retreats (§5.3), escaped enemies (§5.3), order compliance
   (§5.2).
 - About 5-8 weights. They are fitted from captures where possible (which terminal states preceded deaths), else tuned
@@ -263,8 +305,8 @@ queues before v4 relies on them.
 | Step | Content | Done when |
 |---|---|---|
 | M0 | `plan2/` package behind a switch; intents, one cluster, K salts, coordinate ascent; frame AI reads intents | Runs offline on CAT captures; regret and curse measured against v3.5 |
-| M1 | Acceptance rule, adaptive K, terminal value | Offline regret below v3.5's; no new deaths in replays |
-| M2 | Fleet layer: clusters, balance of power, freeing and reassigning ships | Replaces safe-retarget / divert; win rate ≥ v3.5 |
+| M1 | Rollout continuation (learned stand-in), acceptance rule, adaptive K, learned terminal value (§7), incoming-fire forecast and re-plan vents in the sims, budget study | Offline regret below v3.5's in both continuations; no new deaths in replays |
+| M2 | Fleet layer: clusters, balance of power, freeing and reassigning ships; the tactical → fleet feedback channel and its history (§5.7); per-battle bias calibration (§6.5) | Replaces safe-retarget / divert; win rate ≥ v3.5 |
 | M3 | Orders and goals | CAT ships follow assignments; breaks traced and justified |
 | M4 | Retreats (starts, values, chasing) | Vanilla-loop retreat starts within noise; escaped enemies valued |
 | M5 | Objectives (capture state, sim, value) | New capture; points contested as vanilla does |

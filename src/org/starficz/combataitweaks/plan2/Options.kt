@@ -10,6 +10,8 @@ import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.config.V4Tuning
 import org.starficz.combataitweaks.plan.CatIntents
 import org.starficz.combataitweaks.plan.CatPolicy
+import org.starficz.combataitweaks.plan.RolloutChoice
+import org.starficz.combataitweaks.plan.RolloutState
 import org.starficz.combataitweaks.plan.SysAction
 import org.starficz.combataitweaks.plan.SysOrder
 import org.starficz.combataitweaks.plan.SysSearch
@@ -43,6 +45,11 @@ class ShipOptions(
 
 /** Every CAT ship's options and cluster on one snapshot. */
 class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val cluster: Map<String, Int>) {
+    /** The rollout continuation's stand-in (null: the intent all horizon, the contingency alone: M0). */
+    var model: RolloutModel? = null
+    /** Seconds each ship has held its stance before the snapshot (the stand-in's "since"). */
+    var since: Map<String, Float> = emptyMap()
+
     /** Cluster -> its CAT ships, sorted. */
     val members: Map<Int, List<String>> = cluster.entries.groupBy({ it.value }, { it.key }).mapValues { it.value.sorted() }
 
@@ -83,14 +90,19 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
         return out
     }
 
-    /** The CatPolicy that flies [intents] (absent CAT ships: the default intent) in VanillaSim. */
-    fun policy(intents: Map<String, Intent>): CatPolicy {
+    /**
+     * The CatPolicy that flies [intents] (absent CAT ships: the default intent) in VanillaSim: each intent for the
+     * first [V4Tuning.v4Window] s, then the [model]'s continuation at every decision point; [log] records what the
+     * rollout saw.
+     */
+    fun policy(intents: Map<String, Intent>, log: RolloutLog? = null): CatPolicy {
         val retreat = HashMap<String, Float>(); val bleed = HashMap<String, Float>()
         val vent = HashSet<String>(); val sys = HashMap<String, SysOrder>()
         val pin = HashMap<String, String>(); val stand = HashMap<String, Float>(); val floor = HashMap<String, Float>()
         for ((id, o) in ships) {
             val i = intents[id] ?: Intent()
-            if (i.stance == Stance.BACK) retreat[id] = 0f else floor[id] = o.hullFloor
+            if (i.stance == Stance.BACK) retreat[id] = 0f
+            if (i.stance != Stance.BACK || model != null) floor[id] = o.hullFloor
             if (i.stance == Stance.HOLD) o.standoff(i.target)?.let { stand[id] = it }
             i.target?.let { pin[id] = it }
             when (i.flux) {
@@ -100,10 +112,20 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
             }
             if (o.canUseSys) sys[id] = SysOrder(if (i.sys == SysUse.USE) SysAction.USE else SysAction.HOLD, snap.time)
         }
+        val m = model
+        val window = V4Tuning.v4Window
+        val since = since
         val hooks = object : CatIntents {
             override fun pinned(id: String) = pin[id]
             override fun standoff(id: String) = stand[id] ?: 0f
             override fun hullFloor(id: String) = floor[id] ?: Float.NaN
+            override fun since(id: String) = since[id] ?: 0f
+            override fun rollout(id: String, s: RolloutState, out: RolloutChoice): Boolean {
+                log?.see(id, s)
+                if (m == null || s.time < window - 1e-3f) return false
+                m.decide(s, out)
+                return true
+            }
         }
         return CatPolicy(retreatAt = retreat, bleed = bleed, ventNow = vent, sysOrders = sys, intents = hooks)
     }

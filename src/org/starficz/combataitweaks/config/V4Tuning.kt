@@ -47,6 +47,12 @@ object V4Tuning {
     /** v4 engagement clusters (§6.2): seconds of closing at both top speeds added to the reach that puts an enemy in a ship's fight. */
     val v4ClusterTime by knob("v4ClusterTime", 2f, 0f, 10f, Group.V4)
 
+    /**
+     * v4's rollout continuation (§6.1): seconds each candidate intent is flown before the learned stand-in
+     * (plan2 RolloutModel) decides for the ship at every 0.5 s decision point.
+     */
+    val v4Window by knob("v4Window", 1f, 0.5f, 10f, Group.V4)
+
     /** Ensures `V4Tuning`'s knobs are registered in [Tuning] when [Tuning] initializes first. */
     internal fun ensureRegistered() {}
 }

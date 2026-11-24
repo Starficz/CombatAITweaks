@@ -35,6 +35,46 @@ interface CatIntents {
      * an overload that starts in the run; NaN: no contingency (backing off already).
      */
     fun hullFloor(id: String): Float
+    /** Seconds [id] has held its current stance before the snapshot (the rollout's "time since the stance changed"). */
+    fun since(id: String): Float = 0f
+    /**
+     * The rollout continuation (docs/v4-design.md §6.1): at every decision point (each [RETARGET_STEPS] steps from
+     * t = 0) the sim fills [s] for each live CAT ship; fill [out] and return true to act (the sim applies it from then
+     * on), false to keep flying the intent (the first decision window). The contingency's back-off overrides it.
+     */
+    fun rollout(id: String, s: RolloutState, out: RolloutChoice): Boolean = false
+}
+
+/** Most target candidates a rollout decision sees ([RolloutState]): the current target and the nearest enemies. */
+const val ROLLOUT_CANDS = 6
+
+/**
+ * One CAT ship's state at a rollout decision point, filled by the sim (VanillaSim's CatSteering), read by v4's
+ * continuation policy (plan2.RolloutPolicy). Levels are 0..1 shares of max; rates per second.
+ */
+class RolloutState {
+    var time = 0f
+    var flux = 0f; var hardFlux = 0f; var hull = 1f; var armor = 1f
+    var overloaded = false; var venting = false; var shield = false; var canVent = false
+    /** Raw damage landing on it a second over the last 1.5 s, over its max hull (the snapshot's recent damage before t = 0). */
+    var inRate = 0f
+    /** Summed sustained dps of the live enemies whose gun reach covers it, and of allies whose gun reach covers its target, over its own dps (+1). */
+    var threat = 0f; var support = 0f
+    /** Its target: edge gap over its gun reach, closing speed over its top speed, flux, hull, down. */
+    var gap = 0f; var closing = 0f; var tgtFlux = 0f; var tgtHull = 1f; var tgtDown = false; var hasTarget = false
+    var sysReady = false
+    /** 0 press, 1 hold range, 2 back off (as flown now, the contingency included), and seconds since it last changed. */
+    var stance = 0; var since = 0f
+    /** Target candidates: agent index, edge gap over its gun reach, flux, hull, down, the current target, the nearest, the danger round it (other enemies' dps near it over its own). */
+    var nCands = 0
+    val cIdx = IntArray(ROLLOUT_CANDS); val cGap = FloatArray(ROLLOUT_CANDS); val cFlux = FloatArray(ROLLOUT_CANDS)
+    val cHull = FloatArray(ROLLOUT_CANDS); val cDown = BooleanArray(ROLLOUT_CANDS); val cCur = BooleanArray(ROLLOUT_CANDS)
+    val cNear = BooleanArray(ROLLOUT_CANDS); val cDanger = FloatArray(ROLLOUT_CANDS)
+}
+
+/** A rollout decision ([CatIntents.rollout]): stance 0 / 1 / 2, target candidate (-1: keep), flux 0 none / 1 bleed / 2 vent, system use. */
+class RolloutChoice {
+    var stance = 0; var target = -1; var flux = 0; var sys = false
 }
 
 /** Planner command for one ship's mobility system, tagged with the snapshot time it was issued at. */

@@ -7,6 +7,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
 import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.config.V4Tuning
+import org.starficz.combataitweaks.plan.CatPolicy
 import org.starficz.combataitweaks.sim.VanillaSim
 import org.starficz.combataitweaks.sim.VanillaSimParams
 import org.starficz.combataitweaks.sim.model.Snapshot
@@ -23,15 +24,17 @@ class Rollout(private val pool: ExecutorService?) {
         private set
 
     /** One draw of [intents] on [opts]' snapshot under [salt] (0: the game's rolls). */
-    fun draw(opts: Options, intents: Map<String, Intent>, salt: Int): Draw {
-        val r = VanillaSim(opts.snap, VanillaSimParams(rollSalt = salt), catPolicy = opts.policy(intents)).run()
+    fun draw(opts: Options, intents: Map<String, Intent>, salt: Int, policyOf: ((Map<String, Intent>) -> CatPolicy)? = null): Draw {
+        val pol = policyOf?.invoke(intents) ?: opts.policy(intents)
+        val r = VanillaSim(opts.snap, VanillaSimParams(rollSalt = salt), catPolicy = pol).run()
         return Draw(opts.ships.keys.associateWith { Score.ship(it, r) })
     }
 
-    /** Every (intents, salt) pair of [jobs] at once; draws in order. */
-    fun draws(opts: Options, jobs: List<Pair<Map<String, Intent>, Int>>): List<Draw> {
+    /** Every (intents, salt) pair of [jobs] at once ([policyOf]: another way to fly them); draws in order. */
+    fun draws(opts: Options, jobs: List<Pair<Map<String, Intent>, Int>>,
+              policyOf: ((Map<String, Intent>) -> CatPolicy)? = null): List<Draw> {
         sims += jobs.size
-        val tasks = jobs.map { (i, s) -> { draw(opts, i, s) } }
+        val tasks = jobs.map { (i, s) -> { draw(opts, i, s, policyOf) } }
         val p = pool
         if (p == null || tasks.size <= 1) return tasks.map { it() }
         val futures = tasks.drop(1).map { t -> p.submit(Callable { t() }) }
@@ -98,6 +101,8 @@ class Tactical(
     private val saltBase: Int = 1,
     private val passCands: Int = V4Tuning.v4PassCands.toInt(),
     private val carry: Boolean = true,
+    /** The rollout continuation's stand-in ([Options.model]); null: M0's contingency alone. */
+    val model: RolloutModel? = null,
 ) {
     val rollout = Rollout(pool)
     private val incumbent = HashMap<String, Intent>()
@@ -108,11 +113,16 @@ class Tactical(
     val salts: List<Int> get() = (saltBase until saltBase + k).toList()
 
     /** Forgets every carried intent, near-miss and rotation (a new battle). */
-    fun reset() { incumbent.clear(); lastTried.clear(); nearMiss.clear() }
+    fun reset() { incumbent.clear(); lastTried.clear(); nearMiss.clear(); stanceAt.clear() }
+
+    /** Per ship: the game time its published stance last changed (the stand-in's "since"). */
+    private val stanceAt = HashMap<String, Float>()
 
     /** The search on [snap]; [seed]: start from these intents instead of the carried ones (the replay's reference search). */
     fun run(snap: Snapshot, seed: Map<String, Intent>? = null): Decision {
         val opts = Options.build(snap)
+        opts.model = model
+        opts.since = opts.ships.keys.associateWith { id -> stanceAt[id]?.let { snap.time - it } ?: 0f }
         if (!carry) { incumbent.clear(); nearMiss.clear() }
         if (seed != null) { incumbent.clear(); incumbent.putAll(seed) }
         incumbent.keys.retainAll(opts.ships.keys)
@@ -138,6 +148,8 @@ class Tactical(
             clock++
             used += pass(opts, inc, cands, tried, done)
         }
+        for ((id, i) in inc.intents) if (incumbent[id]?.stance != i.stance || id !in stanceAt) stanceAt[id] = snap.time
+        stanceAt.keys.retainAll(opts.ships.keys)
         incumbent.clear(); incumbent.putAll(inc.intents)
         return Decision(HashMap(inc.intents), start, startDraws, inc.draws, used, passes, tried, opts)
     }

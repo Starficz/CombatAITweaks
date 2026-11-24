@@ -58,6 +58,7 @@ internal fun v4Tests() {
         v4ScoreTests()
         v4SimTests()
         v4SearchTests()
+        v4RolloutTests()
     } finally {
         Tuning.reset()
     }
@@ -133,4 +134,37 @@ private fun v4SearchTests() {
     check(order.isNotEmpty() && order.all { it.id == "P" }, "v4 order: the trouble ship's candidates")
     // normalize: a dead / unknown target goes back to the nearest; a vent the ship can't take goes back to normal
     check(opts.normalize("P", Intent(target = "gone", flux = FluxUse.VENT)) == Intent(), "v4 options: normalize an invalid intent")
+}
+
+/** A stand-in that always picks stance [stance] and normal flux, no system, the first target candidate. */
+private fun fixedModel(stance: Int): org.starficz.combataitweaks.plan2.RolloutModel {
+    val nb = org.starficz.combataitweaks.plan2.RolloutFeatures.BASE.size
+    val nc = org.starficz.combataitweaks.plan2.RolloutFeatures.CAND.size
+    fun zeros(n: Int) = DoubleArray(n)
+    return org.starficz.combataitweaks.plan2.RolloutModel(zeros(nb), DoubleArray(nb) { 1.0 },
+        Array(3) { zeros(nb) }, DoubleArray(3) { if (it == stance) 1.0 else 0.0 },
+        Array(3) { zeros(nb) }, doubleArrayOf(1.0, 0.0, 0.0), zeros(nb), -1.0, zeros(nc), DoubleArray(nc) { 1.0 }, zeros(nc))
+}
+
+private fun v4RolloutTests() {
+    val snap = v4Snap(100f)
+    fun run(stance: Int?, i: Intent, log: org.starficz.combataitweaks.plan2.RolloutLog? = null): Map<String, VanillaSim.Result> {
+        val o = Options.build(snap)
+        o.model = stance?.let { fixedModel(it) }
+        return VanillaSim(snap, VanillaSimParams(), catPolicy = o.policy(mapOf("P" to i), log)).run()
+    }
+    fun endX(r: Map<String, VanillaSim.Result>) = r["P"]!!.timeline.x.last()
+    // pressing E1 (east) then the stand-in says back off: P ends further west than pressing all horizon
+    val press = run(null, Intent()); val backAfter = run(2, Intent())
+    check(endX(backAfter) < endX(press) - 50f, "v4 rollout: the stand-in's back-off after the window is flown") { "${endX(backAfter)} vs ${endX(press)}" }
+    // backing off, then the stand-in says press: P ends further east than backing off all horizon
+    val back = run(null, Intent(stance = Stance.BACK)); val pressAfter = run(0, Intent(stance = Stance.BACK))
+    check(endX(pressAfter) > endX(back) + 50f, "v4 rollout: the stand-in's return to press is flown") { "${endX(pressAfter)} vs ${endX(back)}" }
+    // the log: the state at t = 0 and the stance at +2 / +4 s
+    val log = org.starficz.combataitweaks.plan2.RolloutLog()
+    run(2, Intent(), log)
+    val s0 = log.first["P"]
+    check(s0 != null && s0.stance == 0 && s0.hasTarget && s0.nCands == 2 && s0.cCur[0] && s0.cNear[0], "v4 rollout: the t = 0 state") {
+        "${s0?.stance} ${s0?.nCands}" }
+    check(log.stanceAt["P"]?.toList() == listOf(2, 2), "v4 rollout: the stance at +2 / +4 s") { "${log.stanceAt["P"]?.toList()}" }
 }

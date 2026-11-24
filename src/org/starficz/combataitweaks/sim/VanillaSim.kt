@@ -1177,7 +1177,7 @@ class VanillaSim(
                 for (a in agents) if (steer.steers(a)) catFurtherVent(a, time, steer.mode(a, time) == SteerMode.RETREAT,
                     queueOf[a.index], shots, shotInfo)
             }
-            for (a in agents) if (a.cat) catShield(a, time, queueOf[a.index], catBleed[a.index], shots, shotInfo)
+            for (a in agents) if (a.cat) catShield(a, time, queueOf[a.index], max(catBleed[a.index], steer.rolloutBleed[a.index]), shots, shotInfo)
         }
         /** Hits land, defences advance. */
         fun landHits(i: Int, time: Float, stepEnd: Float) {
@@ -1424,6 +1424,57 @@ class VanillaSim(
             if ((ovl && !wasOvl[k] && i > 0) || hull < floorOf[k]) backedOff[k] = true
             wasOvl[k] = ovl
         }
+        // v4's rollout continuation ([CatIntents.rollout], sim/CatRollout.kt): each CAT ship's stance as the rollout set it
+        // (-1: the policy's own; 0 press, 1 hold, 2 back), since when (sim time), its rollout bleed (until), its raw at the
+        // decision points ([ROLL_HIST] kept, a ring) and the run's dps per agent
+        private val roll = policy.intents
+        private val rState = org.starficz.combataitweaks.plan.RolloutState()
+        private val rChoice = org.starficz.combataitweaks.plan.RolloutChoice()
+        private val rStance = IntArray(agents.size) { -1 }
+        private val rSince = FloatArray(agents.size) { k -> if (agents[k].cat) -(roll?.since(agents[k].id) ?: 0f) else 0f }
+        val rolloutBleed = FloatArray(agents.size)
+        private val rRaw = Array(agents.size) { FloatArray(ROLL_HIST) }
+        private var rDps: FloatArray? = null
+        /** The rollout's decision point at step [i] (every [RETARGET_STEPS] steps). */
+        private fun rollout(i: Int, time: Float) {
+            val p = roll ?: return
+            val dps = rDps ?: agentDps().also { rDps = it }
+            val slot = (i / RETARGET_STEPS) % ROLL_HIST
+            val back = (i / RETARGET_STEPS) - ROLL_HIST + 1
+            for (a in agents) {
+                if (!steers(a) || !alive(a)) continue
+                val k = a.index
+                val now = when { mode(a, time) == SteerMode.RETREAT -> 2; standoffOf[k] > 0f -> 1; else -> 0 }
+                val from = max(0f, back * RETARGET_STEPS * DT)
+                fillRollout(a, time, target[k], now, time - rSince[k], if (back > 0) rRaw[k][(slot + 1) % ROLL_HIST] else 0f,
+                    from, dps, rState)
+                rRaw[k][slot] = a.rawAllSum
+                if (!p.rollout(a.id, rState, rChoice)) continue
+                applyRollout(a, time, now, rChoice)
+            }
+        }
+        /** Applies a rollout decision to [a] ([now]: its stance as flown before it). */
+        private fun applyRollout(a: Agent, time: Float, now: Int, c: org.starficz.combataitweaks.plan.RolloutChoice) {
+            val k = a.index
+            if (c.stance != now) { rSince[k] = time; rStance[k] = c.stance }
+            else if (rStance[k] < 0) rStance[k] = c.stance
+            if (c.target >= 0 && c.target < rState.nCands) { pinIdx[k] = rState.cIdx[c.target]; target[k] = pinIdx[k] }
+            val t = target[k]
+            standoffOf[k] = if (c.stance == 1 && t >= 0) {
+                val approach = Pursuit.approachDistance(a.ship, agents[t].ship.collisionRadius)
+                val maxGun = a.ship.gunReach + a.ship.collisionRadius + agents[t].ship.collisionRadius
+                max(0f, min(dist(a, agents[t]), maxGun) - approach)
+            } else 0f
+            val st = a.stepper
+            if (c.flux == 2 && st != null && a.def?.canVent == true && !a.down()) st.vent()
+            if (c.flux == 1) rolloutBleed[k] = time + V4Tuning.v4Bleed
+            val run = a.mob
+            if (c.sys && run != null && run.ready() && !run.on && !a.down() &&
+                (run.info.fluxPerUse <= 0f || st == null || st.flux + run.info.fluxPerUse <= st.maxFlux)) {
+                if (run.info.fluxPerUse > 0f) st?.addFlux(run.info.fluxPerUse)
+                run.use(); a.sysStarts += time
+            }
+        }
         /** The rules' view of the ships, only when some steered ship flies a rule other than closest. */
         private val scene = if (agents.any { steers(it) && rules[it.index] != TargetRule.CLOSEST }) TargetScene(agents.size) else null
         /** Sustained dps of each agent's non-PD weapons (the rules' damage rate; constant over the run). */
@@ -1471,6 +1522,7 @@ class VanillaSim(
             if (i % RETARGET_STEPS == 0) {
                 scene?.let { fillScene(it) }
                 for (a in agents) if (steers(a)) target[a.index] = pickTarget(a, i)
+                rollout(i, time)
             }
             steerNow = i % STEER_STEPS == 0
             if (!steerNow) return
@@ -1499,6 +1551,7 @@ class VanillaSim(
         /** Retreating from its retreat time until its post-retreat vent is over and the shield is back up, else advancing. */
         fun mode(a: Agent, time: Float): SteerMode {
             if (backedOff[a.index]) return SteerMode.RETREAT
+            when (rStance[a.index]) { 2 -> return SteerMode.RETREAT; 0, 1 -> return SteerMode.ADVANCE }
             if (time < retreatAtOf[a.index]) return SteerMode.ADVANCE
             val over = ventOver[a.index]
             return if (over >= 0f && time >= over + (a.def?.unfoldTime ?: 0f)) SteerMode.ADVANCE else SteerMode.RETREAT
