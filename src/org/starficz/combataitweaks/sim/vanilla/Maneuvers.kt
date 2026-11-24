@@ -236,6 +236,9 @@ internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
     // an ordered intercept / strike target within 2700 is forced (_c66.java; BasicShipAI.java:810-829)
     orderTarget(a).takeIf { it >= 0 && dist(a, agents[it]) < 2700f }?.let { a.target = it; a.badTarget = false }
     if (a.target < 0) return
+    // a target the side neither sees (the fog) nor has seen (its seen-enemies list): the explore maneuver, 2-4 s
+    // (BasicShipAI.java:936-941, OO0O.java:3483-3505, RC7)
+    if (field.fogOn && agents[a.target].let { it.hidden && field.seen[it.id] != true }) { setExplore(a, time); return }
     if (autoEscort(a, time)) return
     val t = agents[a.target]
     val d = dist(a, t)
@@ -1483,3 +1486,35 @@ private fun VanillaSim.debugManeuver(a: Agent, time: Float) {
         t?.let { dist(a, it) } ?: 0f, a.body.x, a.body.y, length(a.body.vx, a.body.vy), a.lim.maxSpeed, a.body.facing,
         a.flux(), time < a.backOffFlagUntil, a.backingOff, a.broadside, a.broadsideScan?.joinToString(",") { "%.0f".format(it) }))
 }
+
+/**
+ * The explore maneuver (ExploreManeuver.java, RC7) as a move: full speed along a heading fixed at its start, facing it.
+ * The heading: the nearest enemy within 3000 or in sight; else toward (x / 2, map centre), from over 1,000 away (3,000
+ * moving away from it), else the way it moves (or faces, under 10); in its first 180 s deployed, a ship short of the
+ * map's middle heads for the enemy side (owner 0 up, owner 1 down). Not modelled: the gap search among friendlies
+ * within 5,000 (0.4 of the gap). The move's point lies [EXPLORE_REACH] ahead: inside the mobility system's 1,500.
+ */
+internal fun VanillaSim.setExplore(a: Agent, time: Float) {
+    var best: Agent? = null; var bd = Float.MAX_VALUE
+    for (e in agents) {
+        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
+        val d = dist(a, e)
+        if ((d <= 3000f || !e.hidden) && d < bd) { bd = d; best = e }
+    }
+    var h = if (best != null) angleOf(best.body.x - a.body.x, best.body.y - a.body.y) else {
+        val px = a.body.x * 0.5f; val py = 0f
+        val dx = px - a.body.x; val dy = py - a.body.y
+        val away = a.body.vx * dx + a.body.vy * dy < 0f
+        if (length(dx, dy) > (if (away) 3000f else 1000f)) angleOf(dx, dy)
+        else if (a.body.speed < 10f) a.body.facing else angleOf(a.body.vx, a.body.vy)
+    }
+    if ((a.info?.deployedFor ?: 999f) + time < 180f) {
+        if (a.owner == 0 && a.body.y < 0f) h = 90f else if (a.owner == 1 && a.body.y > 0f) h = 270f
+    }
+    val r = Math.toRadians(h.toDouble())
+    setMoveTo(a, a.body.x + cos(r).toFloat() * EXPLORE_REACH, a.body.y + sin(r).toFloat() * EXPLORE_REACH,
+        3f + 2f * roll(a, time, 12) - 1f)
+}
+
+/** How far ahead the explore move's point lies (under the mobility system's 1,500 far test, over 4 s at top speed). */
+private const val EXPLORE_REACH = 1400f
