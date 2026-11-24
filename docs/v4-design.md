@@ -189,6 +189,28 @@ Each CAT ship's intent, held until the next decision (about 1 s):
   made under it until agreement and regret settle. Why: M0 flew the intent all horizon with a contingency alone (back
   off after an overload or under a hull floor); pressing then looked suicidal, and v4 backed off with 34 % of ships
   against v3's 9 % (M0, p6 captures).
+  - **M1 result (2026-11-24, p6 captures, 539 measured snapshots a round):** the stand-in fitted on v4's published
+    stances is stance persistence: on held-out seeds it never predicts a change (v4 changes stance at 8.5 % of
+    ship-snapshots; aggregating the states of five rounds, DAgger-style, and up-weighting change rows 10x gives
+    predicted changes with 11 % precision, the base rate). v4's warm-started stance changes depend on its search
+    history, not on the ship's state, so "stance unchanged" is the ceiling of +2 / +4 s consistency (r1: 88.8 / 82.4 %
+    vs 88.9 / 82.5 %). Cold-search labels (no warm start) are a function of the state but come from a search that
+    covers a quarter of the candidates at 48 sims: they press 87 % of the time, and a stand-in fitted on them
+    mismatches warm v4 (consistency 47 %, regret +0.12 of the ref-default gap). Kept: the r1 stand-in (persistence for
+    stance, a learned flux / system / target part).
+- **The back-off share is the press stance's fault (M1 diagnostic, tools/replay/V4BackDiag.kt).** v4 backs off with
+  34-37 % of ships against v3's 9 %, and the 480-sim reference with 30 %: the value, not the search, wants it. For the
+  ships v4 backs off, under fresh salts: pressing instead loses 6,300 fleet value at 10 s and 10,800 at 20 s (better
+  in 29 % / 36 %); a symmetric value (every enemy's cost at CAT's own weights) changes little (-3,500); pressing a whole
+  cluster's backers together is no better per ship (not a coordination trap); enemy flux and overloads barely move
+  (+0.13 ships' worth of flux). But the same ships **flown by vanilla's AI** (the mimic) lose only 1,235 against backing
+  off and beat it in 44-49 % of draws. Raw taken / dealt over 10 s: press 5,107 / 1,658, vanilla 1,761 / 1,094, back
+  1,305 / 541. CAT's press (close to the approach range, Pursuit) walks into fire; vanilla's maneuver strafes at its
+  range and backs off on its own flux. Both sides of the same vanilla-vs-vanilla captures back off ~33 % in the sim, as
+  if they were CAT: pressing is bad for whoever presses, because press is badly flown.
+  **Proposed fix:** a fourth stance, **fight as vanilla** (the ship's own BasicShipAI maneuver for the window; in the sim
+  the mimic flies it, in the frame AI CAT hands the ship's movement back to vanilla), and press re-specified as
+  "vanilla's maneuver at a shorter range" rather than Pursuit's approach. The default intent becomes fight-as-vanilla.
 - **Contingency.** An overload begun in the run or hull under the floor backs the ship off for the rest of the run,
   over the stand-in: the emergency branch.
 - The goal filters the set: `RETREAT` allows only back off; `HOLD_AREA` forbids stances that leave the area; and so
@@ -255,6 +277,14 @@ One value function, used by both layers:
     the hand-weighted term.
   - Data: the vanilla-vs-vanilla captures with either side as "own" (vv-capture7, vv-capture8) and the v3.5 CAT runs.
   - It is real ground truth, unlike the stand-in (§6.1), which imitates v4. Score adds V at the forecast's end.
+  - **M1 result:** held-out R^2 0.35 at 60 s (hand weights 0.11). With it on (r1T against r1, same stand-in), regret
+    as a share of the reference-default gap 0.25 vs 0.31 (paired on the same snapshots; the two objectives differ, so
+    this is indicative), v4 ahead of v3 under v3's own continuation in 70 % of snapshots (56 % without), back-off
+    share 33.8 % (36.9 %). Kept on.
+- **Incoming-fire forecast and re-plan vents** (`v4Forecast`, §6.1 sims): regret 0.21 vs 0.27 with it off (paired
+  diff -0.066 +- 0.029, n 490), the fresh draws within twice the salt noise of the reference 49 % vs 37 %. Recommended
+  on (the knob's default is still 0 until the coordinator flips it).
+- **Adaptive K** (`v4AdaptK` 2) at 48 sims: no gain (+0.025 +- 0.023): its extra salts cost candidates.
 - **Fleet terms:** objective control (§5.6), covering retreats (§5.3), escaped enemies (§5.3), order compliance
   (§5.2).
 - About 5-8 weights. They are fitted from captures where possible (which terminal states preceded deaths), else tuned
@@ -290,6 +320,20 @@ queues before v4 relies on them.
 - **A lower-detail mode** for far ships (no per-shot weapons, averaged damage) may be needed to afford K = 3-4.
 - The budget per snapshot sets the number of coordinate passes, not which mechanisms run. Measure sims per second on
   the smoke machine before choosing K and the pass count.
+- **M1 budget study** (offline, p6, learned stand-in + terminal value, K 3; regret as a share of the reference-default
+  gap, paired on 506 snapshots):
+
+  | v4Sims | regret | within 2 noise of ref | curse | stance flips | v4 ahead of v3 (v3's continuation) |
+  |---|---|---|---|---|---|
+  | 24 | 0.45 | 25 % | 0.11 | 6.3 % | 63 % |
+  | 48 (default) | 0.29 | 37 % | 0.15 | 10.3 % | 70 % |
+  | 96 | 0.15 | 57 % | 0.20 | 15.8 % | 77 % |
+  | 192 | 0.13 | 61 % | 0.24 | 19.3 % | 78 % |
+
+  The knee is near 96 sims. More search also flips stances more and raises the curse (more candidates tried, the
+  best one's forecast more inflated). The reference converges: at 480 or 960 sims it stops after about 250 (nothing
+  passes), and 960 changes regret by -0.001 +- 0.001. Whether 96 sims a snapshot fit the frame budget is still to be
+  measured on the smoke machine.
 
 ## 11. Measuring
 
@@ -305,7 +349,7 @@ queues before v4 relies on them.
 | Step | Content | Done when |
 |---|---|---|
 | M0 | `plan2/` package behind a switch; intents, one cluster, K salts, coordinate ascent; frame AI reads intents | Runs offline on CAT captures; regret and curse measured against v3.5 |
-| M1 | Rollout continuation (learned stand-in), acceptance rule, adaptive K, learned terminal value (§7), incoming-fire forecast and re-plan vents in the sims, budget study | Offline regret below v3.5's in both continuations; no new deaths in replays |
+| M1 | Rollout continuation (learned stand-in), acceptance rule, adaptive K, learned terminal value (§7), incoming-fire forecast and re-plan vents in the sims, budget study | Offline regret below v3.5's in both continuations; no new deaths in replays. **Status 2026-11-24:** offline regret below v3.5's in both continuations (v4 ahead of v3 under v3's own continuation in 70-78 % of snapshots, by +4,500 to +7,200); stand-in = persistence (§6.1); terminal value and v4Forecast help, adaptive K doesn't at 48 sims; the back-off share (34 %) traced to the press stance's flying (§6.1), fix proposed, not built; "no new deaths" not yet checked |
 | M2 | Fleet layer: clusters, balance of power, freeing and reassigning ships; the tactical → fleet feedback channel and its history (§5.7); per-battle bias calibration (§6.5) | Replaces safe-retarget / divert; win rate ≥ v3.5 |
 | M3 | Orders and goals | CAT ships follow assignments; breaks traced and justified |
 | M4 | Retreats (starts, values, chasing) | Vanilla-loop retreat starts within noise; escaped enemies valued |
