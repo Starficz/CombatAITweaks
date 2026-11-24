@@ -273,6 +273,27 @@ internal fun VanillaSim.burnBlockedAtUse(a: Agent, run: MobilityRun, target: Int
     return burnSurrounded(a, target, ex, ey, ex, ey, look, awayExempt = false)
 }
 
+/**
+ * The target's lead point for a dash at [speed] (OO0O.java:3103-3182, RC7: the aimed point the burn AIs face),
+ * with [a]'s aim accuracy (Ship.getAimAccuracy; 1.5 without one): the gap less 0.75 x both radii, over
+ * (the target's closing speed + [speed]) x accuracy, refined once by the closing term, at most 10 s, of the
+ * target's velocity relative to [a].
+ */
+internal fun VanillaSim.dashLead(a: Agent, t: Agent, speed: Float): FloatArray {
+    val acc = max(1f, a.shooter?.aimAccuracy?.takeIf { it > 0f } ?: 1.5f)
+    val b = a.body; val tb = t.body
+    val dx = b.x - tb.x; val dy = b.y - tb.y
+    val dist = length(dx, dy)
+    val gap = max(0f, dist - 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius))
+    val rvx = tb.vx - b.vx; val rvy = tb.vy - b.vy
+    val closing = if (dist > 1e-3f) (dx * rvx + dy * rvy) / dist else 0f
+    var v = (closing + speed) * acc
+    if (v <= 10f) v = 20f
+    var tt = gap / v
+    tt = ((gap - closing * acc * tt) / v).coerceIn(0f, 10f)
+    return floatArrayOf(tb.x + rvx * tt, tb.y + rvy * tt)
+}
+
 /** A capital whose armor ahead is fine and hull isn't low (A.java:258-263; no flameout-on-impact drive): it rams. */
 internal fun VanillaSim.burnRams(a: Agent) = a.ship.hullClass == HullClass.CAPITAL && armorFine(a) && !lowHull(a)
 
@@ -995,7 +1016,9 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Agent?, ti
     val sameSize = t.ord() == a.ord()
     val d = dist(a, t)
     val rr = 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
-    val off = abs(shortestRotation(b.facing, angleOf(t.body.x - b.x, t.body.y - b.y)))
+    // the aimed tests take the target's lead point for the dash speed (A.java:460, OO0O.java:3103-3182)
+    val lp = dashLead(a, t, speed)
+    val off = abs(shortestRotation(b.facing, angleOf(lp[0] - b.x, lp[1] - b.y)))
     // facing the target: within (30 + tol) / 2 with tol 5 when its weapons are on it (|off| <= 5 frigate, 11 others:
     // maneuvers/V.java:36-62), else 30 (A.java:375-384): either way within 30 deg
     val facingTgt = off <= 30f
@@ -1003,8 +1026,8 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Agent?, ti
     // lead: the target's miss distance from the dash segment, 1.3 rr .. 0.75 gun range + rr, within +-80 deg
     val gun = a.ranges?.maxGun ?: a.ship.weaponReach
     val f = Math.toRadians(b.facing.toDouble()); val ux = cos(f).toFloat(); val uy = sin(f).toFloat()
-    val along = ((t.body.x - b.x) * ux + (t.body.y - b.y) * uy).coerceIn(0f, look)
-    val miss = length(b.x + ux * along - t.body.x, b.y + uy * along - t.body.y)
+    val along = ((lp[0] - b.x) * ux + (lp[1] - b.y) * uy).coerceIn(0f, look)
+    val miss = length(b.x + ux * along - lp[0], b.y + uy * along - lp[1])
     val lead = miss > 1.3f * rr && miss < 0.75f * gun + rr && off <= 80f
     // behind: dot(unit(me - target), target's facing) < -0.35; aggressive / reckless: < 0.3 (not a frigate at a capital)
     val dxm = b.x - t.body.x; val dym = b.y - t.body.y; val dm = max(1f, length(dxm, dym))
@@ -1110,7 +1133,10 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Agent?, tim
     }
     // friendly-fire danger along the burst (_c78.java:228: speed = the burst, 1 s, the reach)
     val ff = ffDanger(a, t?.index ?: -1, ex, ey, if (burst) range else dashSpeed, dur, range) > 0.1f
-    val pathOK = enemyAhead <= 0 && !missile && !ff
+    // strike-armed enemy fighters in a 120-deg cone to the reach + 2,000 (_c78.java var24's second term, RC7
+    // ifsuper.java:249, OO0O.java:2591-2626): pathOK only (pathOK2's count leaves it out, :255); the sim had none
+    val bombers = bombersAhead(a, range + 1500f - a.ship.collisionRadius)
+    val pathOK = enemyAhead <= 0 && !missile && !ff && !bombers
     // ahead / ahead2: the weights at the end point (N.o00000 7-arg, _c78.java:282-304)
     var allied = 0f; var enemy = 0f
     for (e in agents) {
@@ -1138,13 +1164,17 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Agent?, tim
     val tgtBigger = t.ord() > a.ord(); val tgtSmaller = t.ord() < a.ord(); val sameSize = t.ord() == a.ord()
     val d = dist(a, t)
     val rr = 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
-    val off = abs(shortestRotation(b.facing, angleOf(t.body.x - b.x, t.body.y - b.y)))
+    // the aimed tests take the target's lead point for the burst "speed" (its burst potential: ifsuper.java:418,
+    // RC7); the path test's 20-deg cone below takes the target itself (:482)
+    val lp = dashLead(a, t, if (burst) range else dashSpeed)
+    val off = abs(shortestRotation(b.facing, angleOf(lp[0] - b.x, lp[1] - b.y)))
+    val offT = abs(shortestRotation(b.facing, angleOf(t.body.x - b.x, t.body.y - b.y)))
     // within 30 deg (the aimed test's tolerance: maneuvers/V.java, _c78.java:338-346)
     val facingTgt = off <= 30f
     val band = d > 0.25f * range && d <= 0.7f * range
     val gun = a.ranges?.maxGun ?: a.ship.weaponReach
-    val along = ((t.body.x - b.x) * ux + (t.body.y - b.y) * uy).coerceIn(0f, reachEnd)
-    val miss = length(b.x + ux * along - t.body.x, b.y + uy * along - t.body.y)
+    val along = ((lp[0] - b.x) * ux + (lp[1] - b.y) * uy).coerceIn(0f, reachEnd)
+    val miss = length(b.x + ux * along - lp[0], b.y + uy * along - lp[1])
     val lead = miss > 1.3f * rr && miss < 0.75f * gun + rr && off <= 80f
     val dxm = b.x - t.body.x; val dym = b.y - t.body.y; val dm = max(1f, length(dxm, dym))
     val tfr = Math.toRadians(t.body.facing.toDouble())
@@ -1165,7 +1195,7 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Agent?, tim
     val carrierOrLong = t.threatRange() > gun * 1.1f
     val far1 = d > range + rr; val far2 = d > 0.5f * range + rr; val far3 = d > range + rr + 0.5f * gun
     val edge = d - a.ship.collisionRadius - t.ship.collisionRadius
-    val pathOK2 = enemyAhead2 <= 0 && !missile && !ff && !(off <= 10f && edge < range)
+    val pathOK2 = enemyAhead2 <= 0 && !missile && !ff && !(offT <= 10f && edge < range)
     val want = !low && selfLower && (tgtSmaller || ((a.def?.armor?.rating ?: 0f) > 1.2f * (t.def?.armor?.rating ?: 0f) && sameSize) || behind)
     if ((tgtBigger || rnd(a.id + (time * 4f).toInt()) >= 0.95f) && band && lead && pathOK && ahead2) return true
     if (danger && !behind && !far3) return false
