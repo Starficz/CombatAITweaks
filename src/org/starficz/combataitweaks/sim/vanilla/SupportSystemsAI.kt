@@ -47,17 +47,23 @@ internal fun VanillaSim.criticalThreat(a: Agent): Int {
 internal fun VanillaSim.missileDir(a: Agent): Float = shieldMissileDir(a, now)
 
 /**
- * Vanilla's collisionDir (CollisionAnalysisModule.java:326-440, RC7; BasicShipAI.avoidShipCollisions :497-540): the
- * bearing to a ship (hulks too, no fighters) closing on it (closing speed > 0) that is inside the radii or reaches them
- * within 2 s, and that matters: my mass <= 0.75 x its, or my hull < 2 x its mass, or its controls locked (:153-165).
- * Snapshots carry no mass: a bigger hull class matters, the same class doesn't (frigates differ by under 1.33 x, and
- * BasicShipAI drops a lighter frigate). NaN: none. (Asteroids: none in the sim.) The sim took every ship its size or
- * bigger, inside the radii or not closing: capture6 seed 4's Wolf (D)s hopped on it 47 times in 160 uses.
+ * Vanilla's collisionDir (CollisionAnalysisModule.java:326-440, :153-165, RC7; BasicShipAI.avoidShipCollisions :497-540):
+ * the bearing to a ship (hulks too, no fighters) of its size or bigger (a frigate drops a lighter frigate) closing on it
+ * (closing speed > 0), inside the radii or reaching them within 2 s, that matters ([collisionMatters]: my mass <= 0.75 x
+ * its, or my hull < 2 x its mass). Snapshots without masses: a bigger hull class matters. NaN: none. (Asteroids: none in
+ * the sim.) The sim took every ship its size or bigger, closing or not: capture6 seed 4's Wolf (D)s made 47 of their 160
+ * defensive hops on it.
  */
 internal fun VanillaSim.collisionDir(a: Agent): Float {
     val b = a.body
+    val hull = a.stepper?.hull ?: Float.MAX_VALUE
     for (e in agents) {
-        if (e === a || e.ship.hullClass == HullClass.FIGHTER || e.ord() <= a.ord()) continue
+        if (e === a || e.ship.hullClass == HullClass.FIGHTER) continue
+        val hulk = !alive(e)
+        if (!hulk && e.ord() < a.ord()) continue
+        if (!hulk && a.ship.hullClass == HullClass.FRIGATE && e.ship.hullClass == HullClass.FRIGATE && e.ship.mass < a.ship.mass) continue
+        val matters = if (a.ship.mass > 0f && e.ship.mass > 0f) collisionMatters(a.ship.mass, hull, e.ship.mass) else e.ord() > a.ord()
+        if (!matters) continue
         val dx = e.body.x - b.x; val dy = e.body.y - b.y
         val d = length(dx, dy)
         val r = a.ship.collisionRadius + e.ship.collisionRadius
@@ -66,6 +72,9 @@ internal fun VanillaSim.collisionDir(a: Agent): Float {
     }
     return Float.NaN
 }
+
+/** The collision module's "matters" test (CollisionAnalysisModule.java:153-165): my [mass] <= 0.75 x its, or my [hull] < 2 x its mass. */
+internal fun collisionMatters(mass: Float, hull: Float, otherMass: Float): Boolean = mass <= 0.75f * otherMass || hull < 2f * otherMass
 
 /** [collisionDir]'s test: closing at [closing] > 0 and inside the radii [r] at [d], or reaching them within 2 s. */
 internal fun collisionComing(d: Float, r: Float, closing: Float): Boolean = closing > 0f && (d < r || (d - r) / closing < 2f)
@@ -163,8 +172,8 @@ private fun VanillaSim.useSupport(a: Agent, s: SupportSystem, time: Float): Bool
  * Vanilla's flare AI (RC7 ai/system/E.java:39-127): ready, with a missileDir (a bomber fighter: always); unless a
  * dangerous volume is within 1,000 it keeps its last 3 charges; with its shield up and covering the missile (flux < 0.9,
  * a charged launcher) only against a high threat outside the shield; then used when a hostile guided missile is
- * within the flares' range + its radius (+ 500, less the missile's closing speed, for the active launcher). (Vanilla
- * also tests the launcher slots' arcs: 180 deg for guided missiles; the sim takes every direction.)
+ * within the flares' range + its radius (+ 500, less the missile's closing speed, for the active launcher) and inside a
+ * launcher slot's arc ([flareSlotSees]).
  */
 private fun VanillaSim.flareAI(a: Agent, s: SupportSystem, time: Float, incoming: PriorityQueue<Hit>?) {
     if (!s.ready(time) || a.down()) return
@@ -182,9 +191,26 @@ private fun VanillaSim.flareAI(a: Agent, s: SupportSystem, time: Float, incoming
     val xy = missileXY(a.owner)
     var k = 0
     var found = false
-    while (k < xy.size) { if (length(xy[k] - a.body.x, xy[k + 1] - a.body.y) <= reach) { found = true; break }; k += 2 }
+    while (k < xy.size) {
+        val dx = xy[k] - a.body.x; val dy = xy[k + 1] - a.body.y
+        if (length(dx, dy) <= reach && flareSlotSees(a.body.facing, s.info.slotAngles, angleOf(dx, dy), active)) { found = true; break }
+        k += 2
+    }
     if (!found || !useSupport(a, s, time)) return
     startCloud(a, s, time, spec)
+}
+
+/**
+ * The flare AI's launcher-arc test (E.java:96-115, RC7): a missile at world bearing [bearing] lies within 180 deg (a
+ * guided missile's arc; 90 for an unguided one) of one of the launcher slots' mid-arc angles ([slotAngles], ship-relative;
+ * none known: every direction), or anywhere for an active launcher. The sim's missile list doesn't tell guided from
+ * unguided: all take the guided arc. The sim took every direction: rear-launcher Hounds, Buffalo Mk.IIs and Wayfarers
+ * flared at missiles from ahead (capture6 hound 0.48 vs 0.26 uses per 10 s).
+ */
+internal fun flareSlotSees(facing: Float, slotAngles: FloatArray, bearing: Float, active: Boolean): Boolean {
+    if (active || slotAngles.isEmpty()) return true
+    for (sa in slotAngles) if (abs(shortestRotation(normalizeAngle(facing + sa), bearing)) <= 90f) return true
+    return false
 }
 
 private fun VanillaSim.startCloud(a: Agent, s: SupportSystem, time: Float, spec: FlareSpec) {
