@@ -113,6 +113,12 @@ class SystemInfo(
      * hostile missile within an arc of one of them, E.java:90-120); empty: none / unknown (older snapshots).
      */
     val slotAngles: FloatArray = FloatArray(0),
+    /**
+     * Ship-local positions of the same SYSTEM slots, forward and to port ([slotAngles]' order): e.g. the EMP emitter's
+     * reach is measured from its slot (systems/D.java:182-230, about 35 su forward on an Omen); empty: unknown.
+     */
+    val slotForward: FloatArray = FloatArray(0),
+    val slotSide: FloatArray = FloatArray(0),
 ) {
     /** Whether the spec has restriction [bit] ([SysFlags]); [fallback] for older snapshots. */
     fun flag(bit: Int, fallback: Boolean): Boolean = SysFlags.has(restrict, bit, fallback)

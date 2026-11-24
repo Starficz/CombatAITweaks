@@ -448,6 +448,8 @@ private fun ShipSystemAPI.toSystemInfo(ship: ShipAPI?): SystemInfo? {
         },
         fluxPerUse = fluxPerUse, fluxPerSecond = fluxPerSecond,
         slotAngles = ship?.allWeapons?.filter { it.slot?.isSystemSlot == true }?.map { it.slot.angle }?.toFloatArray() ?: FloatArray(0),
+        slotForward = ship?.allWeapons?.filter { it.slot?.isSystemSlot == true }?.map { it.slot.location.x }?.toFloatArray() ?: FloatArray(0),
+        slotSide = ship?.allWeapons?.filter { it.slot?.isSystemSlot == true }?.map { it.slot.location.y }?.toFloatArray() ?: FloatArray(0),
         aiType = aiType,
         // the reach the vanilla AI reads: the AIs' own statics (AcausalDisruptorStats / EntropyAmplifierStats.getMaxRange,
         // whatever the script), the mine strike's AI info provider (MineStrikeStats.getRange without one), else the spec's
@@ -684,3 +686,10 @@ private fun ShipAPI.captureBays(): List<BayInfo> {
     }
     return out
 }
+
+/** The battle's objectives, ids by their order in the engine's list (stable for a battle). */
+internal fun CombatEngineAPI.captureObjectives(): List<org.starficz.combataitweaks.sim.model.ObjectiveInfo> =
+    (objectives ?: emptyList()).mapIndexed { i, o ->
+        org.starficz.combataitweaks.sim.model.ObjectiveInfo("obj$i", o.location.x, o.location.y, o.owner, o.type ?: "",
+            o.importance?.name ?: "")
+    }

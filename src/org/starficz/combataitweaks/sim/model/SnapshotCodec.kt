@@ -173,6 +173,8 @@ object SnapshotCodec {
         w.key("mineRadius"); w.num(x.mineRadius)
         w.key("mineLive"); w.num(x.mineLive)
         w.key("slotAngles"); w.floats(x.slotAngles)
+        w.key("slotForward"); w.floats(x.slotForward)
+        w.key("slotSide"); w.floats(x.slotSide)
         w.endObj()
     }
 
@@ -228,6 +230,8 @@ object SnapshotCodec {
         mineRadius = if (o.has("mineRadius")) o.f("mineRadius") else -1f,
         mineLive = if (o.has("mineLive")) o.f("mineLive") else -1f,
         slotAngles = if (o.has("slotAngles")) o.floats("slotAngles") else FloatArray(0),
+        slotForward = if (o.has("slotForward")) o.floats("slotForward") else FloatArray(0),
+        slotSide = if (o.has("slotSide")) o.floats("slotSide") else FloatArray(0),
     )
 
     fun encAttackPlan(w: JsonW, x: AttackPlan) {
@@ -1521,6 +1525,26 @@ object SnapshotCodec {
         steady = o.f("steady"),
         checkClock = o.f("checkClock"),
         dashSpeed = o.f("dashSpeed"),
+    )
+
+    fun encObjectiveInfo(w: JsonW, x: ObjectiveInfo) {
+        w.beginObj()
+        w.key("id"); w.str(x.id)
+        w.key("x"); w.num(x.x)
+        w.key("y"); w.num(x.y)
+        w.key("owner"); w.int(x.owner)
+        w.key("type"); w.str(x.type)
+        w.key("importance"); w.str(x.importance)
+        w.endObj()
+    }
+
+    fun decObjectiveInfo(o: JObj): ObjectiveInfo = ObjectiveInfo(
+        id = o.s("id"),
+        x = o.f("x"),
+        y = o.f("y"),
+        owner = o.i("owner"),
+        type = o.s("type"),
+        importance = if (o.has("importance")) o.s("importance") else "",
     )
 
 }

@@ -133,6 +133,10 @@ class TraceRecorder private constructor() {
             lastShips = now
             for (s in engine.ships) if (!s.isHulk && s.isAlive && !s.isShuttlePod) recordShip(now, s)
             recordMissiles(engine, now, catShips)
+            for ((i, o) in (engine.objectives ?: emptyList()).withIndex()) {
+                emit(line.begin("obj", now).str("id", "obj$i").str("type", o.type).int("own", o.owner)
+                    .num("x", o.location.x).num("y", o.location.y).end())
+            }
         }
         if (now - lastFlush >= FLUSH_EVERY || engine.isCombatOver) {
             lastFlush = now

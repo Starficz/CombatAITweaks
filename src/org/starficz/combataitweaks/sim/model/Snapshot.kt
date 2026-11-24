@@ -44,6 +44,8 @@ class Snapshot(
     val avoid1: List<String> = emptyList(),
     /** AI Tweaks LunaLib settings when `aitweaks` is enabled; empty when disabled or older snapshots. */
     val aitSettings: Map<String, String> = emptyMap(),
+    /** The battle's objectives (CombatEngineAPI.getObjectives); empty in older snapshots and battles without any. */
+    val objectives: List<ObjectiveInfo> = emptyList(),
 ) {
     /** [inputs] with every ship's defences and point defense ([extraDefenses]). */
     @delegate:Transient
@@ -93,6 +95,7 @@ class Snapshot(
         if (obstacles.isNotEmpty()) { w.key("obstacles").beginArr(); for (o in obstacles) SnapshotCodec.encObstacle(w, o); w.endArr() }
         if (avoid0.isNotEmpty()) { w.key("avoid0").beginArr(); for (id in avoid0) w.str(id); w.endArr() }
         if (avoid1.isNotEmpty()) { w.key("avoid1").beginArr(); for (id in avoid1) w.str(id); w.endArr() }
+        if (objectives.isNotEmpty()) { w.key("objectives").beginArr(); for (x in objectives) SnapshotCodec.encObjectiveInfo(w, x); w.endArr() }
         if (aitSettings.isNotEmpty()) {
             w.key("aitSettings").beginObj()
             for ((k, v) in aitSettings) w.key(k).str(v)
@@ -147,7 +150,22 @@ class Snapshot(
                 avoid0 = if (o.has("avoid0")) o.arr("avoid0").map { it as String } else emptyList(),
                 avoid1 = if (o.has("avoid1")) o.arr("avoid1").map { it as String } else emptyList(),
                 aitSettings = if (o.has("aitSettings")) o.obj("aitSettings").map.mapValues { (_, v) -> v as String } else emptyMap(),
+                objectives = if (o.has("objectives")) o.objs("objectives").map { SnapshotCodec.decObjectiveInfo(it) } else emptyList(),
             )
         }
     }
 }
+
+/**
+ * One battle objective at the snapshot (BattleObjectiveAPI): where it is, who holds it (owner 0 / 1; 100 neutral, as
+ * the API reports it), its type (nav_buoy, sensor_array, comm_relay...) and importance. Capture progress isn't in the
+ * API; the trace's `obj` records give when the owner changes.
+ */
+class ObjectiveInfo(
+    val id: String,
+    val x: Float,
+    val y: Float,
+    val owner: Int,
+    val type: String,
+    val importance: String = "",
+)
