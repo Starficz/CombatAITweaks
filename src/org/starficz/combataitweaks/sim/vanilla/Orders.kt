@@ -335,7 +335,7 @@ internal fun VanillaSim.escortMove(a: Agent, time: Float) {
     val px = e.body.x + a.slotX; val py = e.body.y + a.slotY
     val dp = length(px - a.body.x, py - a.body.y)
     val cmd = strafeCmd
-    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
     val ef = escortFacing(a, e)
     if (dp > 200f) moveInDirection(a, angleOf(px - a.body.x, py - a.body.y), cmd)
     else if (dp < 100f) {
@@ -421,7 +421,7 @@ internal fun VanillaSim.pickSlot(a: Agent, e: Agent, time: Float) {
 internal fun VanillaSim.moveToMove(a: Agent, time: Float) {
     val dt = DT * a.tm()
     val cmd = strafeCmd
-    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
     val h = angleOf(a.moveX - a.body.x, a.moveY - a.body.y)
     val far = length(a.moveX - a.body.x, a.moveY - a.body.y) > 100f
     if (far) moveInDirection(a, h, cmd) else cmd.decel = true
@@ -494,7 +494,7 @@ internal fun VanillaSim.retreatMove(a: Agent, time: Float) {
     val toEdge = if (up) hh - a.body.y else a.body.y + hh
     val heading = retreatHeading(a, edge)
     val cmd = strafeCmd
-    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
     if (!a.travel && toEdge < 2000f && abs(shortestRotation(a.body.facing, edge)) <= 30f &&
         enemyWeightIn(a, a.body.x, a.body.y, edge, 60f, 2500f, null) <= 0f) a.travel = true
     a.backingOff = false
@@ -772,7 +772,7 @@ internal fun VanillaSim.avoidSteer(a: Agent, cmd: Cmd) {
             while (s <= w) { blocked[Math.floorMod(((from + s) / 5f).toInt(), 72)] = true; s += 5f }
         }
         val heading = missileEvasionHeading(blocked, want, if (a.down()) 10f else 45f)
-        cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+        cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
         moveInDirection(a, heading, cmd)
         return
     }
@@ -783,7 +783,7 @@ internal fun VanillaSim.avoidSteer(a: Agent, cmd: Cmd) {
         if (diff < bestDiff) { bestDiff = diff; best = k }
     }
     val heading = if (best < 0) want else best * 5f + 2.5f
-    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
     moveInDirection(a, heading, cmd)
 }
 

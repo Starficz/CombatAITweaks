@@ -362,6 +362,15 @@ class VanillaSim(
         internal var aitGroupsCache: List<AitWeaponGroup>? = null
         /** The strafe's crowd flag (StrafeTargetManeuverV2.java:418-452): crowded, back away through the escape gap. */
         var crowded = false
+        /**
+         * The strafe's back-off direction flags (StrafeTargetManeuverV2.java:426-452, RC7; set on a crowded slow update,
+         * kept otherwise): [backDir] backs away (the escape wish 20 deg further back), [pressDir] presses on (30 deg less).
+         */
+        var backDir = false
+        var pressDir = false
+        /** The incoming-ordnance assessor's danger test (C.java:179-190, every 0.05-0.1 s), and when it is next due. */
+        var evalDanger = false
+        var evalNext = 0f
         /** A front shield's facing shift toward the biggest other threat (StrafeTargetManeuverV2.java:647-660). */
         var coverShift = 0f
         /** The strafe may take the safe-vent stand-off (pickManeuver's last strafe argument: not when harassing). */
@@ -1261,7 +1270,11 @@ class VanillaSim(
 
     // --------------------------------------------------------------------------------------- movement helpers
 
-    internal class Cmd { var fwd = false; var back = false; var left = false; var right = false; var decel = false }
+    internal class Cmd {
+        var fwd = false; var back = false; var left = false; var right = false; var decel = false
+        /** The heading the maneuver reports to the ship system AI (the strafe's, Maneuvers.strafeJetHeading); NaN: its thrust. */
+        var jetHeading = Float.NaN
+    }
     internal val strafeCmd = Cmd()
 
     internal val mobView = MobilityView()
