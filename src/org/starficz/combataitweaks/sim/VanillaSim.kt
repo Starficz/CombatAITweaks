@@ -345,6 +345,8 @@ class VanillaSim(
         var escThreat = -1
         var moveX = 0f
         var moveY = 0f
+        /** The move-to maneuver's picture of the enemy ([org.starficz.combataitweaks.sim.vanilla.MoveSteer]), made on first use. */
+        internal var moveSteer: org.starficz.combataitweaks.sim.vanilla.MoveSteer? = null
         var retreatOrder = info?.retreating == true
         var travel = false
         /** AVOIDING_BORDER until; collision avoidance active until, its heading (NaN none), its next check. */
