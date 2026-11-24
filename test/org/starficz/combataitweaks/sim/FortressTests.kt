@@ -5,6 +5,10 @@ package org.starficz.combataitweaks.sim
 
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.systems.*
+import org.starficz.combataitweaks.sim.vanilla.collisionComing
+import org.starficz.combataitweaks.sim.vanilla.damperDecision
+import org.starficz.combataitweaks.sim.vanilla.travelLeft
+import org.starficz.combataitweaks.sim.vanilla.travelOnLeft
 
 internal fun fortressTests() {
     val info = SystemInfo(0f, 0f, 0f, 0f, 0f, id = "fortressshield", aiType = "FORTRESS_SHIELD", inTime = 1.5f, outTime = 1.5f,
@@ -45,10 +49,51 @@ internal fun burnResumeTests() {
     check(!r.wantsStop(v), "burn resume: no early stop before 3 s on (captured 1.2 s)")
     r.advance(2f)
     check(r.wantsStop(v), "burn resume: past 3 s, the target 50 deg off the captured 20 stops it") { "activeFor ${r.activeFor}" }
+    r.stop()
+    check(r.capturedOn && !r.on && !MobilityRun(SystemInfo(0f, 5f, 11f, 0f, 200f, id = "burndrive", aiType = "BURN_DRIVE_TOGGLE", toggle = true),
+            MobilityKind.BURN, 0f).capturedOn,
+        "burn resume: a run on at the capture is marked so (its captured defence system ends when it stops)")
+    check(collisionComing(150f, 200f, 5f) && !collisionComing(150f, 200f, 0f) && collisionComing(500f, 200f, 200f) &&
+        !collisionComing(500f, 200f, 100f), "collisionDir: closing, inside the radii or reaching them within 2 s")
 }
 
 // The Vanguard's damper sits in its phase slot (SimShip.slotSystem): its AI runs, its uses aren't the ship system's.
 internal fun slotDamperTests() {
     val dmp = SystemInfo(0f, 0f, 0f, 0f, 0f, id = "damper", aiType = "DAMPER_FIELD", inTime = 0.5f, activeDur = 2.5f, outTime = 0.5f)
     check(isDamper(dmp) && Damper(dmp, slot = true).slot && !Damper(dmp).slot, "slot damper: found by its AI type, marked as the slot's")
+}
+
+// The damper / temporal shell AI's decision (P.java:124-181, G.java:183-245): unshielded, the armor damage per second
+// aimed at it over its budget uses it (the sim used to read only big shots from outside a 90-deg arc toward its target).
+internal fun damperDecisionTests() {
+    fun d(shielded: Boolean = false, otherPhase: Boolean = false, temporal: Boolean = false, bigShot: Boolean = false,
+          eta: Float = 1000f, lowHull: Boolean = false, drop: Boolean = false, mCov: Boolean = false, tCov: Boolean = false,
+          pressure: Float = 0f, budget: Float = 900f, dyingNear: Boolean = false, allPassive: Boolean = false,
+          highFlux: Boolean = false) = damperDecision(shielded, otherPhase, temporal, bigShot, eta, lowHull, drop, mCov, tCov,
+        pressure, budget, dyingNear, allPassive, highFlux)
+    check(d(pressure = 1000f) && !d(pressure = 800f), "damper: no shield, pressure over the budget uses it")
+    check(!d(pressure = 1000f, allPassive = true), "damper: not when every threat is passive")
+    check(d(pressure = 300f, lowHull = true) && !d(pressure = 200f, lowHull = true), "damper: low hull, a quarter of the budget")
+    check(d(bigShot = true, eta = 0.5f) && !d(bigShot = true, eta = 1.5f), "damper: a big shot due within 1 s")
+    check(!d(otherPhase = true, pressure = 1000f) && d(otherPhase = true, pressure = 1000f, highFlux = true),
+        "damper: beside a phase cloak only above 0.9 flux")
+    check(d(shielded = true, drop = true) && !d(shielded = true), "damper: shielded, the overload-avoidance drop uses it")
+    check(!d(shielded = true, bigShot = true, eta = 0.5f, mCov = true) && d(shielded = true, bigShot = true, eta = 0.5f),
+        "damper: shielded, a big shot the shield covers doesn't")
+    check(!d(shielded = true, bigShot = true, eta = 0.5f, lowHull = true) &&
+        d(shielded = true, temporal = true, bigShot = true, eta = 0.5f, lowHull = true),
+        "damper: low hull blocks the shielded big-shot rule, the temporal shell's doesn't")
+    check(d(shielded = true, pressure = 1000f, tCov = true) && !d(shielded = true, pressure = 100f, dyingNear = true, tCov = true),
+        "damper: shielded pressure; a dying target the shield covers doesn't count")
+}
+
+// The deployment travel drive blocks the ship system to the end of its charge-down (Ship.java:1891-1939), and its flux
+// per second holds the zero-flux boost's timer at 0 until ACTIVE ends (capture5 seed 6 Eagle 05c86fb7).
+internal fun travelDriveGateTests() {
+    val active = TravelDriveInfo(2, 1f, 1f, 2f, 1f, 2f, 600f, 600f, 0f, 0f, 0f)
+    check(travelLeft(active) == 3f && travelOnLeft(active) == 1f, "travel drive: ACTIVE 1 s left blocks the system 3 s, the boost timer 1 s")
+    val charging = TravelDriveInfo(1, 0.5f, 1f, 2f, 4f, 2f, 300f, 300f, 0f, 0f, 0f)
+    check(travelLeft(charging) == 7f && travelOnLeft(charging) == 5f, "travel drive: IN, the ACTIVE to come, then OUT")
+    val out = TravelDriveInfo(3, 0.5f, 1f, 2f, 0f, 2f, 0f, 300f, 0f, 0f, 0f)
+    check(travelLeft(out) == 1f && travelOnLeft(out) == 0f, "travel drive: OUT blocks the system, not the boost timer")
 }

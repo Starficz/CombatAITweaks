@@ -40,33 +40,35 @@ internal fun VanillaSim.criticalThreat(a: Agent): Int {
 }
 
 /**
- * Vanilla's missileDir (CollisionAnalysisModule, shields.md §1.3): the bearing to the most dangerous imminent hostile
- * missile, look-ahead min(5, top speed / mean accel); NaN: none.
+ * Vanilla's missileDir (CollisionAnalysisModule, shields.md §1.3) as BasicShipAI hands it to the system AIs: the shield
+ * AIs' port ([shieldMissileDir]: the DEM ETA modifier, the radii + 1,250 cap, the T_look / 4 hold); NaN: none. The sim
+ * read the missiles' own imminent scan without those.
  */
-internal fun VanillaSim.missileDir(a: Agent): Float {
-    val acc = 0.5f * (a.baseLim.acceleration + a.baseLim.deceleration)
-    val tLook = if (acc > 0f) min(5f, a.baseLim.maxSpeed / acc) else 5f
-    missileImminent(a, tLook, sysScratch)
-    return if (sysScratch[1] > 0f) sysScratch[0] else Float.NaN
-}
+internal fun VanillaSim.missileDir(a: Agent): Float = shieldMissileDir(a, now)
 
 /**
- * Vanilla's collisionDir (shields.md §1.3): the bearing to a ship it is about to hit (inside the radii, or closing to
- * them within 2 s) that matters (vanilla: heavier x 0.75, or hp < 2 x mass; the sim: its size or bigger, hulks too);
- * NaN: none. (Asteroids: none in the sim.)
+ * Vanilla's collisionDir (CollisionAnalysisModule.java:326-440, RC7; BasicShipAI.avoidShipCollisions :497-540): the
+ * bearing to a ship (hulks too, no fighters) closing on it (closing speed > 0) that is inside the radii or reaches them
+ * within 2 s, and that matters: my mass <= 0.75 x its, or my hull < 2 x its mass, or its controls locked (:153-165).
+ * Snapshots carry no mass: a bigger hull class matters, the same class doesn't (frigates differ by under 1.33 x, and
+ * BasicShipAI drops a lighter frigate). NaN: none. (Asteroids: none in the sim.) The sim took every ship its size or
+ * bigger, inside the radii or not closing: capture6 seed 4's Wolf (D)s hopped on it 47 times in 160 uses.
  */
 internal fun VanillaSim.collisionDir(a: Agent): Float {
     val b = a.body
     for (e in agents) {
-        if (e === a || e.ship.hullClass == HullClass.FIGHTER || e.ord() < a.ord()) continue
+        if (e === a || e.ship.hullClass == HullClass.FIGHTER || e.ord() <= a.ord()) continue
         val dx = e.body.x - b.x; val dy = e.body.y - b.y
         val d = length(dx, dy)
         val r = a.ship.collisionRadius + e.ship.collisionRadius
         val v = if (d > 1e-3f) ((b.vx - e.body.vx) * dx + (b.vy - e.body.vy) * dy) / d else 0f
-        if (d < r || (v > 1f && (d - r) / v < 2f)) return angleOf(dx, dy)
+        if (collisionComing(d, r, v)) return angleOf(dx, dy)
     }
     return Float.NaN
 }
+
+/** [collisionDir]'s test: closing at [closing] > 0 and inside the radii [r] at [d], or reaching them within 2 s. */
+internal fun collisionComing(d: Float, r: Float, closing: Float): Boolean = closing > 0f && (d < r || (d - r) / closing < 2f)
 
 /**
  * The incoming-ordnance assessor's non-strict danger (C.java:404-410: armor damage over half the armor rating or a
@@ -148,6 +150,7 @@ private fun VanillaSim.due(a: Agent, s: SupportSystem, time: Float, min: Float =
 }
 
 private fun VanillaSim.useSupport(a: Agent, s: SupportSystem, time: Float): Boolean {
+    if (travelBlocksSystem(a, time)) return false
     val st = a.stepper
     if (st != null && st.flux + s.info.fluxPerUse > st.maxFlux) return false
     if (s.info.fluxPerUse > 0f) st?.addFlux(s.info.fluxPerUse)

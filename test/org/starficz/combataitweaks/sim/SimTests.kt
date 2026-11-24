@@ -81,6 +81,8 @@ fun main() {
     fortressTests()
     burnResumeTests()
     slotDamperTests()
+    damperDecisionTests()
+    travelDriveGateTests()
     captureGapTests()
     println()
     println("UNIT TESTS: $passed ok, $failed failed")
