@@ -24,7 +24,11 @@ class VanillaInfo(
     val automated: Boolean,
     /** Live AI flags at the capture (ShipwideAIFlags names), e.g. DO_NOT_BACK_OFF, BACK_OFF, SAFE_VENT. */
     val flags: List<String>,
-    /** Its phase cloak, or null (shields.md §4: vanilla's phase AI runs it for both sides). */
+    /**
+     * Its phase cloak, or null (shields.md §4: vanilla's phase AI runs it for both sides). Only a cloak: a phase slot
+     * with another system (the Vanguard's damper) is [SimShip.slotSystem]; snapshots before 2026-11-23 carry one for
+     * it too (the cloak AI ran on Vanguards).
+     */
     val phase: PhaseInfo? = null,
     /**
      * Its system's AI threat hints (threatAmount, threatRange for its stats, threatArc, threatAngle): the threat

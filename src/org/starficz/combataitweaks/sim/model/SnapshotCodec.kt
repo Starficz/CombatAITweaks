@@ -59,6 +59,8 @@ object SnapshotCodec {
         w.key("sightRadius"); w.num(x.sightRadius)
         w.key("seenLeft"); w.num(x.seenLeft)
         w.key("travel"); x.travel.let { n -> if (n == null) w.nul() else { encTravelDriveInfo(w, n) } }
+        w.key("reallyPhaseShip"); x.reallyPhaseShip.let { n -> if (n == null) w.nul() else { w.bool(n) } }
+        w.key("slotSystem"); x.slotSystem.let { n -> if (n == null) w.nul() else { encSystemInfo(w, n) } }
         w.endObj()
     }
 
@@ -112,6 +114,8 @@ object SnapshotCodec {
         sightRadius = if (o.has("sightRadius")) o.f("sightRadius") else -1f,
         seenLeft = if (o.has("seenLeft")) o.f("seenLeft") else 0f,
         travel = if (o.has("travel")) (if (o.isNull("travel")) null else decTravelDriveInfo(o.obj("travel"))) else null,
+        reallyPhaseShip = if (o.has("reallyPhaseShip")) (if (o.isNull("reallyPhaseShip")) null else o.b("reallyPhaseShip")) else null,
+        slotSystem = if (o.has("slotSystem")) (if (o.isNull("slotSystem")) null else decSystemInfo(o.obj("slotSystem"))) else null,
     )
 
     fun encSystemInfo(w: JsonW, x: SystemInfo) {
@@ -1438,6 +1442,7 @@ object SnapshotCodec {
         w.key("decelAdd"); w.num(x.decelAdd)
         w.key("turnAccelAdd"); w.num(x.turnAccelAdd)
         w.key("turnRateAdd"); w.num(x.turnRateAdd)
+        w.key("driveLeft"); w.num(x.driveLeft)
         w.endObj()
     }
 
@@ -1453,6 +1458,7 @@ object SnapshotCodec {
         decelAdd = o.f("decelAdd"),
         turnAccelAdd = o.f("turnAccelAdd"),
         turnRateAdd = o.f("turnRateAdd"),
+        driveLeft = if (o.has("driveLeft")) o.f("driveLeft") else -1f,
     )
 
     fun encBurnAiState(w: JsonW, x: BurnAiState) {
