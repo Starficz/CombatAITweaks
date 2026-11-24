@@ -20,6 +20,47 @@ internal fun captureRuleTests() {
     aitStaggerTests()
     aitFfTests()
     aitPdTests()
+    unguidedInFlightTests()
+}
+
+/** In-flight missiles without a target (RocketAI) fly on straight into the ship on their path (Missiles.unguidedSink). */
+private fun unguidedInFlightTests() {
+    fun defOf(id: String, own: Int) = SimDefense(
+        shipId = id, hullClass = HullClass.CRUISER, isDrone = false, collisionRadius = 50f, hitRadius = 60f, timeMult = 1f,
+        shield = ShieldKind.NONE, shieldArc = 0f, shieldOffset = 0f, shieldOn = false, shieldActiveArc = 0f,
+        unfoldTime = 0f, upkeep = 0f, fluxPerDamage = 1f, shieldDamageTakenMult = 1f,
+        shieldKindMult = FloatArray(5) { 1f }, shieldDeliveryMult = FloatArray(3) { 1f },
+        flux = 0f, hardFlux = 0f, maxFlux = 5000f, dissipation = 200f, hardFluxDissipationFraction = 0f,
+        ventRate = 500f, isVenting = false, overloadLeft = 0f, overloadTimeMod = Bonus.NONE,
+        kindMult = FloatArray(5) { 1f }, deliveryMult = FloatArray(3) { 1f },
+        armor = null, rayCells = IntArray(SimDefense.RAYS) { -1 }, hull = 5000f, maxHull = 5000f,
+        modules = emptyList(), owner = own, system = null,
+    )
+    val rocket = MissileInfo(
+        maxSpeed = 400f, acceleration = 1000f, maxTurnRate = 0f, turnAcceleration = 0f, launchSpeed = 100f,
+        maxFlightTime = 4f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f, noCollisionWhileFading = false,
+        reduceDamageWhileFading = false, hitpoints = 0f, aiType = "ROCKET",
+    )
+    // a rocket of P's heading north at speed (no target): E2 (north) takes it, E1 (east, nearer the launcher) doesn't
+    fun lost(facing: Float, vx: Float, vy: Float, x: Float, y: Float): Pair<Float, Float> {
+        val snap = Snapshot(
+            time = 0f, ships = listOf(ship("P", 0), ship("E1", 1, x = 500f, facing = 180f), ship("E2", 1, y = 900f, facing = 270f)),
+            params = SimParams(100), targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
+            inputs = DamageInputs(emptyList(), emptyList(),
+                listOf(InFlightMissile(x, y, vx, vy, facing, 0f, 0, 300f, 0f, DamageKind.HIGH_EXPLOSIVE, false, rocket, 0.5f, null,
+                    sourceId = "P")),
+                mapOf("P" to defOf("P", 0), "E1" to defOf("E1", 1), "E2" to defOf("E2", 1))),
+            cat = emptySet(), vanilla = emptyMap(),
+        )
+        val r = VanillaSim(snap).run()
+        fun hull(id: String) = r[id]?.outcome?.hullLost?.last() ?: 0f
+        return hull("E1") to hull("E2")
+    }
+    val north = lost(90f, 0f, 400f, 0f, 100f)
+    check(north.first == 0f && north.second > 250f, "unguided in flight: a rocket flies on into the ship on its path") { "$north" }
+    // still slow after launch (velocity sideways, facing east): it speeds up along its facing, into E1
+    val east = lost(0f, 0f, 60f, 100f, 0f)
+    check(east.first > 250f && east.second == 0f, "unguided in flight: a slow rocket goes the way it faces") { "$east" }
 }
 
 private fun aitPdTests() {
