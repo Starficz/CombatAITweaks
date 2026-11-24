@@ -802,6 +802,7 @@ class MissileSim(
             DemState.SIGNAL -> {
                 demMove(f, p, dist, bearing)
                 if (demCollide(f, x0, y0, time, i)) return true
+                demLaser(f, p, time, dist - target.hitRadius)
                 f.demElapsed += DT
                 if (f.demElapsed >= f.demTargeting) { f.dem = DemState.FIRE; f.demElapsed = 0f }
             }
@@ -837,6 +838,24 @@ class MissileSim(
     }
 
     /** The payload ticks due from [from] to [to] seconds into the firing (the ones before are already fired). */
+    /**
+     * The drone's targeting laser while it signals (DEMScript.java:334-336): with a range and a targeting time, the drone
+     * fires it at the target every frame of SIGNAL, each fire offset a beam ([DemInfo.laserBeams]) at [DemInfo.laserDps],
+     * reaching [DemInfo.laserRange] (its base range 0 + the range bonus, :276). Energy, soft flux; a Dragonfire's paints
+     * 2 x 100 dps for 3 s (vv-capture6: ~20k raw of targetinglaser3). It keeps the target's time since damage low.
+     */
+    private fun demLaser(f: Flight, p: DemInfo, time: Float, surface: Float) {
+        if (p.laserDps <= 0f || p.laserBeams <= 0 || p.laserRange <= 0f || f.demTargeting <= 0f || surface > p.laserRange) return
+        val m = f.m
+        val dps = p.laserDps * p.laserBeams
+        hits += pool.hit(
+            time = time, damage = dps * DT, hitStrength = dps, emp = 0f, kind = DamageKind.ENERGY,
+            delivery = Delivery.BEAM, softFlux = true, conservative = m.conservative, fromX = f.x, fromY = f.y,
+            sourceId = m.sourceId,
+        )
+        audit?.missileHit(m, hits[hits.size - 1])
+    }
+
     private fun demPayload(f: Flight, p: DemInfo, time: Float, surface: Float, from: Float, to: Float) {
         if (p.payloadDamage <= 0f && p.payloadEmp <= 0f) return
         val m = f.m
