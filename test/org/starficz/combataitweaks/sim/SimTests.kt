@@ -62,6 +62,7 @@ fun main() {
     tuningTests()
     missileVolleyTests()
     shieldBleedTests()
+    damageSideTests()
     ventDangerTests()
     policyTests()
     retreatResumeTests()
