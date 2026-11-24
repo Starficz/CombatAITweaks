@@ -135,7 +135,11 @@ private fun CombatEngineAPI.seenEnemies(owner: Int): Map<String, Float> {
             out[id] = tracker.getRemaining(item)
         }
         out
-    }.getOrElse { seenBroken = true; emptyMap() }
+    }.getOrElse {
+        seenBroken = true
+        Global.getLogger(MotionCapture::class.java).warn("CAT: seen-enemies capture off: $it")
+        emptyMap()
+    }
 }
 
 /** The seen-enemies read failed once (another game version): stop trying. */
@@ -235,12 +239,27 @@ private fun ShipAPI.toSimShip(seen: Map<String, Float>): SimShip {
         sightRadius = if (isDrone || isStationModule) 0f else mutableStats.sightRadiusMod.computeEffective(3000f),
         seenLeft = seen[id] ?: 0f,
         travel = travelEffect?.let { captureTravel(it, leftOut) },
+        reallyPhaseShip = isReallyPhaseShip,
+        slotSystem = phaseCloak?.takeIf { realCloak() == null }?.toSystemInfo(this),
     )
+}
+
+/**
+ * Its phase slot's system when that is a phase cloak: one whose AI is the cloak's (aiType PHASE_CLOAK; vanilla builds
+ * the slot's AI from it, BasicShipAI.java:118-119, RC7), or a mod's own AI on a spec flagged isPhaseCloak
+ * (ship_systems.csv; vanilla's only cloak, phasecloak, sets it). Not the Vanguard's damper (DAMPER_FIELD).
+ */
+internal fun ShipAPI.realCloak(): ShipSystemAPI? = phaseCloak?.takeIf { c ->
+    val spec = c.specAPI ?: return@takeIf false
+    val ai = SystemAiType.of(spec)
+    ai == "PHASE_CLOAK" || (ai != "DAMPER_FIELD" && spec.isPhaseCloak)
 }
 
 /**
  * The travel drive on now ([TravelDriveInfo]): its state and its share of each engine stat, the stat with the drive's
  * modifiers ([travelEffect]) minus without ([leftOut] holds them both). Null when the drive isn't in IN, ACTIVE or OUT.
+ * Its ACTIVE time comes from the ship's drive timer ([driveTimeLeft]), not the system's clock: a toggle's on time
+ * left is nothing past its charge-down, so ACTIVE read 0 s left and the sim slowed deploying ships ~1 s early.
  */
 private fun ShipAPI.captureTravel(travelEffect: String, leftOut: List<String>): TravelDriveInfo? {
     val d = travelDrive ?: return null
@@ -253,18 +272,52 @@ private fun ShipAPI.captureTravel(travelEffect: String, leftOut: List<String>): 
     val keep = leftOut - travelEffect
     fun com.fs.starfarer.api.combat.MutableStat.add() = valueWithout(keep) - valueWithout(leftOut)
     val ms = mutableStats
+    val drive = driveTimeLeft()
+    val inLeft = d.chargeUpDur * (1f - d.effectLevel)
+    // without the timer (unreadable): the system's own clock, as before
+    val activeLeft = if (drive >= 0f) drive else (d.getOnTimeRemaining() - d.chargeDownDur).coerceAtLeast(0f)
     return TravelDriveInfo(
         state = st, effectLevel = d.effectLevel,
         stateLeft = when (st) {
-            1 -> d.chargeUpDur * (1f - d.effectLevel)
-            2 -> (d.getOnTimeRemaining() - d.chargeDownDur).coerceAtLeast(0f)
+            1 -> inLeft
+            2 -> activeLeft
             else -> d.chargeDownDur * d.effectLevel
         },
-        inTime = d.chargeUpDur, activeDur = d.chargeActiveDur, outTime = d.chargeDownDur,
+        inTime = d.chargeUpDur,
+        activeDur = when (st) {
+            1 -> if (drive >= 0f) (drive - inLeft).coerceAtLeast(0f) else d.chargeActiveDur
+            2 -> activeLeft
+            else -> 0f
+        },
+        outTime = d.chargeDownDur,
         speedAdd = ms.maxSpeed.add(), accelAdd = ms.acceleration.add(), decelAdd = ms.deceleration.add(),
         turnAccelAdd = ms.turnAcceleration.add(), turnRateAdd = ms.maxTurnRate.add(),
+        driveLeft = drive,
     )
 }
+
+/**
+ * The ship's travel drive timer, Ship.remainingDriveDur (obf combat/entities/Ship.java:241; no API getter: only
+ * turnOnTravelDrive(dur) / turnOffTravelDrive set it), by name on the implementation; -1 when unreadable (another
+ * game version: off from then on, logged once).
+ */
+private fun ShipAPI.driveTimeLeft(): Float {
+    if (driveBroken) return -1f
+    return runCatching {
+        val f = driveField ?: org.starficz.combataitweaks.ReflectionUtils.run {
+            this@driveTimeLeft.getFieldsMatching(name = "remainingDriveDur", type = Float::class.javaPrimitiveType,
+                searchSuperclass = true).single()
+        }.also { driveField = it }
+        (f.get(this) as Float).coerceAtLeast(0f)
+    }.getOrElse {
+        driveBroken = true
+        Global.getLogger(MotionCapture::class.java).warn("CAT: travel drive timer capture off: $it")
+        -1f
+    }
+}
+
+private var driveField: org.starficz.combataitweaks.ReflectionUtils.ReflectedField? = null
+private var driveBroken = false
 
 /** The hulks on the field (not fighters or shuttle pods): the sim's line-of-fire, threat and burn-drive obstacles. */
 fun CombatEngineAPI.captureHulks(): List<Obstacle> {
@@ -512,7 +565,7 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             projectileSpeed = if (speedN > 0) speedSum / speedN else 10000f,
             automated = config?.backingOffWhileNotVentingAllowed == false,
             flags = ai?.aiFlags?.let { f -> flagNames.filter { f.hasFlag(it) }.map { it.name } } ?: emptyList(),
-            phase = ship.phaseCloak?.let { c ->
+            phase = ship.realCloak()?.let { c ->
                 // the cloak's own time-mult modifier (PhaseCloakStats.apply: timeMult.modifyMult(id, ...)) left out
                 val baseTm = ship.baseTimeMult()
                 // a cloak with its own stats script: its time mult as learned at full effect; PhaseCloakStats' otherwise

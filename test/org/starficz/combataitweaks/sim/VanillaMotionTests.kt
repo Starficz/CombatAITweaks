@@ -14,6 +14,8 @@ import org.starficz.combataitweaks.sim.vanilla.pickManeuver
 import org.starficz.combataitweaks.sim.vanilla.updateFog
 import org.starficz.combataitweaks.sim.vanilla.sampleStats
 import org.starficz.combataitweaks.sim.vanilla.stalledBackOff
+import org.starficz.combataitweaks.sim.vanilla.threatEval
+import org.starficz.combataitweaks.sim.vanilla.vsOf
 
 internal fun vanillaMotionTests() {
     fallbackAnySizeTests()
@@ -25,6 +27,7 @@ internal fun vanillaMotionTests() {
     missileAvoidTests()
     seenListTests()
     travelDriveTests()
+    threatFadeTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -222,4 +225,38 @@ private fun travelDriveTests() {
     near(m.travelLimits(act, 0.5f, lim).maxSpeed, 660f, 0.5f, "travel drive ACTIVE: its top-speed share")
     near(m.travelLimits(act, 2f, lim).maxSpeed, 60f, 0.5f, "travel drive: OUT drops the top speed")
     near(m.travelLimits(act, 2f, lim).acceleration, 340f, 0.5f, "travel drive: OUT halfway, half the acceleration share")
+}
+
+private fun threatFadeTests() {
+    // an enemy gun of range 700 aimed at the destroyer 900 away: out of its range x 1.05 + radii (835), inside it with
+    // its projectile's 300 fade (_c57.java:688-701): then an active threat entry (the omni AI's signal)
+    fun allPassive(fade: Float): Boolean {
+        val gunW = SimWeapon(
+            0f, 0f, 0f, 120f, 360f, 0f, 700f, FireMode.PROJECTILE, 100f, 0f, DamageKind.KINETIC,
+            softFlux = false, chargeUp = 0f, burstSize = 1, burstDelay = 0f, burstDuration = 0f, cooldown = 1f,
+            fluxCost = 50f, phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0, disabledFor = 0f,
+            ammo = -1, maxAmmo = -1, ammoPerSecond = 0f, reloadSize = 0f, speed = 1000f, spread = 2f,
+            conservative = false, noAim = false, missile = null, sustainedDps = 100f, group = 0, aitAutofire = false,
+            fadeRange = fade,
+        )
+        val d = ship("D", owner = 1, hull = HullClass.DESTROYER, radius = 50f, maxSpeed = 0f, accel = 0f, decel = 0f)
+        val e = ship("E", owner = 0, x = 900f, facing = 180f, hull = HullClass.FRIGATE, radius = 50f, maxSpeed = 0f, accel = 0f, decel = 0f)
+        val vi = VanillaInfo(personality = "steady", recklessMode = false, weapons = listOf(gun(700f)), threatRange = 900f,
+            projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f)
+        val snap = Snapshot(
+            time = 100f, ships = listOf(d, e), params = SimParams(2),
+            targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
+            inputs = DamageInputs(listOf(SimShooter("E", 0, 0f, 0f, 5000f, 200f, 1f, 0f, FloatArray(6) { 1f }, listOf(gunW))),
+                emptyList(), emptyList(),
+                mapOf("D" to motionDef("D", 1, HullClass.DESTROYER, 50f), "E" to motionDef("E", 0, HullClass.FRIGATE, 50f)), DamageRules()),
+            cat = emptySet(), vanilla = mapOf("D" to vi),
+        )
+        val sim = VanillaSim(snap)
+        sim.run()
+        val a = sim.agents.first { it.id == "D" }
+        with(sim) { vsOf(a).nextThreat = 0f; threatEval(a, 50f) }
+        return with(sim) { vsOf(a).allPassiveA }
+    }
+    check(!allPassive(300f), "threat entry: a gun reaching with its projectile's fade is an active threat")
+    check(allPassive(0f), "threat entry: without the fade the same gun is out of reach")
 }

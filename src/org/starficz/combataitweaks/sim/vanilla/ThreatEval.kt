@@ -207,7 +207,7 @@ private fun VanillaSim.threatNorm(a: Agent, vs: VsState): Float {
 
 /**
  * One entry (_c57.java:518-848): explosion danger of a dying ship close by, nothing more while it is down for over 7 s;
- * its damage system in range; each weapon in reach (range x 1.05, beams x 1; a front shield adds twice the closing speed
+ * its damage system in range; each weapon in reach ((range + its projectile's fade) x 1.05, beams range x 1; a front shield adds twice the closing speed
  * over the range) weighs S1 M2 L4 (+4 (ord - 1) STRIKE, x 0.25 non-STRIKE missiles), counted when its mount can cover
  * this ship and its barrel points here (slack 10, front shields 30, +20 phased, + turn rates x max(0, 2 - flight time)),
  * x 0.25 when not firing; a non-missile, an ammo-heavy missile within 2,000 or one arriving within 1 s makes the entry
@@ -252,11 +252,13 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         val beam = wp.mode == FireMode.BEAM || wp.mode == FireMode.BURST_BEAM
         val missile = wp.missile != null
         val poor = missile && (wp.noAim || wp.aimHint == 1)
-        if (!poor && !wp.bomb) reach = max(reach, wp.range)
+        // its reach: range + the projectile's fade (not beams, not poorly guided missiles) (_c57.java:688-701, RC7)
+        val r = wp.range + if (!beam && !poor && wp.fadeRange > 0f) wp.fadeRange else 0f
+        if (!poor && !wp.bomb) reach = max(reach, r)
         var kk = if (beam) 1f else 1.05f
         if (front && !beam && closing > 0f) kk += 2f * closing / max(1f, wp.range)
         // (perf) out of reach first: the rest is only read past this test
-        if (d > wp.range * kk + radii) continue
+        if (d > r * kk + radii) continue
         var sw = sizeWeight(wp.size)
         val strikeLike = wp.strike || wp.dangerous
         if (strikeLike) sw += 4f * (a.ord() - 1)
@@ -284,7 +286,7 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         if (!g.volley.cycling(q)) sw *= 0.25f
         w += sw
         val flight = (d - eR) / max(1f, speed + closing)
-        val heavyMissile = missile && !wp.bomb && wp.maxAmmo >= wp.size * 10 && wp.range * kk <= 2000f
+        val heavyMissile = missile && !wp.bomb && wp.maxAmmo >= wp.size * 10 && r * kk <= 2000f
         if ((!missile && !wp.bomb) || heavyMissile || flight < 1f) passive = false
         if (beam) { beamW += sw; beamShield += wp.damage * inputs.rules.shieldMult[wp.kind.ordinal] }
     }

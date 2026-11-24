@@ -24,7 +24,11 @@ class VanillaInfo(
     val automated: Boolean,
     /** Live AI flags at the capture (ShipwideAIFlags names), e.g. DO_NOT_BACK_OFF, BACK_OFF, SAFE_VENT. */
     val flags: List<String>,
-    /** Its phase cloak, or null (shields.md §4: vanilla's phase AI runs it for both sides). */
+    /**
+     * Its phase cloak, or null (shields.md §4: vanilla's phase AI runs it for both sides). Only a cloak: a phase slot
+     * with another system (the Vanguard's damper) is [SimShip.slotSystem]; snapshots before 2026-11-23 carry one for
+     * it too (the cloak AI ran on Vanguards).
+     */
     val phase: PhaseInfo? = null,
     /**
      * Its system's AI threat hints (threatAmount, threatRange for its stats, threatArc, threatAngle): the threat
@@ -86,12 +90,13 @@ class VanillaInfo(
     val aitHef: Boolean = false,
     /** Installed `aitweaks_*` hullmods on this ship. */
     val aitHullmods: List<String> = emptyList(),
-    /** Vanilla's burn drive AI's own state, for a BURN_DRIVE system ([BurnAiState]); null: none, unreadable, or older snapshots. */
+    /** Vanilla's burn drive AI's own state, for a BURN_DRIVE_TOGGLE system ([BurnAiState]); null: none, unreadable, or older snapshots. */
     val burnAi: BurnAiState? = null,
 )
 
 /**
- * Vanilla's burn drive AI (obf combat/ai/system/A.java, RC7; the BURN_DRIVE aiType) between frames: no API reads it.
+ * Vanilla's burn drive AI (obf combat/ai/system/A.java, RC7; the BURN_DRIVE_TOGGLE aiType: burndrive, combat_burn)
+ * between frames: no API reads it.
  * Times are engine seconds (the AI's clocks run on the ship's time, divided by its base time mult as the attack plan's).
  */
 class BurnAiState(

@@ -177,6 +177,12 @@ class SimShip(
     /** Seconds until the ship can act again (venting or overloaded). It can still move meanwhile. */
     val silenceTime: Float,
     val hardFluxLevel: Float,
+    /**
+     * It has a phase slot (ShipAPI.getPhaseCloak() != null): what most of vanilla's AI checks read as a phase ship
+     * (AttackAIModule.java:776, :1283-1289, N.java:105, OO0O.java:299, StrafeTargetManeuverV2.java:525, :828, RC7),
+     * a damper in the slot (the Vanguard) included. Whether it cloaks: [VanillaInfo.phase]; the hull's own phase
+     * flag: [reallyPhaseShip].
+     */
     val isPhaseShip: Boolean,
     val system: SystemInfo?,
 
@@ -254,6 +260,20 @@ class SimShip(
     val seenLeft: Float = 0f,
     /** Its travel drive while on at the capture (deployment's fly-in: IN, ACTIVE or OUT); null: off, or older snapshots. */
     val travel: TravelDriveInfo? = null,
+    /**
+     * ShipAPI.isReallyPhaseShip: the hull spec is phase or has the PHASE hint (Ship.java:5477-5484, RC7), read by the
+     * maneuvers' flux checks (StrafeTargetManeuverV2.java:524, O0oO.java:78, OoOO.java:104, RetreatManeuver.java:545,
+     * EscortTargetManeuverV3.java:440). Not [isPhaseShip]: the Vanguard has a phase slot (its damper) but isn't.
+     * Null: unknown (older snapshots; read [isPhaseShip]).
+     */
+    val reallyPhaseShip: Boolean? = null,
+    /**
+     * The system in its phase slot when that isn't a phase cloak (the Vanguard's damper field: ship_data.csv shield
+     * type PHASE, defense id damper), as [system] carries a ship system: vanilla runs that slot's AI from its spec's
+     * aiType (BasicShipAI.java:118-119, RC7: DAMPER_FIELD's AI, not the cloak's). Null: none, a cloak, or older
+     * snapshots.
+     */
+    val slotSystem: SystemInfo? = null,
 ) {
     val isFighter get() = hullClass == HullClass.FIGHTER
     val isModule get() = parentId != null
@@ -267,16 +287,31 @@ class SimShip(
  * but leaves the acceleration bonus as last applied, so a just-deployed ship sheds its fly-in speed fast. [SimShip]'s
  * engine stats leave the drive out ([SimShip.engineClean]); its share of each is here, as the stat's value with the
  * drive minus without (whatever the script: a mod's travel drive may use percent or mult).
+ *
+ * The drive is a toggle (traveldrive in ship_systems.csv: toggle, charge up 2, down 2, no active time) that the ship
+ * itself runs on a timer, not the system's own clock: Ship.remainingDriveDur (obf combat/entities/Ship.java:241),
+ * set at deployment by turnOnTravelDrive(dur) (Ship.java:1667-1675; CombatFleetManager.java:1114, :1129 give it the
+ * fly-in distance's time + up to half again at random), counts down every frame the drive is on, IN included, and
+ * when it runs out the ship toggles the drive off into OUT (Ship.java:1901-1939). It is also cut to 0 when the drive's
+ * collision check (every 0.4-0.6 s) sees a ship or big asteroid ahead (:1905-1932), not modelled. So the ACTIVE time
+ * here is from that timer ([driveLeft]); before 2026-11-23 (vv-capture4) it was the system's on time, 0 for a toggle.
  */
 class TravelDriveInfo(
     /** 1 in, 2 active, 3 out (as [SystemInfo.state]). */
     val state: Int,
     /** ShipSystemAPI.getEffectLevel now (0..1). */
     val effectLevel: Float,
-    /** System seconds left in [state]: in, chargeUp x (1 - level); active, the on time left less the charge-down; out, chargeDown x level. */
+    /**
+     * Seconds left in [state]: in, chargeUp x (1 - level); active, [driveLeft] (the timer that ends it); out,
+     * chargeDown x level.
+     */
     val stateLeft: Float,
-    /** The spec's charge-up, active and charge-down seconds. */
+    /** The spec's charge-up and charge-down seconds. */
     val inTime: Float,
+    /**
+     * ACTIVE seconds still to come at the capture: in IN, [driveLeft] less the IN left (at least 0); in ACTIVE,
+     * [stateLeft]; in OUT, 0. Snapshots of vv-capture4 (no [driveLeft]): the spec's active seconds, 0.
+     */
     val activeDur: Float,
     val outTime: Float,
     /** The drive's share of max speed, acceleration, deceleration, turn acceleration and turn rate now. */
@@ -285,6 +320,8 @@ class TravelDriveInfo(
     val decelAdd: Float,
     val turnAccelAdd: Float,
     val turnRateAdd: Float,
+    /** Ship.remainingDriveDur raw (seconds of drive left, IN and ACTIVE; 0 in OUT); -1: unknown (vv-capture4 snapshots). */
+    val driveLeft: Float = -1f,
 )
 
 /** Positions and facings over the prediction horizon. Frame i is (i + 1) * DT after the snapshot. */
