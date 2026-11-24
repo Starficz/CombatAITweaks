@@ -49,13 +49,15 @@ internal fun VanillaSim.missileDir(a: Agent): Float = shieldMissileDir(a, now)
 /**
  * Vanilla's collisionDir (CollisionAnalysisModule.java:326-440, :153-165, RC7; BasicShipAI.avoidShipCollisions :497-540):
  * the bearing to a ship (hulks too, no fighters) of its size or bigger (a frigate drops a lighter frigate) closing on it
- * (closing speed > 0), inside the radii or reaching them within 2 s, that matters ([collisionMatters]: my mass <= 0.75 x
+ * (closing speed > 0) within the radii + 750, inside the radii or reaching them within 2 s and the look-ahead
+ * ([collisionLook], ~1.3 s for a Medusa), that matters ([collisionMatters]: my mass <= 0.75 x
  * its, or my hull < 2 x its mass). Snapshots without masses: a bigger hull class matters. NaN: none. (Asteroids: none in
  * the sim.) The sim took every ship its size or bigger, closing or not: capture6 seed 4's Wolf (D)s made 47 of their 160
  * defensive hops on it.
  */
 internal fun VanillaSim.collisionDir(a: Agent): Float {
     val b = a.body
+    val look = collisionLook(a.lim.maxSpeed, a.lim.acceleration, a.lim.deceleration)
     val hull = a.stepper?.hull ?: Float.MAX_VALUE
     for (e in agents) {
         if (e === a || e.ship.hullClass == HullClass.FIGHTER) continue
@@ -68,16 +70,35 @@ internal fun VanillaSim.collisionDir(a: Agent): Float {
         val d = length(dx, dy)
         val r = a.ship.collisionRadius + e.ship.collisionRadius
         val v = if (d > 1e-3f) ((b.vx - e.body.vx) * dx + (b.vy - e.body.vy) * dy) / d else 0f
-        if (collisionComing(d, r, v)) return angleOf(dx, dy)
+        if (collisionComing(d, r, v, look)) return angleOf(dx, dy)
     }
     return Float.NaN
 }
+
+/**
+ * The collision module's look-ahead (CollisionAnalysisModule.java:690-696, RC7): my top speed over the mean of my
+ * acceleration and deceleration, at most 5 s, from the current engine stats.
+ */
+internal fun collisionLook(maxSpeed: Float, acceleration: Float, deceleration: Float): Float =
+    min(COLLISION_LOOK_MAX, maxSpeed / max(1e-3f, 0.5f * (acceleration + deceleration)))
+
+/** [collisionLook]'s cap. */
+private const val COLLISION_LOOK_MAX = 5f
 
 /** The collision module's "matters" test (CollisionAnalysisModule.java:153-165): my [mass] <= 0.75 x its, or my [hull] < 2 x its mass. */
 internal fun collisionMatters(mass: Float, hull: Float, otherMass: Float): Boolean = mass <= 0.75f * otherMass || hull < 2f * otherMass
 
 /** [collisionDir]'s test: closing at [closing] > 0 and inside the radii [r] at [d], or reaching them within 2 s. */
-internal fun collisionComing(d: Float, r: Float, closing: Float): Boolean = closing > 0f && (d < r || (d - r) / closing < 2f)
+internal fun collisionComing(d: Float, r: Float, closing: Float, look: Float = COLLISION_LOOK_MAX): Boolean {
+    // only ships within the radii + 750 are weighed (CollisionAnalysisModule.java:333-334, RC7); the danger gate is
+    // the time to the radii under the look-ahead or within 50 of them (:407), then inside the radii or within 2 s (:414)
+    if (closing <= 0f || d > r + COLLISION_RANGE) return false
+    val t = max(0f, d - r) / closing
+    return (t < look || d < r + 50f) && (d < r || t < 2f)
+}
+
+/** [collisionComing]'s reach beyond the radii (CollisionAnalysisModule.java:333, RC7). */
+private const val COLLISION_RANGE = 750f
 
 /**
  * The incoming-ordnance assessor's non-strict danger (C.java:404-410: armor damage over half the armor rating or a

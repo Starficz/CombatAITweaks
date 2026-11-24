@@ -268,11 +268,13 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, shipTarget: Int, desir
 }
 
 /**
- * The dash's safe-path test, simplified to vanilla's ally-in-path check: no live allied ship of [a]'s size or
- * bigger ahead (within its radius plus [a]'s of the line along its facing) over the dash's look-ahead.
+ * The dash's safe-path test against allies: the burn drive's is vanilla's allied-crossing veto ([burnAllyCrossing]:
+ * its use and its stop); the microburn's, simplified, no live allied ship of [a]'s size or bigger ahead (within its
+ * radius plus [a]'s of the line along its facing) over the dash's look-ahead.
  */
 internal fun VanillaSim.dashPathSafe(a: Agent, run: MobilityRun): Boolean {
-    if (run.kind != MobilityKind.BURN && run.kind != MobilityKind.MICROBURN) return true
+    if (run.kind == MobilityKind.BURN) return !burnAllyCrossing(a, run)
+    if (run.kind != MobilityKind.MICROBURN) return true
     val look = if (run.kind == MobilityKind.MICROBURN) 400f + a.ship.collisionRadius + 500f
         else 3f * (a.baseLim.maxSpeed + 200f)
     val f = Math.toRadians(a.body.facing.toDouble())
@@ -285,6 +287,34 @@ internal fun VanillaSim.dashPathSafe(a: Agent, run: MobilityRun): Boolean {
         if (abs(dx * uy - dy * ux) < e.ship.collisionRadius + a.ship.collisionRadius) return false
     }
     return true
+}
+
+/**
+ * The burn drive's allied-crossing veto (A.java:745-785, RC7): an allied ship of [a]'s size or bigger (no modules,
+ * drones or fighters) within 1,000 of it edge to edge, the two facings' offsets to each other summing to at most
+ * 180 - 20 x (gap / 1,000), whose facing arc (60, 45, 30 deg) holds [a]'s position now, 1 s and 2 s along its facing at
+ * the dash speed.
+ */
+internal fun VanillaSim.burnAllyCrossing(a: Agent, run: MobilityRun): Boolean {
+    val b = a.body
+    val step = run.dashSpeed(a.baseLim.maxSpeed)
+    val f = Math.toRadians(b.facing.toDouble())
+    val sx = cos(f).toFloat() * step; val sy = sin(f).toFloat() * step
+    for (e in agents) {
+        if (e === a || e.owner != a.owner || !alive(e) || e.ord() < a.ord() || e.ship.isModule || e.ship.hullClass == HullClass.FIGHTER ||
+            e.def?.isDrone == true) continue
+        val dx = e.body.x - b.x; val dy = e.body.y - b.y
+        val gap = length(dx, dy) - e.ship.collisionRadius - a.ship.collisionRadius
+        if (gap > 1000f) continue
+        val mine = abs(shortestRotation(b.facing, angleOf(dx, dy)))
+        val theirs = abs(shortestRotation(e.body.facing, angleOf(-dx, -dy)))
+        if (mine + theirs > 180f - gap / 1000f * 20f) continue
+        for (k in 0 until 3) {
+            val px = b.x + sx * k; val py = b.y + sy * k
+            if (abs(shortestRotation(e.body.facing, angleOf(px - e.body.x, py - e.body.y))) <= (60f - 15f * k) / 2f) return true
+        }
+    }
+    return false
 }
 
 /**
@@ -813,10 +843,12 @@ private fun applyFortressStage(fs: Fortress, st: DefenseResolver.Stepper, stages
 
 /**
  * Vanilla's EMP AI trigger (L.java:15-59, _c91.getPotentialTargets(false)): with flux <= 0.9 (before the use's
- * cost) and not down, an enemy missile within 500, an enemy fighter within the radii + 500, or an enemy ship (not
- * phased) within the radii + 500 whose engines (its rear) lie within 500 + my radius and aren't behind its raised
- * shield (unless its flux > 0.95). The sim fired it whenever ready with its target within 600 (n50: CAT Omens 0.98
- * vs 0.67 real per 10 s; a real Omen facing a shielded Kite held it 13 s). Returns the ship trigger's agent index,
+ * cost) and not down, an enemy missile within 500, an enemy fighter within 500, or an enemy ship (not
+ * phased) within the radii + 500 whose engines (its rear) lie within 500 and aren't behind its raised
+ * shield (unless its flux > 0.95). Each part (a missile, a ship's or fighter's engines) within the range of the emitter
+ * (systems/D.java:182-230: the emitter slot, ~35 su from the centre on a Shade or Omen; the sim took the range + my
+ * radius: Shades used it 0.52 per 10 s vs 0.25 real, on missiles 500-560 out). The sim fired it whenever ready with
+ * its target within 600 (n50: CAT Omens 0.98 vs 0.67 real per 10 s; a real Omen facing a shielded Kite held it 13 s). Returns the ship trigger's agent index,
  * -1 for a missile / fighter trigger, -2 for none.
  */
 internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Float): Int {
@@ -831,7 +863,7 @@ internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Fl
         val f = Math.toRadians(e.body.facing.toDouble())
         val rx = e.body.x - cos(f).toFloat() * e.ship.collisionRadius * 0.8f
         val ry = e.body.y - sin(f).toFloat() * e.ship.collisionRadius * 0.8f
-        if (length(rx - b.x, ry - b.y) > range + a.ship.collisionRadius) continue
+        if (length(rx - b.x, ry - b.y) > range) continue
         val est = e.stepper
         val edef = e.def
         if (est != null && edef != null && est.shieldUp && e.flux() <= 0.95f) {
@@ -844,11 +876,11 @@ internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Fl
     if (ship >= 0) return ship
     for (f in fighters) {
         if (f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
-        if (length(f.body.x - b.x, f.body.y - b.y) <= a.ship.collisionRadius + f.ship.collisionRadius + range) return -1
+        if (length(f.body.x - b.x, f.body.y - b.y) <= range) return -1
     }
     val xy = missileXY(a.owner)
     var k = 0
-    while (k < xy.size) { if (length(xy[k] - b.x, xy[k + 1] - b.y) <= range + a.ship.collisionRadius) return -1; k += 2 }
+    while (k < xy.size) { if (length(xy[k] - b.x, xy[k + 1] - b.y) <= range) return -1; k += 2 }
     return -2
 }
 
@@ -1152,8 +1184,11 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     val sameSize = t.ord() == a.ord()
     val d = dist(a, t)
     val rr = 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
-    // the aimed tests take the target's lead point for the dash speed (A.java:460, OO0O.java:3103-3182)
-    val lp = dashLead(a, t, speed)
+    // the aimed tests take the target's position: A.java:460 computes the lead point for the dash speed
+    // (OO0O.java:3103-3182) and :461 overwrites it with the target's location (RC7). On top of the allied-crossing
+    // veto (vv-capture8 dumps, salt 0): enforcer uses 0.29 -> 0.26 (real 0.24), vanguard 0.26 -> 0.24 (0.15), legion
+    // 0.18 -> 0.20 (0.23); totals unchanged.
+    val lp = floatArrayOf(t.body.x, t.body.y)
     val off = abs(shortestRotation(b.facing, angleOf(lp[0] - b.x, lp[1] - b.y)))
     // facing the target: within (30 + tol) / 2 with tol 5 when its weapons are on it (|off| <= 5 frigate, 11 others:
     // maneuvers/V.java:36-62), else 30 (A.java:375-384): either way within 30 deg

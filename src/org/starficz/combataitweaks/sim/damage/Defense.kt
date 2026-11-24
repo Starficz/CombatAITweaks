@@ -592,7 +592,7 @@ class DefenseResolver(
 
         fun shieldFluxOf(hit: Hit): Float {
             if (def.shield == ShieldKind.NONE) return 0f
-            val d = hit.damage * def.shieldKindMult[hit.kind.ordinal] * def.shieldDeliveryMult[hit.delivery.ordinal]
+            val d = (hit.damage + hit.shieldBonus) * def.shieldKindMult[hit.kind.ordinal] * def.shieldDeliveryMult[hit.delivery.ordinal]
             val taken = if (sysEffect()) cur()!!.shieldDamageTakenMult else def.shieldDamageTakenMult
             return d * rules.shieldMult[hit.kind.ordinal] * taken * def.fluxPerDamage * takenMult
         }

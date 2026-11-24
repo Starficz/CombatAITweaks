@@ -55,13 +55,19 @@ class Hit(
     /** Shooter ship id, or "in flight" for shots already fired. */
     var sourceId: String,
 ) {
+    /**
+     * Extra base damage when a shield takes it: the Squall's 150 (SquallOnFireEffect.modifyDamageDealt, RC7: a shield
+     * hit by a missile of the weapon gets base + 150). Set by the missile sim; 0 otherwise.
+     */
+    var shieldBonus = 0f
+
     internal fun set(
         time: Float, damage: Float, hitStrength: Float, emp: Float, kind: DamageKind, delivery: Delivery,
         softFlux: Boolean, conservative: Boolean, fromX: Float, fromY: Float, sourceId: String,
     ): Hit {
         this.time = time; this.damage = damage; this.hitStrength = hitStrength; this.emp = emp; this.kind = kind
         this.delivery = delivery; this.softFlux = softFlux; this.conservative = conservative
-        this.fromX = fromX; this.fromY = fromY; this.sourceId = sourceId
+        this.fromX = fromX; this.fromY = fromY; this.sourceId = sourceId; this.shieldBonus = 0f
         return this
     }
 }
@@ -441,6 +447,12 @@ class SimWeapon(
     val idleTurnRate: Float = 0f,
     /** Weapon autofire plugin is AI Tweaks' `AutofireAI`. */
     val aitAutofire: Boolean = false,
+    /**
+     * How far its ammo reload is toward the next [reloadSize] chunk at the snapshot, 0..1 (AmmoTrackerAPI
+     * getReloadProgress, trackers/_c88.java:51); 0 in older snapshots. n=vv-capture8: a Pilum (0.1/s, CONSERVE_1 holds
+     * it at 3) reloading from 0 reached 4 only after the 10 s window, where the real one fired as soon as it did.
+     */
+    val reloadProgress: Float = 0f,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else

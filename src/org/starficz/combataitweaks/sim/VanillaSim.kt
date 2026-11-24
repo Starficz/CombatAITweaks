@@ -724,10 +724,12 @@ class VanillaSim(
             val fleet = if (a.owner in 0..1) pdFleetBySide[a.owner] else null
             missiles[a.id] = MissileSim(a.def, a.owner, a.tl, pd = inputs.pointDefense[a.id],
                 fleetPd = if (fleet == null) pdOfSide[a.owner] ?: emptyList() else null)
-                .also { it.pdFleet = fleet; it.audit = audit; it.firedBy = firedBy }
+                .also { it.pdFleet = fleet; it.audit = audit; it.firedBy = firedBy
+                    sinkOf[a.id]?.let { sk -> it.hitShape = HitShape { x, y, i -> sk.collisionRadius(x, y, i) } } }
         }
-        // missiles without a target (rockets, unguided second stages) fly on straight: see unguidedSink
-        for (m in inputs.missiles) (if (m.targetId == null) unguidedSink(missiles, m) else missiles[m.targetId])?.launch(m)
+        // missiles without a target (rockets, unguided second stages) and two-stage missiles past their aiming fly on
+        // straight: see unguidedSink
+        for (m in inputs.missiles) (if (m.fliesStraight()) unguidedSink(missiles, m) else missiles[m.targetId!!])?.launch(m)
         // projectiles already in flight at the snapshot: position, velocity and time left
         val shots = inputs.shots.map { floatArrayOf(it.x, it.y, it.timeLeft) }.toMutableList()
         val shotInfo = inputs.shots.toMutableList()
@@ -855,6 +857,9 @@ class VanillaSim(
                         val pt = aim.remove(h)
                         // a projectile lands only if the target is where it was aimed (within its hit radius)
                         if (pt != null && length(a.body.x - pt[0], a.body.y - pt[1]) > hr) { audit?.leadMiss(h); continue }
+                        // a phased ship takes no hits: shots and missiles pass through it (the stepper drops them too,
+                        // Defense.applyHit), so none count as raw on it or as the shooter's landed
+                        if (st.phased) continue
                         a.rawByAcc.getOrPut(h.sourceId) { FloatArray(1) }[0] += h.damage
                         a.rawByDel.getOrPut(h.sourceId) { FloatArray(3) }[when (h.delivery) { Delivery.MISSILE -> 1; Delivery.BEAM -> 2; else -> 0 }] += h.damage
                         a.shieldInNow += st.shieldFluxOf(h)
@@ -865,7 +870,7 @@ class VanillaSim(
                         if (h.delivery != Delivery.BEAM) {
                             // the audit's raw / landed (Result.raw / landed: the replay alone reads them) as the trace counts it
                             val tr = SourceMods.traceRaw(h, inputs.shooterById[h.sourceId], a.def?.hullClass,
-                                sourceMods?.get(h.sourceId), a.body.x, a.body.y, hr)
+                                sourceMods?.get(h.sourceId), a.body.x, a.body.y, hr, st.shieldUp)
                             a.rawSum += tr
                             // the trace credits no shooter for EMP arcs ([FireControl.untraced]): no one's landed
                             if (sk?.untraced(h) != true) landedBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += tr
