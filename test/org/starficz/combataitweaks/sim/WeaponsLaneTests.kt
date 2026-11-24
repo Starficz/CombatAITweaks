@@ -72,6 +72,28 @@ internal fun weaponsLaneTests() {
     check(rocketHits(HitShape { _, _, _ -> 20f }) == 0, "collision: a 20 su hull misses a rocket 40 su off")
     check(rocketHits(HitShape { _, _, _ -> 35f }) == 1, "collision: a 35 su hull + the rocket's 12 takes it")
 
+    // MISSILE_SPREAD (MissileTwoStageSecondUnguidedAI.java:167-184): a salvo aims across the target, 0.67 x its hull
+    // radius toward the side (here 300) times a roll in [-1, 1], so most of ten Squall-like shots miss a 30 su hull;
+    // without the hint all ten hit
+    fun spreadHits(spread: Boolean): Int {
+        val def = rocketDef()
+        val two = MissileInfo(maxSpeed = 500f, acceleration = 1000f, maxTurnRate = 120f, turnAcceleration = 600f,
+            launchSpeed = 50f, maxFlightTime = 4f, flameoutTime = 1f, fadeTime = 0.5f, armingTime = 0f,
+            noCollisionWhileFading = false, reduceDamageWhileFading = false, aiType = "MISSILE_TWO_STAGE_SECOND_UNGUIDED")
+        var n = 0
+        for (k in 0 until 10) {
+            val ms = MissileSim(def, 0, Timeline(120))
+            ms.hitShape = HitShape { _, _, _ -> 30f }
+            ms.aimShape = HitShape { _, _, _ -> 300f }
+            ms.run(listOf(InFlightMissile(-1000f, k * 0.37f, 0f, 0f, 0f, 0f, 1, 200f, 0f, DamageKind.HIGH_EXPLOSIVE, false,
+                two, 0f, "E", radius = 12f, spreadAim = spread)))
+            n += ms.hits.size
+        }
+        return n
+    }
+    check(spreadHits(false) == 10, "spread: without the hint every shot hits") { "${spreadHits(false)}" }
+    check(spreadHits(true) <= 5, "spread: the hint's aim offsets miss a narrow hull") { "${spreadHits(true)}" }
+
     // gunfire on the line of fire (combat/E/A.java:53-56, 63-68): a beam or a projectile aimed past a hostile rocket in
     // its path is stopped by it and the rocket is lost; one 40 su off the line passes
     fun screened(salt: Int? = null, fire: (MissileScreen) -> Float): Pair<Float, Int> {
