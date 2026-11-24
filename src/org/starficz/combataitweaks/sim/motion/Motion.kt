@@ -154,6 +154,37 @@ object Motion {
         }
     }
 
+    /**
+     * The deployment travel drive on at the capture (TravelDriveStats, RC7: IN and ACTIVE add top speed and
+     * acceleration x its level; OUT drops the top speed back but keeps the acceleration x its level while it runs
+     * down): its captured shares, scaled from the level then to the level at [time] (IN ramps up over its charge-up,
+     * ACTIVE holds 1, OUT ramps down over its charge-down), added to [lim]; nothing once OUT has ended.
+     */
+    fun travelLimits(tr: TravelDriveInfo, time: Float, lim: EngineLimits): EngineLimits {
+        val lv0 = max(1e-3f, tr.effectLevel)
+        // the time left in each state from the capture on
+        val inLeft = if (tr.state == 1) tr.stateLeft else 0f
+        val activeLeft = when (tr.state) { 1 -> tr.activeDur; 2 -> tr.stateLeft; else -> 0f }
+        val outLeft = if (tr.state == 3) tr.stateLeft else tr.outTime
+        var t = time
+        val level: Float; val speedOn: Boolean
+        if (t < inLeft) { level = 1f - (inLeft - t) / max(1e-3f, tr.inTime); speedOn = true }
+        else {
+            t -= inLeft
+            if (t < activeLeft) { level = 1f; speedOn = true }
+            else {
+                t -= activeLeft
+                if (t >= outLeft) return lim
+                level = (outLeft - t) / max(1e-3f, tr.outTime); speedOn = false
+            }
+        }
+        val k = level.coerceIn(0f, 1f) / lv0
+        // (OUT: its captured speed share is already 0, the shares read now are the drive's full ones x lv0)
+        return EngineLimits(lim.maxSpeed + if (speedOn) tr.speedAdd * k else 0f, lim.acceleration + tr.accelAdd * k,
+            lim.deceleration + tr.decelAdd * k, lim.strafeFactor, lim.turnAcceleration + tr.turnAccelAdd * k,
+            lim.maxTurnRate + tr.turnRateAdd * k)
+    }
+
     /** Lets the rotation die down when there is nothing to turn toward. */
     fun damp(body: Body, limits: EngineLimits, dt: Float) {
         val w = body.angularVelocity
