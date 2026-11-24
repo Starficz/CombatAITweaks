@@ -1,0 +1,287 @@
+# CAT v4: a fleet layer, a tactical layer, and decisions judged under noise
+
+Draft, 2026-11-24. A redesign of CAT's planning, written after v3 / v3.5 and the vanilla-vs-vanilla sim loop. Nothing
+is built yet. The vanilla sim, the capture and the frame AI carry over; the planner (`plan/`, `planner/`) is replaced.
+
+## 1. Why v4
+
+v3 replaced a stack of per-ship layers with one fleet planner that bisects retreat times (docs/v3-design.md). It
+worked, and then it grew one mechanism per problem:
+- retreat brackets with bisection, warm-started across snapshots;
+- four shield / vent branches (hold, short bleed, long bleed, vent) with a deviation rotation;
+- a separate verify stage, then rule sims for target choice;
+- a vent test, a system search, a safe-retarget test, an overkill diversion;
+- a net margin, a tie band and a flux tie-break so noise can't flip a choice;
+- about 120 tuning knobs.
+
+Each one patches a symptom of two root problems:
+1. **No single notion of a decision.** Retreat is a time, flux use is a branch, target is a rule, a system has its
+   own search, and a ship leaving a bad fight is a special test. Each needs its own search and its own acceptance rule.
+2. **Every option is judged on one random draw.** All sims run with roll salt 0. The planner keeps the option whose
+   single forecast came out best, so it keeps the lucky ones (the winner's curse, measured by the `v3plan12-resim`
+   replay, docs/v3-design.md §14 "Damage dealt over-forecast"). Margins and verification were added to resist that,
+   but a deterministic forecast can't show risk: an option that loses a ship in one draw out of four looks safe.
+
+And four things v3 doesn't account for at all:
+3. **Ship orders.** The player's assignments to CAT ships (defend, escort, intercept, capture, retreat) are ignored by
+   the planner and the frame AI.
+4. **Retreating ships.** The sim flies ships already retreating at the snapshot, but doesn't predict retreat starts,
+   and the score doesn't know what a retreat is worth (an escaping enemy is not a kill; an own ship that escapes is
+   saved, not lost).
+5. **Leaving unwinnable fights.** Peeling a ship off a wall it can't break, to do something useful elsewhere, is done by
+   the safe-retarget, overkill-diversion and `safeAdvance` add-ons. A 10 s forecast can say "this fight is bad"; it
+   can't propose what is better.
+6. **Objectives.** Capture points (nav buoys, sensor arrays, comm relays) and their bonuses aren't modelled.
+
+What the vanilla-vs-vanilla loop taught (memory `cat-vanilla-vs-vanilla`, 2026-11-23/24):
+- The sim's +10 s position error is about 450 units; about 240 of it is the sim's own chaos (two runs of the same
+  snapshot under different salts differ that much), the rest is model error.
+- Model error is partly biased, not random: landed damage runs 13-22% over real, mostly because the targets' sim
+  motion is easier to hit than real motion. More salts don't average a bias away.
+
+## 2. What carries over, what retires
+
+| Part | v4 |
+|---|---|
+| `sim/` (VanillaSim, vanilla mimic, weapons, damage, systems) | Kept. The forecasting engine; the vanilla-vs-vanilla loop stays its fidelity harness |
+| `capture/`, `Snapshot`, `SnapshotCodec`, trace | Kept, plus objective, order and retreat fields (§9) |
+| Frame AI (`frame/`), `Steer`, CAT policy in the sim | Kept. Same steering in game and in the sim; it now reads goals and orders (§8) |
+| `plan/Search.kt`, `Bracket`, `Margin`, `ReplanDrops`, `Judge`, `SysSearch`, most of `Targeting` | Retired, replaced by the tactical layer (§6) |
+| `planner/Planner.kt` thread and publish | Rewritten around the two layers; the snapshot / orders hand-off pattern stays |
+| Loss weighting (dealt − cost; armor cheap, hull expensive, deaths worst) | Kept as the core of the value (§7) |
+| Fleet pooling design (pool allies' dealt damage, allies in ADVANCE / HOLD) | Becomes the fleet layer's value of a ship (§5.5) |
+
+## 3. Principles
+
+1. **One decision model.** Every choice a CAT ship makes is an *intent* from one small action set (§6.1). Leaving a
+   fight, venting, retargeting and using a system are all intents, judged the same way.
+2. **Two horizons, two layers.** Minutes-scale choices (which fight, which objective, obey which order, retreat) belong
+   to the *fleet layer*. Seconds-scale choices (stance, target, flux, system) belong to the *tactical layer*. The
+   frame AI keeps per-frame control.
+3. **Judge under noise.** Every comparison runs the candidates under the same K roll salts and scores the mean and the
+   bad draws (§6.3). One statistical acceptance rule replaces margins, tie bands and verification.
+4. **Model error is fixed or priced, never ignored.** Known biases are fixed in the sim (the vanilla loop). The rest is
+   covered by explicit perturbation so the risk term reflects reality, not just the sim's own chaos (§6.4).
+5. **Only the near term must be accurate.** The tactical layer publishes what each ship does in the next second or
+   two. A forecast error at +8 s matters only if it changes that.
+6. **Nothing is sticky; everything is re-planned.** Each snapshot re-derives intents from the incumbent plan (warm
+   start), and a switch needs evidence beyond noise.
+7. **Few knobs.** Behaviour comes from the value function and the action set. Target: about 15 tuning knobs, each with
+   a measured reason.
+8. **Measure decisions offline first.** Decision quality (regret under fresh salts, §11) is measured on replays before
+   any game run; win rate decides last.
+
+## 4. Overview
+
+```
+ main thread, every frame              fleet layer (every ~2-3 s)          tactical layer (every snapshot)
+┌──────────────────────────┐  snap   ┌──────────────────────────────┐    ┌────────────────────────────────────┐
+│ capture (when asked)     │ ──────▶ │ fights, balance of power,    │    │ per cluster: incumbent intents      │
+│                          │         │ orders, objectives, retreats │──▶ │ candidates (one ship changed each)  │
+│ frame AI per CAT ship:   │         │ ⇒ goal per CAT ship          │goal│ rollouts: candidates × K salts      │
+│  steer, shields, vent,   │         │ ⇒ value terms (points, cover)│    │ paired score: mean − risk           │
+│  weapons; follows intent │ ◀────── │                              │ ◀──│ "goal unwinnable" ⇒ reassign        │
+└──────────────────────────┘ orders  └──────────────────────────────┘    └────────────────────────────────────┘
+```
+
+- Both layers run on the planner side. The fleet layer is cheap (rules and scoring, a few sims at most); the tactical
+  layer spends the sim budget.
+- Orders reach the frame AI as one immutable object, swapped after each tactical decision, as in v3.
+
+## 5. Fleet layer
+
+Runs every 2-3 s, or at once when the tactical layer flags a goal as unwinnable. Its output per CAT ship is a **goal**
+and a few **value terms** the tactical layer adds to its score.
+
+### 5.1 Goals
+
+| Goal | Meaning for the tactical layer |
+|---|---|
+| `ENGAGE(cluster)` | Fight in this cluster; stance and target are free within it |
+| `HOLD_AREA(point, radius)` | Stay within reach of a point (an objective, a defended ship's position) |
+| `ESCORT(ship)` | Stay with a friendly ship; threats to it are candidate targets first |
+| `HUNT(ship)` | An ordered or chosen target is always a candidate and is favoured |
+| `TRANSIT(point)` | Move to a fight or an objective; fight only what blocks the way |
+| `RETREAT` | Leave the map; only retreat-compatible intents |
+
+### 5.2 Orders
+
+The player's assignment for a CAT ship sets its goal:
+- defend / escort → `ESCORT` or `HOLD_AREA`;
+- intercept / strike → `HUNT`;
+- capture / assault / control → `TRANSIT` then `HOLD_AREA` on the point;
+- full assault → `ENGAGE`, no retreat stance unless death is near certain;
+- retreat / direct retreat → `RETREAT`.
+
+Orders are **soft, with a high bar** (open question 1): the tactical layer may break an order only when every
+compliant intent shows a death or overload risk above a threshold, and the trace records each break with its reason.
+Vanilla's own order response (Orders.kt, `_c66.java`) is the reference for how far "soft" goes for vanilla ships; CAT
+should be at least as obedient.
+
+### 5.3 Retreats
+
+- **Predicting starts.** Vanilla ships start retreating on orders, fleet withdrawal and low combat readiness. The sim
+  ports those rules (§9), so the tactical layer sees enemies about to leave.
+- **Valuing them.** An enemy that leaves the map is worth part of its value to us, not a kill (it is out of this
+  battle, not destroyed). An own ship that escapes is saved: its remaining hull counts, not its loss. Covering an own
+  retreating ship (keeping enemies off it) is a value term.
+- **Not chasing.** A retreating enemy is a candidate target only while it can be caught before its map edge.
+
+### 5.4 Leaving fights and reassigning (the walls)
+
+- The fleet layer keeps, per fight cluster, a **balance of power** (fleet points, flux headroom, hull, damage rate in
+  the last sims) and whether CAT is making progress there (enemy hull and armor lost per second vs own).
+- A ship is **freed** when its fight is walled (no progress, rising cost) or already won (overkill: the fight ends
+  without it).
+- A freed ship gets the best alternative goal by a cheap score: a weak point in another fight, an exposed enemy, a free
+  objective, or covering a retreat. Travel time and the risk of disengaging count against it.
+- The tactical layer then judges the move like any intent: leaving is the `back off` / `transit` stance, and its
+  rollouts show whether disengaging is safe. This replaces the safe-retarget test, the overkill diversion and
+  `safeAdvance`.
+
+### 5.5 Fleet value of a ship (pooling)
+
+The user's pooling design (memory `cat-fleet-pooling`): a ship's worth is what it adds to the fleet, not its own trade.
+The fleet layer values a ship's damage by the cluster's pooled dealt damage it enables, and returns it once, so allies
+in ADVANCE / HOLD share credit instead of each ship hoarding safe trades.
+
+### 5.6 Objectives
+
+- Snapshot: each objective's position, type, owner, capture progress and capturing side (§9).
+- Sim: capture progress from ships in range, as vanilla computes it.
+- Value: holding a point is worth its bonus over the remaining battle (nav buoy speed, sensor range, comm relay
+  command points), discounted; a point about to flip is worth defending.
+- The fleet layer sends freed ships (§5.4) to points as one of the alternatives. An unwinnable wall is often best left
+  for a free point.
+
+## 6. Tactical layer
+
+### 6.1 Intents (the action set)
+
+Each CAT ship's intent, held until the next decision (about 1 s):
+
+| Part | Values |
+|---|---|
+| Stance | press, hold range, back off |
+| Target | 2-4 candidates: current, nearest, most vulnerable, allies' focus, the goal's target |
+| Flux | normal, bleed (shield down to drain hard flux), vent now |
+| System | use now, hold |
+
+- Retreat is the `back off` stance chosen at every re-plan, not a bisected time. The sim's CAT policy flies the stance
+  for the whole horizon, with one contingency rule (a ship that overloads or falls under its hull floor in the sim
+  backs off from then on), so a press intent isn't judged as suicidal when the real ship would re-plan.
+- The goal filters the set: `RETREAT` allows only back off; `HOLD_AREA` forbids stances that leave the area; and so
+  on.
+- Everything finer (aim, shield facing, steering, firing) is deterministic policy, identical in the sim and in the
+  frame AI.
+
+### 6.2 Search
+
+- Split CAT ships into **engagement clusters** (ships that share enemies within weapon reach plus a margin); clusters
+  are planned independently.
+- Per cluster, start from the incumbent intents (carried from the last snapshot, adjusted by any new goal).
+- **Coordinate ascent:** each candidate changes one ship's intent. All candidates of a pass, under all K salts, run in
+  parallel on the worker pool. The best change that passes the acceptance rule (§6.3) is applied; then the next pass,
+  until the budget runs out or nothing passes.
+- Order candidates by expected gain: ships in trouble first, then ships whose last pass had a near-miss.
+
+### 6.3 Judging under noise
+
+- **Shared salts.** The incumbent and every candidate run under the same K salts (K = 3-4 to start). Draw by draw, they
+  share the same luck in everything the change doesn't touch, so the paired difference is far less noisy than either
+  score.
+- **Score.** `mean(value) − λ · risk`, where risk is the mean of the worst draw's shortfall, plus explicit penalties for
+  the share of draws with a death or an overload (deaths priced as in the loss weighting).
+- **Acceptance.** A candidate replaces the incumbent when its paired gain is positive in at least K−1 of K draws and
+  the mean gain beats the paired spread (a one-sided test). That one rule replaces `switchMinGain`, `switchGainShare`,
+  `tieBand`, the flux tie-break and the verify stage.
+- **Adaptive K.** When a candidate is close to passing, or a draw shows a death, add salts for that pair before
+  deciding.
+
+### 6.4 Model error
+
+Salts only cover the sim's own randomness. Model error is handled two ways:
+1. **Fix biases in the sim** through the vanilla-vs-vanilla loop (landed damage, target evasion, routes).
+2. **Perturb what is known to be uncertain:** each salt also jitters enemy target choices and headings within the
+   measured error (from the vanilla loop's per-hull numbers). The risk term then covers the real spread, not the
+   sim's alone. The jitter size is calibrated so the sim's salt spread matches the real error.
+
+## 7. Value
+
+One value function, used by both layers:
+- **Horizon value:** dealt − cost over the 10 s rollout, with the user's weights (armor cheap, hull expensive, deaths
+  worst; memory `cat-loss-weighting`), pooled per cluster (§5.5).
+- **Terminal value:** the state at +10 s: flux headroom, hull, whether the ship is exposed (enemies in reach without
+  friendly cover) or covered. This stops moves that look good at 10 s and fail at 12 s.
+- **Fleet terms:** objective control (§5.6), covering retreats (§5.3), escaped enemies (§5.3), order compliance
+  (§5.2).
+- About 5-8 weights. They are fitted from captures where possible (which terminal states preceded deaths), else tuned
+  by win rate.
+
+## 8. Frame AI
+
+Unchanged in what it owns (steering, shields, vent execution, weapons each frame). Changes:
+- it reads the intent (stance, target, flux, system) instead of a retreat time, a branch and rules;
+- it reads the goal for movement between fights (`TRANSIT`, `HOLD_AREA`, `ESCORT`, `RETREAT`);
+- it keeps reacting to what only it can see this frame (a missile about to hit, a shield flip).
+
+## 9. Sim and capture work
+
+| Need | Where | Notes |
+|---|---|---|
+| Objective state (position, type, owner, capture progress, capturing side) | capture, snapshot | One new game capture needed |
+| Objective capture rules and bonuses | sim | Vanilla's capture timing; bonuses as stat effects |
+| CAT ships' own assignments | capture | Already captured for vanilla ships (`VanillaInfo.assignment`) |
+| Retreat starts (orders, fleet withdrawal, low CR) | sim, vanilla mimic | Validated in the vanilla-vs-vanilla loop, like any vanilla behaviour |
+| Ships leaving the map | sim | Removed when they reach their edge; counted as escaped, not destroyed |
+| Fleet-level state (deployment points, command points, reinforcements) | capture | Needed for objective value and long fights; later |
+| Model-error jitter sizes | vanilla-loop tools | Per hull from the per-hull error tables |
+
+Retreat starts and objective capture are vanilla behaviours too, so they go into the vanilla-vs-vanilla loop's
+queues before v4 relies on them.
+
+## 10. Budget
+
+- A full sim is about 200 steps of 0.05 s over the whole field. The cost scales with candidates × K × clusters.
+- **Planning per cluster** shrinks each sim: ships outside the cluster and its reach are frozen or flown by a cheap
+  model.
+- **A lower-detail mode** for far ships (no per-shot weapons, averaged damage) may be needed to afford K = 3-4.
+- The budget per snapshot sets the number of coordinate passes, not which mechanisms run. Measure sims per second on
+  the smoke machine before choosing K and the pass count.
+
+## 11. Measuring
+
+1. **Offline decision quality** on CAT captures, no game runs:
+   - **regret:** each published intent scored under fresh salts against the best alternative found by a large search;
+   - **winner's curse:** forecast gain at publish vs gain under fresh salts (the `v3plan12-resim` measurement);
+   - **stability:** how often a ship's intent flips between consecutive snapshots without its situation changing.
+2. **Fidelity** stays the vanilla-vs-vanilla loop's job.
+3. **Win rate** against vanilla on the usual seeds, then against v3.5 CAT, decides.
+
+## 12. Migration
+
+| Step | Content | Done when |
+|---|---|---|
+| M0 | `plan2/` package behind a switch; intents, one cluster, K salts, coordinate ascent; frame AI reads intents | Runs offline on CAT captures; regret and curse measured against v3.5 |
+| M1 | Acceptance rule, adaptive K, terminal value | Offline regret below v3.5's; no new deaths in replays |
+| M2 | Fleet layer: clusters, balance of power, freeing and reassigning ships | Replaces safe-retarget / divert; win rate ≥ v3.5 |
+| M3 | Orders and goals | CAT ships follow assignments; breaks traced and justified |
+| M4 | Retreats (starts, values, chasing) | Vanilla-loop retreat starts within noise; escaped enemies valued |
+| M5 | Objectives (capture state, sim, value) | New capture; points contested as vanilla does |
+| M6 | Model-error jitter calibrated; v3 planner removed | Win rate above v3.5 on all seeds |
+
+The v3.5 planner stays the default until v4 beats it.
+
+## 13. Open questions (with my recommendation)
+
+1. **How strictly do CAT ships obey orders?** Recommendation: soft with a high bar (§5.2): break only when every
+   compliant intent risks death or overload, and trace every break.
+2. **Re-plan cadence.** Recommendation: every snapshot, with an intent held at least 1 s unless trouble appears.
+3. **Retreat as an intent or a rule?** Recommendation: an intent (the back-off stance) plus the goal `RETREAT` for
+   orders and fleet decisions; no separate timing search.
+4. **K and the sim budget.** Recommendation: K = 3 with adaptive extra draws, sized after measuring sims per second;
+   add the lower-detail far-ship mode only if K = 3 doesn't fit.
+5. **Risk weight λ.** Recommendation: start from the loss weighting's death price; fit on offline regret, then win
+   rate.
+6. **Fleet-layer scoring: rules or sims?** Recommendation: rules and the balance-of-power numbers first, with one sim
+   per candidate reassignment only when two goals are close.
