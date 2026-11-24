@@ -49,6 +49,11 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
     var model: RolloutModel? = null
     /** The learned terminal value added to every draw's fleet value at the forecast's end; null: none. */
     var terminal: TerminalModel? = null
+    /**
+     * Each CAT ship's incoming fire as the last decision forecast it (CAT's shield rule reads it, as the frame AI reads
+     * the published orders; the re-plan vents read it too, [V4Tuning.v4Forecast]); empty: the sim's own hits only.
+     */
+    var incoming: Map<String, org.starficz.combataitweaks.plan.CatShield.Forecast> = emptyMap()
     /** Seconds each ship has held its stance before the snapshot (the stand-in's "since"). */
     var since: Map<String, Float> = emptyMap()
 
@@ -129,7 +134,9 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
                 return true
             }
         }
-        return CatPolicy(retreatAt = retreat, bleed = bleed, ventNow = vent, sysOrders = sys, intents = hooks)
+        val fc = incoming
+        return CatPolicy(retreatAt = retreat, bleed = bleed, ventNow = vent, sysOrders = sys, intents = hooks, incoming = fc,
+            holdForecast = fc, replan = fc.isNotEmpty())
     }
 
     companion object {

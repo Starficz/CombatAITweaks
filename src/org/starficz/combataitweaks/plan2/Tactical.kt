@@ -13,7 +13,9 @@ import org.starficz.combataitweaks.sim.VanillaSimParams
 import org.starficz.combataitweaks.sim.model.Snapshot
 
 /** Every CAT ship's outcome in one draw (one sim under one salt). */
-class Draw(val ships: Map<String, ShipDraw>, val terminal: Double = 0.0) {
+class Draw(val ships: Map<String, ShipDraw>, val terminal: Double = 0.0,
+           /** Raw landed on each CAT ship per step, every delivery (the next snapshot's shield forecast). */
+           val raw: Map<String, FloatArray> = emptyMap()) {
     /** The value of [ids] (every CAT ship: the fleet), plus the learned terminal value of the end state ([Options.terminal]). */
     fun value(ids: Collection<String>): Double = ids.sumOf { (ships[it]?.value ?: 0f).toDouble() } + terminal
 }
@@ -31,7 +33,8 @@ class Rollout(private val pool: ExecutorService?) {
         val tm = opts.terminal
         val own = opts.snap.ships.firstOrNull { it.id in opts.snap.cat }?.owner ?: 0
         val term = if (tm == null) 0.0 else tm.value(TerminalFeatures.vector(TerminalFeatures.ships(opts.snap, r), own))
-        return Draw(opts.ships.keys.associateWith { Score.ship(it, r) }, term)
+        return Draw(opts.ships.keys.associateWith { Score.ship(it, r) }, term,
+            opts.ships.keys.mapNotNull { id -> r[id]?.rawAll?.let { id to it } }.toMap())
     }
 
     /** Every (intents, salt) pair of [jobs] at once ([policyOf]: another way to fly them); draws in order. */
@@ -78,7 +81,10 @@ class Decision(
 private class Incumbent(val intents: HashMap<String, Intent>, var draws: DoubleArray, val trouble: HashMap<String, Int>) {
     /** CAT deaths per draw. */
     var deaths = IntArray(0)
+    /** The first draw's raw per CAT ship (the published intents' forecast for the next snapshot). */
+    var raw: Map<String, FloatArray> = emptyMap()
     fun take(d: List<Draw>, from: Int, k: Int, ids: Collection<String>) {
+        raw = d[from].raw
         draws = DoubleArray(k) { d[from + it].value(ids) }
         deaths = IntArray(k) { d[from + it].ships.values.count { s -> s.died } }
         for (id in ids) trouble[id] = (0 until k).count { d[from + it].ships[id]?.trouble == true }
@@ -122,7 +128,11 @@ class Tactical(
     val salts: List<Int> get() = (saltBase until saltBase + k).toList()
 
     /** Forgets every carried intent, near-miss and rotation (a new battle). */
-    fun reset() { incumbent.clear(); lastTried.clear(); nearMiss.clear(); stanceAt.clear() }
+    fun reset() { incumbent.clear(); lastTried.clear(); nearMiss.clear(); stanceAt.clear(); lastRaw = emptyMap(); lastRawTime = -1f }
+
+    /** The published intents' first draw's raw per CAT ship, and its snapshot time (-1: none). */
+    private var lastRaw: Map<String, FloatArray> = emptyMap()
+    private var lastRawTime = -1f
 
     /** Per ship: the game time its published stance last changed (the stand-in's "since"). */
     private val stanceAt = HashMap<String, Float>()
@@ -132,6 +142,9 @@ class Tactical(
         val opts = Options.build(snap)
         opts.model = model
         opts.terminal = terminal
+        // the shield forecast and re-plan vents (v4Forecast): the last decision's first draw, moved to this snapshot
+        if (V4Tuning.v4Forecast != 0f && lastRawTime >= 0f && snap.time >= lastRawTime)
+            opts.incoming = lastRaw.mapValues { (_, r) -> org.starficz.combataitweaks.plan.CatShield.Forecast(r, snap.time - lastRawTime) }
         opts.since = opts.ships.keys.associateWith { id -> stanceAt[id]?.let { snap.time - it } ?: 0f }
         if (!carry) { incumbent.clear(); nearMiss.clear() }
         if (seed != null) { incumbent.clear(); incumbent.putAll(seed) }
@@ -160,6 +173,7 @@ class Tactical(
         }
         for ((id, i) in inc.intents) if (incumbent[id]?.stance != i.stance || id !in stanceAt) stanceAt[id] = snap.time
         stanceAt.keys.retainAll(opts.ships.keys)
+        lastRaw = inc.raw; lastRawTime = snap.time
         incumbent.clear(); incumbent.putAll(inc.intents)
         return Decision(HashMap(inc.intents), start, startDraws, inc.draws, used, passes, tried, opts)
     }

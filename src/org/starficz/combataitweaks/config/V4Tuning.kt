@@ -61,6 +61,12 @@ object V4Tuning {
     /** v4 adaptive K: most candidates a pass that get the extra salts. */
     val v4AdaptMax by knob("v4AdaptMax", 3f, 0f, 50f, Group.V4)
 
+    /**
+     * v4: 1 gives v4's sims the incoming-fire forecast (the last decision's first draw: CAT's shield rule reads it) and
+     * the re-plan vents (ReplanDrops at every re-plan point, on that forecast), as v3's published-plan sims; 0: off.
+     */
+    val v4Forecast by knob("v4Forecast", 0f, 0f, 1f, Group.V4)
+
     /** Ensures `V4Tuning`'s knobs are registered in [Tuning] when [Tuning] initializes first. */
     internal fun ensureRegistered() {}
 }
