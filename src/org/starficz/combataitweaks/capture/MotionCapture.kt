@@ -1,5 +1,7 @@
 package org.starficz.combataitweaks.capture
 
+import com.fs.starfarer.api.impl.campaign.ids.Stats
+import com.fs.starfarer.api.impl.campaign.skills.CoordinatedManeuversScript
 import kotlin.math.max
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.combat.CombatAssignmentType
@@ -242,6 +244,9 @@ private fun ShipAPI.toSimShip(seen: Map<String, Float>): SimShip {
         reallyPhaseShip = isReallyPhaseShip,
         mass = mass,
         slotSystem = phaseCloak?.takeIf { realCloak() == null }?.toSystemInfo(this),
+        objCapRange = mutableStats.dynamic.getValue(Stats.SHIP_OBJECTIVE_CAP_RANGE_MOD, 500f),
+        objCapRate = mutableStats.dynamic.getValue(Stats.SHIP_OBJECTIVE_CAP_RATE_MULT),
+        navBonus = mutableStats.maxSpeed.getPercentStatMod(CoordinatedManeuversScript.BONUS_ID)?.value ?: 0f,
     )
 }
 
@@ -356,32 +361,27 @@ fun CombatEngineAPI.captureAvoid(owner: Int): List<String> {
 private fun ShipAPI.backOffTraits(): BackOffTraits? {
     if (isFighter || isStationModule) return null
     val ai = shipAI ?: return null
-    val config = runCatching { ai.config }.getOrNull()
-    var personality = config?.personalityOverride ?: captain?.personalityAPI?.id
-    val tasks = Global.getCombatEngine()?.getFleetManager(owner)?.getTaskManager(isAlly)
-    val order = tasks?.getAssignmentFor(this)?.type
-    if (tasks?.isFullAssault == true || order == CombatAssignmentType.INTERCEPT ||
-        (order == CombatAssignmentType.STRIKE && variant?.isCarrier != true)) {
-        personality = "reckless"
-    }
-    val cautious = personality == "cautious" || personality == "timid"
-
     val noLoss = minOf(90f, hullSpec.noCRLossSeconds)
     val peak = mutableStats.peakCRDuration.computeEffective(hullSpec.noCRLossTime)
     val left = maxOf(0f, peak - timeDeployedForCRReduction)
     var cr = if (noLoss > 0f) (1f - minOf(1f, left / noLoss)) * 0.4f else 0f
-    if (cr > 0f) cr += maxOf(0f, 0.6f - currentCR) * 0.4f
-    if (cautious) cr *= 0.5f
+    // the personality only scales a non-zero offset: looked up only then
+    if (cr > 0f) {
+        cr += maxOf(0f, 0.6f - currentCR) * 0.4f
+        val config = runCatching { ai.config }.getOrNull()
+        var personality = config?.personalityOverride ?: captain?.personalityAPI?.id
+        val tasks = Global.getCombatEngine()?.getFleetManager(owner)?.getTaskManager(isAlly)
+        val order = tasks?.getAssignmentFor(this)?.type
+        if (tasks?.isFullAssault == true || order == CombatAssignmentType.INTERCEPT ||
+            (order == CombatAssignmentType.STRIKE && variant?.isCarrier != true)) {
+            personality = "reckless"
+        }
+        if (personality == "cautious" || personality == "timid") cr *= 0.5f
+    }
     if (phaseCloak != null) cr *= 0.25f
 
-    val (base, step, floor) = BackOffTraits.forPersonality(personality)
-    return BackOffTraits(
-        base = base, sizeStep = step, floor = floor,
-        phase = phaseCloak != null,
-        crOffset = cr,
-        onFlux = config?.backingOffWhileNotVentingAllowed != false,
-        atAll = ai.aiFlags?.hasFlag(AIFlags.DO_NOT_BACK_OFF) != true,
-    )
+    // the sim reads crOffset only (Maneuvers.kt); the other traits keep their defaults
+    return BackOffTraits(crOffset = cr)
 }
 
 /**
@@ -448,6 +448,8 @@ private fun ShipSystemAPI.toSystemInfo(ship: ShipAPI?): SystemInfo? {
         },
         fluxPerUse = fluxPerUse, fluxPerSecond = fluxPerSecond,
         slotAngles = ship?.allWeapons?.filter { it.slot?.isSystemSlot == true }?.map { it.slot.angle }?.toFloatArray() ?: FloatArray(0),
+        slotForward = ship?.allWeapons?.filter { it.slot?.isSystemSlot == true }?.map { it.slot.location.x }?.toFloatArray() ?: FloatArray(0),
+        slotSide = ship?.allWeapons?.filter { it.slot?.isSystemSlot == true }?.map { it.slot.location.y }?.toFloatArray() ?: FloatArray(0),
         aiType = aiType,
         // the reach the vanilla AI reads: the AIs' own statics (AcausalDisruptorStats / EntropyAmplifierStats.getMaxRange,
         // whatever the script), the mine strike's AI info provider (MineStrikeStats.getRange without one), else the spec's
@@ -559,6 +561,8 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
                 speedN++
             }
         }
+        val setFlags = ai?.aiFlags?.let { f -> flagNames.filter { f.hasFlag(it) } } ?: emptyList()
+        val clock = ManeuverClockCapture.of(ship, ship.baseTimeMult())
         out[ship.id] = org.starficz.combataitweaks.sim.model.VanillaInfo(
             personality = personality,
             recklessMode = reckless && ship.variant?.hasHullMod("civgrade") != true,
@@ -566,7 +570,8 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             threatRange = threat,
             projectileSpeed = if (speedN > 0) speedSum / speedN else 10000f,
             automated = config?.backingOffWhileNotVentingAllowed == false,
-            flags = ai?.aiFlags?.let { f -> flagNames.filter { f.hasFlag(it) }.map { it.name } } ?: emptyList(),
+            flags = setFlags.map { it.name },
+            flagLeft = ai?.aiFlags?.let { FlagClockCapture.of(it, setFlags, ship.baseTimeMult()) } ?: FloatArray(0),
             phase = ship.realCloak()?.let { c ->
                 // the cloak's own time-mult modifier (PhaseCloakStats.apply: timeMult.modifyMult(id, ...)) left out
                 val baseTm = ship.baseTimeMult()
@@ -624,7 +629,6 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
                 ((tasks?.commandPointsLeft ?: 0) > 0 || tasks?.isInFullRetreat == true || tasks?.commChannelOpen() == true),
             ownReserve = getFleetManager(ship.owner)?.reservesCopy?.sumOf { it.memberStrength.toDouble() }?.toFloat() ?: 0f,
             enemyReserve = getFleetManager(1 - ship.owner)?.reservesCopy?.sumOf { it.memberStrength.toDouble() }?.toFloat() ?: 0f,
-            visibleToEnemy = getFogOfWar(1 - ship.owner)?.isVisible(ship) != false,
             carrier = ship.variant?.isCarrier == true && ship.launchBaysCopy.size >= 0.66f * ship.numFighterBays,
             noAutoEscort = ship.hullSpec.hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.NO_AUTO_ESCORT),
             bays = ship.captureBays(),
@@ -635,6 +639,10 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             aitHef = aitOn && AitCapture.isAitHef(ship),
             aitHullmods = if (aitOn) AitCapture.aitHullmods(ship) else emptyList(),
             burnAi = ship.system?.specAPI?.let { BurnAiCapture.of(ship, SystemAiType.of(it), ship.baseTimeMult()) },
+            maneuver = ManeuverClockCapture.name(ship),
+            maneuverElapsed = clock?.get(0) ?: -1f,
+            maneuverDuration = clock?.get(1) ?: -1f,
+            strafe = StrafeCapture.of(ship, ship.baseTimeMult()),
         )
     }
     return out
@@ -684,3 +692,12 @@ private fun ShipAPI.captureBays(): List<BayInfo> {
     }
     return out
 }
+
+/** The battle's objectives, ids by their order in the engine's list (stable for a battle). */
+internal fun CombatEngineAPI.captureObjectives(): List<org.starficz.combataitweaks.sim.model.ObjectiveInfo> =
+    (objectives ?: emptyList()).mapIndexed { i, o ->
+        val c = ObjectiveCapture.of(o)
+        org.starficz.combataitweaks.sim.model.ObjectiveInfo("obj$i", o.location.x, o.location.y, o.owner, o.type ?: "",
+            progress = c?.progress ?: -1f, capTime = c?.capTime ?: -1f, capSide = c?.capSide ?: -1,
+            capDir = c?.capDir ?: 0f, capRate = c?.capRate ?: -1f, checkIn = c?.checkIn ?: -1f)
+    }

@@ -4,15 +4,12 @@ package org.starficz.combataitweaks.plan2
 // in the sim follows a cheap stand-in for what v4 would choose later. The stand-in is a learned model, multinomial
 // logistic regression fitted offline (tools/v4/fit_rollout.py) on v4's own and its reference search's decisions.
 
-import java.io.File
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.min
 import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.plan.RolloutChoice
 import org.starficz.combataitweaks.plan.RolloutState
-import org.starficz.combataitweaks.sim.model.JObj
-import org.starficz.combataitweaks.sim.model.JsonR
 
 /** The stand-in's inputs, the same in the sim (inference) and in the training dump (tools/v4/fit_rollout.py). */
 object RolloutFeatures {
@@ -77,22 +74,6 @@ class RolloutModel(
             if (v > bestV) { bestV = v; best = c }
         }
         out.target = best
-    }
-
-    companion object {
-        private fun arr(o: JObj, k: String) = o.floats(k).map { it.toDouble() }.toDoubleArray()
-        @Suppress("UNCHECKED_CAST")
-        private fun mat(o: JObj, k: String) = (o.map[k] as List<Any?>).map { r -> (r as List<Any?>).map { JObj.toFloat(it).toDouble() }.toDoubleArray() }.toTypedArray()
-
-        /** Loads a fitted model (tools/v4/fit_rollout.py's JSON); its feature lists must match [RolloutFeatures]. */
-        fun load(file: File): RolloutModel {
-            val o = JsonR(file.readText()).parseObj()
-            @Suppress("UNCHECKED_CAST")
-            require((o.map["base"] as List<Any?>) == RolloutFeatures.BASE && (o.map["cand"] as List<Any?>) == RolloutFeatures.CAND) {
-                "rollout model ${file.name}: feature lists differ from RolloutFeatures" }
-            return RolloutModel(arr(o, "mean"), arr(o, "std"), mat(o, "stanceW"), arr(o, "stanceB"), mat(o, "fluxW"), arr(o, "fluxB"),
-                arr(o, "sysW"), JObj.toFloat(o.map["sysB"]).toDouble(), arr(o, "cMean"), arr(o, "cStd"), arr(o, "candW"), file.name)
-        }
     }
 }
 

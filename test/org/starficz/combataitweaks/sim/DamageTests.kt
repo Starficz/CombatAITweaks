@@ -330,6 +330,7 @@ internal fun damage() {
     missiles()
     pointDefense()
     autofire()
+    spreadTracker()
     shieldFlicker()
     demPayload()
     systemBoosts()
@@ -564,6 +565,28 @@ private fun shieldFlicker() {
     check(o.shieldHitTimes.toList() == listOf(1f, 3f), "flicker: covered hits recorded, held conservative ones too, rear not") {
         "${o.shieldHitTimes.toList()}"
     }
+}
+
+/**
+ * The spread tracker decays only while the weapon is idle (trackers/J.java:31-44 with the cooldown tracker idle,
+ * O0oO.java:805, 824): a heavy autocannon's bursts (3 x +3 deg, 1 s cooldown, decay 10 deg/s) build it to its max.
+ */
+private fun spreadTracker() {
+    val w = SimWeapon(
+        mountX = 0f, mountY = 0f, slotAngle = 0f, arc = 90f, turnRate = 90f, angle = 0f, range = 1000f,
+        mode = FireMode.PROJECTILE, damage = 100f, emp = 0f, kind = DamageKind.KINETIC, softFlux = false, chargeUp = 0f,
+        burstSize = 3, burstDelay = 0.2f, burstDuration = 0f, cooldown = 1f, fluxCost = 0f, phase = WeaponPhase.READY,
+        phaseTimeLeft = 0f, shotsLeftInBurst = 0, disabledFor = 0f, ammo = -1, maxAmmo = 0, ammoPerSecond = 0f,
+        reloadSize = 0f, speed = 800f, spread = 18f, conservative = false, noAim = false, missile = null,
+        sustainedDps = 150f, minSpread = 0f, spreadBuildup = 3f, spreadDecay = 10f,
+    )
+    val a = FireControl(defense(id = "A", owner = 1), 1, still(200, x = 600f))
+    val shooter = SimShooter("P", 0, 0f, 0f, 10000f, 100f, 1f, 0f, FloatArray(6) { 1f }, listOf(w))
+    val v = Volley(shooter, still(200), listOf(a), 0)
+    val gate = ShooterFlux(shooter)
+    var last = -1f
+    for (i in 0 until 200) { gate.tick(i); v.step(i, gate); last = a.shotSpread }
+    check(last >= 17.9f, "spread tracker: sustained bursts reach the max spread (no decay in the cooldown)") { "$last" }
 }
 
 /** Autofire target choice (plan §13.1): ship target first, else least turn; STRIKE skips frigates. */

@@ -185,11 +185,23 @@ class MissileInfo(
      * n=vv-capture7 Squall raw 100 on hull, 250 on shields); 0 none.
      */
     val shieldBonus: Float = 0f,
+    /**
+     * The missile's sprite size (width, height): vanilla collides a missile without bounds as a triangle scaled to its
+     * collision radius, 1.5 R h / max(w, h) long and 1.5 R w / max(w, h) wide (entities/Missile.java:286-299), so
+     * head-on a Harpoon is about +-5.5 su wide, not +-16; 0: unknown (older snapshots).
+     */
+    val spriteW: Float = 0f,
+    val spriteH: Float = 0f,
+    /**
+     * Its missile hull's id (MissileSpecAPI.getHullSpec().getHullId()): vanilla halves the triangle's width for
+     * minelayer_mine_heavy (entities/Missile.java:291-293, RC7); "" unknown (older snapshots).
+     */
+    val hullId: String = "",
 ) {
     /** This flight model at another max speed (a launcher's missiles under its ship's missile speed bonus). */
     fun withMaxSpeed(v: Float) = MissileInfo(v, acceleration, maxTurnRate, turnAcceleration, launchSpeed, maxFlightTime,
         flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange, mirv, dem,
-        hitpoints, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus)
+        hitpoints, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus, spriteW, spriteH, hullId)
 
     /** This flight model under the launcher ship's missile stats (Missile.java:237-301), recursively on MIRV submunitions. */
     fun withBoost(
@@ -220,7 +232,7 @@ class MissileInfo(
         val newHp = if (hitpoints > 0f && health !== Bonus.NONE) health.apply(hitpoints) else hitpoints
         return MissileInfo(newSpeed, newAcc, newTurn, newTurnAcc, launchSpeed, newFlight,
             flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange,
-            m, dem, newHp, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus)
+            m, dem, newHp, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus, spriteW, spriteH, hullId)
     }
 }
 
@@ -453,6 +465,35 @@ class SimWeapon(
      * it at 3) reloading from 0 reached 4 only after the 10 s window, where the real one fired as soon as it did.
      */
     val reloadProgress: Float = 0f,
+    /**
+     * Its barrels' angle offsets, degrees, in firing order (the spec's hardpoint, turret or hidden list by its slot):
+     * vanilla fires each barrel at the weapon's angle + that barrel's offset (O0oO.java:300-337, _c76.java:98-106, RC7),
+     * e.g. Annihilator [-7, 7, 0, -3.5, 3.5]; empty: none or older snapshots.
+     */
+    val angleOffsets: FloatArray = FloatArray(0),
+    /**
+     * Its projectile's width and length (ProjectileSpecAPI.getWidth / getLength, the .proj file): a shot collides as a
+     * segment from width/4 ahead to max(min(0.75 length, 2.5 width), 3 frames of flight) behind its point, with a
+     * +-width/4 crossbar at the nose (BallisticProjectile.java:95-106, RC7); 0: not a plain projectile (beams,
+     * missiles), or older snapshots.
+     */
+    val projWidth: Float = 0f,
+    val projLength: Float = 0f,
+    /**
+     * The spec's barrel mode (ProjectileWeaponSpec.getBarrelModeString, loading/specs/while.java:60-62, RC7: LINKED,
+     * ALTERNATING, ALTERNATING_BURST, ...) and the barrel its next shot leaves from (O0oO's one int field, O0oO.java:103,
+     * :300-337: LINKED fires every barrel at once, ALTERNATING steps after each shot, ALTERNATING_BURST after each
+     * burst); "" and -1: unknown (beams, older snapshots, or the capture is off).
+     */
+    val barrelMode: String = "",
+    val barrelIndex: Int = -1,
+    /**
+     * Its projectile's proximity fuse (the .proj behaviorSpec PROXIMITY_FUSE, ProjectileSpecAPI.getBehaviorJSON: flak_shot
+     * range 35, the dual flak's 15): the fuse range it detonates within, and its explosion's radius
+     * (explosionSpec.radius); 0: no fuse (beams, missiles, plain shots), or older snapshots.
+     */
+    val fuseRange: Float = 0f,
+    val fuseRadius: Float = 0f,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else
@@ -557,6 +598,11 @@ class SimShooter(
      * vanilla's system AIs still weigh; empty in older snapshots.
      */
     val idle: List<IdleWeapon> = emptyList(),
+    /**
+     * Its missiles' guidance (MutableShipStatsAPI.getMissileGuidance, base 0, ECCM +1): MissileAI leads with
+     * k = 1.5 - 0.5 g and 0.5 maxSpeed g extra (MissileAI.java:216-221, g = min(1, this)); -1: not captured.
+     */
+    val missileGuidance: Float = -1f,
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f
@@ -612,7 +658,8 @@ class AttackPlan(
     val usesFlux: Boolean = false,
     /**
      * The module's time firing at one target (õo0000; sharpens its lead's accuracy, AAM.java:170-190), the time since it
-     * last fired (øo0000) and that target's id; the alternating trigger timer (private.super).
+     * last fired (øo0000) and that target's id; the alternating trigger timer (private.super). No sim reader for
+     * [offTarget] and [onTargetId]: no longer captured (defaults), kept so older snapshots decode.
      */
     val onTarget: Float = 0f,
     val offTarget: Float = 0f,
@@ -677,6 +724,13 @@ class SystemThreat(
     val cooldownDur: Float = -1f,
     val sysRange: Float = -1f,
     val restrict: Int = -1,
+    /**
+     * Ship-local positions (forward, port) of the hull's SYSTEM slots, weapon or not (HullSpec system slots: the EMP
+     * emitter measures its reach from them, systems/D.java:60, :188-196; the Omen's WS 004 at 35, -2 holds no weapon);
+     * empty: unknown (older snapshots).
+     */
+    val slotForward: FloatArray = FloatArray(0),
+    val slotSide: FloatArray = FloatArray(0),
 )
 
 /** The Tempest's / Apex's drone strike (Termination Sequence); older snapshots: by its hints (1,200 at 400). */
@@ -699,6 +753,13 @@ class InFlightShot(
     /** The ship that fired it (DamagingProjectileAPI.getSource), so its hits count for that shooter as the trace's
      *  `src` does; [IN_FLIGHT] when unknown (older snapshots, DEM drone payloads). */
     val sourceId: String = IN_FLIGHT,
+    /**
+     * Its projectile spec's width and length (DamagingProjectileAPI.getProjectileSpec; its collision segment,
+     * BallisticProjectile.java:95-106, RC7) and its weapon's spec id; 0 / "": unknown (older snapshots, DEM payloads).
+     */
+    val width: Float = 0f,
+    val length: Float = 0f,
+    val weaponId: String = "",
 )
 
 class InFlightMissile(
@@ -727,6 +788,10 @@ class InFlightMissile(
     val spawnY: Float = Float.NaN,
     /** Its collision class hits the launching side's ships too (MISSILE_FF, HITS_SHIPS_AND_ASTEROIDS...). */
     val friendlyFire: Boolean = false,
+    /** Its launcher has the MISSILE_SPREAD hint ([WeaponHint.MISSILE_SPREAD]): its AI aims off the target's centre. */
+    val spreadAim: Boolean = false,
+    /** Its launcher's weapon spec id (MissileAPI.getWeapon().getId()); "": unknown (older snapshots, or no weapon). */
+    val weaponId: String = "",
 )
 
 const val IN_FLIGHT = "in flight"

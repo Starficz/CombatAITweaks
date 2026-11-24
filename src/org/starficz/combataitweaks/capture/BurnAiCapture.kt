@@ -73,7 +73,7 @@ internal object BurnAiCapture {
             fun fl(k: Int) = s.floats[k].get(sysAi) as Float
             BurnAiState(
                 sinceOn = fl(3) / tm, angleAtOn = fl(4), blockedAtOn = s.bools[1].get(sysAi) as Boolean,
-                steady = fl(2) / tm, checkClock = fl(1) / tm, dashSpeed = fl(0),
+                steady = fl(2) / tm, dashSpeed = fl(0),
             )
         }.getOrElse { switchOff(it.toString()); null }
     }

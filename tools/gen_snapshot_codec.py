@@ -1,4 +1,4 @@
-"""Generates src/org/starficz/combataitweaks/sim/SnapshotCodec.kt: JSON encode/decode for the sim's input classes,
+"""Generates tools/codec/SnapshotCodec.kt: JSON encode/decode for the sim's input classes (src/.../sim),
 read from their Kotlin constructors (every parameter a public val). Rerun after changing any of those classes:
 
     python tools/gen_snapshot_codec.py
@@ -8,12 +8,13 @@ import os
 import re
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "org", "starficz", "combataitweaks", "sim")
-OUT = os.path.join(ROOT, "model", "SnapshotCodec.kt")
+# not shipped (tools/codec: the dev mod's trace recorder, the replay and the unit tests compile it)
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codec", "SnapshotCodec.kt")
 
 CLASSES = ["SimShip", "SystemInfo", "AttackPlan", "BackOffTraits", "SimParams", "DamageInputs", "SimShooter", "SimWeapon", "WeaponBoost",
            "ShooterSystem", "MissileInfo", "MirvInfo", "SubmunitionInfo", "DemInfo", "SystemThreat", "IdleWeapon", "InFlightShot",
            "InFlightMissile", "ArmorInfo", "Bonus", "DefenseSystem", "ShipFit", "SimDefense", "DamageRules", "PointDefense", "PdWeapon",
-           "VanillaInfo", "WeaponInfo", "PhaseInfo", "BayInfo", "Obstacle", "TravelDriveInfo", "BurnAiState"]
+           "VanillaInfo", "WeaponInfo", "PhaseInfo", "BayInfo", "Obstacle", "TravelDriveInfo", "BurnAiState", "ObjectiveInfo", "StrafeState"]
 # Older snapshots that lack a field: a computed fallback (comment lines, Kotlin expression over `o`) instead of the
 # constructor's literal default.
 FALLBACKS = {

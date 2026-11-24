@@ -5,11 +5,26 @@ package org.starficz.combataitweaks.sim
 // them as landed: Grendel 1.76x and Harbinger 2.59x raw taken vs the trace on vv-capture8.
 
 import org.starficz.combataitweaks.sim.model.*
+import kotlin.math.abs
 import org.starficz.combataitweaks.sim.vanilla.backingOffFlag
+import org.starficz.combataitweaks.sim.vanilla.hardLeadCounts
+import org.starficz.combataitweaks.sim.vanilla.phaseBackOffThreshold
 
 internal fun phasePassTests() {
     backingOffFlagTests()
+    attackRunStrafeTests()
     phasePassHitTests()
+}
+
+/** The strafe on a phase attack run (StrafeTargetManeuverV2.java:828-838, 927-932). */
+private fun attackRunStrafeTests() {
+    check(abs(phaseBackOffThreshold(0.4f, true, false, false) - 0.5f) < 1e-5f, "attack run: a phase ship's threshold +0.1")
+    check(abs(phaseBackOffThreshold(0.4f, true, false, true) - 0.75f) < 1e-5f, "attack run: +0.25 on the run")
+    check(abs(phaseBackOffThreshold(0.4f, true, true, true) - 0.8f) < 1e-5f, "attack run: capped at 0.8")
+    check(abs(phaseBackOffThreshold(0.4f, false, false, false) - 0.4f) < 1e-5f, "attack run: no raise off the run")
+    check(hardLeadCounts(false, 0.3f), "attack run: off the run the hard-flux lead counts")
+    check(!hardLeadCounts(true, 0.3f), "attack run: on the run, not under half hard flux")
+    check(hardLeadCounts(true, 0.6f), "attack run: on the run, above half hard flux")
 }
 
 /** The strafe's BACKING_OFF flag (StrafeTargetManeuverV2.java:1032-1041). */

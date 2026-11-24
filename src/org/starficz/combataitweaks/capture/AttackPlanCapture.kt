@@ -72,10 +72,9 @@ internal object AttackPlanCapture {
             val tm = if (timeMult > 0f) timeMult else 1f
             fun clock(k: Int) = (s.clocks[k].get(module) as Float) / tm
             val state = (s.state.get(module) as Enum<*>).ordinal
-            val onTargetId = s.others.firstNotNullOfOrNull { f -> (f.get(module) as? ShipAPI)?.takeIf { it !== ship } }?.id
             val plan = s.plan.get(module)
             if (plan == null) return AttackPlan(state, clock(0), clock(1), aimClock = clock(13), onTarget = clock(9),
-                offTarget = clock(10), onTargetId = onTargetId, pullTimer = clock(14))
+                pullTimer = clock(14))
             fun pf(k: Int) = s.pFloats[k].get(plan) as Float
             fun pb(k: Int) = s.pBools[k].get(plan) as Boolean
             AttackPlan(
@@ -86,7 +85,7 @@ internal object AttackPlanCapture {
                 aimTime = pf(1) / tm, aimClock = clock(13), speed = pf(2), minRange = pf(3), burst = pf(7),
                 altIndex = s.pInts[1].get(plan) as Int,
                 strike = pb(0), allDoNotAim = pb(1), friendlyFire = pb(3), usesFlux = pb(5),
-                onTarget = clock(9), offTarget = clock(10), onTargetId = onTargetId, pullTimer = clock(14),
+                onTarget = clock(9), pullTimer = clock(14),
             )
         }.getOrElse { broken = true; null }
     }

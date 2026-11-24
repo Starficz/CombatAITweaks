@@ -54,7 +54,45 @@ stage_mod() {
         rm -f -- "$cache"/*.jar
         cp -- "$out" "$cache/$key.jar"
     fi
-    bash "$LIVE_SCRIPTS/stage-mod.sh" "$PROJECT" "$STAGE" "$out"
+    bash "$LIVE_SCRIPTS/stage-mod.sh" "$PROJECT" "$STAGE" "$out" || return 1
+    stage_devtools "${args[@]:2}"
+}
+
+# The local CAT dev mod (cat_devtools: the battle trace, the flight recorder, the tuning harness's hooks, the dev-only
+# snapshot fields), never published: its source is .devtools/catdev of the main checkout (excluded from git), or
+# CAT_DEVTOOLS. Built against the CAT jar just staged, staged next to it in $STAGE.devtools and enabled through DEPS
+# (stage_mod runs in the runner's shell), so a test game loads both while the mod folder itself never holds it.
+devtools_dir() {
+    local d
+    for d in "${CAT_DEVTOOLS:-}" "$PROJECT/.devtools/catdev" \
+        "$(git -C "$PROJECT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/../.devtools/catdev"; do
+        [ -n "$d" ] && [ -f "$d/mod_info.json" ] && { (cd -- "$d" && pwd); return 0; }
+    done
+    return 1
+}
+stage_devtools() {
+    local src dstage out key cache
+    src=$(devtools_dir) || { echo "no CAT dev mod (.devtools/catdev or CAT_DEVTOOLS): the trace, the flight recorder and the tuning harness need it" >&2; return 1; }
+    dstage="$STAGE.devtools"; out="$STAGE.build/CatDevTools.jar"
+    key=$( { printf '%s\n' "$@"; sha1sum "$STAGE.build/CombatAITweaks.jar" | cut -c1-40
+        find "$src" "$PROJECT/tools/codec" -name '*.kt' -printf '%p %s %T@\n' | sort; } | sha1sum | cut -c1-16)
+    cache="$(dirname -- "$LIVE")/cat-jar-cache/dev"
+    mkdir -p -- "$cache"
+    if [ -f "$cache/$key.jar" ]; then
+        cp -- "$cache/$key.jar" "$out" || return 1
+        echo "reused the dev mod jar built from these sources ($key)"
+    else
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$src/build-jar.ps1")" -OutJar "$(cygpath -w "$out")" \
+            -CatJar "$(cygpath -w "$STAGE.build/CombatAITweaks.jar")" -Project "$(cygpath -w "$PROJECT")" "$@" || return 1
+        rm -f -- "$cache"/*.jar
+        cp -- "$out" "$cache/$key.jar"
+    fi
+    rm -rf -- "$dstage"
+    mkdir -p -- "$dstage/jars"
+    cp -- "$src/mod_info.json" "$dstage/"
+    cp -- "$out" "$dstage/jars/CatDevTools.jar"
+    DEPS+=("$dstage")
+    echo "staged the dev mod $src in $dstage"
 }
 
 # extra JVM arguments for the game, one per line. LAUNCH is base while the base save is made, checks for the run
@@ -63,8 +101,8 @@ stage_mod() {
 #     printf '%s\n' "-Dmymod.switch=${SWITCHES:-on}"
 # }
 
-# CAT_TRACE=false turns off the battle trace (saves/common/cat_trace/ in the work folder)
-# CAT_FLIGHT=false turns off the flight recorder (the battle summary, saves/common/cat_flight/<tag>_00_stats)
+# CAT_TRACE=false turns off the battle trace (saves/common/cat_trace/ in the work folder; the dev mod's, see stage_devtools)
+# CAT_FLIGHT=false turns off the flight recorder (the dev mod's too) (the battle summary, saves/common/cat_flight/<tag>_00_stats)
 # tunebattle: CAT_TUNE_SEEDS (comma separated), CAT_TUNE_MODES (cat,vanilla), CAT_TUNE_FP (per side),
 # CAT_TUNE_MIX (line: 1 capital, 2 cruisers, destroyers and frigates to CAT_TUNE_DP deployment points, default 160;
 # patrol: the earlier small-ship patrols at CAT_TUNE_FP), CAT_TUNE_SECONDS (cap per round, game seconds), CAT_TUNE_SLICES (games sharing the seeds: groups

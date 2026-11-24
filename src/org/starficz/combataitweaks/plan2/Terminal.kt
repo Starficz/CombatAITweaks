@@ -3,13 +3,10 @@ package org.starficz.combataitweaks.plan2
 // Pure: no game API. v4's terminal value (docs/v4-design.md §7): the value of a fleet state, learned from what really
 // happened after real captured states (tools/v4/futures.py), added to the score at the forecast's end.
 
-import java.io.File
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import org.starficz.combataitweaks.sim.VanillaSim
-import org.starficz.combataitweaks.sim.model.JObj
-import org.starficz.combataitweaks.sim.model.JsonR
 import org.starficz.combataitweaks.sim.model.SimDefense
 import org.starficz.combataitweaks.sim.model.Snapshot
 
@@ -89,16 +86,5 @@ class TerminalModel(val mean: DoubleArray, val std: DoubleArray, val w: DoubleAr
         var t = b
         for (i in w.indices) t += w[i] * (x[i] - mean[i]) / std[i]
         return t * scale
-    }
-
-    companion object {
-        fun load(file: File): TerminalModel {
-            val o = JsonR(file.readText()).parseObj()
-            @Suppress("UNCHECKED_CAST")
-            require((o.map["names"] as List<Any?>) == TerminalFeatures.NAMES) { "terminal model ${file.name}: feature names differ" }
-            fun arr(k: String) = o.floats(k).map { it.toDouble() }.toDoubleArray()
-            return TerminalModel(arr("mean"), arr("std"), arr("w"), JObj.toFloat(o.map["b"]).toDouble(),
-                JObj.toFloat(o.map["scale"]).toDouble(), file.name)
-        }
     }
 }

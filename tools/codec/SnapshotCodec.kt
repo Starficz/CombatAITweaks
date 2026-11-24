@@ -62,6 +62,9 @@ object SnapshotCodec {
         w.key("reallyPhaseShip"); x.reallyPhaseShip.let { n -> if (n == null) w.nul() else { w.bool(n) } }
         w.key("mass"); w.num(x.mass)
         w.key("slotSystem"); x.slotSystem.let { n -> if (n == null) w.nul() else { encSystemInfo(w, n) } }
+        w.key("objCapRange"); w.num(x.objCapRange)
+        w.key("objCapRate"); w.num(x.objCapRate)
+        w.key("navBonus"); w.num(x.navBonus)
         w.endObj()
     }
 
@@ -118,6 +121,9 @@ object SnapshotCodec {
         reallyPhaseShip = if (o.has("reallyPhaseShip")) (if (o.isNull("reallyPhaseShip")) null else o.b("reallyPhaseShip")) else null,
         mass = if (o.has("mass")) o.f("mass") else 0f,
         slotSystem = if (o.has("slotSystem")) (if (o.isNull("slotSystem")) null else decSystemInfo(o.obj("slotSystem"))) else null,
+        objCapRange = if (o.has("objCapRange")) o.f("objCapRange") else -1f,
+        objCapRate = if (o.has("objCapRate")) o.f("objCapRate") else -1f,
+        navBonus = if (o.has("navBonus")) o.f("navBonus") else -1f,
     )
 
     fun encSystemInfo(w: JsonW, x: SystemInfo) {
@@ -173,6 +179,8 @@ object SnapshotCodec {
         w.key("mineRadius"); w.num(x.mineRadius)
         w.key("mineLive"); w.num(x.mineLive)
         w.key("slotAngles"); w.floats(x.slotAngles)
+        w.key("slotForward"); w.floats(x.slotForward)
+        w.key("slotSide"); w.floats(x.slotSide)
         w.endObj()
     }
 
@@ -228,6 +236,8 @@ object SnapshotCodec {
         mineRadius = if (o.has("mineRadius")) o.f("mineRadius") else -1f,
         mineLive = if (o.has("mineLive")) o.f("mineLive") else -1f,
         slotAngles = if (o.has("slotAngles")) o.floats("slotAngles") else FloatArray(0),
+        slotForward = if (o.has("slotForward")) o.floats("slotForward") else FloatArray(0),
+        slotSide = if (o.has("slotSide")) o.floats("slotSide") else FloatArray(0),
     )
 
     fun encAttackPlan(w: JsonW, x: AttackPlan) {
@@ -297,13 +307,13 @@ object SnapshotCodec {
     }
 
     fun decBackOffTraits(o: JObj): BackOffTraits = BackOffTraits(
-        base = o.f("base"),
-        sizeStep = o.f("sizeStep"),
-        floor = o.f("floor"),
-        phase = o.b("phase"),
+        base = if (o.has("base")) o.f("base") else 0.8f,
+        sizeStep = if (o.has("sizeStep")) o.f("sizeStep") else 0.15f,
+        floor = if (o.has("floor")) o.f("floor") else 0.3f,
+        phase = if (o.has("phase")) o.b("phase") else false,
         crOffset = o.f("crOffset"),
-        onFlux = o.b("onFlux"),
-        atAll = o.b("atAll"),
+        onFlux = if (o.has("onFlux")) o.b("onFlux") else true,
+        atAll = if (o.has("atAll")) o.b("atAll") else true,
     )
 
     fun encSimParams(w: JsonW, x: SimParams) {
@@ -371,6 +381,7 @@ object SnapshotCodec {
         w.key("missileRange"); encBonus(w, x.missileRange)
         w.key("attackPlan"); x.attackPlan.let { n -> if (n == null) w.nul() else { encAttackPlan(w, n) } }
         w.key("idle"); run { w.beginArr(); for (e in x.idle) { encIdleWeapon(w, e) }; w.endArr() }
+        w.key("missileGuidance"); w.num(x.missileGuidance)
         w.endObj()
     }
 
@@ -408,6 +419,7 @@ object SnapshotCodec {
         missileRange = if (o.has("missileRange")) decBonus(o.obj("missileRange")) else Bonus.NONE,
         attackPlan = if (o.has("attackPlan")) (if (o.isNull("attackPlan")) null else decAttackPlan(o.obj("attackPlan"))) else null,
         idle = if (o.has("idle")) o.objs("idle").map { decIdleWeapon(it) } else emptyList(),
+        missileGuidance = if (o.has("missileGuidance")) o.f("missileGuidance") else -1f,
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {
@@ -480,6 +492,13 @@ object SnapshotCodec {
         w.key("idleTurnRate"); w.num(x.idleTurnRate)
         w.key("aitAutofire"); w.bool(x.aitAutofire)
         w.key("reloadProgress"); w.num(x.reloadProgress)
+        w.key("angleOffsets"); w.floats(x.angleOffsets)
+        w.key("projWidth"); w.num(x.projWidth)
+        w.key("projLength"); w.num(x.projLength)
+        w.key("barrelMode"); w.str(x.barrelMode)
+        w.key("barrelIndex"); w.int(x.barrelIndex)
+        w.key("fuseRange"); w.num(x.fuseRange)
+        w.key("fuseRadius"); w.num(x.fuseRadius)
         w.endObj()
     }
 
@@ -555,6 +574,13 @@ object SnapshotCodec {
         idleTurnRate = if (o.has("idleTurnRate")) o.f("idleTurnRate") else 0f,
         aitAutofire = if (o.has("aitAutofire")) o.b("aitAutofire") else false,
         reloadProgress = if (o.has("reloadProgress")) o.f("reloadProgress") else 0f,
+        angleOffsets = if (o.has("angleOffsets")) o.floats("angleOffsets") else FloatArray(0),
+        projWidth = if (o.has("projWidth")) o.f("projWidth") else 0f,
+        projLength = if (o.has("projLength")) o.f("projLength") else 0f,
+        barrelMode = if (o.has("barrelMode")) o.s("barrelMode") else "",
+        barrelIndex = if (o.has("barrelIndex")) o.i("barrelIndex") else -1,
+        fuseRange = if (o.has("fuseRange")) o.f("fuseRange") else 0f,
+        fuseRadius = if (o.has("fuseRadius")) o.f("fuseRadius") else 0f,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -632,6 +658,9 @@ object SnapshotCodec {
         w.key("mineTrigger"); w.num(x.mineTrigger)
         w.key("mineDelay"); w.num(x.mineDelay)
         w.key("shieldBonus"); w.num(x.shieldBonus)
+        w.key("spriteW"); w.num(x.spriteW)
+        w.key("spriteH"); w.num(x.spriteH)
+        w.key("hullId"); w.str(x.hullId)
         w.endObj()
     }
 
@@ -659,6 +688,9 @@ object SnapshotCodec {
         mineTrigger = if (o.has("mineTrigger")) o.f("mineTrigger") else 0f,
         mineDelay = if (o.has("mineDelay")) o.f("mineDelay") else 0f,
         shieldBonus = if (o.has("shieldBonus")) o.f("shieldBonus") else 0f,
+        spriteW = if (o.has("spriteW")) o.f("spriteW") else 0f,
+        spriteH = if (o.has("spriteH")) o.f("spriteH") else 0f,
+        hullId = if (o.has("hullId")) o.s("hullId") else "",
     )
 
     fun encMirvInfo(w: JsonW, x: MirvInfo) {
@@ -798,6 +830,8 @@ object SnapshotCodec {
         w.key("cooldownDur"); w.num(x.cooldownDur)
         w.key("sysRange"); w.num(x.sysRange)
         w.key("restrict"); w.int(x.restrict)
+        w.key("slotForward"); w.floats(x.slotForward)
+        w.key("slotSide"); w.floats(x.slotSide)
         w.endObj()
     }
 
@@ -829,6 +863,8 @@ object SnapshotCodec {
         cooldownDur = if (o.has("cooldownDur")) o.f("cooldownDur") else -1f,
         sysRange = if (o.has("sysRange")) o.f("sysRange") else -1f,
         restrict = if (o.has("restrict")) o.i("restrict") else -1,
+        slotForward = if (o.has("slotForward")) o.floats("slotForward") else FloatArray(0),
+        slotSide = if (o.has("slotSide")) o.floats("slotSide") else FloatArray(0),
     )
 
     fun encIdleWeapon(w: JsonW, x: IdleWeapon) {
@@ -867,6 +903,9 @@ object SnapshotCodec {
         w.key("timeLeft"); w.num(x.timeLeft)
         w.key("delay"); w.num(x.delay)
         w.key("sourceId"); w.str(x.sourceId)
+        w.key("width"); w.num(x.width)
+        w.key("length"); w.num(x.length)
+        w.key("weaponId"); w.str(x.weaponId)
         w.endObj()
     }
 
@@ -885,6 +924,9 @@ object SnapshotCodec {
         timeLeft = o.f("timeLeft"),
         delay = if (o.has("delay")) o.f("delay") else 0f,
         sourceId = if (o.has("sourceId")) o.s("sourceId") else IN_FLIGHT,
+        width = if (o.has("width")) o.f("width") else 0f,
+        length = if (o.has("length")) o.f("length") else 0f,
+        weaponId = if (o.has("weaponId")) o.s("weaponId") else "",
     )
 
     fun encInFlightMissile(w: JsonW, x: InFlightMissile) {
@@ -912,6 +954,8 @@ object SnapshotCodec {
         w.key("spawnX"); w.num(x.spawnX)
         w.key("spawnY"); w.num(x.spawnY)
         w.key("friendlyFire"); w.bool(x.friendlyFire)
+        w.key("spreadAim"); w.bool(x.spreadAim)
+        w.key("weaponId"); w.str(x.weaponId)
         w.endObj()
     }
 
@@ -939,6 +983,8 @@ object SnapshotCodec {
         spawnX = if (o.has("spawnX")) o.f("spawnX") else Float.NaN,
         spawnY = if (o.has("spawnY")) o.f("spawnY") else Float.NaN,
         friendlyFire = if (o.has("friendlyFire")) o.b("friendlyFire") else false,
+        spreadAim = if (o.has("spreadAim")) o.b("spreadAim") else false,
+        weaponId = if (o.has("weaponId")) o.s("weaponId") else "",
     )
 
     fun encArmorInfo(w: JsonW, x: ArmorInfo) {
@@ -1231,6 +1277,8 @@ object SnapshotCodec {
         w.key("inaccuracy"); w.num(x.inaccuracy)
         w.key("fluxPerSecond"); w.num(x.fluxPerSecond)
         w.key("idleTurnRate"); w.num(x.idleTurnRate)
+        w.key("fuseRange"); w.num(x.fuseRange)
+        w.key("fuseRadius"); w.num(x.fuseRadius)
         w.endObj()
     }
 
@@ -1247,6 +1295,8 @@ object SnapshotCodec {
         inaccuracy = o.f("inaccuracy"),
         fluxPerSecond = if (o.has("fluxPerSecond")) o.f("fluxPerSecond") else 0f,
         idleTurnRate = if (o.has("idleTurnRate")) o.f("idleTurnRate") else 0f,
+        fuseRange = if (o.has("fuseRange")) o.f("fuseRange") else 0f,
+        fuseRadius = if (o.has("fuseRadius")) o.f("fuseRadius") else 0f,
     )
 
     fun encVanillaInfo(w: JsonW, x: VanillaInfo) {
@@ -1258,6 +1308,7 @@ object SnapshotCodec {
         w.key("projectileSpeed"); w.num(x.projectileSpeed)
         w.key("automated"); w.bool(x.automated)
         w.key("flags"); run { w.beginArr(); for (e in x.flags) { w.str(e) }; w.endArr() }
+        w.key("flagLeft"); w.floats(x.flagLeft)
         w.key("phase"); x.phase.let { n -> if (n == null) w.nul() else { encPhaseInfo(w, n) } }
         w.key("sysThreatAmount"); w.num(x.sysThreatAmount)
         w.key("sysThreatRange"); w.num(x.sysThreatRange)
@@ -1293,6 +1344,11 @@ object SnapshotCodec {
         w.key("aitHef"); w.bool(x.aitHef)
         w.key("aitHullmods"); run { w.beginArr(); for (e in x.aitHullmods) { w.str(e) }; w.endArr() }
         w.key("burnAi"); x.burnAi.let { n -> if (n == null) w.nul() else { encBurnAiState(w, n) } }
+        w.key("maneuver"); w.str(x.maneuver)
+        w.key("maneuverElapsed"); w.num(x.maneuverElapsed)
+        w.key("maneuverDuration"); w.num(x.maneuverDuration)
+        w.key("avoidingCollision"); w.bool(x.avoidingCollision)
+        w.key("strafe"); x.strafe.let { n -> if (n == null) w.nul() else { encStrafeState(w, n) } }
         w.endObj()
     }
 
@@ -1304,6 +1360,7 @@ object SnapshotCodec {
         projectileSpeed = o.f("projectileSpeed"),
         automated = o.b("automated"),
         flags = o.arr("flags").map { it as String },
+        flagLeft = if (o.has("flagLeft")) o.floats("flagLeft") else FloatArray(0),
         phase = if (o.has("phase")) (if (o.isNull("phase")) null else decPhaseInfo(o.obj("phase"))) else null,
         sysThreatAmount = if (o.has("sysThreatAmount")) o.f("sysThreatAmount") else -1f,
         sysThreatRange = if (o.has("sysThreatRange")) o.f("sysThreatRange") else 0f,
@@ -1339,6 +1396,11 @@ object SnapshotCodec {
         aitHef = if (o.has("aitHef")) o.b("aitHef") else false,
         aitHullmods = if (o.has("aitHullmods")) o.arr("aitHullmods").map { it as String } else emptyList(),
         burnAi = if (o.has("burnAi")) (if (o.isNull("burnAi")) null else decBurnAiState(o.obj("burnAi"))) else null,
+        maneuver = if (o.has("maneuver")) o.s("maneuver") else "",
+        maneuverElapsed = if (o.has("maneuverElapsed")) o.f("maneuverElapsed") else -1f,
+        maneuverDuration = if (o.has("maneuverDuration")) o.f("maneuverDuration") else -1f,
+        avoidingCollision = if (o.has("avoidingCollision")) o.b("avoidingCollision") else false,
+        strafe = if (o.has("strafe")) (if (o.isNull("strafe")) null else decStrafeState(o.obj("strafe"))) else null,
     )
 
     fun encWeaponInfo(w: JsonW, x: WeaponInfo) {
@@ -1515,8 +1577,74 @@ object SnapshotCodec {
         angleAtOn = o.f("angleAtOn"),
         blockedAtOn = o.b("blockedAtOn"),
         steady = o.f("steady"),
-        checkClock = o.f("checkClock"),
+        checkClock = if (o.has("checkClock")) o.f("checkClock") else -1f,
         dashSpeed = o.f("dashSpeed"),
+    )
+
+    fun encObjectiveInfo(w: JsonW, x: ObjectiveInfo) {
+        w.beginObj()
+        w.key("id"); w.str(x.id)
+        w.key("x"); w.num(x.x)
+        w.key("y"); w.num(x.y)
+        w.key("owner"); w.int(x.owner)
+        w.key("type"); w.str(x.type)
+        w.key("importance"); w.str(x.importance)
+        w.key("progress"); w.num(x.progress)
+        w.key("capTime"); w.num(x.capTime)
+        w.key("capSide"); w.int(x.capSide)
+        w.key("capDir"); w.num(x.capDir)
+        w.key("capRate"); w.num(x.capRate)
+        w.key("checkIn"); w.num(x.checkIn)
+        w.endObj()
+    }
+
+    fun decObjectiveInfo(o: JObj): ObjectiveInfo = ObjectiveInfo(
+        id = o.s("id"),
+        x = o.f("x"),
+        y = o.f("y"),
+        owner = o.i("owner"),
+        type = o.s("type"),
+        importance = if (o.has("importance")) o.s("importance") else "",
+        progress = if (o.has("progress")) o.f("progress") else -1f,
+        capTime = if (o.has("capTime")) o.f("capTime") else -1f,
+        capSide = if (o.has("capSide")) o.i("capSide") else -1,
+        capDir = if (o.has("capDir")) o.f("capDir") else 0f,
+        capRate = if (o.has("capRate")) o.f("capRate") else -1f,
+        checkIn = if (o.has("checkIn")) o.f("checkIn") else -1f,
+    )
+
+    fun encStrafeState(w: JsonW, x: StrafeState) {
+        w.beginObj()
+        w.key("targetId"); x.targetId.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("side"); w.num(x.side)
+        w.key("escapeHeading"); w.num(x.escapeHeading)
+        w.key("turnDir"); w.num(x.turnDir)
+        w.key("pickFlag"); w.bool(x.pickFlag)
+        w.key("blockedBehind"); w.bool(x.blockedBehind)
+        w.key("armorCoin"); w.bool(x.armorCoin)
+        w.key("turnToArmor"); w.bool(x.turnToArmor)
+        w.key("shieldCovers"); w.bool(x.shieldCovers)
+        w.key("slowLeft"); w.num(x.slowLeft)
+        w.key("slowInterval"); w.num(x.slowInterval)
+        w.key("orbitLeft"); w.num(x.orbitLeft)
+        w.key("orbitInterval"); w.num(x.orbitInterval)
+        w.endObj()
+    }
+
+    fun decStrafeState(o: JObj): StrafeState = StrafeState(
+        targetId = (if (o.isNull("targetId")) null else o.s("targetId")),
+        side = o.f("side"),
+        escapeHeading = o.f("escapeHeading"),
+        turnDir = if (o.has("turnDir")) o.f("turnDir") else 0f,
+        pickFlag = o.b("pickFlag"),
+        blockedBehind = o.b("blockedBehind"),
+        armorCoin = o.b("armorCoin"),
+        turnToArmor = if (o.has("turnToArmor")) o.b("turnToArmor") else false,
+        shieldCovers = o.b("shieldCovers"),
+        slowLeft = if (o.has("slowLeft")) o.f("slowLeft") else -1f,
+        slowInterval = if (o.has("slowInterval")) o.f("slowInterval") else -1f,
+        orbitLeft = if (o.has("orbitLeft")) o.f("orbitLeft") else -1f,
+        orbitInterval = if (o.has("orbitInterval")) o.f("orbitInterval") else -1f,
     )
 
 }

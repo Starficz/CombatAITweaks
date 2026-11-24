@@ -81,8 +81,13 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         val paths = if (!oracle && !oracleAll) null
             else reality?.let { r -> ids.mapNotNull { id -> r.path(id, s.time, s.params.steps)?.let { id to it } }.toMap() }
         val audit = auditOut?.let { FireAudit() }
-        val results = VanillaSim(s, params, paths, audit = audit).run()
+        val sim = VanillaSim(s, params, paths, audit = audit)
+        val results = sim.run()
         if (audit != null) auditOut!!.write(folder, s, audit, results)
+        // REPLAY_OBJDUMP=<file>: the objectives' forecast ownership changes per snapshot (Objectives.kt)
+        objDump?.let { w -> if (s.objectives.isNotEmpty()) synchronized(w) {
+            w.println("{\"f\":\"$folder\",\"s\":${s.time},\"flips\":[" + sim.objectiveFlips.joinToString(",") {
+                "[\"${it.id}\",${it.time},${it.from},${it.to}]" } + "]}"); w.flush() } }
         return results.mapValues { (_, r) ->
             ShipForecast(r.owner, r.timeline.x, r.timeline.y, r.outcome?.flux, r.maxFlux, r.outcome?.hullLost,
                 r.outcome?.armorLost, r.outcome?.overloadStart ?: -1f, r.raw, r.fired, r.landed, r.timeline.facing, r.sysStarts,
@@ -955,6 +960,7 @@ fun loadSnapshots(folder: File): List<Snapshot> {
     }
 }
 
+private val objDump = System.getenv("REPLAY_OBJDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
 private val dumpIds = System.getenv("REPLAY_SHIPDUMP_IDS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
 
 /**
@@ -1139,9 +1145,9 @@ fun v3Intents(search: Search, opts: org.starficz.combataitweaks.plan2.Options): 
 class V4Measure : Model {
     override val name = "v4-measure"
     /** REPLAY_V4_MODEL=<json>: the rollout continuation's stand-in (tools/v4/fit_rollout.py); unset: M0's contingency alone. */
-    private val model = System.getenv("REPLAY_V4_MODEL")?.takeIf { it.isNotBlank() }?.let { org.starficz.combataitweaks.plan2.RolloutModel.load(File(it)) }
+    private val model = System.getenv("REPLAY_V4_MODEL")?.takeIf { it.isNotBlank() }?.let { loadRolloutModel(File(it)) }
     /** REPLAY_V4_TERMINAL=<json>: the learned terminal value (tools/v4/futures.py); unset: none. */
-    private val terminal = System.getenv("REPLAY_V4_TERMINAL")?.takeIf { it.isNotBlank() }?.let { org.starficz.combataitweaks.plan2.TerminalModel.load(File(it)) }
+    private val terminal = System.getenv("REPLAY_V4_TERMINAL")?.takeIf { it.isNotBlank() }?.let { loadTerminalModel(File(it)) }
     /** REPLAY_V4_CARRY=0: v4 published cold (no warm start from the last snapshot's intents); default warm. */
     private val tac = org.starficz.combataitweaks.plan2.Tactical(v4Pool, carry = System.getenv("REPLAY_V4_CARRY") != "0", model = model, terminal = terminal)
     /** REPLAY_V4_COLD_LABELS=1: also a cold v4 search per snapshot (no warm start) for the stand-in's label "yC". */
@@ -1399,20 +1405,44 @@ fun v4Models(): List<Model> = listOf(V4Model("v4", true), V4Model("v4-cold", fal
 
 val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)
 
+/** REPLAY_DECIDE=<file>: the vanilla-decide model's decision lines ([org.starficz.combataitweaks.sim.DecisionLog]). */
+private val decideOut = System.getenv("REPLAY_DECIDE")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
+
+private fun decideBegin() {
+    if (decideOut == null) return
+    org.starficz.combataitweaks.sim.DecisionLog.until = System.getenv("REPLAY_DECIDE_UNTIL")?.toFloatOrNull() ?: 3f
+    org.starficz.combataitweaks.sim.DecisionLog.out = StringBuilder()
+}
+
+private fun decideEnd(folder: String, time: Float) {
+    val sb = org.starficz.combataitweaks.sim.DecisionLog.out ?: return
+    org.starficz.combataitweaks.sim.DecisionLog.out = null
+    val w = decideOut ?: return
+    val pre = "{\"f\":\"$folder\",\"s\":$time,"
+    for (line in sb.lineSequence()) if (line.length > 1) w.println(pre + line.substring(1))
+    w.flush()
+}
+
 fun main(args: Array<String>) {
+    // the diagnostics the replay's dumps read (detail arrays, shield audit): off in the game
+    org.starficz.combataitweaks.sim.SimDebug.diagnostics = true
     // the sim-budget study (BudgetStudy): the cluster search at 12 / 24 / 48 / 96 sims, the last the reference
     val budget = BudgetStudy("v3plan96s")
     // v3.5: the arms of retired switches went with them (docs/vanilla-ai/retired-switches.md, docs/v3-design.md §14);
     // these models stay
     val salt = System.getenv("REPLAY_SALT")?.toIntOrNull() ?: 0
+    val rolls = System.getenv("REPLAY_ROLLS") == "1"
     val allModels = listOf<Model>(Coast, ClusterSizes(),
         // the vanilla-mimic sim with CAT ships advancing on their closest enemy; the oracles fly the CAT ships
         // (v-oracle) or every ship (v-oracle-all) on their real paths, to tell motion error from damage error
         // REPLAY_SALT=<k>: the vanilla models under roll salt k ([VanillaSimParams.rollSalt]): an independent draw of
-        // the sim's own noise, the noise floor of a per-ship comparison
-        Vanilla(VanillaSimParams(rollSalt = salt)),
-        Vanilla(VanillaSimParams(rollSalt = salt), name = "v-oracle", oracle = true),
-        Vanilla(VanillaSimParams(rollSalt = salt), name = "v-oracle-all", oracleAll = true),
+        // the sim's own noise, the noise floor of a per-ship comparison; REPLAY_ROLLS=1: real rolls ([VanillaSimParams.realRolls])
+        Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls)),
+        Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "v-oracle", oracle = true),
+        Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "v-oracle-all", oracleAll = true),
+        // the decision diff (DecisionLog, .devtools/decide): the vanilla sim with every vanilla ship's decisions in the
+        // first seconds logged to REPLAY_DECIDE=<file> (REPLAY_DECIDE_UNTIL=<s>, default 3)
+        Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "vanilla-decide"),
         // the planner (v3plan12: the golden replays' model, tools/golden), and without the safety margin
         V3Plan(), V3Plan("v3plan12", maxSims = 12), V3Plan("v3plan-nomargin", useMargin = false),
         // re-sims of the published plan under other roll salts: the winner's-curse check
@@ -1476,9 +1506,14 @@ fun main(args: Array<String>) {
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.phaseLog = HashMap()
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.attackLog = HashMap()
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.mvLog = HashMap()
+            // the snapshot's game ran under its own tuning: every model's sims run under it (VanillaSim.run applied it
+            // per sim until the dev split; an older snapshot without settings keeps the last one's, as it did)
+            if (s.settings.isNotEmpty()) Tuning.apply(s.settings)
             val forecasts = models.associate { m ->
                 val c0 = cpu.currentThreadCpuTime; val w0 = System.nanoTime()
+                if (m.name == "vanilla-decide") decideBegin()
                 val r = m.run(s)
+                if (m.name == "vanilla-decide") decideEnd(folder.name, s.time)
                 runCpu[m.name] = (runCpu[m.name] ?: 0L) + (cpu.currentThreadCpuTime - c0)
                 runWall[m.name] = (runWall[m.name] ?: 0L) + (System.nanoTime() - w0)
                 m.name to r

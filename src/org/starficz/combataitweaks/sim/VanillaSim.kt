@@ -48,6 +48,13 @@ class VanillaSimParams(
      * the option whose deterministic sim came out best (2026-11-19, docs/v3-design.md §14 "Damage dealt over-forecast").
      */
     var rollSalt: Int = 0,
+    /**
+     * Combat rolls as real draws under [rollSalt] (2026-11-24, measuring): each projectile hits or misses its target
+     * on a roll of its hit chance (and is stopped by a missile on its line on one), each point-defense shot hits or
+     * misses its missile, and the point defense's picks and the missiles' own rolls are salted. False: expected
+     * values (damage x chance), the PD and missile rolls seeded by ship id and launch state only.
+     */
+    var realRolls: Boolean = false,
 )
 
 /**
@@ -139,13 +146,15 @@ class VanillaSim(
          */
         val boostTurn = if (boostOnAtCapture) min(BOOST_TURN, 0.5f * ship.maxTurnRate) else BOOST_TURN
         /** Older snapshots: a mobility system on at the capture is divided out of the engine stats ([SimShip.engineClean]). */
-        val cruiseLim = EngineLimits(ship.cruiseSpeed, ship.acceleration, ship.deceleration, ship.hullClass.strafeFactor,
+        var cruiseLim = EngineLimits(ship.cruiseSpeed, ship.acceleration, ship.deceleration, ship.hullClass.strafeFactor,
             ship.turnAcceleration, ship.maxTurnRate - if (boostOnAtCapture) boostTurn else 0f).let { raw ->
             if (ship.engineClean) raw
             else ship.system?.let { s -> mobilityKind(s)?.let { k -> MobilityRun(s, k, 0f).unapply(raw) } } ?: raw
         }
-        val boostedLim = EngineLimits(cruiseLim.maxSpeed + boostSpeed, cruiseLim.acceleration, cruiseLim.deceleration,
+        var boostedLim = EngineLimits(cruiseLim.maxSpeed + boostSpeed, cruiseLim.acceleration, cruiseLim.deceleration,
             ship.hullClass.strafeFactor, cruiseLim.turnAcceleration, cruiseLim.maxTurnRate + if (boostSpeed > 0f) boostTurn else 0f)
+        /** The side's top speed bonus from nav buoys (and Coordinated Maneuvers) now, percent (-1 unknown): [navBuoyFlip]. */
+        var navBonus = ship.navBonus
         /** Seconds at zero flux with no rise (vanilla: the boost comes on after 1 s); on at the capture: already past it. */
         var zeroFor = if (boostOnAtCapture) BOOST_DELAY else 0f
         var baseLim = if (boostOnAtCapture) boostedLim else cruiseLim
@@ -174,7 +183,8 @@ class VanillaSim(
         val moduleTls = modules.associate { it.id to Timeline(steps) }
         val stepper = def?.let {
             DefenseResolver(it, inputs.rules, tl, omni, moduleTls, spreadHits = true, sources = sourceMods)
-                .Stepper(ShieldPlan.NORMAL, id in snap.cat || SimDebug.detailAll,
+                // the detail arrays and the shield audit are diagnostics: the replay and the tests only, not the game
+                .Stepper(ShieldPlan.NORMAL, (SimDebug.diagnostics && id in snap.cat) || SimDebug.detailAll,
                     if (id in snap.cat) catPolicy.ventAt(id) else NEVER,
                     // the game vents a CAT ship only from Tuning.noFlux (the vent test's gate)
                     Tuning.noFlux,
@@ -336,8 +346,15 @@ class VanillaSim(
         var slotNext = 0f
         /** Its escort threat (EscortTargetManeuverV3.Óô0000; agent index, -1 none), refreshed with the slot. */
         var escThreat = -1
+        /** The widest gap in its threats' arc around the escortee (EscortTargetManeuverV3.ÖØ0000): centre, width; NaN none. */
+        var escGapC = Float.NaN
+        var escGapW = 0f
         var moveX = 0f
         var moveY = 0f
+        /** The move-to maneuver's picture of the enemy ([org.starficz.combataitweaks.sim.vanilla.MoveSteer]), made on first use. */
+        internal var moveSteer: org.starficz.combataitweaks.sim.vanilla.MoveSteer? = null
+        /** Its task after an objective's ownership change ([org.starficz.combataitweaks.sim.vanilla.objectiveTasks]); null: the snapshot's assignment. */
+        internal var task: String? = null
         var retreatOrder = info?.retreating == true
         var travel = false
         /** AVOIDING_BORDER until; collision avoidance active until, its heading (NaN none), its next check. */
@@ -357,13 +374,36 @@ class VanillaSim(
         internal var capturedArmorSet = false
         /** [broadsideOffset]'s sweep, scored once (it reads only fixed per-run data). */
         internal var broadsideScan: FloatArray? = null
+        /** The threat evaluator's flee ([VentShields.kt] fleeing): running until, the threat, the 22 s clock's ready time, next check. */
+        internal var fleeUntil = -1f
+        internal var fleeFrom = -1
+        internal var fleeReadyAt = -1f
+        internal var fleeNext = 0f
+        /** [dashFacingTol]'s value, once worked out (it reads only fixed per-run data); NaN: not yet. */
+        internal var dashFacingTol = Float.NaN
         var broadsideNext = 0f
         /** AI Tweaks `WeaponGroups.findGroups` cache ([aitAttackFacing]). */
         internal var aitGroupsCache: List<AitWeaponGroup>? = null
         /** The strafe's crowd flag (StrafeTargetManeuverV2.java:418-452): crowded, back away through the escape gap. */
         var crowded = false
+        /**
+         * The strafe's back-off direction flags (StrafeTargetManeuverV2.java:426-452, RC7; set on a crowded slow update,
+         * kept otherwise): [backDir] backs away (the escape wish 20 deg further back), [pressDir] presses on (30 deg less).
+         */
+        var backDir = false
+        var pressDir = false
+        /** The incoming-ordnance assessor's danger test (C.java:179-190, every 0.05-0.1 s), and when it is next due. */
+        var evalDanger = false
+        var evalNext = 0f
         /** A front shield's facing shift toward the biggest other threat (StrafeTargetManeuverV2.java:647-660). */
         var coverShift = 0f
+        /**
+         * The cover's missile part, every step ([missileCover]): the shift toward the missile threat replacing
+         * [coverShift] (NaN: none), the facing base on the missile instead of the lead (NaN: none), its cover verdict.
+         */
+        var mslShift = Float.NaN
+        var mslBase = Float.NaN
+        var mslCovers = true
         /** The strafe may take the safe-vent stand-off (pickManeuver's last strafe argument: not when harassing). */
         var ventStandoff = true
         /** The orbit update's next time (every 0.2-0.4 s), and the side out of an ally's line of fire (+1: it crosses on the left). */
@@ -609,8 +649,6 @@ class VanillaSim(
     }
 
     fun run(): Map<String, Result> {
-        // a snapshot replay runs under its game's tuning; in the game (no settings) the live tuning stands
-        if (snap.settings.isNotEmpty()) Tuning.apply(snap.settings)
         SimDebug.firedByWeapon.clear()
         if (SimDebug.ship != null) SimDebug.out("  sim: CAT vents now " +
             snap.cat.filter { catPolicy.ventsNow(it) || catPolicy.ventAt(it) <= 0f }.joinToString(",") { it.take(8) } + "; retreat " +
@@ -707,7 +745,7 @@ class VanillaSim(
         val pdOfSide = HashMap<Int, ArrayList<PdFire>>()
         for (a in agents) {
             val pd = inputs.pointDefense[a.id]?.takeIf { it.weapons.isNotEmpty() } ?: continue
-            pdOfSide.getOrPut(a.owner) { ArrayList() } += pdFireFor(a, pd, firedBy)
+            pdOfSide.getOrPut(a.owner) { ArrayList() } += pdFireFor(a, pd, firedBy, if (p.realRolls) p.rollSalt else null)
         }
         // fighters' PD guns too (n57: ~5-9 % of missile damage taken in carrier fights)
         for (f in fighters) {
@@ -717,7 +755,8 @@ class VanillaSim(
                     if (w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM) PdWeapon.BEAM_SPEED else w.speed,
                     w.spread, w.sustainedDps, 2f, idleTurnRate = w.idleTurnRate)
             }
-            if (ws.isNotEmpty()) pdOfSide.getOrPut(f.ship.owner) { ArrayList() } += PdFire(PointDefense(ws, f.ship.collisionRadius), f.tl, null, silent = { f.holdFire })
+            if (ws.isNotEmpty()) pdOfSide.getOrPut(f.ship.owner) { ArrayList() } += PdFire(PointDefense(ws, f.ship.collisionRadius), f.tl, null, silent = { f.holdFire },
+                seed = if (p.realRolls) hash(f.id).toInt() else 0, rollSalt = if (p.realRolls) p.rollSalt else null)
         }
         val pdFleetBySide = arrayOf(pdOfSide[0]?.let { PdFleet(it) }, pdOfSide[1]?.let { PdFleet(it) })
         for (a in agents) if (a.def != null) {
@@ -725,7 +764,8 @@ class VanillaSim(
             missiles[a.id] = MissileSim(a.def, a.owner, a.tl, pd = inputs.pointDefense[a.id],
                 fleetPd = if (fleet == null) pdOfSide[a.owner] ?: emptyList() else null)
                 .also { it.pdFleet = fleet; it.audit = audit; it.firedBy = firedBy
-                    sinkOf[a.id]?.let { sk -> it.hitShape = HitShape { x, y, i -> sk.collisionRadius(x, y, i) } } }
+                    sinkOf[a.id]?.let { sk -> it.hitShape = HitShape { x, y, i -> sk.collisionRadius(x, y, i) }
+                        it.aimShape = HitShape { x, y, i -> sk.effRadius(x, y, i, withShield = false) } } }
         }
         // missiles without a target (rockets, unguided second stages) and two-stage missiles past their aiming fly on
         // straight: see unguidedSink
@@ -765,6 +805,9 @@ class VanillaSim(
         val missileEntries = missiles.entries.toList()
         val missileSims = Array(missileEntries.size) { missileEntries[it].value }
         val missileOwner = Array(missileEntries.size) { agentById[missileEntries[it].key]?.owner }
+        // gunfire meets the hostile missiles on its line of fire; real rolls under the roll salt
+        wireMissileFire(missileSims, sinkOf.values + fighters.map { it.sink }, if (p.realRolls) p.rollSalt else null,
+            { id -> inputs.shooterById[id]?.missileGuidance ?: -1f })
         // per step, per side: the live missiles flying at its ships (launches and flights only move after the guns)
         val liveByOwner = HashMap<Int, FloatList>()
         val guidedByOwner = HashMap<Int, FloatList>()
@@ -1207,11 +1250,13 @@ class VanillaSim(
             stepNow = i
             now = time
             steer?.beginStep(i, time)
+            objectivesStep(time)
             moveStep(i, time)
             fireStep(i, time)
             val stepEnd = (i + 1) * DT
             hitStep(i, time, stepEnd)
             defenceStep(i, time)
+            DecisionLog.out?.let { decisionSample(i, time, guns) }
             landEnd = stepEnd; landStep = i
             landHits(i, time, stepEnd)
         }
@@ -1254,6 +1299,9 @@ class VanillaSim(
          */
         val FIGHTER_TAKEN = floatArrayOf(0.41f, 0.70f, 0.27f, 0.65f, 0.5f)
         const val FIGHTER_MISSILE_TAKEN = 0.85f
+        /** The share of missiles aimed at a fighter that hit it, by launcher (capture9 mends, all seeds: Swarmers). */
+        const val FIGHTER_MISSILE_HIT_FROM_FIGHTER = 0.36f
+        const val FIGHTER_MISSILE_HIT_FROM_SHIP = 0.29f
         /** Seconds from a death to the carrier's first refill, and between refills. */
         const val FIGHTER_REFILL_FIRST = 3f
         const val FIGHTER_REFILL = 6.5f
@@ -1261,7 +1309,11 @@ class VanillaSim(
 
     // --------------------------------------------------------------------------------------- movement helpers
 
-    internal class Cmd { var fwd = false; var back = false; var left = false; var right = false; var decel = false }
+    internal class Cmd {
+        var fwd = false; var back = false; var left = false; var right = false; var decel = false
+        /** The heading the maneuver reports to the ship system AI (the strafe's, Maneuvers.strafeJetHeading); NaN: its thrust. */
+        var jetHeading = Float.NaN
+    }
     internal val strafeCmd = Cmd()
 
     internal val mobView = MobilityView()
@@ -1675,6 +1727,9 @@ class VanillaSim(
 
     /** This step's sim time (set by [run] at each step's start): what the hooks without a time argument read. */
     internal var now = 0f
+    /** The map objectives' capture states (Objectives.kt), and the ownership changes forecast in this run. */
+    internal val objStates: Array<org.starficz.combataitweaks.sim.vanilla.ObjState> by lazy { objectiveStates() }
+    val objectiveFlips = ArrayList<org.starficz.combataitweaks.sim.vanilla.ObjectiveFlip>()
 
     /** The run's v3 steering, while [run] runs (null otherwise). */
     internal var steering: CatSteering? = null

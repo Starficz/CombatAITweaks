@@ -660,18 +660,65 @@ private fun VanillaSim.hostilesBeyond(a: Agent, t: Agent, maxD: Float): Int {
     return n
 }
 
-/** The total burst damage of its weapons pointing within 45 deg of [t] (null.java:485-511, its best group). */
+/**
+ * The best weapon group's burst damage on [t] (null.java:485-511, RC7): per group, its weapons pointing within 45 deg of
+ * [t], each its derived burst damage, else max(damage per shot, DPS); the largest group, x the target's hull damage
+ * taken. The sim summed every weapon and took a burst beam's DPS for its burst. Weapons of an unknown group (-1, older
+ * snapshots) count as one group.
+ */
 private fun VanillaSim.volleyOn(a: Agent, t: Agent): Float {
     val g = gunFor(a) ?: return 0f
     val brg = angleOf(t.body.x - a.body.x, t.body.y - a.body.y)
-    var s = 0f
     val ws = g.shooter.weapons
+    val sums = FloatArray(8)
     for (k in ws.indices) {
         if (!weaponPointsAt(g, k, a.body.facing, brg, 45f)) continue
         val w = ws[k]
-        s += if (w.burstSize > 1) w.damage * w.burstSize else max(w.damage, w.sustainedDps)
+        sums[(w.group + 1).coerceIn(0, 7)] += volleyDamage(w)
     }
-    return s * (t.def?.armor?.hullDamageTakenMult ?: 1f)
+    return (sums.maxOrNull() ?: 0f) * (t.def?.armor?.hullDamageTakenMult ?: 1f)
+}
+
+/** One weapon's part of [volleyOn]: its derived burst damage ([derivedBurstDamage]), else max(damage per shot, DPS). */
+internal fun volleyDamage(w: SimWeapon): Float {
+    val bd = derivedBurstDamage(w)
+    return if (bd > 0f) bd else max(w.damage, w.sustainedDps)
+}
+
+/**
+ * A weapon's derived burst damage (WeaponSpreadsheetLoader.java:337-405, RC7), -1 none: a burst beam's DPS over its
+ * burst with a third of its ramps; a projectile burst of 2-100 shots whose burst delay is under the refire delay, its
+ * shots; anything else (continuous beams, single shots) none.
+ */
+internal fun derivedBurstDamage(w: SimWeapon): Float = when {
+    w.mode == FireMode.BEAM -> -1f
+    w.mode == FireMode.BURST_BEAM -> w.damage * w.burstDuration
+    w.burstSize in 2..100 && w.burstDelay < w.cooldown -> w.damage * w.burstSize
+    else -> -1f
+}
+
+/**
+ * The phase AI's weapon-scan DPS in burst mode (C.java:867-889, RC7, the spec's derived stats): the burst damage over
+ * its duration (a burst beam: charge-up + charge-down + burst; a projectile burst: the charge + the delays), else one
+ * shot over min(1 / rate of fire, [look]) (at least 0.05 s); the duration capped at twice [look]. A continuous beam has
+ * no burst damage and no damage per shot, so it keeps its sustained DPS. The sim gave it its DPS over 0.05 s (20x: a
+ * Shrike's tactical lasers read 1,500 each, so a 900-hp Shade stayed critical and cloaked a whole forecast;
+ * vv-capture10 seed 8, 1199.7).
+ */
+internal fun scanBurstDps(wp: SimWeapon, look: Float): Float {
+    if (wp.mode == FireMode.BEAM) return wp.sustainedDps
+    var bDmg = derivedBurstDamage(wp)
+    var bDur: Float
+    if (bDmg > 0f) {
+        bDur = if (wp.mode == FireMode.BURST_BEAM) (if (wp.beamBurst > 0f) wp.rampUp + wp.rampDown + wp.beamBurst else wp.burstDuration)
+        else wp.chargeUp + wp.burstDelay * (wp.burstSize - 1)
+    } else {
+        val n = max(1, wp.burstSize)
+        bDmg = wp.damage
+        bDur = max(0.05f, min((wp.burstDelay * (n - 1) + wp.chargeUp + wp.cooldown) / n, look))
+    }
+    if (bDur > look * 2f) bDur = look * 2f
+    return if (bDmg > 0f && bDur > 0f) bDmg / bDur else wp.sustainedDps
 }
 
 /** The cloak / uncloak choice (null.java:549-630). */
@@ -794,8 +841,9 @@ internal class MissileDirScan : LiveMissileVisitor {
     override fun visit(x: Float, y: Float, vx: Float, vy: Float, radius: Float, owner: Int, damage: Float, maxSpeed: Float,
                        etaModifier: Float, targetId: String?, isMine: Boolean, mineRange: Float, untilBlast: Float,
                        isGuided: Boolean, kind: DamageKind) {
+        // an unguided missile (no turn rate) gets 5 s more in the gate (CollisionAnalysisModule.java:298-301, RC7)
         missileDirScore(this.x - x, this.y - y, vx - this.vx, vy - this.vy, r, radius, damage, maxSpeed, etaModifier,
-            front, tLook, out)
+            front, if (!isGuided && !isMine) tLook + 5f else tLook, out)
         if (out[0] >= 0f) any = true
         if (out[1] > best) { best = out[1]; bestDir = angleOf(x - this.x, y - this.y) }
     }
@@ -1414,20 +1462,74 @@ private fun VanillaSim.nearestWithin(a: Agent, r: Float): Float {
 }
 
 /**
- * Vanilla's DO_NOT_USE_FLUX, approximated (shields.md §5.1): in RC7 only the threat-flee maneuver sets it, while the
- * ship doesn't face within 30 deg of the threat (maneuvers/G.java:75-81); the back-off maneuver's set is dead code
- * (O0oO.java:29-31: its flag is never true). Here: backing off (CAT ships: retreating) and facing more than 30 deg
- * away from [t]; a vanilla ship only when the threat evaluator could have picked the flee for it ([fleeEligible]).
- * It stops manual fire and drops a shield.
+ * Vanilla's DO_NOT_USE_FLUX (shields.md §5.1): in RC7 only the threat-flee maneuver sets it, every frame it runs while
+ * the ship doesn't face within 15 deg of the threat (maneuvers/G.java:75-81: a 30-deg arc); the back-off maneuver's set
+ * is dead code (O0oO.java:29-31: its flag is never true). A vanilla ship: while its flee runs ([fleeing]). CAT ships:
+ * retreating and facing more than 30 deg away from [t]. It stops manual fire and drops a shield.
  */
 internal fun VanillaSim.doNotUseFlux(a: Agent, time: Float, t: Agent?): Boolean {
-    val backing = if (a.cat) steering?.mode(a, time) == SteerMode.RETREAT else a.backingOff
-    if (!backing) return false
     if (!a.cat) {
-        if (t == null || !fleeEligible(a.ship.cruiseSpeed, a.ship.maxTurnRate, a.def?.shield, a.ship.hullClass, t.ship.hullClass,
-                (a.stepper?.engineMult ?: 1f) <= 0f)) return false
-    } else if (t == null) return true
+        val from = fleeing(a, time)
+        if (from < 0) return false
+        val e = agents[from]
+        return abs(shortestRotation(a.body.facing, angleOf(e.body.x - a.body.x, e.body.y - a.body.y))) > 15f
+    }
+    if (steering?.mode(a, time) != SteerMode.RETREAT) return false
+    if (t == null) return true
     return abs(shortestRotation(a.body.facing, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))) > 30f
+}
+
+/**
+ * The threat evaluator's flee (_c57.java:93-224, RC7), checked on its 0.25-0.5 s interval: the index of the threat a
+ * vanilla ship flees from, or -1. It starts when the ship has a threat (total > 0), its primary threat is its ship
+ * target and passes [fleeEligible] (no frigate threat among several), the ship faces within 30 deg of the middle of
+ * the widest gap between its listed threats' bearings (away from them: Utils.o00000(List)), a raised front shield
+ * doesn't cover the threat, and 22 s have passed on the evaluator's clock (since the AI started: ready at the
+ * capture; after a flee, re-rolled to 0-10 s). It runs 7 s + the time to vent (the maneuver's length, :224). The sim
+ * took any backing-off slow ship facing away from its target for a flee: a Pegasus dropped its shield for 30 % of the
+ * raw past it (capture9), while no slow ship ever held DO_NOT_USE_FLUX in reality.
+ */
+internal fun VanillaSim.fleeing(a: Agent, time: Float): Int {
+    if (time < a.fleeUntil) return a.fleeFrom
+    if (time < a.fleeNext) return -1
+    a.fleeNext = time + 0.25f + 0.25f * roll01(a, time, 21)
+    if (time < a.fleeReadyAt) return -1
+    val vs = vsOf(a)
+    val p = vs.primary
+    if (vs.total <= 0f || p < 0 || a.target != p) return -1
+    val e = agents[p]
+    if (!alive(e) || !fleeEligible(a.ship.cruiseSpeed, a.ship.maxTurnRate, a.def?.shield, a.ship.hullClass, e.ship.hullClass,
+            (a.stepper?.engineMult ?: 1f) <= 0f)) return -1
+    var n = 0
+    val bearings = FloatArray(agents.size)
+    for (o in agents) if (vs.listed[o.index]) bearings[n++] = normalizeAngle(angleOf(o.body.x - a.body.x, o.body.y - a.body.y))
+    if (e.ship.hullClass == HullClass.FRIGATE && n > 1) return -1
+    val away = widestGapMiddle(bearings, n)
+    if (abs(shortestRotation(a.body.facing, away)) >= 30f) return -1
+    val st = a.stepper
+    if (st != null && st.shieldUp && a.def?.shield == ShieldKind.FRONT &&
+        abs(shortestRotation(a.body.facing, angleOf(e.body.x - a.body.x, e.body.y - a.body.y))) <= st.activeArc / 2f) return -1
+    val def = a.def
+    val ventT = if (st == null || def == null) 0f else min(st.flux / max(1f, def.ventRate), st.flux / max(1f, def.dissipation))
+    a.fleeUntil = time + 7f + ventT; a.fleeFrom = p
+    a.fleeReadyAt = time + 22f - 10f * roll01(a, time, 22)
+    return p
+}
+
+/**
+ * Utils.o00000(List) (RC7): the middle of the widest gap between the sorted bearings [b] (first [n], 0..360), the last
+ * gap wrapping round; one bearing: its opposite. 0 for none.
+ */
+internal fun widestGapMiddle(b: FloatArray, n: Int): Float {
+    if (n == 0) return 0f
+    java.util.Arrays.sort(b, 0, n)
+    var best = 0f; var mid = -1f
+    for (i in 1..n) {
+        val prev = b[i - 1]
+        val gap = if (i == n) b[0] + 360f - prev else b[i] - prev
+        if (gap > best) { best = gap; mid = prev + gap / 2f }
+    }
+    return normalizeAngle(mid)
 }
 
 /**

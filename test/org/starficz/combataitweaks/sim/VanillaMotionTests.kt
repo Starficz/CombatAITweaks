@@ -13,8 +13,11 @@ import org.starficz.combataitweaks.sim.vanilla.avgSpeedIncrease
 import org.starficz.combataitweaks.sim.vanilla.cornerCheese
 import org.starficz.combataitweaks.sim.vanilla.pickSlot
 import org.starficz.combataitweaks.sim.vanilla.slotBlocked
+import org.starficz.combataitweaks.sim.vanilla.widestFreeGap
+import org.starficz.combataitweaks.sim.vanilla.escortRoute
 import org.starficz.combataitweaks.sim.vanilla.escapeHeading
 import org.starficz.combataitweaks.sim.vanilla.fallbackTarget
+import org.starficz.combataitweaks.sim.vanilla.friendTarget
 import org.starficz.combataitweaks.sim.vanilla.clusterFighter
 import org.starficz.combataitweaks.sim.vanilla.closing
 import org.starficz.combataitweaks.sim.vanilla.tgtOf
@@ -25,6 +28,7 @@ import org.starficz.combataitweaks.sim.vanilla.pickManeuver
 import org.starficz.combataitweaks.sim.vanilla.updateFog
 import org.starficz.combataitweaks.sim.vanilla.sampleStats
 import org.starficz.combataitweaks.sim.vanilla.stalledBackOff
+import org.starficz.combataitweaks.sim.vanilla.fighterMissileHits
 import org.starficz.combataitweaks.sim.vanilla.clearScan
 import org.starficz.combataitweaks.sim.vanilla.threatEval
 import org.starficz.combataitweaks.sim.vanilla.weaponScan
@@ -35,6 +39,7 @@ import org.starficz.combataitweaks.sim.vanilla.fighterHit
 internal fun vanillaMotionTests() {
     fallbackAnySizeTests()
     stalledReachTests()
+    fighterMissileFateTests()
     borderFirstPickTests()
     borderEscapeTests()
     mapPushTests()
@@ -51,6 +56,7 @@ internal fun vanillaMotionTests() {
     avgSpeedTests()
     collisionMassTests()
     fighterTargetTests()
+    friendTargetTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float, frontArc: Float = 0f, hull: Float = 6000f) = SimDefense(
@@ -74,12 +80,15 @@ private fun gun(range: Float, kind: WeaponKind = WeaponKind.BALLISTIC, usable: B
  * cruiser 3,400 west; [live]: the destroyer's captured target; the map is 18,000 square.
  */
 private fun destroyerVsFrigate(weapons: List<WeaponInfo>, y: Float = 0f, live: String? = null,
-                               fdx: Float = 1300f, fdy: Float = 0f, deployedFor: Float = 300f): VanillaSim {
-    val d = ship("D", owner = 1, y = y, hull = HullClass.DESTROYER, radius = 50f, maxSpeed = 60f, maneuverTarget = live)
+                               fdx: Float = 1300f, fdy: Float = 0f, deployedFor: Float = 300f, shipTgt: String? = null,
+                               escaping: Boolean = false): VanillaSim {
+    val d = ship("D", owner = 1, y = y, hull = HullClass.DESTROYER, radius = 50f, maxSpeed = 60f, maneuverTarget = live,
+        shipTarget = shipTgt)
     val f = ship("F", owner = 0, x = fdx, y = y + fdy, hull = HullClass.FRIGATE, radius = 50f)
     val c = ship("C", owner = 0, x = -3400f, y = y, hull = HullClass.CRUISER, radius = 150f)
     val vi = VanillaInfo(personality = "steady", recklessMode = false, weapons = weapons, threatRange = 900f,
-        projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f, deployedFor = deployedFor)
+        projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f, deployedFor = deployedFor,
+        enemyEscaping = escaping)
     val snap = Snapshot(
         time = 100f, ships = listOf(d, f, c), params = SimParams(20),
         targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
@@ -101,6 +110,35 @@ private fun fallbackAnySizeTests() {
     }
 }
 
+private fun friendTargetTests() {
+    // the ahead-of-friends check reads a friend's target as vanilla does (N.java:760-767, RC7): before the friend's
+    // first pick its captured target, with none its nearest enemy ship (never "no target", which counted every friend)
+    val none = destroyerVsFrigate(listOf(gun(700f)))
+    val d = none.agents.first { it.id == "D" }
+    val nt = with(none) { friendTarget(d) }
+    check(nt >= 0 && none.agents[nt].id == "F", "friend target: none captured -> its nearest enemy ship") { "got $nt" }
+    val live = destroyerVsFrigate(listOf(gun(700f)), live = "C")
+    val d2 = live.agents.first { it.id == "D" }
+    val lt = with(live) { friendTarget(d2) }
+    check(lt >= 0 && live.agents[lt].id == "C", "friend target: before its first pick, the captured target") { "got $lt" }
+    // the ship target comes first (N.o00000, N.java:760-767): an attack plan on the frigate while maneuvering vs the cruiser
+    val st = destroyerVsFrigate(listOf(gun(700f)), live = "C", shipTgt = "F")
+    val d3 = st.agents.first { it.id == "D" }
+    val sk = with(st) { friendTarget(d3) }
+    check(sk >= 0 && st.agents[sk].id == "F", "friend target: the ship target before the maneuver target") { "got $sk" }
+}
+
+private fun fighterMissileFateTests() {
+    // missiles aimed at fighters land with the real hit share by launcher (capture9: fighters' 0.36, ships' 0.29)
+    val sim = destroyerVsFrigate(listOf(gun(700f)))
+    for ((src, want) in listOf("D" to 0.29, "talon_x" to 0.36)) {
+        val n = 4000
+        val hits = (0 until n).count { with(sim) { fighterMissileHits(src, "ftr$it", it) } }
+        val share = hits.toDouble() / n
+        check(kotlin.math.abs(share - want) < 0.03, "fighter-aimed missiles from $src hit about $want") { "got $share" }
+    }
+}
+
 private fun stalledReachTests() {
     // the attack module's range is its longest weapon with ammo, missiles included (AttackAIModule.java:1767-1812):
     // a frigate 1,300 away is inside a 2,400 missile's reach, so a ship stalled there doesn't back off
@@ -119,6 +157,12 @@ private fun stalledReachTests() {
     d2.target = fresh.agents.indexOfFirst { it.id == "F" }
     with(fresh) { sampleStats(d2, 0f); stalledBackOff(d2, 0f) }
     check(d2.backOffFlagUntil <= 0f, "stalled back-off: not before its statistics fill, 20 s after deployment") { "backOffFlagUntil ${d2.backOffFlagUntil}" }
+    // neither check runs while the enemy fleet escapes or is in full retreat (var81, N.java:220-224, RC7)
+    val esc = destroyerVsFrigate(listOf(gun(700f)), escaping = true)
+    val d3 = esc.agents.first { it.id == "D" }
+    d3.target = esc.agents.indexOfFirst { it.id == "F" }
+    with(esc) { sampleStats(d3, 0f); stalledBackOff(d3, 0f) }
+    check(d3.backOffFlagUntil <= 0f, "stalled back-off: none while the enemy fleet escapes") { "backOffFlagUntil ${d3.backOffFlagUntil}" }
 }
 
 private fun borderFirstPickTests() {
@@ -387,6 +431,25 @@ private fun autoEscortTests() {
 }
 
 private fun escortSlotTests() {
+    // the threats' widest gap (EscortTargetManeuverV3.Ò00000(List), RC7): one cone leaves the rest of the circle; two
+    // cones at 0 and 90 (20 wide) leave the 250 deg arc centred on 225; a full circle leaves none
+    val g1 = widestFreeGap(floatArrayOf(0f, 20f))!!
+    check(kotlin.math.abs(g1[1] - 340f) < 0.1f && kotlin.math.abs(shortestRotation(g1[0], 180f)) < 0.1f, "escort gap: one cone") { "${g1.toList()}" }
+    val g2 = widestFreeGap(floatArrayOf(0f, 20f, 90f, 20f))!!
+    check(kotlin.math.abs(g2[1] - 250f) < 0.1f && kotlin.math.abs(shortestRotation(g2[0], 225f)) < 0.1f, "escort gap: two cones") { "${g2.toList()}" }
+    check(widestFreeGap(floatArrayOf(0f, 400f)) == null, "escort gap: a covered circle has none")
+    // the way to a slot past the escortee goes around it (EscortTargetManeuverV3.Ò00000(float)): A at the origin, C
+    // 1,200 south facing east: C and its forward line block 267-363 deg from A; a wish of 300 is turned to the edge
+    run {
+        val s = escortScene(escortInfo(false, false), escortInfo(false, false), escortInfo(false, false))
+        val a = s.agents.first { it.id == "A" }
+        val c = s.agents.first { it.id == "C" }
+        c.body.facing = 0f
+        val h = with(s) { escortRoute(a, c, 300f) }
+        check(kotlin.math.abs(shortestRotation(h, 267.1f)) < 0.5f, "escort route: around the escortee, not through it") { "heading $h" }
+        val h2 = with(s) { escortRoute(a, c, 90f) }
+        check(kotlin.math.abs(shortestRotation(h2, 90f)) < 0.1f, "escort route: a clear way is kept") { "heading $h2" }
+    }
     // the slot test: ship at the origin, a point 500 east with a 200 radius
     check(slotBlocked(0f, 0f, 1000f, 0f, 500f, 0f, 200f), "escort slot: a point on the way blocks the slot past it")
     check(!slotBlocked(0f, 0f, 0f, 1000f, 500f, 0f, 200f), "escort slot: a point off the way doesn't")

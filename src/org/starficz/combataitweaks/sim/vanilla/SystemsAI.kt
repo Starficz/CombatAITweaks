@@ -851,19 +851,22 @@ private fun applyFortressStage(fs: Fortress, st: DefenseResolver.Stepper, stages
  * its target within 600 (n50: CAT Omens 0.98 vs 0.67 real per 10 s; a real Omen facing a shielded Kite held it 13 s). Returns the ship trigger's agent index,
  * -1 for a missile / fighter trigger, -2 for none.
  */
-internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Float): Int {
+internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Float, threat: SystemThreat? = null): Int {
     if (a.down() || a.flux() > 0.9f) return -2
     val b = a.body
+    // the emitter: the first SYSTEM slot (the centre without the captured slots)
+    val em = empSlot(threat, 0, b.x, b.y, b.facing)
+    val ex = em[0]; val ey = em[1]
     var ship = -2
     var bestD = Float.MAX_VALUE
     for (e in agents) {
         if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.phased) continue
         val d = dist(a, e)
-        if (d > a.ship.collisionRadius + e.ship.collisionRadius + range) continue
+        if (length(e.body.x - ex, e.body.y - ey) > a.ship.collisionRadius + e.ship.collisionRadius + range) continue
         val f = Math.toRadians(e.body.facing.toDouble())
         val rx = e.body.x - cos(f).toFloat() * e.ship.collisionRadius * 0.8f
         val ry = e.body.y - sin(f).toFloat() * e.ship.collisionRadius * 0.8f
-        if (length(rx - b.x, ry - b.y) > range) continue
+        if (length(rx - ex, ry - ey) > range) continue
         val est = e.stepper
         val edef = e.def
         if (est != null && edef != null && est.shieldUp && e.flux() <= 0.95f) {
@@ -876,12 +879,35 @@ internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Fl
     if (ship >= 0) return ship
     for (f in fighters) {
         if (f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
-        if (length(f.body.x - b.x, f.body.y - b.y) <= range) return -1
+        if (length(f.body.x - ex, f.body.y - ey) <= range) return -1
     }
+    // a missile within range of any SYSTEM slot (D.java:199-205)
     val xy = missileXY(a.owner)
+    val n = max(1, threat?.slotForward?.size ?: 0)
     var k = 0
-    while (k < xy.size) { if (length(xy[k] - b.x, xy[k + 1] - b.y) <= range) return -1; k += 2 }
+    while (k < xy.size) {
+        for (s in 0 until n) {
+            val p = if (s == 0) em else empSlot(threat, s, b.x, b.y, b.facing)
+            if (length(xy[k] - p[0], xy[k + 1] - p[1]) <= range) return -1
+        }
+        k += 2
+    }
     return -2
+}
+
+/**
+ * The world position of [threat]'s SYSTEM slot [s] (Y.computePosition: the slot's ship-local forward and port offsets
+ * turned by the facing) for a ship at [x], [y] facing [facing]; the centre when the snapshot has no slots (older
+ * captures, or none on the hull: D.java:61-64's fake slot at the centre). The EMP emitter measures its reach from the
+ * first one (systems/D.java:188-189, 207-230), missiles from any (:199-205).
+ */
+internal fun empSlot(threat: SystemThreat?, s: Int, x: Float, y: Float, facing: Float): FloatArray {
+    val fw = threat?.slotForward
+    val sd = threat?.slotSide
+    if (fw == null || sd == null || s >= fw.size || s >= sd.size) return floatArrayOf(x, y)
+    val f = Math.toRadians(facing.toDouble())
+    val c = cos(f).toFloat(); val n = sin(f).toFloat()
+    return floatArrayOf(x + fw[s] * c - sd[s] * n, y + fw[s] * n + sd[s] * c)
 }
 
 /**
@@ -897,9 +923,10 @@ internal fun VanillaSim.empSystem(g: Gun, a: Agent, idx: IntArray, i: Int, time:
         g.empNextArc = time + 0.25f * (0.25f + 0.75f * (rnd(a.id + "arc" + i))) / 0.8f / max(0.01f, a.tm())
         empArc(g, a, idx, i, fighters, rnd(a.id + "pick" + i))
     }
+    if (a.phased) { empPhaseCut(g, a, time, threat); return }
     if (a.down() || time + DT < g.sysNext || time < g.empNextEval || travelBlocksSystem(a, time)) return
     g.empNextEval = time + 0.25f + 0.25f * (rnd(a.id + i))
-    if (empTrigger(a, fighters, empRange(threat)) == -2) return
+    if (empTrigger(a, fighters, empRange(threat), threat) == -2) return
     val st = a.stepper
     if (st != null && st.flux + threat.fluxPerUse > st.maxFlux) return
     if (threat.fluxPerUse > 0f) st?.addFlux(threat.fluxPerUse)
@@ -923,6 +950,25 @@ internal fun VanillaSim.empSystem(g: Gun, a: Agent, idx: IntArray, i: Int, time:
 }
 
 /**
+ * A phased ship's EMP emitter (a Shade's): the cloak blocks the system command while it is on (the cloak spec has no
+ * firing, systems/return.java:431-439: blockCommandForOneFrame(USE_SYSTEM) for the ship's phase cloak), and cuts a running
+ * emitter straight to its cooldown (systems/P.java:82-90: an active system with threat amount > 0, the emp's 4, that
+ * can't be used while the right-click system is on: chargeTracker to COOLDOWN, the full cooldown ahead). The sim kept
+ * arcing and re-used it phased (Shade 0.35 uses per 10 s vs 0.15 real on capture9; real uses cut 0.3-0.9 s in).
+ */
+private fun VanillaSim.empPhaseCut(g: Gun, a: Agent, time: Float, threat: SystemThreat) {
+    if (time >= g.empArcUntil) return
+    g.empArcUntil = time
+    val tm = max(0.01f, a.tm())
+    g.sysNext = time + DT + (if (threat.cooldownDur >= 0f) threat.cooldownDur else 3f) / tm
+    a.doNotVentUntil = min(a.doNotVentUntil, time + 0.3f)
+    val st = a.stepper ?: return
+    val d = a.def ?: return
+    if (st.systemOn) st.useSystem(DefenseSystem(0f, 0f, d.shieldDamageTakenMult, d.armor?.armorDamageTakenMult ?: 1f,
+        d.armor?.hullDamageTakenMult ?: 1f, d.upkeep), 0f)
+}
+
+/**
  * One EMP arc (systems/D.java:43-80, getPotentialTargets(true) :187-277): a pick among the enemy ships' engines and
  * weapons within reach of the emitter (a raised shield in the way takes it), enemy fighters and hostile missiles in
  * reach; a ship's arc is 100 ENERGY + 500 EMP from the emitter ([FireControl.systemHit]), a missile's flames it out
@@ -932,26 +978,31 @@ internal fun VanillaSim.empSystem(g: Gun, a: Agent, idx: IntArray, i: Int, time:
  */
 private fun VanillaSim.empArc(g: Gun, a: Agent, idx: IntArray, i: Int, fighters: Array<Fighter>, u: Float) {
     val b = a.body
-    val range = empRange(g.shooter.systemThreat)
-    val reach = range + 0.5f * a.ship.collisionRadius
+    val threat = g.shooter.systemThreat
+    val range = empRange(threat)
+    // from the emitter slot when captured: the range itself; else from the centre, range + half the radius
+    val slotted = (threat?.slotForward?.size ?: 0) > 0
+    val em = empSlot(threat, 0, b.x, b.y, b.facing)
+    val ex = em[0]; val ey = em[1]
+    val reach = if (slotted) range else range + 0.5f * a.ship.collisionRadius
     val xy = missileXY(a.owner)
     var nm = 0
     var k = 0
-    while (k < xy.size) { if (length(xy[k] - b.x, xy[k + 1] - b.y) <= reach) nm++; k += 2 }
+    while (k < xy.size) { if (length(xy[k] - ex, xy[k + 1] - ey) <= reach) nm++; k += 2 }
     var total = nm.toFloat()
     for (pass in 0..1) {
         var acc = nm.toFloat()
         val pick = u * total
-        if (pass == 1 && pick < nm) { missileZap(a.owner, b.x, b.y, reach); return }
+        if (pass == 1 && pick < nm) { missileZap(a.owner, ex, ey, reach); return }
         for (e in agents) {
-            val w = empParts(a, e, reach, range)
+            val w = empParts(a, e, reach, range, ex, ey)
             if (w <= 0f) continue
             acc += w
             if (pass == 1 && pick < acc) { val ti = idx[e.index]; if (ti >= 0) g.targets[ti].systemHit(g.shooter, g.tl, i); return }
         }
         for (f in fighters) {
             if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
-            if (length(f.body.x - b.x, f.body.y - b.y) > reach + f.ship.collisionRadius) continue
+            if (length(f.body.x - ex, f.body.y - ey) > reach + f.ship.collisionRadius) continue
             acc += 1f
             if (pass == 1 && pick < acc) { g.index[f.ship.id]?.let { g.targets[it].systemHit(g.shooter, g.tl, i) }; return }
         }
@@ -960,10 +1011,10 @@ private fun VanillaSim.empArc(g: Gun, a: Agent, idx: IntArray, i: Int, fighters:
 }
 
 /** An enemy ship's engines and weapons within [reach] of [a]'s emitter, as EMP arc candidates (0: none; phased ships none). */
-private fun VanillaSim.empParts(a: Agent, e: Agent, reach: Float, range: Float): Float {
+private fun VanillaSim.empParts(a: Agent, e: Agent, reach: Float, range: Float, ex: Float, ey: Float): Float {
     if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.phased) return 0f
     val r = max(1f, e.ship.collisionRadius)
-    val d = dist(a, e)
+    val d = length(e.body.x - ex, e.body.y - ey)
     if (d > r + a.ship.collisionRadius + range) return 0f
     val share = ((reach - (d - r)) / (2f * r)).coerceIn(0f, 1f)
     val parts = (e.shooter?.weapons?.size ?: 0) + 2 * max(1, e.ord() - 1)
@@ -1141,6 +1192,55 @@ internal fun VanillaSim.lowHull(a: Agent) = (a.stepper?.hull ?: Float.MAX_VALUE)
 internal fun VanillaSim.burnSizeDrop(a: Agent) = (if (armorFine(a)) 0 else 1) + (if (lowHull(a)) 1 else 0)
 
 /**
+ * The order the dash AIs read (A.java:181-232, ifsuper.java:172-223, RC7): the fleet member's assignment's target
+ * location (a ship target's live position; none when it is gone) as [DashOrder.x]/[DashOrder.y], NaN none; the
+ * facing test (within 5 deg, never for an AVOID task), CAPTURE (switch index 6 = CombatTaskType ordinal 5: no attack
+ * dash without high threat) and the order's distance. Null: no order.
+ */
+internal class DashOrder(val x: Float, val y: Float, val d: Float, val facing: Boolean, val capture: Boolean)
+
+internal fun VanillaSim.dashOrder(a: Agent): DashOrder? {
+    val inf = a.info ?: return null
+    val kind = taskKind(a)
+    if (kind.isEmpty()) return null
+    var x = inf.assignmentX; var y = inf.assignmentY
+    inf.assignmentTargetId?.let { id ->
+        val e = agents.firstOrNull { it.id == id } ?: return@let
+        if (!alive(e)) return null
+        x = e.body.x; y = e.body.y
+    }
+    if (x.isNaN() || y.isNaN()) return null
+    val b = a.body
+    val facing = dashOrderFacing(kind, shortestRotation(b.facing, angleOf(x - b.x, y - b.y)))
+    return DashOrder(x, y, length(x - b.x, y - b.y), facing, kind == "CAPTURE")
+}
+
+/** [dashOrder]'s facing test: the order location within 5 deg of the facing; an AVOID task never counts (var15 / var14). */
+internal fun dashOrderFacing(kind: String, off: Float): Boolean = kind != "AVOID" && abs(off) <= 5f
+
+/** An AVOID task's ship within 4,000 and 5 deg of the facing blocks the dash (A.java:362-371, ifsuper.java:321-330). */
+internal fun VanillaSim.avoidAhead(a: Agent): Boolean {
+    val set = avoided(a.owner) ?: return false
+    val b = a.body
+    for (e in agents) {
+        if (!set[e.index] || e.owner == a.owner || !alive(e)) continue
+        val dx = e.body.x - b.x; val dy = e.body.y - b.y
+        if (dx * dx + dy * dy <= 4000f * 4000f && abs(shortestRotation(b.facing, angleOf(dx, dy))) <= 5f) return true
+    }
+    return false
+}
+
+/**
+ * The maneuver heading gate (A.java:453-466, ifsuper.java:390-401, RC7): moving to a location, escorting or
+ * retreating, a dash at a target waits while the maneuver's heading is over 20 deg off the facing.
+ */
+internal fun VanillaSim.dashHeadingOff(a: Agent): Boolean {
+    if (a.mv != MV_MOVE && a.mv != MV_ESCORT && a.mv != MV_RETREAT) return false
+    val want = mobView.desiredFacing
+    return !want.isNaN() && abs(shortestRotation(a.body.facing, want)) > 20f
+}
+
+/**
  * Vanilla's burn drive toggle activation (A.java:375-605, systems.md §9.2), for a ship with no orders, not
  * retreating: the coast-out rule with no target, then the attack dashes R1-R6 and the dodge (left out: its
  * dangerous-volume scan). Path safety and the surround test are [MobilityView.pathSafe] ([dashPathSafe],
@@ -1161,7 +1261,15 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     if (t?.agent != null && aboutToExplode(a, t.agent, run.info.cooldownDur)) return false
     // BACK_OFF: only facing away (>= 100 deg) from the target
     if (backOff) { if (t == null) return false; if (abs(shortestRotation(angleOf(t.body.x - b.x, t.body.y - b.y), b.facing)) < 100f) return false }
+    // an order location not within 5 deg of the facing: no dash (A.java:349-356; RUN_QUICKLY not modelled); facing a
+    // far one (beyond the reach + 500), settled at full speed: dash to it (A.java:373-376)
+    val ord = dashOrder(a)
+    if (ord != null && !ord.facing) return false
+    if (avoidAhead(a)) return false
+    val ordFar = ord != null && ord.d > range + 500f
+    if (ordFar && settledFull) return true
     if (t == null) {
+        if (ord != null && !ordFar) return false
         // coast out: no threat, the maneuver's heading within 5 deg of the facing (none wished counts: A.java:385-389),
         // settled at full speed, not engaged
         val v = mobView
@@ -1170,6 +1278,9 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
         // (then the dodge: A.java:590-605)
         return (threatLevel(a) <= 0f && settledFull && aligned) || burnDodge(a, time)
     }
+    // a CAPTURE order dashes at a target only under high threat (A.java:400, var14); the maneuver's heading gate
+    if (ord != null && ord.capture && !vsOf(a).underThreat()) return false
+    if (dashHeadingOff(a)) return false
     val flux = a.flux(); val tf = t.flux()
     // moving well away from the enemy centroid lifts the flux guard (A.java:345, var41)
     if (!movingAwayFromEnemies(a, look) && flux > 0.75f) return false
@@ -1190,9 +1301,8 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     // 0.18 -> 0.20 (0.23); totals unchanged.
     val lp = floatArrayOf(t.body.x, t.body.y)
     val off = abs(shortestRotation(b.facing, angleOf(lp[0] - b.x, lp[1] - b.y)))
-    // facing the target: within (30 + tol) / 2 with tol 5 when its weapons are on it (|off| <= 5 frigate, 11 others:
-    // maneuvers/V.java:36-62), else 30 (A.java:375-384): either way within 30 deg
-    val facingTgt = off <= 30f
+    // facing the target: within (30 + tol) / 2 ([dashFacingTol], A.java:375-384, 462)
+    val facingTgt = off <= dashFacingTol(a)
     val band = d > 0.25f * range && d <= 0.7f * range
     // lead: the target's miss distance from the dash segment, 1.3 rr .. 0.75 gun range + rr, within +-80 deg
     val gun = a.ranges?.maxGun ?: a.ship.weaponReach
@@ -1250,6 +1360,34 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     // the dodge: a dangerous volume within 1,000 the shield can't take (A.java:590-605)
     return burnDodge(a, time)
 }
+
+/**
+ * The dash AIs' aimed-test tolerance (A.java:375-384, 462; ifsuper.java:337-344, 419, RC7): the target within
+ * (30 + tol) / 2 of the facing, tol 5 when maneuvers/V.java's best weapon facing for a point at the ship's radius
+ * (V.super(ship, target, radius + 100): [broadsideSweep] at r0 = radius) is within 5 deg (frigates) or 11 deg (others)
+ * of the nose, else 30: 17.5 deg for a ship whose guns bear forward, 30 for a broadside one. The sim took 30 for all.
+ */
+internal fun VanillaSim.dashFacingTol(a: Agent): Float {
+    if (!a.dashFacingTol.isNaN()) return a.dashFacingTol
+    val ws = a.shooter?.weapons
+    val off = if (ws == null) 0f else {
+        val sc = broadsideSweep(a, ws, a.ship.collisionRadius)
+        val nose = sc[0]; val bestL = sc[1]; val dirL = sc[2]; val bestR = sc[3]; val dirR = sc[4]
+        when {
+            nose >= bestL - 0.5f && nose >= bestR - 0.5f -> 0f
+            bestL <= 0f && bestR <= 0f -> 0f
+            bestL > bestR -> dirL
+            bestR > bestL -> dirR - 360f
+            else -> min(dirL, 360f - dirR)
+        }
+    }
+    a.dashFacingTol = dashFacingTolOf(off, a.ship.hullClass == HullClass.FRIGATE)
+    return a.dashFacingTol
+}
+
+/** [dashFacingTol]'s rule: best facing [off] from the nose within 5 (frigate) / 11 deg -> 17.5, else 30. */
+internal fun dashFacingTolOf(off: Float, frigate: Boolean): Float =
+    (30f + if (abs(off) <= (if (frigate) 5f else 11f)) 5f else 30f) / 2f
 
 /**
  * Vanilla's microburn AI (systems.md §8.2-8.3, system.a / _c78.java), for a ship with no orders, not retreating:
@@ -1320,10 +1458,21 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Tgt?, time:
     }
     val ahead = a.reckless || allied + a.weight() >= 2f * enemy + (if (t == null) 0f else t.agent?.weight() ?: 1f)
     val ahead2 = a.reckless || allied >= 2f * enemy
+    // the order block (ifsuper.java:310-320, 332-335, RC7): an order location not within 5 deg of the facing, no use;
+    // facing one beyond the reach + 750, settled at full speed with the path clear: burst to it
+    val ord = dashOrder(a)
+    if (ord != null && !ord.facing) return false
+    if (avoidAhead(a)) return false
+    val ordFar = ord != null && ord.d > range + 750f
+    if (ordFar && settledFull && pathOK && ahead) return true
     if (t == null) {
+        if (ord != null && !ordFar) return false
         // (1) coast out: no threat, settled at full speed, not engaged
         return (threatLevel(a) <= 0f && pathOK && ahead && settledFull && !a.backingOff) || (pathOK && ahead && burnDodge(a, time))
     }
+    // a CAPTURE order bursts at a target only under high threat (ifsuper.java:376, var13); the heading gate
+    if (ord != null && ord.capture && !vsOf(a).underThreat()) return false
+    if (dashHeadingOff(a)) return false
     val flux = a.flux(); val tf = t.flux()
     if (flux > 0.75f) return false
     val armorOk = armorFine(a); val low = lowHull(a)
@@ -1340,10 +1489,12 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Tgt?, time:
     val lp = dashLead(a, t, if (burst) range else dashSpeed)
     val off = abs(shortestRotation(b.facing, angleOf(lp[0] - b.x, lp[1] - b.y)))
     val offT = abs(shortestRotation(b.facing, angleOf(t.body.x - b.x, t.body.y - b.y)))
-    // within 30 deg (the aimed test's tolerance: maneuvers/V.java, _c78.java:338-346)
-    val facingTgt = off <= 30f
+    // within (30 + tol) / 2 ([dashFacingTol], ifsuper.java:337-344, 419, RC7)
+    val facingTgt = off <= dashFacingTol(a)
     val band = d > 0.25f * range && d <= 0.7f * range
-    val gun = a.ranges?.maxGun ?: a.ship.weaponReach
+    // the attack module's weapon range (AttackAIModule.õ00000: the best non-missile group's shortest range, ranges.gun)
+    // for the lead, far, far3 and longer-reach tests (ifsuper.java:426, 484-496, RC7); the sim read the longest gun
+    val gun = a.ranges?.gun ?: a.ship.weaponReach
     val along = ((lp[0] - b.x) * ux + (lp[1] - b.y) * uy).coerceIn(0f, reachEnd)
     val miss = length(b.x + ux * along - lp[0], b.y + uy * along - lp[1])
     val lead = miss > 1.3f * rr && miss < 0.75f * gun + rr && off <= 80f

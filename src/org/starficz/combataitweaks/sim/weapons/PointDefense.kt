@@ -37,6 +37,13 @@ class PdWeapon(
     val fluxPerSecond: Float = 0f,
     /** Turret turn rate while idle ([TurretRate.idle]); 0: [turnRate] (older snapshots). */
     val idleTurnRate: Float = 0f,
+    /**
+     * Its projectile's proximity fuse (the .proj behaviorSpec PROXIMITY_FUSE, ProjectileSpecAPI.getBehaviorJSON: flak_shot
+     * range 35, the dual flak's 15): the fuse range it detonates within, and its explosion's radius
+     * (explosionSpec.radius); 0: no fuse (beams, missiles, plain shots), or older snapshots.
+     */
+    val fuseRange: Float = 0f,
+    val fuseRadius: Float = 0f,
 ) {
     companion object {
         const val BEAM_SPEED = 1e6f
@@ -94,7 +101,10 @@ class PdFire(
     /** AI Tweaks PD missile targeting & `+0.75 * fadeRange` fringe (`AutofireAI.kt:144-200, 415`). */
     private val aitPd: Boolean = false,
     private val fadeOf: FloatArray? = null,
+    /** [VanillaSimParams.realRolls]: each shot hits or misses on a roll of its chance under this salt; null: expected damage. */
+    private val rollSalt: Int? = null,
 ) {
+    private var rollSeq = 0L
     private val steps = timeline.steps
     private val n = pd.weapons.size
     private val maxFade = if (aitPd && fadeOf != null) (fadeOf.maxOfOrNull { max(0f, it) * 0.75f } ?: 0f) else 0f
@@ -375,7 +385,10 @@ class PdFire(
         val p = hitChance(w, kNow, mx, my, sx, sy, ux, uy, pd.shipRadius, x, y, cData[o + 2], cData[o + 3], cData[o + 4],
             cData[o + 5], t.missileRadius, out)
         if (p <= 0f) return
-        t.land(s + max(1, ceil(out[0] / DT).toInt()), w.dps * secs * p)
+        val share = if (rollSalt == null) p
+            else if (org.starficz.combataitweaks.sim.vanilla.roll01((seed.toLong() shl 24) + (k.toLong() shl 16) + s * 7919L + rollSeq++ * 104729L, rollSalt) < p) 1f
+            else return
+        t.land(s + max(1, ceil(out[0] / DT).toInt()), w.dps * secs * share)
     }
 
     companion object {
@@ -444,7 +457,8 @@ class PdFire(
  * the snapshot has none for, matched by mount), silent while it is dead, down or phased, held by DO_NOT_USE_FLUX; its
  * gun learns which of its weapons are twins of these ([VanillaSim.Gun.pdTwin]).
  */
-internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy: HashMap<String, FloatArray>? = null): PdFire {
+internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy: HashMap<String, FloatArray>? = null,
+    rollSalt: Int? = null): PdFire {
     val ws = a.shooter?.weapons ?: emptyList()
     fun twinOf(p: PdWeapon): Int {
         for (k in ws.indices) if (abs(ws[k].mountX - p.mountX) < 0.5f && abs(ws[k].mountY - p.mountY) < 0.5f) return k
@@ -461,8 +475,9 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy
         twinOf(pd.weapons[q]).let { k -> if (k >= 0) max(0f, ws[k].fadeRange) else 0f }
     }
     val fire = PdFire(pd, a.tl, null, silent = { !alive(a) || a.down() || a.phased }, stepwise = true,
-        gate = a.stepper?.gate, fluxOf = fluxOf, noFlux = g?.let { gg -> { gg.volley.noFlux } }, seed = a.id.hashCode(),
-        aitPd = aitActive, fadeOf = fadeOf)
+        gate = a.stepper?.gate, fluxOf = fluxOf, noFlux = g?.let { gg -> { gg.volley.noFlux } },
+        seed = if (rollSalt == null) a.id.hashCode() else hash(a.id).toInt(),
+        aitPd = aitActive, fadeOf = fadeOf, rollSalt = rollSalt)
     if (g != null) {
         val twin = IntArray(ws.size) { -1 }
         for (q in pd.weapons.indices) { val k = twinOf(pd.weapons[q]); if (k >= 0) twin[k] = q }

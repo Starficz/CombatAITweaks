@@ -6,6 +6,7 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -188,6 +189,12 @@ class FireControl(
      */
     var blocking: ((owner: Int, fromX: Float, fromY: Float, i: Int) -> Float)? = null
 
+    /** Hostile missiles on the line of fire take shots and beam ticks aimed at this target ([MissileScreen]); null: none. */
+    internal var screen: MissileScreen? = null
+    /** [VanillaSimParams.realRolls]: each projectile hits or misses on a roll of its chance under this salt; null: expected damage. */
+    internal var rollSalt: Int? = null
+    private var rollSeq = 0L
+
     /**
      * One use of the shooter's damage-dealing system at step [i], if this target is inside its threat range and arc
      * then: its hit is recorded and true returned. The caller keeps the uses and the cycle (the vanilla sim spends
@@ -236,6 +243,12 @@ class FireControl(
         val tick = st.beamTick
         st.beamTick = 0f
         if (!onTarget) return
+        var pass = 1f
+        screen?.let { sc ->
+            val i = ((time / DT).roundToInt() - 1).coerceIn(0, steps - 1)
+            pass = sc.beam(shooter.owner, i, mx, my, targetTimeline.x[i], targetTimeline.y[i], w.damage * timeMult * tick)
+        }
+        if (pass <= 0f) return
         val perSecond = timeMult * vsSize
         val travel = if (w.speed > 0f) dist / w.speed else 0f
         hits += pool.hit(
@@ -301,6 +314,7 @@ class FireControl(
                 damage = w.damage * vsSize, emp = w.emp * vsSize, kind = w.kind, softFlux = w.softFlux,
                 info = info, flightTime = -time, targetId = target.shipId, conservative = w.conservative,
                 sourceId = shooter.shipId, spawnX = mx, spawnY = my, friendlyFire = w.missileFf,
+                spreadAim = w.hint(WeaponHint.MISSILE_SPREAD),
             )
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, onTarget, 1f, null, launched[launched.size - 1])
             return
@@ -327,11 +341,22 @@ class FireControl(
         val spreadR = w.speed * tc * tan((if (shotSpread >= 0f) shotSpread else w.spread) / 2f * DEG_TO_RAD)
         var chance = if (spreadR < 1f) { if (miss <= r) 1f else 0f }
             else max(0f, min(miss + r, spreadR) - max(miss - r, -spreadR)) / (2f * spreadR)
+        // the hostile missiles it meets on the way to the target take it first
+        screen?.let { sc ->
+            chance *= sc.projectile(shooter.owner, i, mx, my, cos(a) * w.speed + shooterVx, sin(a) * w.speed + shooterVy,
+                tc, tan((if (shotSpread >= 0f) shotSpread else w.spread) / 2f * DEG_TO_RAD), w.damage)
+        }
         if (chance <= 0f) {
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null)
             return
         }
         blocking?.let { chance *= it(shooter.owner, mx, my, i) }
+        rollSalt?.let { salt ->
+            val u = org.starficz.combataitweaks.sim.vanilla.roll01((shooter.shipId.hashCode().toLong() shl 32) +
+                target.shipId.hashCode() * 31L + i * 7919L + rollSeq++ * 104729L, salt)
+            if (u >= chance) { audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null); return }
+            chance = 1f
+        }
         // it reaches the rim before the closest approach
         val travel = if (w.speed > 0f) max(0f, tc - sqrt(max(0f, r * r - miss * miss)) / sqrt(w2)) else 0f
         hits += pool.hit(
@@ -412,7 +437,7 @@ class FireControl(
                 reduceDamageWhileFading = m.reduceDamageWhileFading, isMine = m.isMine, mineRange = m.mineRange,
                 mirv = m.mirv, dem = m.dem, hitpoints = m.hitpoints, radius = m.radius, aiType = m.aiType,
                 flameoutCollides = m.flameoutCollides, dudChance = m.dudChance, mineTrigger = m.mineTrigger, mineDelay = m.mineDelay,
-                shieldBonus = m.shieldBonus)
+                shieldBonus = m.shieldBonus, spriteW = m.spriteW, spriteH = m.spriteH)
         }
 
         /** Velocity at frame [i] from the timeline's positions. */
@@ -425,6 +450,20 @@ class FireControl(
             else -> (v[i] - v[i - 1]) / DT
         }
     }
+}
+
+/**
+ * The angle offset of the barrel that fires this shot, then the next barrel (translation of obfuscated code:
+ * Weapon.fireProjectile, O0oO.java:300-337, and the spec's offsets by slot and next index, _c76.java:88-110, RC7):
+ * each shot leaves at the weapon's angle + its barrel's offset ([SimWeapon.angleOffsets]), barrels in order.
+ * 0 without offsets (older snapshots).
+ */
+internal fun barrelOffset(w: SimWeapon, st: Gunnery.WeaponState): Float {
+    val o = w.angleOffsets
+    if (o.isEmpty()) return 0f
+    val k = st.barrel % o.size
+    st.barrel = (k + 1) % o.size
+    return o[k]
 }
 
 /**
@@ -470,6 +509,21 @@ class Gunnery(
 ) {
     internal class SyncState(val count: Int, var lastAttack: Float)
 
+    object MissileTarget {
+        /**
+         * Whether a guided missile of [w] flies at its shooter's target rather than the weapon's: vanilla's MissileAI
+         * (ai/missile/MissileAI.java:47-66, RC7) takes the source's getShipTarget whenever it has one; only without one
+         * does it keep the weapon's aim (its target point; nearest for ANTI_FTR). Fighters only ([fighterGun]): a
+         * Swarmer on a Talon or Broadsword aimed at fighters 0.54 of the time in the sim, 0.38 in reality (0.47 with
+         * this). For ships the same rule moved Swarmers 0.24 -> 0.20 (real 0.18) but made raw, hull and landed per-ship
+         * error worse (Mora, Atlas Mk.II), so ships keep the weapon's target until their ship target is checked.
+         */
+        fun missileFliesAtShipTarget(w: SimWeapon, fighterGun: Boolean): Boolean {
+            val m = w.missile ?: return false
+            return fighterGun && m.aiType == "MISSILE" && w.mode == FireMode.GUIDED_MISSILE
+        }
+    }
+
     internal class WeaponState(w: SimWeapon) {
         var phase = w.phase
         var timeLeft = w.phaseTimeLeft
@@ -479,6 +533,8 @@ class Gunnery(
         // the reload under way at the snapshot, in ammo (one chunk of reloadSize per full progress)
         var ammoAccrued = w.reloadProgress.coerceIn(0f, 1f) * (if (w.reloadSize > 0f) w.reloadSize else 1f)
         var beamTick = 0f
+        /** The barrel that fires next ([barrelOffset]; the game's index isn't captured: the first). */
+        var barrel = 0
         /** Last step: in range, in arc and aimed at its target (vanilla's fire test, private.java:612-667). */
         var onTarget = false
         /** Its target, and its time on it (private.java:76-94: seconds firing, reset on a new target or 3 s idle). */
@@ -1024,8 +1080,10 @@ class Gunnery(
             if (time < w.disabledFor) continue
             val dis = disabled
             if (dis != null && k < dis.size && dis[k]) { disable(w, st); continue }
-            // the spread tracker decays while the weapon isn't firing (trackers/J.java:31-44)
-            if (w.minSpread >= 0f && st.phase != WeaponPhase.FIRING) st.spread = max(w.minSpread, st.spread - w.spreadDecay * dtShip)
+            // the spread tracker decays only while the weapon is idle (trackers/J.java:31-44, called with its cooldown
+            // tracker's state == idle: O0oO.java:805, 824, RC7): not in the charge-up or the cooldown between shots, so
+            // sustained fire builds the spread to its max (a heavy autocannon's 1 s cooldown used to take 10 of its 18 deg)
+            if (w.minSpread >= 0f && st.phase == WeaponPhase.READY) st.spread = max(w.minSpread, st.spread - w.spreadDecay * dtShip)
 
             val sink = sinkOf(k)
             if (sink !== lastSink) {
@@ -1129,6 +1187,19 @@ class Gunnery(
         return st.syncInSync
     }
 
+    /**
+     * The target a guided missile of [w] fired at the weapon's own target [sink] flies at: the shooter's target
+     * ([shipSink]) where [missileFliesAtShipTarget], else [sink].
+     */
+    private fun missileSink(w: SimWeapon, sink: FireControl): FireControl {
+        if (!MissileTarget.missileFliesAtShipTarget(w, fighterGun)) return sink
+        val s = shipSink ?: return sink
+        return if (s.gone) sink else s
+    }
+
+    /** Whether the shooter is a fighter (the vanilla sim sets it). */
+    internal var fighterGun = false
+
     /** One weapon's projectile / burst-beam state machine through this step's [budget0] (its ship's seconds). */
     private fun runCycle(w: SimWeapon, st: WeaponState, gate: FluxGate, sink: FireControl?, canEngage: Boolean, aimed: Boolean,
                          inRange: Boolean, silenced: Boolean, budget0: Float, time: Float, i: Int, mx: Float, my: Float,
@@ -1179,8 +1250,9 @@ class Gunnery(
                                         // the shot leaves part way through the step
                                         val shotTime = time - budget / timeMult
                                         if (sink != null) {
-                                            sink.shotSpread = st.spread
-                                            sink.shoot(w, shooter, timeline, i, shotTime, mx, my, sf + st.angle, dist,
+                                            val into = missileSink(w, sink)
+                                            into.shotSpread = st.spread
+                                            into.shoot(w, shooter, timeline, i, shotTime, mx, my, sf + st.angle + barrelOffset(w, st), dist,
                                                 aimed && inRange, dmg)
                                         }
                                         // the spread grows per shot up to its max (trackers/J.java:59-75)

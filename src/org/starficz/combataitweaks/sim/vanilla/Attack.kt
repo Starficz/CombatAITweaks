@@ -134,6 +134,13 @@ internal class AttackState(weapons: List<SimWeapon>, locks: FloatArray = FloatAr
     /** The captured plan ([SimShooter.attackPlan]) has been taken up ([atkResume], on the module's first step). */
     var resumed = false
     /**
+     * The ship's selected weapon group (an index in [groups]; -1: none of them, or not known): a plan's start selects
+     * its group (AAM.java:658), an empty selection the best one by [atkNullPick] (:603, :664-713). A selected group on
+     * autofire is "override active" (WeaponGroup.isOverrideActive): a plan on it goes on (:306) and it stays a
+     * candidate (:731).
+     */
+    var selected = -1
+    /**
      * The ship target (an index in the gun's targets; -1 none; -2 not set yet): vanilla's AI sets it only here, to the
      * plan's target while it fires, and clears it on an abort; autofire prefers it (AAM.java:294, :308).
      */
@@ -169,6 +176,9 @@ internal class AttackState(weapons: List<SimWeapon>, locks: FloatArray = FloatAr
     }
 
     companion object {
+        /** [atkNullPick]'s choice over [groups] of [ws] ([auto]: whether a group is on autofire). */
+        fun nullPick(groups: Array<IntArray>, ws: List<SimWeapon>, auto: (Int) -> Boolean): Int = nullPickOf(groups, ws, auto)
+
         /** Every weapon doNotAim-like (var15), a heatseeker (var29), one weapon type (var17), FF matters (var14), uses flux (var30), alternating. */
         const val G_NO_AIM = 1
         const val G_HEAT = 2
@@ -305,6 +315,8 @@ private fun VanillaSim.atkResume(g: Gun, a: Agent, time: Float) {
             val fighter = if (agent >= 0) -1 else fighterList.indexOfFirst { it.ship.id == id }
             if (agent < 0 && fighter < 0) return
             st.group = gi; st.ti = ti; g.planAgent = agent; st.fighter = fighter
+            // the plan's start selected its group (AAM.java:658); the selection isn't captured
+            st.selected = gi
             st.dur = p.duration; st.maxShots = p.maxShots; st.aim = p.aimTime; st.aimed = p.aimClock; st.elapsed = p.elapsed
             st.until = time + left
             st.strike = p.strike; st.ff = p.friendlyFire; st.noAim = p.allDoNotAim; st.alt = p.altIndex
@@ -334,6 +346,9 @@ private fun VanillaSim.atkEnd(g: Gun, a: Agent, time: Float, why: String) {
     val st = g.atk
     if (SimDebug.ship?.let { a.id.startsWith(it) } == true) SimDebug.out("    atk t+%.2f %s plan group %d %s (fired %.2f of %.2f s)".format(
         time, a.id.take(8), st.group, why, st.elapsed, st.dur))
+    // the decision diff (DecisionLog, off elsewhere): why the plan ended; an abort's cause by elimination (atkFire's 2s)
+    DecisionLog.out?.let { decisionEvent(a, time, "atk-" + if (why != "abort") why
+        else if (atkBody(g) == null) "abort:gone" else if (!atkGroupOn(g, st.group)) "abort:auto" else "abort:flux") }
     st.group = -1
     java.util.Arrays.fill(st.aimArr, -1)
     g.volley.aimAt = null; g.volley.aimPending = true
@@ -355,7 +370,7 @@ private fun VanillaSim.atkBody(g: Gun): Body? {
 private fun VanillaSim.atkFire(g: Gun, a: Agent, time: Float, i: Int): Int {
     val st = g.atk
     val tb = atkBody(g) ?: return 2
-    if (!atkGroupOff(g, st.group)) return 2
+    if (!atkGroupOn(g, st.group)) return 2
     atkShipTarget(g, a, st.ti)
     val t = if (st.fighter < 0) agents[g.planAgent] else null
     if (t != null && t.phased && a.flux() > 0.3f && st.flux) return 0
@@ -413,6 +428,38 @@ private fun atkAmmo(g: Gun, gi: Int): Int {
 }
 
 /** Group [gi] isn't on autofire: one of its weapons is manual or switched off by the fire discipline. */
+/**
+ * Whether the attack module may fire group [gi] (AAM.java:306, :731): off autofire ([atkGroupOff]), or the selected
+ * group ([AttackState.selected]: its override is active). The sim used the first alone, so a captured plan whose group
+ * the autofire manager had put back on autofire aborted on its first step (capture10: about 270 of the 337 step-0
+ * aborts, which the decision log filed as the flux vote).
+ */
+private fun atkGroupOn(g: Gun, gi: Int): Boolean = gi == g.atk.selected || atkGroupOff(g, gi)
+
+/**
+ * The group vanilla selects when a selection finds nothing (AAM.java:664-713): over its groups 0-6 in order, weighing
+ * each by its manual-fire weapons (S 1, M 4, L 8), 1000 + that off autofire, 1000 - it on autofire; a missing group
+ * scores 1000 when the best so far is none or on autofire. Returns its index in [AttackState.groups], -1: none.
+ */
+internal fun atkNullPick(g: Gun): Int = AttackState.nullPick(g.atk.groups, g.shooter.weapons) { !atkGroupOff(g, it) }
+
+/** [atkNullPick] over [groups] of [ws], [auto] telling a group on autofire. */
+internal fun nullPickOf(groups: Array<IntArray>, ws: List<SimWeapon>, auto0: (Int) -> Boolean): Int {
+    var best = -1; var bestScore = 0f; var any = false; var bestAuto = false
+    for (n in 0 until 7) {
+        var gi = -1
+        for (q in groups.indices) if (ws[groups[q][0]].group == n) { gi = q; break }
+        if (gi >= 0) {
+            var wt = 0f
+            for (k in groups[gi]) if (!ws[k].hint(WeaponHint.NO_MANUAL_FIRE)) wt += when (ws[k].size) { 2 -> 4f; 3 -> 8f; else -> 1f }
+            val auto = auto0(gi)
+            val score = if (auto) 1000f - wt else 1000f + wt
+            if (!any || score > bestScore) { best = gi; bestScore = score; bestAuto = auto; any = true }
+        } else if (best < 0 || bestAuto) { best = -1; bestScore = 1000f; bestAuto = false; any = true }
+    }
+    return best
+}
+
 private fun atkGroupOff(g: Gun, gi: Int): Boolean {
     val m = g.atk.manual!!
     for (k in g.atk.groups[gi]) if (m[k] || !g.volley.autofireOn(k)) return true
@@ -527,7 +574,7 @@ private fun VanillaSim.atkSelect(g: Gun, a: Agent, time: Float, i: Int, others: 
         atkTargetFighter(g, a, fi, d, i)
         if (atkGroups(g, a, ti, time, others, guns, found)) found = true
     }
-    if (!found) { st.nextEval = time + 1f; return }
+    if (!found) { st.nextEval = time + 1f; st.selected = atkNullPick(g); return }
     atkStart(g, a, time)
 }
 
@@ -548,7 +595,7 @@ private fun VanillaSim.atkGroups(g: Gun, a: Agent, ti: Int, time: Float, others:
 
 private fun atkCandidate(g: Gun, gi: Int, time: Float, others: Boolean, guns: Boolean): Boolean {
     val st = g.atk
-    if (time < st.lock[gi] || !atkGroupOff(g, gi)) return false
+    if (time < st.lock[gi] || !atkGroupOn(g, gi)) return false
     return if (st.gflags[gi] and AttackState.G_FLUX != 0) guns else others
 }
 
@@ -557,6 +604,7 @@ private fun VanillaSim.atkStart(g: Gun, a: Agent, time: Float) {
     val st = g.atk; val b = st.best
     val ws = g.shooter.weapons
     st.group = b.group; st.ti = b.ti; g.planAgent = b.agent; st.fighter = b.fighter
+    st.selected = b.group
     st.dur = b.dur; st.maxShots = b.maxShots; st.aim = b.aim; st.aimed = 0f; st.elapsed = 0f
     st.until = time + 3f + b.aim
     st.strike = b.strike; st.ff = b.ff; st.noAim = b.noAim; st.alt = b.alt; st.speed = b.speed; st.minRange = b.minRange

@@ -25,6 +25,12 @@ class VanillaInfo(
     /** Live AI flags at the capture (ShipwideAIFlags names), e.g. DO_NOT_BACK_OFF, BACK_OFF, SAFE_VENT. */
     val flags: List<String>,
     /**
+     * Seconds each of [flags] stays set, in the same order (ShipwideAIFlags' FlagData: its duration override, else
+     * FLAG_DURATION 0.5 s, minus the time since it was last set; [org.starficz.combataitweaks.capture.FlagClockCapture]);
+     * -1 unknown. Empty: older snapshots, no flags, or the capture is off (then 0.5 s from the capture is the guess).
+     */
+    val flagLeft: FloatArray = FloatArray(0),
+    /**
      * Its phase cloak, or null (shields.md §4: vanilla's phase AI runs it for both sides). Only a cloak: a phase slot
      * with another system (the Vanguard's damper) is [SimShip.slotSystem]; snapshots before 2026-11-23 carry one for
      * it too (the cloak AI ran on Vanguards).
@@ -73,7 +79,7 @@ class VanillaInfo(
     val canRetreat: Boolean = true,
     val ownReserve: Float = 0f,
     val enemyReserve: Float = 0f,
-    /** Seen by the enemy side's fog of war at the capture. */
+    /** Seen by the enemy side's fog of war at the capture. No sim reader: no longer captured (true), kept so older snapshots decode. */
     val visibleToEnemy: Boolean = true,
     /** A carrier for the AI (isCarrier, no NO_AUTO_ESCORT, bays >= 0.66 x its fighter bays); NO_AUTO_ESCORT itself. */
     val carrier: Boolean = false,
@@ -92,6 +98,58 @@ class VanillaInfo(
     val aitHullmods: List<String> = emptyList(),
     /** Vanilla's burn drive AI's own state, for a BURN_DRIVE_TOGGLE system ([BurnAiState]); null: none, unreadable, or older snapshots. */
     val burnAi: BurnAiState? = null,
+    /** Its AI's current maneuver's class (BasicShipAI.getCurrentManeuver, simple name, obfuscated for some); "" none or older snapshots. */
+    val maneuver: String = "",
+    /**
+     * Its current maneuver's time run so far and its time limit, engine seconds (BasicShipAI.setManeuver's duration +-0.5
+     * s, at least 0.5; the queue entry's clock, maneuvers/I.java:91-108, RC7; [org.starficz.combataitweaks.capture.ManeuverClockCapture]):
+     * the AI picks a new maneuver once the time run passes the limit. -1: none, older snapshots, or the capture is off.
+     */
+    val maneuverElapsed: Float = -1f,
+    val maneuverDuration: Float = -1f,
+    /**
+     * BasicShipAI's avoidingCollision at the capture (BasicShipAI.java:359-366, RC7): the flocking AI is steering clear
+     * of a collision, so the maneuver doesn't steer this frame (:364); false also for older snapshots. No sim reader: no
+     * longer captured (trace `avc` only).
+     */
+    val avoidingCollision: Boolean = false,
+    /** Vanilla's strafe maneuver's hidden state while it runs one ([StrafeState]); null: another maneuver, unreadable, or older snapshots. */
+    val strafe: StrafeState? = null,
+)
+
+/**
+ * Vanilla's strafe maneuver (obf combat/ai/movement/maneuvers/StrafeTargetManeuverV2.java, RC7) between frames: no API
+ * reads it. Times are engine seconds (its clocks run on the ship's time, divided by its base time mult as the attack
+ * plan's).
+ */
+class StrafeState(
+    /** Its target (`Öo0000`, re-picked by the slow update, :380-400); null: none. */
+    val targetId: String?,
+    /**
+     * The side it orbits / escapes to (`ÔÓ0000`): from OO0O at construction and each slow update (:101, :383, :390),
+     * else +-1 by the ship counts to either side (:451-461), 0 none.
+     */
+    val side: Float,
+    /** The escape heading (`ØÒ0000`, :416, read at :1262 and :1388); NaN: none (Float.MAX_VALUE in vanilla). */
+    val escapeHeading: Float,
+    /** The turn direction override (`while.Object`, :1203-1205, :1231-1233); 0 none. No sim reader: not captured (trace `td` only). */
+    val turnDir: Float = 0f,
+    /** The re-pick's flag (`while.super`, from the pick at :385-388): the :1200 and :1220 branches need it false, :1259 runs when true. */
+    val pickFlag: Boolean,
+    /** Ships behind it within max(1500, distance + 500) (`class.Object`, :408-414): :1261-1262 escapes along [escapeHeading]. */
+    val blockedBehind: Boolean,
+    /** A shieldless, cloakless ship's coin (`ÔÔ0000 = random > 0.75`, :369): its turn-to-armor needs it (:525-526). */
+    val armorCoin: Boolean,
+    /** Turn its undamaged armor toward the threat (`ØÓ0000`, :499-545): flux / overload / hull checks; :1220 needs it false. No sim reader: not captured (trace `ta` only). */
+    val turnToArmor: Boolean = false,
+    /** Its shield covers the threats' spread (`õÔ0000`, :578-660); false: it can't face them all (:1200, :1220 need it true). */
+    val shieldCovers: Boolean,
+    /** The slow update's tracker (`interface.super`, 0.5-1 s, :380-381): seconds left and the current interval; -1 unknown (the interval: not captured, trace `si` only). */
+    val slowLeft: Float = -1f,
+    val slowInterval: Float = -1f,
+    /** The orbit update's tracker (`new.new`, 1-2 units at 5x, :375-377: 0.2-0.4 s), in seconds; -1 unknown (the interval: not captured, trace `oi` only). */
+    val orbitLeft: Float = -1f,
+    val orbitInterval: Float = -1f,
 )
 
 /**
@@ -118,8 +176,11 @@ class BurnAiState(
     val blockedAtOn: Boolean,
     /** Seconds its turn rate has stayed under max(5, turn accel / 2) (A.java:106-112 `Ö00000`): over 3 s and near top speed is a straight-line burn (:321). */
     val steady: Float,
-    /** The forced-check clock (A.java:115-122 `ÓO0000`, from 1): past 1 s and steady, the next frame checks at once. */
-    val checkClock: Float,
+    /**
+     * The forced-check clock (A.java:115-122 `ÓO0000`, from 1): past 1 s and steady, the next frame checks at once.
+     * No sim reader: no longer captured (-1), kept so older snapshots decode.
+     */
+    val checkClock: Float = -1f,
     /** The burn's top speed as its AI reckons it (A.java:73-78: the stats script at full effect on fresh hull stats). */
     val dashSpeed: Float,
 )

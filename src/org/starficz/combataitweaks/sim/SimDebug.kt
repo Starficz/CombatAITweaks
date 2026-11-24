@@ -6,6 +6,12 @@ import org.starficz.combataitweaks.sim.model.*
 // the game; the runner sets it from REPLAY_DEBUG_SHIP for the snapshot it wants (REPLAY_DEBUG_SNAP).
 
 object SimDebug {
+    /**
+     * Diagnostics on (the replay and the unit tests set it before any sim; false in the game): CAT ships' defence
+     * outcomes keep their per-step detail arrays (DefenseOutcome.shieldUp, shieldFlux, ...) and every ship's the
+     * shield-raise audit tallies. Neither feeds a decision. Not volatile: set once, before the sims' threads start.
+     */
+    @JvmField var diagnostics = false
     /** Id prefix of the ship whose weapons are printed, or null (off). */
     @Volatile @JvmField var ship: String? = null
     /** Per weapon of the debug ship: [shots, damage] fired in the current sim run (thread-confined: one replay thread). */

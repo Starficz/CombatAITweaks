@@ -101,7 +101,12 @@ public final class TuneBattle {
         // objectives (nav buoys, sensor arrays, comm relays: their bonuses stay with whoever took them).
         context.aiRetreatAllowed = false;
         context.fightToTheLast = true;
-        context.objectivesAllowed = false;
+        // cat.tune.objectives=true (CAT_TUNE_SET) spawns them anyway: safe with one round per battle (server mode's
+        // default cat.tune.roundsPerBattle=1), where no bonus can carry to the next round
+        context.objectivesAllowed = Boolean.getBoolean("cat.tune.objectives");
+        // the battle is created with a parked ox a side (the round fleets spawn later), under vanilla's fleet-points
+        // threshold for objectives (BattleCreationPluginImpl :100-108): force them
+        context.forceObjectivesOnMap = context.objectivesAllowed;
         Global.getSector().getCampaignUI().startBattle(context);
     }
 }
