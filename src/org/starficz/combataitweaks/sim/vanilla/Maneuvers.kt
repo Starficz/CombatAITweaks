@@ -553,7 +553,7 @@ internal fun VanillaSim.pursue(a: Agent, time: Float) {
     a.pursuing = true
     mobility(a, time, d > a.pursueHold0 + 500f)
     val cmd = strafeCmd
-    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
     val muchBigger = t.ord() - a.ord() >= 2 && !a.reckless && enemyThreat(a, t, d, time) > 0f
     if (a.pursueRetreat || a.down()) cmd.back = true
     else if (a.pursueFrac != 1f && a.body.speed / max(1f, a.baseLim.maxSpeed) > a.pursueFrac) cmd.decel = true
@@ -745,6 +745,7 @@ internal fun VanillaSim.slowGeometry(a: Agent, time: Float) {
     val d = dist(a, t)
     a.enemiesBehind = rearEnemy(a, d, 150f)
     var side = centroidSide(a, t)
+    val crowd = crowded(a, t)
     if (side == 0) {
         val lead = leadBearing(a, t)
         val within = 2f * a.ship.collisionRadius + 1250f
@@ -758,9 +759,9 @@ internal fun VanillaSim.slowGeometry(a: Agent, time: Float) {
         side = if (l > r) 1 else if (r > l) -1 else 0
     }
     a.sideCentroid = side
+    a.crowded = crowd && side != 0
     a.covers = shieldCovers(a, t, time)
     a.broadside = broadsideOffset(a, time)
-    a.crowded = crowded(a, t)
     a.inDanger = inDanger(a, time)
     if (aheadOfFriends(a, t)) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f)
 }
@@ -961,6 +962,37 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
 }
 
 /**
+ * The heading the strafe reports to the ship system AI (StrafeTargetManeuverV2.Ó00000(true), :684-737, RC7; read by
+ * BasicShipAI.java:369-372 into the flocking AI, whose speed is the effective top speed): its escape heading while
+ * backing away ([Agent.backDir]) or crowded, or (not in [assaultMode], not down) while the incoming-ordnance assessor
+ * sees danger ([evalDanger]); sideways (facing -+ 90) while it strafes out of an ally's line of fire; the escape heading
+ * phased inside the hold; else its aim heading at the target. Not its thrust: the jets AI (W.java:136-152) compares
+ * this wish with the velocity. Only for a ship with a mobility system (the only reader).
+ */
+internal fun VanillaSim.strafeJetHeading(a: Agent, t: Tgt, time: Float, d: Float, backOff: Boolean, lead: Float): Float {
+    if (a.mob == null) return Float.NaN
+    fun escape() = escapeHeading(a, t, fleeWant(a, t, lead), backOff, time)
+    if (a.backDir || a.crowded) return escape()
+    if (!assaultMode(a) && !a.down() && evalDanger(a, time)) return escape()
+    if (a.allySide > 0) return a.body.facing - 90f
+    if (a.allySide < 0) return a.body.facing + 90f
+    if (a.phased && d < a.range + radii(a, t)) return escape()
+    return lead
+}
+
+/**
+ * The incoming-ordnance assessor's danger flag (C.java:179-190, 400-410, RC7: BasicShipAI's eval, every 0.05-0.1 s):
+ * what is coming within 2,500 ([dangerNear]) over half the armor rating or a quarter of the hull.
+ */
+internal fun VanillaSim.evalDanger(a: Agent, time: Float): Boolean {
+    if (time >= a.evalNext) {
+        a.evalNext = time + 0.075f
+        a.evalDanger = dangerNear(a, time, incomingOf(a), 2500f)
+    }
+    return a.evalDanger
+}
+
+/**
  * The strafe's BACKING_OFF flag (set with DO_NOT_PURSUE): a back-off or a flux disadvantage, unless the ship engages
  * anyway in the safe-vent hold or as a phase ship beyond half its hold (StrafeTargetManeuverV2.java:1032-1041, RC7).
  * Not "not engaged": a flux disadvantage alone sets it, and a phase ship closing in never has it (trace shares per hull
@@ -996,7 +1028,8 @@ private fun VanillaSim.strafeMove(a: Agent, t: Tgt, time: Float, d: Float, hold:
     val rate = bearingRate(a, t)
     // one command per sim, cleared each use (nothing keeps it past applyAndTurn; perf: one allocation per strafe step)
     val cmd = strafeCmd
-    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
+    cmd.jetHeading = strafeJetHeading(a, t, time, d, backOff, lead)
     if (engage) {
         var strafedToTurn = false
         var approaching = false
@@ -1165,11 +1198,12 @@ internal fun VanillaSim.shieldCovers(a: Agent, t: Tgt, time: Float): Boolean {
 /**
  * The strafe's crowd check (StrafeTargetManeuverV2.java:418-452, RC7), on the slow update: enemies (size >= own - 2)
  * in the front and back halves (around the lead bearing) within the hold + 250 x (size + 1), less allies within
- * min(hold, 1000), over 1 net; or two such enemies; or overloaded / venting. Not in reckless mode unless down; not
- * without a strafe side.
+ * min(hold, 1000), over 1 net; or two such enemies; or overloaded / venting. Crowded, it also sets the back-off
+ * direction flags ([Agent.backDir], [Agent.pressDir], kept until the next crowded update): one enemy ahead and two
+ * behind: neither; inside 0.8 x the hold or two ahead: back away; beyond the hold: press on; else neither. A ship in
+ * [assaultMode] (not down) presses on and is not crowded. (The caller drops it without a strafe side.)
  */
 internal fun VanillaSim.crowded(a: Agent, t: Tgt): Boolean {
-    if (a.sideCentroid == 0) return false
     val lead = leadBearing(a, t)
     val hold = a.range + radii(a, t)
     val far = hold + 250f * (a.ord() + 1)
@@ -1182,8 +1216,22 @@ internal fun VanillaSim.crowded(a: Agent, t: Tgt): Boolean {
         if (e.owner != a.owner) { if (d <= far) { if (front) ef++ else eb++ } }
         else if (d <= near) { if (front) af++ else ab++ }
     }
-    val c = ef - af + eb - ab > 1 || ef + eb >= 2 || a.down()
-    return c && (!a.reckless || a.down())
+    if (!(ef - af + eb - ab > 1 || ef + eb >= 2 || a.down())) return false
+    val d = dist(a, t)
+    a.backDir = !(ef == 1 && eb >= 2) && (d < 0.8f * hold || ef >= 2)
+    a.pressDir = !(ef == 1 && eb >= 2) && !a.backDir && d > hold
+    if (assaultMode(a) && !a.down()) { a.backDir = false; a.pressDir = true; return false }
+    return true
+}
+
+/**
+ * OO0O.private (OO0O.java:3560-3568, RC7): full assault, an intercept or (not a carrier) strike order, or reckless; not
+ * a non-combat ship.
+ */
+internal fun assaultMode(a: Agent): Boolean {
+    val inf = a.info ?: return a.reckless
+    return (inf.fullAssault || inf.assignment == "INTERCEPT" || (inf.assignment == "STRIKE" && !inf.carrier) || a.reckless ||
+        a.personality == "reckless") && !inf.nonCombatOrders
 }
 
 /**
@@ -1338,7 +1386,10 @@ internal fun VanillaSim.applyAndTurn(a: Agent, cmd: Cmd, wantFacing: Float, dt: 
         var fx = 0f; var sx = 0f
         if (cmd.fwd) fx += 1f; if (cmd.back) fx -= 1f; if (cmd.left) sx += 1f; if (cmd.right) sx -= 1f
         var dvx = Float.NaN; var dvy = Float.NaN
-        if (fx != 0f || sx != 0f) {
+        if (!cmd.jetHeading.isNaN()) {
+            val h = Math.toRadians(cmd.jetHeading.toDouble())
+            dvx = cos(h).toFloat() * a.baseLim.maxSpeed; dvy = sin(h).toFloat() * a.baseLim.maxSpeed
+        } else if (fx != 0f || sx != 0f) {
             val f = Math.toRadians(b.facing.toDouble()); val sd = Math.toRadians(b.facing + 90.0)
             val x = (fx * cos(f) + sx * cos(sd)).toFloat(); val y = (fx * sin(f) + sx * sin(sd)).toFloat()
             val n = sqrt(x * x + y * y)

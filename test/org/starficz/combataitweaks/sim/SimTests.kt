@@ -53,6 +53,7 @@ fun main() {
     mobilityTests()
     systemTargetTests()
     burnAllyTests()
+    backDirTests()
     ventThreatTests()
     emptyVentTests()
     netValueTests()
