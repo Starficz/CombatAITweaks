@@ -353,29 +353,60 @@ private fun VanillaSim.fighterThreat(a: Agent, vs: VsState): Float {
     for (fk in fs.indices) {
         val f = fs[fk]
         if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
-        val dx = a.body.x - f.body.x; val dy = a.body.y - f.body.y
-        val d = length(dx, dy)
-        if (d > 3000f) continue
-        val g = gunByFighterShip[fk] ?: continue
-        val brg = angleOf(dx, dy)
-        val radii = a.ship.collisionRadius + f.ship.collisionRadius
-        val front = a.def?.shield == ShieldKind.FRONT
-        val angR = Math.toDegrees((a.ship.collisionRadius / max(1f, d)).toDouble()).toFloat()
-        val ws = g.shooter.weapons
-        for (q in ws.indices) {
-            val wp = ws[q]
-            val missile = wp.missile != null
-            if (d > (wp.range + 150f + (if (front) 250f else 0f)) * 1.05f + radii) continue
-            if (g.volley.ammoLeft(q) == 0 && wp.ammoPerSecond <= 0f) continue
-            if (!wp.noAim && !weaponPointsAt(g, q, f.body.facing, brg, (20f + angR + (if (front) 30f else 10f)) / 2f)) continue
-            var sw = sizeWeight(wp.size)
-            if (missile && !wp.strike && !wp.dangerous) sw *= 0.25f
-            if (!g.volley.cycling(q)) sw *= 0.25f
-            total += sw
-            if (!missile && !wp.bomb) active = true
-        }
+        if (length(a.body.x - f.body.x, a.body.y - f.body.y) > 3000f) continue
+        val w = fighterEntry(a, fk)
+        if (w < 0f) { total -= w; active = true } else total += w
     }
     return if (active) -total else total
+}
+
+/**
+ * Fighter [fk]'s entry in [a]'s threat evaluator, as [fighterThreat] counts it: its weapons in reach (+150, +250 vs a
+ * front shield) pointing at [a]; negative when one is active (a gun, not a missile). Also the threat its maneuvers
+ * read when they fight that fighter (_c57.Õ00000(Ship), RC7).
+ */
+internal fun VanillaSim.fighterEntry(a: Agent, fk: Int): Float {
+    val f = fighterList[fk]
+    val g = gunByFighterShip[fk] ?: return 0f
+    val dx = a.body.x - f.body.x; val dy = a.body.y - f.body.y
+    val d = length(dx, dy)
+    val brg = angleOf(dx, dy)
+    val radii = a.ship.collisionRadius + f.ship.collisionRadius
+    val front = a.def?.shield == ShieldKind.FRONT
+    val angR = Math.toDegrees((a.ship.collisionRadius / max(1f, d)).toDouble()).toFloat()
+    val ws = g.shooter.weapons
+    var total = 0f; var active = false
+    for (q in ws.indices) {
+        val wp = ws[q]
+        val missile = wp.missile != null
+        if (d > (wp.range + 150f + (if (front) 250f else 0f)) * 1.05f + radii) continue
+        if (g.volley.ammoLeft(q) == 0 && wp.ammoPerSecond <= 0f) continue
+        if (!wp.noAim && !weaponPointsAt(g, q, f.body.facing, brg, (20f + angR + (if (front) 30f else 10f)) / 2f)) continue
+        var sw = sizeWeight(wp.size)
+        if (missile && !wp.strike && !wp.dangerous) sw *= 0.25f
+        if (!g.volley.cycling(q)) sw *= 0.25f
+        total += sw
+        if (!missile && !wp.bomb) active = true
+    }
+    return if (active) -total else total
+}
+
+/**
+ * Fighter [fk]'s reach in [a]'s threat evaluator (the entry's class(), _c57.java:683-716, RC7): its longest weapon's
+ * range + 150 (+250 vs a front shield) + the projectile's fade (not beams, poorly guided missiles or bombs), at least
+ * 300 as for ships ([threatEntry]).
+ */
+internal fun VanillaSim.fighterReach(a: Agent, fk: Int): Float {
+    val ws = gunByFighterShip[fk]?.shooter?.weapons ?: return 300f
+    val extra = 150f + if (a.def?.shield == ShieldKind.FRONT) 250f else 0f
+    var reach = 0f
+    for (wp in ws) {
+        val beam = wp.mode == FireMode.BEAM || wp.mode == FireMode.BURST_BEAM
+        val poor = wp.missile != null && (wp.noAim || wp.aimHint == 1)
+        if (poor || wp.bomb) continue
+        reach = max(reach, wp.range + extra + if (!beam && wp.fadeRange > 0f) wp.fadeRange else 0f)
+    }
+    return max(reach, 300f)
 }
 
 /** C.java's armor reduction (B.computeDamageMultiplier): hit / (hit + armor), at least 15 %. */
