@@ -383,7 +383,7 @@ private fun VanillaSim.fighterThreat(a: Agent, vs: VsState): Float {
 internal fun armorReduction(hit: Float, armor: Float): Float = 1f - min(armor / max(1e-3f, armor + hit), 0.85f)
 
 /**
- * C.java's weapon scan (C.java:706-947, RC7): hostile ships within [range], not down longer than [look], their
+ * C.java's weapon scan (C.java:706-947, RC7): hostile ships and fighters within [range], not down longer than [look], their
  * weapons (firing ones, or all when [assumeFiring]; missiles only with [missiles]) in range (+150 non-beam) + radii
  * that point at [a] and lie in the [arc] around [facing] seen from [a]: their sustained DPS by damage type into
  * [VsState.dps] (in [burst] mode a shot's damage over min(refire, [look]), x the share of [look] left after the
@@ -398,17 +398,31 @@ internal fun VanillaSim.weaponScan(a: Agent, vs: VsState, time: Float, facing: F
         val g = gunFor(e) ?: continue
         val brg = angleOf(a.body.x - e.body.x, a.body.y - e.body.y)
         if (arc < 360f && abs(shortestRotation(facing, normalizeAngle(brg + 180f))) > (arc + 2f * angDeg(a, d) + e.ship.maxTurnRate * look) / 2f) continue
-        scanWeapons(a, e, g, d, brg, vs, time, look, assumeFiring, burst, missiles)
+        scanWeapons(a, g, e.ship.collisionRadius, max(e.overloadLeft(), e.ventLeft()), e.ship.maxTurnRate, e.body.facing,
+            d, brg, vs, time, look, assumeFiring, burst, missiles)
+    }
+    // fighters too: vanilla's scan walks every Ship object not a hulk and not its own side (C.java:726-735, RC7)
+    val fs = fighterList
+    for (fk in fs.indices) {
+        val f = fs[fk]
+        if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
+        val d = length(a.body.x - f.body.x, a.body.y - f.body.y)
+        if (d > range) continue
+        val g = gunByFighterShip[fk] ?: continue
+        val brg = angleOf(a.body.x - f.body.x, a.body.y - f.body.y)
+        if (arc < 360f && abs(shortestRotation(facing, normalizeAngle(brg + 180f))) > (arc + 2f * angDeg(a, d) + f.ship.maxTurnRate * look) / 2f) continue
+        scanWeapons(a, g, f.ship.collisionRadius, 0f, f.ship.maxTurnRate, f.body.facing, d, brg, vs, time, look, assumeFiring, burst, missiles)
     }
 }
 
 private fun angDeg(a: Agent, d: Float) = Math.toDegrees((a.ship.collisionRadius / max(1f, d)).toDouble()).toFloat()
 
-private fun VanillaSim.scanWeapons(a: Agent, e: Agent, g: VanillaSim.Gun, d: Float, brg: Float, vs: VsState,
+/** One shooter's weapons for [weaponScan]: its radius [eR], seconds down [eDown], turn rate [eTurn] and facing [eFacing]. */
+private fun VanillaSim.scanWeapons(a: Agent, g: VanillaSim.Gun, eR: Float, eDown: Float, eTurn: Float, eFacing: Float,
+                                   d: Float, brg: Float, vs: VsState,
                                    time: Float, look: Float, assumeFiring: Boolean, burst: Boolean, missiles: Boolean) {
     val ws = g.shooter.weapons
-    val radii = a.ship.collisionRadius + e.ship.collisionRadius
-    val eDown = max(e.overloadLeft(), e.ventLeft())
+    val radii = a.ship.collisionRadius + eR
     val angD = 2f * angDeg(a, d)
     for (q in ws.indices) {
         val wp = ws[q]
@@ -426,9 +440,9 @@ private fun VanillaSim.scanWeapons(a: Agent, e: Agent, g: VanillaSim.Gun, d: Flo
         var share = 1f; var t = look
         if (look > 0f && !firing) { share = max(0f, 1f - flight / look); t = max(0f, look - flight) }
         val poor = wp.missile != null && (wp.noAim || wp.aimHint == 1)
-        val turn = 0.5f * (e.ship.maxTurnRate * t + wp.turnRate * t)
-        if (!poor && !weaponPointsAt(g, q, e.body.facing, brg, (angD + turn) / 2f)) continue
-        if (!poor && abs(shortestRotation(normalizeAngle(e.body.facing + wp.slotAngle), brg)) > (wp.arc + angD + e.ship.maxTurnRate * t) / 2f) continue
+        val turn = 0.5f * (eTurn * t + wp.turnRate * t)
+        if (!poor && !weaponPointsAt(g, q, eFacing, brg, (angD + turn) / 2f)) continue
+        if (!poor && abs(shortestRotation(normalizeAngle(eFacing + wp.slotAngle), brg)) > (wp.arc + angD + eTurn * t) / 2f) continue
         val cdLeft = g.volley.cooldownLeft(q)
         val since = wp.cooldown - cdLeft
         if (cdLeft > t && since > flight * 1.25f) continue
