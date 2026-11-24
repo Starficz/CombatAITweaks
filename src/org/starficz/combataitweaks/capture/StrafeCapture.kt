@@ -24,7 +24,8 @@ import org.starficz.combataitweaks.sim.model.StrafeState
  * Main thread only.
  */
 internal object StrafeCapture {
-    private class Shape(
+    /** The maneuver's fields by type, in declaration order (read by dev tooling for the trace's extra fields too). */
+    internal class Shape(
         val floats: List<ReflectionUtils.ReflectedField>,
         val bools: List<ReflectionUtils.ReflectedField>,
         val trackers: List<ReflectionUtils.ReflectedField>,
@@ -55,22 +56,28 @@ internal object StrafeCapture {
         return Shape(floats, bools, trackers, ships)
     }
 
-    /** The ship's AI's current maneuver's class name (simple; obfuscated for some), "" none or not vanilla's AI. */
-    fun maneuverName(ship: ShipAPI): String =
-        runCatching { (ship.shipAI as? BasicShipAI)?.currentManeuver?.javaClass?.simpleName }.getOrNull() ?: ""
-
-    /** BasicShipAI's avoidingCollision (BasicShipAI.java:359-366: the maneuver doesn't steer this frame); false not vanilla's AI. */
-    fun avoidingCollision(ship: ShipAPI): Boolean =
-        runCatching { (ship.shipAI as? BasicShipAI)?.isAvoidingCollision }.getOrNull() == true
-
-    /** [ship]'s strafe state now, times in engine seconds by [timeMult]; null: not strafing, or the capture is off. */
-    fun of(ship: ShipAPI, timeMult: Float): StrafeState? {
+    /**
+     * [ship]'s strafe maneuver and its [Shape] now; null: not strafing, or the capture is off. The dev tooling's seam for
+     * the fields no sim reads (the trace's `td`, `ta`, `si`, `oi`).
+     */
+    internal fun current(ship: ShipAPI): Pair<Any, Shape>? {
         if (broken) return null
         val ai = ship.shipAI as? BasicShipAI ?: return null
         return runCatching {
             val m = ai.currentManeuver as? StrafeTargetManeuverV2 ?: return null
             val s = shape ?: shapeOf(m.javaClass)?.also { shape = it }
                 ?: run { switchOff("${m.javaClass.name}'s fields don't match the shape"); return null }
+            Pair<Any, Shape>(m, s)
+        }.getOrElse { switchOff(it.toString()); null }
+    }
+
+    /**
+     * [ship]'s strafe state now, times in engine seconds by [timeMult]; null: not strafing, or the capture is off. Only
+     * the fields the sim reads: the turn override, turn-to-armor and the trackers' intervals stay at their defaults.
+     */
+    fun of(ship: ShipAPI, timeMult: Float): StrafeState? {
+        val (m, s) = current(ship) ?: return null
+        return runCatching {
             val tm = if (timeMult > 0f) timeMult else 1f
             fun fl(k: Int) = s.floats[k].get(m) as Float
             fun b(k: Int) = s.bools[k].get(m) as Boolean
@@ -81,13 +88,10 @@ internal object StrafeCapture {
                 targetId = (s.ships[1].get(m) as? ShipAPI)?.id,
                 side = fl(3),
                 escapeHeading = if (escape >= Float.MAX_VALUE) Float.NaN else escape,
-                turnDir = fl(5),
-                pickFlag = b(6), blockedBehind = b(7), armorCoin = b(16), turnToArmor = b(18), shieldCovers = b(19),
+                pickFlag = b(6), blockedBehind = b(7), armorCoin = b(16), shieldCovers = b(19),
                 slowLeft = slow?.let { it.remaining / tm } ?: -1f,
-                slowInterval = slow?.let { it.intervalDuration / tm } ?: -1f,
                 // the orbit tracker runs at 5x the frame's time (StrafeTargetManeuverV2.java:375)
                 orbitLeft = orbit?.let { it.remaining / 5f / tm } ?: -1f,
-                orbitInterval = orbit?.let { it.intervalDuration / 5f / tm } ?: -1f,
             )
         }.getOrElse { switchOff(it.toString()); null }
     }

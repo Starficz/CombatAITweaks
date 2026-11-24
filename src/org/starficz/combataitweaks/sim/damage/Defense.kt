@@ -75,7 +75,8 @@ class DefenseOutcome(val steps: Int, detail: Boolean = true) {
     /** Of [rawArcMiss], what came from inside the full arc (the shield still unfolding). */
     var rawArcMissUnfold = 0f
     /**
-     * The shield-raise audit (diagnostic, the facing audit's REPLAY_FACINGDUMP): raises in the run by kind
+     * The shield-raise audit (diagnostic, the facing audit's REPLAY_FACINGDUMP; [org.starficz.combataitweaks.sim.SimDebug.diagnostics]
+     * runs only, zero in the game): raises in the run by kind
      * ([RAISE_PRE] nothing landed in the second before, [RAISE_REACTIVE] something did, [RAISE_VENT] within 0.25 s of
      * a vent, [RAISE_OVERLOAD] of an overload, [RAISE_INITIAL] the snapshot's own shield still unfolding), steps with
      * the shield up, and the
@@ -297,7 +298,7 @@ class DefenseResolver(
             }
             if (ownFire != null) ownFire(i, state)
             state.advance(DT * tm)
-            state.auditStep(out)
+            if (org.starficz.combataitweaks.sim.SimDebug.diagnostics) state.auditStep(out)
             if (inInitVent && !state.venting) {
                 inInitVent = false
                 out.initVentEnd = stepEnd
@@ -359,7 +360,7 @@ class DefenseResolver(
             state.potentialFlux += shieldFlux
         }
         val covers = state.shieldCovers(bearing, 0f)
-        state.auditHit(hit, covers, out)
+        if (org.starficz.combataitweaks.sim.SimDebug.diagnostics) state.auditHit(hit, covers, out)
 
         if (covers) {
             val times = out.shieldHitTimes

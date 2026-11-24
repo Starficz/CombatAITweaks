@@ -15,7 +15,7 @@ import java.util.Map;
  * TEST ONLY: reads vanilla ship-AI internals for the battle trace, so the sim's ports of vanilla rules can be checked
  * against the game's own values (the user, 2026-11-18: obfuscated names are fine for testing, as long as the code
  * sits on a separate path and is never switched on in a release mod). This class is in the smoke check mod, which only
- * the test harness loads; CAT itself only offers the empty hook ({@code TraceRecorder.extraShipFields}).
+ * the test harness loads; the local dev mod (cat_devtools, .devtools/catdev) offers the empty hook ({@code org.starficz.catdev.TraceRecorder.extraShipFields}); CAT itself has none.
  *
  * <p>Read by reflection through method handles (the game blocks {@code java.lang.reflect} references in mod code), by
  * member names seen on <b>Starsector 0.98.5a-RC7, Windows</b>. Obfuscated names change between builds and platforms:

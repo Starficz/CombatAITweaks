@@ -30,9 +30,10 @@ $Java = Join-Path $JdkBin 'java.exe'
 if (-not $NoBuild) {
     if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
     New-Item -ItemType Directory -Force -Path "$OutDir\classes" | Out-Null
-    # the pure code (sim packages, config, the planner's logic in plan) and the runner
+    # the pure code (sim packages, config, the planner's logic in plan), the snapshot codec (tools/codec: not shipped)
+    # and the runner
     $sources = @((Join-Path $Project 'src\org\starficz\combataitweaks\sim'), (Join-Path $Project 'src\org\starficz\combataitweaks\config'),
-        (Join-Path $Project 'src\org\starficz\combataitweaks\plan'), (Join-Path $Project 'tools\replay')) |
+        (Join-Path $Project 'src\org\starficz\combataitweaks\plan'), (Join-Path $Project 'tools\codec'), (Join-Path $Project 'tools\replay')) |
         ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Filter *.kt -File } | ForEach-Object { $_.FullName }
     $argFile = Join-Path $OutDir 'kotlinc.args'
     $ktArgs = @('-no-stdlib', '-no-reflect', '-jvm-target', '17', '-api-version', '2.1', '-language-version', '2.2',

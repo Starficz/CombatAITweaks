@@ -26,6 +26,7 @@ import com.fs.starfarer.api.loading.ProjectileWeaponSpecAPI
 import org.json.JSONObject
 import org.lwjgl.util.vector.Vector2f
 import org.starficz.combataitweaks.ReflectionUtils.get
+import org.starficz.combataitweaks.ReflectionUtils.getFieldsMatching
 import org.starficz.combataitweaks.sim.model.ArmorInfo
 import org.starficz.combataitweaks.sim.model.Bonus
 import org.starficz.combataitweaks.sim.model.IN_FLIGHT
@@ -119,6 +120,7 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
     for (id in defenses.keys) shipById[id]?.capturePointDefense()?.let { pointDefense[id] = it }
 
     val missiles = ArrayList<InFlightMissile>()
+    val dev = org.starficz.combataitweaks.CatDevHooks.capture
     for (proj in projectiles) {
         if (proj.isFading || proj.isExpired) continue
         if (proj is MissileAPI) {
@@ -136,8 +138,9 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
             damage = proj.damageAmount, hitStrength = proj.damageAmount, emp = proj.empAmount,
             kind = proj.damageType.toKind(), delivery = Delivery.PROJECTILE, softFlux = proj.damage?.isSoftFlux == true,
             timeLeft = timeLeft, sourceId = proj.source?.id ?: IN_FLIGHT,
-            width = proj.projectileSpec?.width ?: 0f, length = proj.projectileSpec?.length ?: 0f,
-            weaponId = proj.weapon?.id ?: "",
+            // dev-only (no sim reader): filled only when a dev mod captures them (CatDevHooks.capture)
+            width = dev?.shotWidth(proj) ?: 0f, length = dev?.shotLength(proj) ?: 0f,
+            weaponId = dev?.shotWeaponId(proj) ?: "",
         )
     }
     return DamageInputs(shooters, shots, missiles, defenses, rules, pointDefense)
@@ -427,6 +430,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
     if (w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)) return null
     if (w.usesAmmo() && w.ammo <= 0 && w.ammoPerSecond <= 0f) return null
     val spec = w.spec
+    val dev = org.starficz.combataitweaks.CatDevHooks.capture
     val dmg = w.damage ?: return null
     val tm = baseTimeMult()
     val factor = damageFactor(w) * pdBonus(w) / sys.damage.now
@@ -596,10 +600,13 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         noManualFire = w.hasAIHint(WeaponAPI.AIHints.NO_MANUAL_FIRE),
         missileFf = missileSpec != null && CollisionRules.hitsAllies(collisionClass),
         aitAutofire = AitCapture.isEnabled() && AitCapture.isAitAutofire(this, w),
-        projWidth = (spec.projectileSpec as? com.fs.starfarer.api.loading.ProjectileSpecAPI)?.width ?: 0f,
-        projLength = (spec.projectileSpec as? com.fs.starfarer.api.loading.ProjectileSpecAPI)?.length ?: 0f,
-        barrelMode = BarrelCapture.mode(w),
-        barrelIndex = BarrelCapture.index(w),
+        // dev-only (no sim reader; the barrel read is per-weapon reflection): CatDevHooks.capture
+        projWidth = dev?.projWidth(w) ?: 0f,
+        projLength = dev?.projLength(w) ?: 0f,
+        barrelMode = dev?.barrelMode(w) ?: "",
+        barrelIndex = dev?.barrelIndex(w) ?: -1,
+        fuseRange = proximityFuse(w)?.first ?: 0f,
+        fuseRadius = proximityFuse(w)?.second ?: 0f,
     )
 }
 
@@ -691,7 +698,7 @@ private fun buildMissileInfo(spec: MissileSpecAPI, live: MissileAPI?): MissileIn
             com.fs.starfarer.api.impl.combat.SquallOnFireEffect.DAMAGE else 0f,
         spriteW = missileSprite(spec, live)?.first ?: 0f,
         spriteH = missileSprite(spec, live)?.second ?: 0f,
-        hullId = spec.hullSpec?.hullId ?: "",
+        hullId = org.starficz.combataitweaks.CatDevHooks.capture?.missileHullId(spec) ?: "",
     )
 }
 
@@ -854,7 +861,7 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
         sourceId = source?.id ?: IN_FLIGHT,
         spawnX = spawnLocation?.x ?: Float.NaN, spawnY = spawnLocation?.y ?: Float.NaN,
         friendlyFire = CollisionRules.hitsAllies(collisionClass?.name),
-        weaponId = weapon?.id ?: "",
+        weaponId = org.starficz.combataitweaks.CatDevHooks.capture?.missileWeaponId(this) ?: "",
     )
 }
 
@@ -914,9 +921,25 @@ private fun ShipAPI.capturePointDefense(): PointDefense? {
             dps = dpsVsMissiles,
             inaccuracy = if (bestLeading) 1f else (baseK - w.spec.autofireAccBonus).coerceAtLeast(1f),
             fluxPerSecond = derived.sustainedFluxPerSecond,
+            fuseRange = proximityFuse(w)?.first ?: 0f,
+            fuseRadius = proximityFuse(w)?.second ?: 0f,
         )
     }
     return if (list.isEmpty()) null else PointDefense(list, collisionRadius)
+}
+
+/** Weapon spec id -> its projectile's proximity fuse (range, explosion radius), null: none ([SimWeapon.fuseRange]). */
+private val fuseCache = HashMap<String, Pair<Float, Float>?>()
+
+private fun proximityFuse(w: WeaponAPI): Pair<Float, Float>? {
+    val id = w.spec?.weaponId ?: return null
+    if (fuseCache.containsKey(id)) return fuseCache[id]
+    // missiles' fuses are MissileInfo.mineTrigger's; plain projectiles only here
+    val proj = w.spec.projectileSpec as? com.fs.starfarer.api.loading.ProjectileSpecAPI
+    val b = runCatching { proj?.behaviorJSON }.getOrNull()?.takeIf { it.optString("behavior") == "PROXIMITY_FUSE" }
+    val fuse = b?.let { it.optDouble("range", 0.0).toFloat() to (it.optJSONObject("explosionSpec")?.optDouble("radius", 0.0)?.toFloat() ?: 0f) }
+    fuseCache[id] = fuse
+    return fuse
 }
 
 /** A DEM drone firing its payload beam: the remaining ticks, along its facing. */
@@ -1040,7 +1063,7 @@ private fun ShipAPI.toDefense(withModules: Boolean): SimDefense {
         system = activeSystem?.let { captureDefenseSystem(it) },
         value = (fleetMember?.fleetPointCost ?: hullSpec?.fleetPoints ?: 1).toFloat().coerceAtLeast(1f),
         recentDamage = DamageHistory.recent(this),
-        fit = if (withModules) captureFit() else null,
+        fit = if (withModules) org.starficz.combataitweaks.CatDevHooks.capture?.fit(this) else null,
         empTakenMult = emp.taken, empFluxCut = emp.cut, empFixedLevel = emp.fixed,
         dcThreshold = dc?.first ?: -1f, dcMult = dc?.second ?: 1f, dcCooldown = DamageControl.SECONDS_PER_PROC,
         dcSince = dc?.third ?: 3f,
@@ -1056,27 +1079,6 @@ private fun ShipAPI.toDefense(withModules: Boolean): SimDefense {
     )
 }
 
-/** The hull, officer and hullmods ([ShipFit]). */
-private fun ShipAPI.captureFit(): ShipFit {
-    val captain = captain?.takeIf { !it.isDefault }
-    val skills = ArrayList<String>()
-    val elite = ArrayList<String>()
-    captain?.stats?.skillsCopy?.forEach { s ->
-        if (s.level <= 0f) return@forEach
-        val sid = s.skill?.id ?: return@forEach
-        skills += sid
-        if (s.level >= 2f) elite += sid
-    }
-    val v = variant
-    return ShipFit(
-        hullId = hullSpec?.hullId ?: "",
-        officerLevel = captain?.stats?.level ?: 0,
-        personality = captain?.personalityAPI?.id ?: "",
-        skills = skills, eliteSkills = elite,
-        hullmods = v?.hullMods?.toList() ?: emptyList(),
-        sMods = v?.sMods?.toList() ?: emptyList(),
-    )
-}
 
 private class EmpTaken(val taken: Float, val cut: Float, val fixed: Float)
 
@@ -1249,7 +1251,38 @@ private fun ShipAPI.rayCellsFor(armor: ArmorInfo?): IntArray {
 /** A missile's sprite size (width, height): the live missile's sprite, else its hull spec's sprite; null: unknown. */
 private fun missileSprite(spec: MissileSpecAPI, live: MissileAPI?): Pair<Float, Float>? = runCatching {
     live?.spriteAPI?.let { return@runCatching it.width to it.height }
-    val name = spec.hullSpec?.spriteName ?: return@runCatching null
-    val sp = com.fs.starfarer.api.Global.getSettings().getSprite(name) ?: return@runCatching null
-    sp.width to sp.height
+    val hull = spec.hullSpec ?: return@runCatching null
+    MissileSpriteSize.of(hull)
 }.getOrNull()
+
+/**
+ * A missile hull spec's sprite size as vanilla sizes the missile's sprite (entities/Missile.java:267-270, RC7:
+ * getHullSpec().getSpriteSpec(), its size, not the image's: the image size read until 2026-11-24 put the Annihilator
+ * at 10x21 for its spec's 4x18, the Harpoon at 12x26 for 10x22). getSpriteSpec is public on the spec class but not in
+ * the API (invoked by name); the sprite spec (loading/specs/o00O.java) holds 5 floats, in declaration order [0] the
+ * width (`Ô00000`) and [1] the height (`o00000`), set together by Ò00000(w, h). A spec that doesn't match turns the
+ * read off, logged once (null: the size is unknown, 0 in the snapshot). Cached per hull id. Main thread only.
+ */
+private object MissileSpriteSize {
+    private val cache = HashMap<String, Pair<Float, Float>?>()
+    private var broken = false
+
+    fun of(hull: com.fs.starfarer.api.combat.ShipHullSpecAPI): Pair<Float, Float>? {
+        if (broken) return null
+        val id = hull.hullId ?: return null
+        if (cache.containsKey(id)) return cache[id]
+        val size = runCatching {
+            val sprite = org.starficz.combataitweaks.ReflectionUtils.invoke(hull, "getSpriteSpec") ?: return@runCatching null
+            val floats = sprite.javaClass.getFieldsMatching(type = Float::class.javaPrimitiveType)
+                .filter { f -> runCatching { f.get(null) }.isFailure }
+            if (floats.size != 5) error("${sprite.javaClass.name}: ${floats.size} float fields, not 5")
+            (floats[0].get(sprite) as Float) to (floats[1].get(sprite) as Float)
+        }.getOrElse {
+            broken = true
+            Global.getLogger(MissileSpriteSize::class.java).warn("CAT: missile sprite size capture off: $it")
+            null
+        }
+        cache[id] = size
+        return size
+    }
+}

@@ -1100,6 +1100,8 @@ private fun decideEnd(folder: String, time: Float) {
 }
 
 fun main(args: Array<String>) {
+    // the diagnostics the replay's dumps read (detail arrays, shield audit): off in the game
+    org.starficz.combataitweaks.sim.SimDebug.diagnostics = true
     // the sim-budget study (BudgetStudy): the cluster search at 12 / 24 / 48 / 96 sims, the last the reference
     val budget = BudgetStudy("v3plan96s")
     // v3.5: the arms of retired switches went with them (docs/vanilla-ai/retired-switches.md, docs/v3-design.md §14);
@@ -1180,6 +1182,9 @@ fun main(args: Array<String>) {
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.phaseLog = HashMap()
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.attackLog = HashMap()
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.mvLog = HashMap()
+            // the snapshot's game ran under its own tuning: every model's sims run under it (VanillaSim.run applied it
+            // per sim until the dev split; an older snapshot without settings keeps the last one's, as it did)
+            if (s.settings.isNotEmpty()) Tuning.apply(s.settings)
             val forecasts = models.associate { m ->
                 val c0 = cpu.currentThreadCpuTime; val w0 = System.nanoTime()
                 if (m.name == "vanilla-decide") decideBegin()

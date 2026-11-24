@@ -37,6 +37,13 @@ class PdWeapon(
     val fluxPerSecond: Float = 0f,
     /** Turret turn rate while idle ([TurretRate.idle]); 0: [turnRate] (older snapshots). */
     val idleTurnRate: Float = 0f,
+    /**
+     * Its projectile's proximity fuse (the .proj behaviorSpec PROXIMITY_FUSE, ProjectileSpecAPI.getBehaviorJSON: flak_shot
+     * range 35, the dual flak's 15): the fuse range it detonates within, and its explosion's radius
+     * (explosionSpec.radius); 0: no fuse (beams, missiles, plain shots), or older snapshots.
+     */
+    val fuseRange: Float = 0f,
+    val fuseRadius: Float = 0f,
 ) {
     companion object {
         const val BEAM_SPEED = 1e6f

@@ -183,7 +183,8 @@ class VanillaSim(
         val moduleTls = modules.associate { it.id to Timeline(steps) }
         val stepper = def?.let {
             DefenseResolver(it, inputs.rules, tl, omni, moduleTls, spreadHits = true, sources = sourceMods)
-                .Stepper(ShieldPlan.NORMAL, id in snap.cat || SimDebug.detailAll,
+                // the detail arrays and the shield audit are diagnostics: the replay and the tests only, not the game
+                .Stepper(ShieldPlan.NORMAL, (SimDebug.diagnostics && id in snap.cat) || SimDebug.detailAll,
                     if (id in snap.cat) catPolicy.ventAt(id) else NEVER,
                     // the game vents a CAT ship only from Tuning.noFlux (the vent test's gate)
                     Tuning.noFlux,
@@ -648,8 +649,6 @@ class VanillaSim(
     }
 
     fun run(): Map<String, Result> {
-        // a snapshot replay runs under its game's tuning; in the game (no settings) the live tuning stands
-        if (snap.settings.isNotEmpty()) Tuning.apply(snap.settings)
         SimDebug.firedByWeapon.clear()
         if (SimDebug.ship != null) SimDebug.out("  sim: CAT vents now " +
             snap.cat.filter { catPolicy.ventsNow(it) || catPolicy.ventAt(it) <= 0f }.joinToString(",") { it.take(8) } + "; retreat " +

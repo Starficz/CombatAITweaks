@@ -27,10 +27,11 @@ foreach ($f in $Java, $Stdlib, (Join-Path $KotlinHome 'lib\kotlin-compiler.jar')
 if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path "$OutDir\classes" | Out-Null
 
-# pure code: the sim packages, the config and the planner's logic (plan)
+# pure code: the sim packages, the config and the planner's logic (plan), and the snapshot codec (tools/codec, not shipped)
 $sources = @((Join-Path $Project 'src\org\starficz\combataitweaks\sim'),
     (Join-Path $Project 'src\org\starficz\combataitweaks\config'),
     (Join-Path $Project 'src\org\starficz\combataitweaks\plan'),
+    (Join-Path $Project 'tools\codec'),
     (Join-Path $Project 'test')) | ForEach-Object {
     Get-ChildItem -LiteralPath $_ -Recurse -Filter *.kt -File } | ForEach-Object { $_.FullName }
 $argFile = Join-Path $OutDir 'kotlinc.args'

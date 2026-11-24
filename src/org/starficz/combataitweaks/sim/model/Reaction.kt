@@ -16,19 +16,23 @@ import org.starficz.combataitweaks.sim.*
  * automated ships and DO_NOT_BACK_OFF from [VanillaInfo]).
  */
 class BackOffTraits(
-    /** Hard flux level it backs off at against a target its own size. */
-    val base: Float,
+    /**
+     * Hard flux level it backs off at against a target its own size. The sim reads only [crOffset] (the strafe's
+     * thresholds come from [forPersonality] by the ship's personality): the others are no longer captured and keep
+     * these defaults, so older snapshots still decode.
+     */
+    val base: Float = 0.8f,
     /** Lowered this much per hull size the target is larger, ... */
-    val sizeStep: Float,
+    val sizeStep: Float = 0.15f,
     /** ... but not below this. */
-    val floor: Float,
-    val phase: Boolean,
+    val floor: Float = 0.3f,
+    val phase: Boolean = false,
     /** Vanilla raises both thresholds as peak CR runs out (0 while it lasts), a quarter of it for phase ships. */
     val crOffset: Float,
     /** False for AIs that only back off while overloaded or venting (automated ships). */
-    val onFlux: Boolean,
+    val onFlux: Boolean = true,
     /** False with DO_NOT_BACK_OFF: it never backs off. */
-    val atAll: Boolean,
+    val atAll: Boolean = true,
 ) {
     companion object {
         /** Personality values (base, step, floor); unknown personalities get the aggressive ones (latest back-off). */

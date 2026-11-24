@@ -43,6 +43,8 @@ private fun weapon(
 ) = WeaponInfo(group, size, kind, hardpoint, angle, arc, range, forward, true, lowAmmo, pd, pdOnly, dps)
 
 fun main() {
+    // the tests read the sim's diagnostics (DefenseOutcome detail arrays, the shield audit): off in the game
+    SimDebug.diagnostics = true
     kinematics()
     engagement()
     damage()
@@ -97,6 +99,7 @@ fun main() {
     captureGapTests()
     objectivesTests()
     captureFieldsTests()
+    captureClockTests()
     println()
     println("UNIT TESTS: $passed ok, $failed failed")
     if (failed > 0) kotlin.system.exitProcess(1)

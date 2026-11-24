@@ -1,5 +1,6 @@
 package org.starficz.combataitweaks.frame
 
+import org.starficz.combataitweaks.CatDevHooks
 import com.fs.starfarer.api.combat.CombatEngineAPI
 import com.fs.starfarer.api.combat.DamageType
 import com.fs.starfarer.api.combat.ShieldAPI.ShieldType
@@ -113,7 +114,7 @@ class FrameAI(val ship: ShipAPI) {
 
     /** Before vanilla's AI: last frame's commands have been processed, so the audit compares now. */
     fun beforeVanilla() {
-        audit.check(ship)
+        if (CatDevHooks.tracing) audit.check(ship)
         traceMove = "-"
         facing.release()
     }
@@ -143,6 +144,9 @@ class FrameAI(val ship: ShipAPI) {
     var traceVent: String = ""
         private set
 
+    /** Appends to [traceVent] while a dev listener reads it ([CatDevHooks.tracing]). */
+    private fun traceVent(code: String) { if (CatDevHooks.tracing) traceVent += code }
+
     /**
      * For the trace: the shield rule's toggles since the last ship record ([shields]), one letter each, the record
      * clears it ([takeTraceShield]): a raise by `p` predicted fire, `s` a shot passing, `b` a beam on it, `m` a hostile
@@ -163,7 +167,7 @@ class FrameAI(val ship: ShipAPI) {
     private fun vent(engine: CombatEngineAPI) {
         if (shouldVent(engine)) {
             ship.giveCommand(ShipCommand.VENT_FLUX, null, 0)
-            if ("G" !in traceVent) traceVent += "V"   // "G": a greedy vent
+            if (CatDevHooks.tracing && "G" !in traceVent) traceVent += "V"   // "G": a greedy vent
         } else {
             // a block drops every queued command of its type (ours too), so it's only set when not venting
             ship.blockCommandForOneFrame(ShipCommand.VENT_FLUX)
@@ -188,12 +192,12 @@ class FrameAI(val ship: ShipAPI) {
             // fighters that would put a sizeable hit on the armor during the vent (n59: hoplon annihilator rockets
             // landed on venting ships for 4k each, the sim having none of it; agents/greedy59). n60's veto (any
             // missile or fighter in reach) blocked all but one greedy vent; now only what heads for the ship counts
-            if (Tuning.ventVetoes != 0f && ventThreat(engine, ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + Tuning.vetoMargin)) { traceVent += "g"; return false }
-            traceVent += "G"; return true
+            if (Tuning.ventVetoes != 0f && ventThreat(engine, ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + Tuning.vetoMargin)) { traceVent("g"); return false }
+            traceVent("G"); return true
         }
         if (ship.id !in orders.ventOk) return false
         val window = ft.timeToVent + (ship.shield?.unfoldTime ?: 0f) + Tuning.vetoMargin
-        if (Tuning.ventVetoes != 0f && threatened(engine, window)) { traceVent += "v"; return false }
+        if (Tuning.ventVetoes != 0f && threatened(engine, window)) { traceVent("v"); return false }
         return true
     }
 
@@ -320,6 +324,7 @@ class FrameAI(val ship: ShipAPI) {
         // the steering's inputs and output, for the trace: target, its hold range and distance, the desired velocity
         val dist = kotlin.math.hypot(tgt.location.x - ship.location.x, tgt.location.y - ship.location.y)
         pursuitFlags(Steer.pursuing(!retreat, dist, view.view.reach[self], tgt.collisionRadius))
+        if (!CatDevHooks.tracing) return
         val sysOrd = orders.sysOrder[ship.id]
         val sysTag = if (sysOrd != null && sysOrd.action != SysAction.HOLD) {
             if (sysOrd.action == SysAction.TURN_AND_BURN && !sysOrd.heading.isNaN()) " sys=t%.0f".format(sysOrd.heading)
@@ -621,10 +626,11 @@ class FrameAI(val ship: ShipAPI) {
         val up = !bleed && (CatShield.held(shield.isOn, now - raisedAt) ||
             threatKind(engine, window).also { why = it } != NO_THREAT ||
             predictedFire(engine, window).also { if (it) why = 'p' })
-        if (bleed) traceVent += "B"
-        if (up && shield.isOff) { shield.toggleOn(); raisedAt = now; traceShield.append(why) }
-        else if (!up && shield.isOn) { shield.toggleOff(); traceShield.append('d') }
-        audit.wantShield = up
+        val tracing = CatDevHooks.tracing
+        if (bleed && tracing) traceVent += "B"
+        if (up && shield.isOff) { shield.toggleOn(); raisedAt = now; if (tracing) traceShield.append(why) }
+        else if (!up && shield.isOn) { shield.toggleOff(); if (tracing) traceShield.append('d') }
+        if (tracing) audit.wantShield = up
     }
 
     /**

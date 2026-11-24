@@ -487,6 +487,13 @@ class SimWeapon(
      */
     val barrelMode: String = "",
     val barrelIndex: Int = -1,
+    /**
+     * Its projectile's proximity fuse (the .proj behaviorSpec PROXIMITY_FUSE, ProjectileSpecAPI.getBehaviorJSON: flak_shot
+     * range 35, the dual flak's 15): the fuse range it detonates within, and its explosion's radius
+     * (explosionSpec.radius); 0: no fuse (beams, missiles, plain shots), or older snapshots.
+     */
+    val fuseRange: Float = 0f,
+    val fuseRadius: Float = 0f,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else
@@ -651,7 +658,8 @@ class AttackPlan(
     val usesFlux: Boolean = false,
     /**
      * The module's time firing at one target (õo0000; sharpens its lead's accuracy, AAM.java:170-190), the time since it
-     * last fired (øo0000) and that target's id; the alternating trigger timer (private.super).
+     * last fired (øo0000) and that target's id; the alternating trigger timer (private.super). No sim reader for
+     * [offTarget] and [onTargetId]: no longer captured (defaults), kept so older snapshots decode.
      */
     val onTarget: Float = 0f,
     val offTarget: Float = 0f,

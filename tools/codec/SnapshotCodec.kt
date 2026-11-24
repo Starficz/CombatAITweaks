@@ -307,13 +307,13 @@ object SnapshotCodec {
     }
 
     fun decBackOffTraits(o: JObj): BackOffTraits = BackOffTraits(
-        base = o.f("base"),
-        sizeStep = o.f("sizeStep"),
-        floor = o.f("floor"),
-        phase = o.b("phase"),
+        base = if (o.has("base")) o.f("base") else 0.8f,
+        sizeStep = if (o.has("sizeStep")) o.f("sizeStep") else 0.15f,
+        floor = if (o.has("floor")) o.f("floor") else 0.3f,
+        phase = if (o.has("phase")) o.b("phase") else false,
         crOffset = o.f("crOffset"),
-        onFlux = o.b("onFlux"),
-        atAll = o.b("atAll"),
+        onFlux = if (o.has("onFlux")) o.b("onFlux") else true,
+        atAll = if (o.has("atAll")) o.b("atAll") else true,
     )
 
     fun encSimParams(w: JsonW, x: SimParams) {
@@ -497,6 +497,8 @@ object SnapshotCodec {
         w.key("projLength"); w.num(x.projLength)
         w.key("barrelMode"); w.str(x.barrelMode)
         w.key("barrelIndex"); w.int(x.barrelIndex)
+        w.key("fuseRange"); w.num(x.fuseRange)
+        w.key("fuseRadius"); w.num(x.fuseRadius)
         w.endObj()
     }
 
@@ -577,6 +579,8 @@ object SnapshotCodec {
         projLength = if (o.has("projLength")) o.f("projLength") else 0f,
         barrelMode = if (o.has("barrelMode")) o.s("barrelMode") else "",
         barrelIndex = if (o.has("barrelIndex")) o.i("barrelIndex") else -1,
+        fuseRange = if (o.has("fuseRange")) o.f("fuseRange") else 0f,
+        fuseRadius = if (o.has("fuseRadius")) o.f("fuseRadius") else 0f,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -1273,6 +1277,8 @@ object SnapshotCodec {
         w.key("inaccuracy"); w.num(x.inaccuracy)
         w.key("fluxPerSecond"); w.num(x.fluxPerSecond)
         w.key("idleTurnRate"); w.num(x.idleTurnRate)
+        w.key("fuseRange"); w.num(x.fuseRange)
+        w.key("fuseRadius"); w.num(x.fuseRadius)
         w.endObj()
     }
 
@@ -1289,6 +1295,8 @@ object SnapshotCodec {
         inaccuracy = o.f("inaccuracy"),
         fluxPerSecond = if (o.has("fluxPerSecond")) o.f("fluxPerSecond") else 0f,
         idleTurnRate = if (o.has("idleTurnRate")) o.f("idleTurnRate") else 0f,
+        fuseRange = if (o.has("fuseRange")) o.f("fuseRange") else 0f,
+        fuseRadius = if (o.has("fuseRadius")) o.f("fuseRadius") else 0f,
     )
 
     fun encVanillaInfo(w: JsonW, x: VanillaInfo) {
@@ -1300,6 +1308,7 @@ object SnapshotCodec {
         w.key("projectileSpeed"); w.num(x.projectileSpeed)
         w.key("automated"); w.bool(x.automated)
         w.key("flags"); run { w.beginArr(); for (e in x.flags) { w.str(e) }; w.endArr() }
+        w.key("flagLeft"); w.floats(x.flagLeft)
         w.key("phase"); x.phase.let { n -> if (n == null) w.nul() else { encPhaseInfo(w, n) } }
         w.key("sysThreatAmount"); w.num(x.sysThreatAmount)
         w.key("sysThreatRange"); w.num(x.sysThreatRange)
@@ -1336,6 +1345,8 @@ object SnapshotCodec {
         w.key("aitHullmods"); run { w.beginArr(); for (e in x.aitHullmods) { w.str(e) }; w.endArr() }
         w.key("burnAi"); x.burnAi.let { n -> if (n == null) w.nul() else { encBurnAiState(w, n) } }
         w.key("maneuver"); w.str(x.maneuver)
+        w.key("maneuverElapsed"); w.num(x.maneuverElapsed)
+        w.key("maneuverDuration"); w.num(x.maneuverDuration)
         w.key("avoidingCollision"); w.bool(x.avoidingCollision)
         w.key("strafe"); x.strafe.let { n -> if (n == null) w.nul() else { encStrafeState(w, n) } }
         w.endObj()
@@ -1349,6 +1360,7 @@ object SnapshotCodec {
         projectileSpeed = o.f("projectileSpeed"),
         automated = o.b("automated"),
         flags = o.arr("flags").map { it as String },
+        flagLeft = if (o.has("flagLeft")) o.floats("flagLeft") else FloatArray(0),
         phase = if (o.has("phase")) (if (o.isNull("phase")) null else decPhaseInfo(o.obj("phase"))) else null,
         sysThreatAmount = if (o.has("sysThreatAmount")) o.f("sysThreatAmount") else -1f,
         sysThreatRange = if (o.has("sysThreatRange")) o.f("sysThreatRange") else 0f,
@@ -1385,6 +1397,8 @@ object SnapshotCodec {
         aitHullmods = if (o.has("aitHullmods")) o.arr("aitHullmods").map { it as String } else emptyList(),
         burnAi = if (o.has("burnAi")) (if (o.isNull("burnAi")) null else decBurnAiState(o.obj("burnAi"))) else null,
         maneuver = if (o.has("maneuver")) o.s("maneuver") else "",
+        maneuverElapsed = if (o.has("maneuverElapsed")) o.f("maneuverElapsed") else -1f,
+        maneuverDuration = if (o.has("maneuverDuration")) o.f("maneuverDuration") else -1f,
         avoidingCollision = if (o.has("avoidingCollision")) o.b("avoidingCollision") else false,
         strafe = if (o.has("strafe")) (if (o.isNull("strafe")) null else decStrafeState(o.obj("strafe"))) else null,
     )
@@ -1563,7 +1577,7 @@ object SnapshotCodec {
         angleAtOn = o.f("angleAtOn"),
         blockedAtOn = o.b("blockedAtOn"),
         steady = o.f("steady"),
-        checkClock = o.f("checkClock"),
+        checkClock = if (o.has("checkClock")) o.f("checkClock") else -1f,
         dashSpeed = o.f("dashSpeed"),
     )
 
@@ -1621,11 +1635,11 @@ object SnapshotCodec {
         targetId = (if (o.isNull("targetId")) null else o.s("targetId")),
         side = o.f("side"),
         escapeHeading = o.f("escapeHeading"),
-        turnDir = o.f("turnDir"),
+        turnDir = if (o.has("turnDir")) o.f("turnDir") else 0f,
         pickFlag = o.b("pickFlag"),
         blockedBehind = o.b("blockedBehind"),
         armorCoin = o.b("armorCoin"),
-        turnToArmor = o.b("turnToArmor"),
+        turnToArmor = if (o.has("turnToArmor")) o.b("turnToArmor") else false,
         shieldCovers = o.b("shieldCovers"),
         slowLeft = if (o.has("slowLeft")) o.f("slowLeft") else -1f,
         slowInterval = if (o.has("slowInterval")) o.f("slowInterval") else -1f,
