@@ -129,19 +129,21 @@ private fun VanillaSim.clusterCand(a: Agent, e: Agent) = e.owner != a.owner && e
 /**
  * pickManeuver's fallbacks when the cluster picker has no say (BasicShipAI.java:878-920, RC7; OO0O.java:655-786): a
  * cruiser or capital takes the nearest enemy cruiser / capital (not an AVOID task's target: N.java:220-261, 648-675)
- * within its longest range + 500; then a frigate the nearest enemy, the others the nearest enemy destroyer or bigger at
- * any range; then the nearest enemy.
+ * within its longest range + 500; then a frigate the nearest enemy, the others the nearest enemy not an AVOID task's
+ * target, any size, at any range; then the nearest enemy.
  */
 internal fun VanillaSim.fallbackTarget(a: Agent): Int {
     val big = a.ship.hullClass == HullClass.CRUISER || a.ship.hullClass == HullClass.CAPITAL
+    // (the AVOID filter lets a retreating ship or one with an escort order take them)
+    val skip = if (a.retreatOrder || orderEscortee(a) >= 0) null else avoided(a.owner)
     if (big) {
-        // (the AVOID filter lets a retreating ship or one with an escort order take them)
-        val skip = if (a.retreatOrder || orderEscortee(a) >= 0) null else avoided(a.owner)
         val e = nearestEnemy(a, 4, skip)
         val reach = a.shooter?.maxRange ?: a.ship.weaponReach
         if (e >= 0 && dist(a, agents[e]) <= reach + 500f) return e
     }
-    if (a.ship.hullClass != HullClass.FRIGATE) { val e = nearestEnemy(a, 3); if (e >= 0) return e }
+    // the others: the nearest non-fighter enemy of any size, AVOID-filtered (OO0O.String(ship, true), OO0O.java:624-653,
+    // RC7). Not "destroyer or bigger": a destroyer fighting a lone frigate switched to a cruiser 3,400 away (n vv2 seed 1)
+    if (a.ship.hullClass != HullClass.FRIGATE) { val e = nearestEnemy(a, 0, skip); if (e >= 0) return e }
     return nearestEnemy(a, 0)
 }
 
@@ -1388,7 +1390,7 @@ internal fun VanillaSim.sampleStats(a: Agent, time: Float) {
 /**
  * Vanilla's behaviour module, stalled outside range (N.java:227-235, RC7; every 0.25-0.75 s): a ship that hasn't backed
  * off for 5 s (BACKING_OFF mean < 0.01) with its nearest enemy's range neither closing nor opening (slope in (-2, 5) per
- * s), and its target beyond its guns (max gun range + the target's radius + 0.75 x its own + 100)
+ * s), and its target beyond its reach (its longest weapon's range, missiles included, + the target's radius + 0.75 x its own + 100)
  * but within 3000, backs off for 1-6 s (BACK_OFF).
  */
 internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
@@ -1402,7 +1404,9 @@ internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
     val slope = a.nearestHist.slope(5f)
     if (slope <= -2f || slope >= 5f) return
     val t = agents[a.target]
-    val range = (a.ranges?.maxGun ?: 0f) + t.ship.collisionRadius + 0.75f * a.ship.collisionRadius + 100f
+    // the attack module's longest range of any weapon with ammo, missiles included (AttackAIModule.java:1767-1812,
+    // 2038, RC7), not the longest gun: an Enforcer with 2,400 missiles never stalls at 1,300 (vv2 seed 1)
+    val range = (a.ranges?.maxRange ?: 0f) + t.ship.collisionRadius + 0.75f * a.ship.collisionRadius + 100f
     val d = dist(a, t)
     if (d > range && d < 3000f) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f + 5f * (h * 7919 and 0xFFFF) / 65535f)
 }
