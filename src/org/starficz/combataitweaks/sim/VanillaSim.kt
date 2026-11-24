@@ -771,6 +771,7 @@ class VanillaSim(
             }
             best >= 0 && missileSims[best].zapNearest(x, y, reach).also { if (it) liveAt = -1 }
         }
+        forEachHostileMissile = { a, v -> for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) missileSims[mk].forEachLive(v) }
         missileImminent = { a, tLook, out ->
             out[0] = Float.NaN; out[1] = 0f
             val front = a.def?.shield == ShieldKind.FRONT
@@ -1278,6 +1279,8 @@ class VanillaSim(
     internal var missileZap: (own: Int, x: Float, y: Float, reach: Float) -> Boolean = { _, _, _, _ -> false }
     /** Hostile live missiles: missileDir's candidate for a ship ([MissileSim.imminent]: out[0] bearing, out[1] score); set by [run]. */
     internal var missileImminent: (Agent, Float, FloatArray) -> Unit = { _, _, _ -> }
+    /** Every live hostile missile flying at the agent's side ([MissileSim.forEachLive]); set by [run]. */
+    internal var forEachHostileMissile: (Agent, LiveMissileVisitor) -> Unit = { _, _ -> }
     /** Hostile live missiles' damage within a range of a ship; set by [run]. */
     internal var missileDamageNear: (Agent, Float) -> Float = { _, _ -> 0f }
     /** A flare cloud at (x, y) for side own ([MissileSim.decoy]); set by [run]. */
