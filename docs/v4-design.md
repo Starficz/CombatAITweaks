@@ -297,6 +297,63 @@ Unchanged in what it owns (steering, shields, vent execution, weapons each frame
 - it reads the goal for movement between fights (`TRANSIT`, `HOLD_AREA`, `ESCORT`, `RETREAT`);
 - it keeps reacting to what only it can see this frame (a missile about to hit, a shield flip).
 
+### 8.1 Learned micro-controller (decided 2026-11-24)
+
+The frame AI's low-level control becomes a learned policy instead of hand rules or a vanilla-maneuver override.
+- **Outputs per frame (small set):**
+  - engine commands: accelerate, backwards, strafe left/right, turn left/right, decelerate;
+  - shield on/off and facing;
+  - system use;
+  - vent;
+  - fire groups.
+- **Inputs:**
+  - the ship and field state;
+  - the time in the current state, maneuver elapsed/duration, AI flag expiries;
+  - the planner's forecast: incoming damage by direction and time, salvo arrivals, overload timing, enemy positions
+    at +2-4 s.
+- **One controller.** The same policy runs in the frame AI and in the sim.
+
+**Noise, and how each kind is handled:**
+1. **Vanilla's own randomness:** the same state can lead to different actions. The model predicts calibrated
+   probabilities, not an argmax. The ceiling on imitation accuracy is the sim-vs-sim decision agreement under other
+   salts.
+2. **Noisy forecast features:** a single sim draw has a wide spread. Run the K shared salts and feed each forecast
+   feature as mean and spread; the spread is itself an uncertainty input.
+3. **Correlated frames:** many frames hold few decisions.
+   - Validate with group k-fold by seed and battle, never by frame.
+   - Sample at decision points, or model switching directly (the hazard model below).
+   - Include the time in the current state as an input.
+
+**Techniques, in order of value:**
+- **Gradient-boosted trees (LightGBM/XGBoost), one head per output:** classifiers for the discrete outputs,
+  regressors for the continuous ones (Huber loss). They suit vanilla's if/else thresholds and missing features; use
+  monotonic constraints where the sign is known (more incoming flux never lowers P(shield on)).
+- **Hazard formulation for switches:** predict P(switch this frame | state, time in state) instead of the state
+  itself. This targets the decision-diff finding that the sim changes its mind where reality holds.
+- **Regularised logistic regression with spline features:** the baseline. If the boosted trees don't clearly beat
+  it, the features are the problem.
+- **Shallow decision trees (depth 4-6) as rule extraction** on vanilla's decisions. They feed the fidelity loop too:
+  where the tree's rule differs from the sim's code, there's a mimic bug.
+- **Feature analysis:**
+  - permutation importance and SHAP on the boosted models;
+  - partial-dependence plots;
+  - a feature that is too good usually leaks the future.
+- **Bagging and ensembles** (random forests, seed-averaged boosted models) to cut variance under label noise.
+
+**Pipeline:**
+1. The PatchLib decision logger (`.devtools/decisionlog`, local only) records vanilla's per-frame commands and the
+   feature vector; the sim mimic gives the same for free.
+2. Behaviour cloning: a baseline that matches vanilla.
+3. Improvement with sim labels:
+   - advantage-weighted regression, with samples weighted by sim-estimated advantage over the other actions;
+   - fitted Q iteration with trees (tree-based batch RL; Ernst et al. 2005) for the small action set;
+   - cross-entropy method for the controller's few tunable parameters.
+4. Candidates are always compared under common random numbers (the same salts). That is the biggest variance cut and
+   matters more than the learner.
+
+No GPU is needed at this data size. The vanilla mimic stays the baseline to beat; v4's search keeps choosing the
+intents and parameters.
+
 ## 9. Sim and capture work
 
 | Need | Where | Notes |
