@@ -206,20 +206,21 @@ class VanillaSim(
         /** DELAY_STRIKE_FIRE set by its disruptor / entropy amplifier AI (sim time; the attack module may read it). */
         var delayStrikeFireUntil = -1f
         /** Its damper field (systems.md §3); null: none. */
-        val damper = ship.system?.takeIf { isDamper(it) }?.let { Damper(it) }
+        // (or its phase slot's: the Vanguard's damper beside its burn drive, SimShip.slotSystem)
+        val damper = (ship.system?.takeIf { isDamper(it) } ?: ship.slotSystem?.takeIf { isDamper(it) })?.let { Damper(it, slot = it !== ship.system) }
         /** Its fortress shield (FortressShield.kt); null: none. KEEP_SHIELDS_ON from its AI until (sim time). */
         val fortress = ship.system?.takeIf { isFortress(it) }?.let { Fortress(it, phase) }
         var keepShieldsUntil = -1f
         /** Its phase displacer (systems.md §10) or phase teleporter; null: none. */
         val disp = ship.system?.takeIf { isDisplacer(it) || isTeleporter(it) }?.let { Displacer(it, phase) }
         /** Its mobility system under the per-system model ([MobilityRun]); null: none. */
-        val mob = ship.system?.let { s -> mobilityKind(s)?.let { MobilityRun(s, it, phase) } }
+        val mob = ship.system?.let { s -> mobilityKind(s)?.let { MobilityRun(s, it, phase).also { r -> r.resume(info?.burnAi) } } }
         /** ~5 s averages for the jets AI: the share of time backing off, the hard flux level's slope (per second). */
         var backOffAvg = 0f
         var hardSlope = 0f
         var lastHardLvl = ship.hardFluxLevel
         /** Seconds its angular velocity has stayed under max(5, turn acceleration / 2) (the burn AI's `settled`). */
-        var settledFor = 0f
+        var settledFor = info?.burnAi?.steady ?: 0f
         /** The burn drive is holding its shield down (noShield). */
         var mobShieldHeld = false
 

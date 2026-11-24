@@ -107,7 +107,7 @@ internal fun disabledWeight(a: Agent): Float {
     return dis + st.engineDisabledShare * all
 }
 
-private fun VanillaSim.roll(a: Agent, salt: String, time: Float) = (hash(a.id + salt + (time * 8f).toInt()) % 1000) / 1000f
+private fun VanillaSim.roll(a: Agent, salt: String, time: Float) = rnd(a.id + salt + (time * 8f).toInt())
 
 // ------------------------------------------------------------------------------------------------ support systems
 
@@ -213,7 +213,7 @@ internal fun VanillaSim.fighterFlares(f: Fighter, s: SupportSystem, time: Float)
     s.regen(DT)
     flareCloud(f.ship.owner, f.body.x, f.body.y, f.ship.collisionRadius, s, time)
     if (time < s.nextEval) return
-    s.nextEval = time + 0.25f + 0.25f * ((hash(f.ship.id + (time * 8f).toInt()) % 1000) / 1000f)
+    s.nextEval = time + 0.25f + 0.25f * (rnd(f.ship.id + (time * 8f).toInt()))
     if (!s.ready(time)) return
     var best: Agent? = null; var bestD = 1000f
     for (e in agents) {

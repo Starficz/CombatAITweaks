@@ -134,7 +134,8 @@ fun isDamper(info: SystemInfo) = if (info.aiType.isNotEmpty()) info.aiType == "D
  * DamperFieldOmegaStats' x0.5 for every size); the spec's restrictions (damper: no shield, vent or firing;
  * damper_omega fires).
  */
-class Damper(val info: SystemInfo) {
+/** [slot]: the ship's phase-slot system ([SimShip.slotSystem]), not its ship system: its uses aren't the system's. */
+class Damper(val info: SystemInfo, val slot: Boolean = false) {
     val maxCharges = if (info.maxCharges in 1..99) info.maxCharges else 2
     private val regen = if (info.regen > 0f) info.regen else 0.05f
     var charges = (if (info.charges in 0..99) info.charges.toFloat() else maxCharges.toFloat()) + info.regenProgress.coerceIn(0f, 0.999f)
