@@ -99,6 +99,39 @@ class V4BackDiag(private val pool: ExecutorService?, private val out: PrintWrite
         }
     }
 
+    /** [s] with [id] flown by the vanilla mimic (out of CAT's set). */
+    private fun without(s: Snapshot, id: String) = Snapshot(s.time, s.ships, s.params, s.targetingRadius, s.ownTargetRadius, s.inputs,
+        s.cat.filterTo(LinkedHashSet()) { it != id }, s.extraDefenses, s.extraPointDefense, s.settings, s.vanilla, s.mapHalfW, s.mapHalfH,
+        s.obstacles, s.avoid0, s.avoid1, s.aitSettings)
+
+    /**
+     * The press stance's own quality: each backing ship flown by vanilla's AI (the mimic) instead of backing off, against
+     * the published intents, 10 s and 20 s. One line per ship, "vflown": 1.
+     */
+    private fun vanillaFlown(snap: Snapshot, long: Snapshot, opts: Options, d4: Decision, backs: List<String>) {
+        val jobs = ArrayList<() -> Run>()
+        for (id in backs) for (sn in listOf(snap, long)) {
+            val t = sn === snap
+            for (s in salts) jobs += { sim(opts, sn, d4.intents, s, id, t) }
+            val v = without(sn, id)
+            for (s in salts) jobs += { sim(opts, v, d4.intents, s, id, t) }
+        }
+        val p = pool
+        val res = if (p == null) jobs.map { it() } else jobs.map { j -> p.submit(Callable { j() }) }.map { it.get() }
+        val k = salts.size
+        for ((q, id) in backs.withIndex()) {
+            fun blk(i: Int) = res.subList(q * 4 * k + i * k, q * 4 * k + (i + 1) * k)
+            fun d(f: (Run) -> Double, x: List<Run>, y: List<Run>) = (0 until k).sumOf { f(y[it]) - f(x[it]) } / k
+            fun mn(f: (Run) -> Double, x: List<Run>) = x.sumOf(f) / k
+            val a10 = blk(0); val v10 = blk(1); val a20 = blk(2); val v20 = blk(3)
+            out.println(("{\"t\":%.2f,\"vflown\":1,\"id\":\"%s\",\"dFleet\":%.1f,\"dSym\":%.1f,\"dShip\":%.1f,\"dDealt\":%.1f,\"dCost\":%.1f," +
+                "\"dFleet20\":%.1f,\"dSym20\":%.1f,\"dDealt20\":%.1f,\"dCost20\":%.1f,\"rawA\":%.0f,\"rawV\":%.0f,\"hitA\":%.0f,\"hitV\":%.0f,\"inV\":%.2f}").format(
+                snap.time, id, d({ it.fleet }, a10, v10), d({ it.sym }, a10, v10), d({ it.shipV }, a10, v10), d({ it.dealt }, a10, v10),
+                d({ it.cost }, a10, v10), d({ it.fleet }, a20, v20), d({ it.sym }, a20, v20), d({ it.dealt }, a20, v20), d({ it.cost }, a20, v20),
+                mn({ it.raw }, a10), mn({ it.raw }, v10), mn({ it.dealtRaw }, a10), mn({ it.dealtRaw }, v10), mn({ it.inReach }, v10)))
+        }
+    }
+
     fun run(snap: Snapshot, opts: Options, d4: Decision) {
         val backs = d4.intents.filter { it.value.stance == Stance.BACK }.keys.sorted()
         if (backs.isEmpty()) return
@@ -106,6 +139,7 @@ class V4BackDiag(private val pool: ExecutorService?, private val out: PrintWrite
             snap.inputs, snap.cat, snap.extraDefenses, snap.extraPointDefense, snap.settings, snap.vanilla, snap.mapHalfW, snap.mapHalfH,
             snap.obstacles, snap.avoid0, snap.avoid1, snap.aitSettings)
         joint(snap, long, opts, d4, backs)
+        vanillaFlown(snap, long, opts, d4, backs)
         val jobs = ArrayList<() -> Run>()
         for (id in backs) {
             val press = d4.intents + (id to opts.normalize(id, d4.intents[id]!!.copy(stance = Stance.PRESS)))
