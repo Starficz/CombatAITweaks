@@ -36,6 +36,8 @@ internal fun FireControl.fire(shooter: SimShooter, timeline: Timeline, disciplin
     }
     if (!reaches) return
     val gunnery = Gunnery(shooter, timeline, autoUseSystem = true)
+    // the one target is the ship's own target too (the weapon-boost and lidar AIs read it)
+    gunnery.shipSink = this
     val gate = ShooterFlux(shooter)
     val enabled = if (discipline != null) BooleanArray(shooter.weapons.size) { true } else null
     val self: (Int) -> FireControl? = { this }

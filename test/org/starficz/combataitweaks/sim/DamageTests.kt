@@ -330,6 +330,39 @@ internal fun damage() {
     shieldFlicker()
     demPayload()
     systemBoosts()
+    hullEllipse()
+}
+
+/**
+ * Autofire's hull ellipse from the armor grid (OO0O.java:3321-3381, ship/B.java:55-62, RC7): a Grendel's grid (18 x 15
+ * cells of 17.8, 7 cells behind its centre, 8 ahead, 9 each side) gives its sprite (178 long, centre 79 from the back,
+ * 224 wide) to within half a cell: 98 ahead, 80 behind, 116 each side; seen from dead ahead its radius is the front
+ * half + 10, from behind the back half + 10. The sim used the grid's own half-length (133) both ways.
+ */
+private fun hullEllipse() {
+    val grid = ArmorInfo(width = 18, height = 15, cells = FloatArray(18 * 15) { 100f }, rating = 1500f,
+        originX = -124.6f, originY = 160.2f, axisIX = 0f, axisIY = -17.8f, axisJX = 17.8f, axisJY = 0f,
+        armorDamageTakenMult = 1f, kineticArmorDamageTakenMult = 1f, effectiveArmorBonus = Bonus.NONE,
+        minArmorFraction = 0.05f, maxArmorDamageReduction = 0.85f, hullDamageTakenMult = 1f)
+    val sp = FireControl.spriteFromGrid(grid)!!
+    near(sp[0], 97.9f, 0.1f, "hull ellipse: front extent from the grid")
+    near(sp[1], 80.1f, 0.1f, "hull ellipse: back extent from the grid")
+    near(sp[2], 115.7f, 0.1f, "hull ellipse: left extent from the grid")
+    near(sp[3], 115.7f, 0.1f, "hull ellipse: right extent from the grid")
+    val def = SimDefense(
+        shipId = "G", hullClass = HullClass.CRUISER, isDrone = false, collisionRadius = 143f, hitRadius = 123f, timeMult = 1f,
+        shield = ShieldKind.NONE, shieldArc = 0f, shieldOffset = 0f, shieldOn = false, shieldActiveArc = 0f,
+        unfoldTime = 0f, upkeep = 0f, fluxPerDamage = 1f, shieldDamageTakenMult = 1f,
+        shieldKindMult = FloatArray(5) { 1f }, shieldDeliveryMult = FloatArray(3) { 1f },
+        flux = 0f, hardFlux = 0f, maxFlux = 10000f, dissipation = 500f, hardFluxDissipationFraction = 0f,
+        ventRate = 1000f, isVenting = false, overloadLeft = 0f, overloadTimeMod = Bonus.NONE,
+        kindMult = FloatArray(5) { 1f }, deliveryMult = FloatArray(3) { 1f },
+        armor = grid, rayCells = IntArray(0), hull = 11000f, maxHull = 11000f, modules = emptyList(), owner = 1,
+    )
+    val fc = FireControl(def, 1, still(10))
+    near(fc.effRadius(1000f, 0f, 0), 107.9f, 0.2f, "hull ellipse: seen from ahead, the front half + 10")
+    near(fc.effRadius(-1000f, 0f, 0), 90.1f, 0.2f, "hull ellipse: seen from behind, the back half + 10")
+    near(fc.effRadius(0f, 1000f, 0), 125.7f, 0.2f, "hull ellipse: seen from the side, the half-width + 10")
 }
 
 /**
@@ -406,6 +439,21 @@ private fun systemBoosts() {
     // closing, and the gun mostly cooling down: not used
     near(shots(fireAt(shooter(gun(boost = feeder), system = aaf()))).toFloat(), 21f, 0.5f,
         "system boost: not used on a still target outside half its range")
+    // its target is the ship AI's own (BasicShipAI.java:401-433 hands R.java the ship's target), not the weapons':
+    // the gun shooting a ship 350 away while the ship's target sits 3,000 away, still: not used (21 plain shots);
+    // the same ship as the ship's target: used at once (30)
+    fun boostedBy(shipTargetNear: Boolean): Int {
+        val near = FireControl(defense(), 0, still(400))
+        val far = FireControl(defense(id = "F"), 0, still(400, x = -2650f))
+        val s = shooter(gun(boost = feeder), system = aaf())
+        val g = Gunnery(s, still(400, x = 350f, facing = 180f), autoUseSystem = true)
+        g.shipSink = if (shipTargetNear) near else far
+        val gate = ShooterFlux(s)
+        for (i in 0 until 400) { gate.tick(i); g.step(i, gate, { near }) }
+        return near.hits.size
+    }
+    near(boostedBy(false).toFloat(), 21f, 0.5f, "system boost: not used for a near weapon target when the ship's target is far")
+    near(boostedBy(true).toFloat(), 30f, 1.5f, "system boost: used when the ship's own target is near")
 }
 
 /**
@@ -854,6 +902,12 @@ private fun pointDefense() {
     counter.advanceTo(0)
     check(counter.heavyCount(0f, 0f, 1500f) == 1, "missiles: the heavy count takes only damage >= 200 within range") {
         "${counter.heavyCount(0f, 0f, 1500f)}" }
+    // the read-only live view (the collision-avoidance scan): every live missile, as the sim flies it, unchanged
+    var seen = 0; var nearX = Float.MAX_VALUE; var dmg = 0f
+    counter.forEachLive { x, _, _, _, _, _, damage, _, _, _, _, _, _ -> seen++; nearX = minOf(nearX, x); dmg += damage }
+    check(seen == 3 && nearX <= 1000f && abs(dmg - 1100f) < 0.01f, "missiles: the live view lists every live missile") {
+        "$seen $nearX $dmg" }
+    check(counter.heavyCount(0f, 0f, 1500f) == 1, "missiles: the live view changes nothing")
 }
 
 /** Vanilla autofire under DO_NOT_USE_FLUX (AutofireManagerV2.java:88, :231): flux-using groups off, others untouched. */

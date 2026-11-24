@@ -1114,6 +1114,7 @@ class VanillaSim(
             for (a in agents) if (a.def?.shield == ShieldKind.OMNI && alive(a)) a.omni[i] = omniAim(a, time, i)
             // phase cloaks (both sides: vanilla's phase AI runs CAT's too)
             for (a in agents) if (a.info?.phase != null && a.stepper != null) phaseAi(a, time, queues[a.id])
+            SimDebug.phaseLog?.let { log -> for (a in agents) if (a.info?.phase != null) log.getOrPut(a.id) { BooleanArray(steps) }.let { if (i < it.size) it[i] = a.phased } }
             // vanilla ships' shield AI (shields.md), on this step's threats
             for (a in agents) if (!a.cat && a.info != null) shieldAi(a, time, queueOf[a.index])
             // the quantum disruptor's AI and hit (CAT ships' too)

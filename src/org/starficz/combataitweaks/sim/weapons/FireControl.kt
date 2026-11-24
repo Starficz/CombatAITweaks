@@ -110,21 +110,32 @@ class FireControl(
     var phasedNow = false
 
     /**
-     * The hull's ellipse (OO0O.super(Vector2f, OoOO, boolean), OO0O.java:3321-3381, RC7): half-length along the facing
-     * min(sprite height / 2, collision radius), half-width that x width / height. The sprite is taken as the armor grid's
-     * extent (it covers the sprite in cells); without a grid, the collision radius and 0.6 of it.
+     * The hull's ellipse (OO0O.super(Vector2f, OoOO, boolean), OO0O.java:3321-3381, RC7), one semi-axis pair per
+     * quadrant: along the facing min(sprite height / 2, collision radius) moved by the sprite centre's offset (the
+     * front or the back half, by the side the point is on), across that x width / height moved by the sideways offset.
+     * The sprite comes from the armor grid ([spriteFromGrid]); without a grid, the collision radius and 0.6 of it,
+     * centred.
      */
-    private val halfLength: Float
-    private val halfWidth: Float
+    private val semiFront: Float
+    private val semiBack: Float
+    private val semiLeft: Float
+    private val semiRight: Float
     init {
         val a = target.armor
-        var len = target.collisionRadius; var wid = 0.6f * target.collisionRadius
-        if (a != null && a.width > 0 && a.height > 0) {
-            val ex = abs(a.width * a.axisIX) + abs(a.height * a.axisJX)
-            val ey = abs(a.width * a.axisIY) + abs(a.height * a.axisJY)
-            if (ex > 1f && ey > 1f) { len = min(ex / 2f, target.collisionRadius); wid = len * ey / ex }
+        val sp = if (a != null) spriteFromGrid(a) else null
+        if (sp != null) {
+            val (front, back, left, right) = sp
+            val h = front + back; val w = left + right
+            val half = min(h / 2f, target.collisionRadius)
+            // var27 / var28: the sprite centre's offsets from the sprite's middle (centre y from the back, x from the left)
+            val offY = h / 2f - back; val offX = w / 2f - left
+            val across = half * w / h
+            semiFront = max(1f, half + offY); semiBack = max(1f, half - offY)
+            semiLeft = max(1f, across - offX); semiRight = max(1f, across + offX)
+        } else {
+            val len = max(1f, target.collisionRadius); val wid = max(1f, 0.6f * target.collisionRadius)
+            semiFront = len; semiBack = len; semiLeft = wid; semiRight = wid
         }
-        halfLength = max(1f, len); halfWidth = max(1f, wid)
     }
     private var facingStep = -1
     private var facingCos = 1f
@@ -133,8 +144,9 @@ class FireControl(
     /**
      * Vanilla's effective radius of this target seen from (fx, fy) at step [i] (OO0O.super(Vector2f, OoOO, true),
      * OO0O.java:3297-3381, RC7): its shield radius + 10 when the shield is up and covers that point, else the hull
-     * ellipse's radius toward it + 10. Autofire's range, arc and aim tests and the hit use it; the sim used the shield
-     * radius for all (an unshielded frigate is ~0.5 of it).
+     * ellipse's radius toward it + 10. Autofire's range, arc and aim tests and the hit use it; the sim used
+     * the shield radius for all (an unshielded frigate is ~0.5 of it), then the armor grid's ellipse (~2.5 cells
+     * larger each way: a Grendel's arbalests fired at another 30-50 su past their reach).
      */
     fun effRadius(fx: Float, fy: Float, i: Int, withShield: Boolean = true): Float {
         val tx = targetTimeline.x[i]; val ty = targetTimeline.y[i]
@@ -148,7 +160,8 @@ class FireControl(
         }
         val c = (dx * facingCos + dy * facingSin) / d
         val s = (dy * facingCos - dx * facingSin) / d
-        val l = halfLength; val w = halfWidth
+        val l = if (c >= 0f) semiFront else semiBack
+        val w = if (s > 0f) semiLeft else semiRight
         return l * w / sqrt((w * c) * (w * c) + (l * s) * (l * s)) + 10f
     }
 
@@ -344,6 +357,25 @@ class FireControl(
     }
 
     companion object {
+        /**
+         * The sprite's extent from the ship's centre (front, back, left, right) recovered from its armor grid: vanilla
+         * lays the grid out as ceil(extent / cell) + 2 cells on each side of the centre (ship/B.java:55-62, RC7), so
+         * each extent is its side's cells less 2.5 (to within half a cell). Null when the grid has no size.
+         */
+        fun spriteFromGrid(a: ArmorInfo): FloatArray? {
+            val cell = sqrt(a.axisIX * a.axisIX + a.axisIY * a.axisIY)
+            if (a.width <= 0 || a.height <= 0 || cell <= 0f) return null
+            var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE; var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+            for (u in 0..1) for (v in 0..1) {
+                val x = a.originX + u * a.width * a.axisIX + v * a.height * a.axisJX
+                val y = a.originY + u * a.width * a.axisIY + v * a.height * a.axisJY
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+            val pad = GRID_PAD_CELLS * cell; val least = 0.5f * cell
+            return floatArrayOf(max(least, maxX - pad), max(least, -minX - pad), max(least, maxY - pad), max(least, -minY - pad))
+        }
+        /** Vanilla's armor grid margin: 2 cells past the cell holding each sprite edge, half a cell on average. */
+        const val GRID_PAD_CELLS = 2.5f
         const val BEAM_TICK = 0.1f
 
         private val ECCM_ACCEL = Bonus(percent = 150f)
@@ -518,8 +550,8 @@ class Gunnery(
      * [SYSTEM_EVAL_STEPS] steps (vanilla: 0.25-0.5 s): not while silenced (overloaded, venting) or above 0.9 flux; over
      * the weapons it strengthens, use it when the target is within their longest range and closing (> 5 per s), or
      * within half that range, unless it is the last of several charges; or when half their weight (S 1, M 2, L 7; x2
-     * STRIKE, x0.5 beams) is firing. Distances centre to centre less 0.75 x both radii (the shooter's: its farthest
-     * mount). Before v3.5 4b the sim used it whenever a weapon it strengthens could fire (n65-n67 audit row 3).
+     * STRIKE, x0.5 beams) is firing. The target is the ship AI's ([shipSink]); distances centre to centre less 0.75 x
+     * both collision radii. Before v3.5 4b the sim used it whenever a weapon it strengthens could fire (n65-n67 audit row 3).
      */
     /**
      * The lidar array (LidarArrayStats, system/X.java, RC7; ship_systems.csv: charge-up 3.25, active 5, down 1): by its AI
@@ -646,9 +678,9 @@ class Gunnery(
         if (lidar) return wantsLidar(i, gate, sx, sy, timeline.facing[i])
         if (aitHef) return wantsAitHef(i, c, gate, sinkOf, sx, sy)
         if (boosted.isEmpty() || gate.silenced() || gate.level() > 0.9f) return false
-        var sink: FireControl? = null
-        for (k in boosted) { sink = sinkOf(k); if (sink != null) break }
-        if (sink == null) { lastSystemDist = Float.NaN; return false }
+        // the ship AI's own target (BasicShipAI.java:401-433, RC7: its target, passed to R.java as var4), not a
+        // weapon's: the sim used the first boosted weapon's autofire target, any nearer ship it was shooting at
+        val sink = shipSink ?: run { lastSystemDist = Float.NaN; return false }
         val d = length(sink.targetTimeline.x[i] - sx, sink.targetTimeline.y[i] - sy)
         val closing = !lastSystemDist.isNaN() && (lastSystemDist - d) / (SYSTEM_EVAL_STEPS * DT) > 5f
         lastSystemDist = d
@@ -667,7 +699,8 @@ class Gunnery(
             if (boostAi.isEmpty() && !boostAnyType) return false
             if (maxR <= 0f) maxR = 100000f
         }
-        val edge = d - 0.75f * (mountRadius + sink.target.hitRadius)
+        // R.java:124-125: less 0.75 x both collision radii (the sim had the farthest mount and the target's hit radius)
+        val edge = d - 0.75f * (ownRadius + sink.target.collisionRadius)
         val last = c.lastCharge(i * DT)
         return (maxR >= edge && closing && !last) || (0.5f * maxR >= edge && !last) || (firing > 0f && firing >= 0.5f * total)
     }

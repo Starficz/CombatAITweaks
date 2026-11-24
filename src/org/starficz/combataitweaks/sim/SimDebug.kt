@@ -19,6 +19,11 @@ object SimDebug {
     @JvmField var downRaw: HashMap<String, FloatArray>? = null
     /** Each ship's shield AI reason its shield is down this step (with [downRaw] only). */
     @JvmField val downWhy = HashMap<String, String>()
+    /**
+     * The runner's REPLAY_SHIPDUMP diagnostics: per ship id, whether it was phased in each sim step (thread-confined;
+     * null: off, the game and every other run).
+     */
+    @JvmField var phaseLog: HashMap<String, BooleanArray>? = null
     /** Where the lines go. */
     @JvmField var out: (String) -> Unit = { println(it) }
     /**

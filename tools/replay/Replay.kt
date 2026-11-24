@@ -53,6 +53,8 @@ interface Model {
  * [org.starficz.combataitweaks.plan.CatPolicy]); only for snapshots with vanilla AI inputs. With [oracle], CAT ships
  * fly their real paths from the trace ([Reality.path]); with [oracleAll], every ship does.
  */
+private val oracleIds = System.getenv("REPLAY_ORACLE_IDS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+
 class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), override val name: String = "vanilla",
               private val oracle: Boolean = false, private val oracleAll: Boolean = false) : Model {
     var reality: Reality? = null
@@ -64,8 +66,9 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         // REPLAY_FREE=<id prefix>,...: with oracleAll, those ships still fly the sim's own rules (one ship's own motion
         // error among neighbours on their real paths)
         val free = System.getenv("REPLAY_FREE")?.split(',')?.filter { it.isNotBlank() } ?: emptyList()
+        // REPLAY_ORACLE_IDS=<prefix>,...: v-oracle flies these ships on their real paths instead of the CAT ships
         val ids = if (oracleAll) s.ships.filter { sh -> !sh.isFighter && !sh.isModule && free.none { sh.id.startsWith(it) } }.map { it.id }
-            else s.cat.toList()
+            else oracleIds?.let { p -> s.ships.filter { sh -> !sh.isFighter && p.any { sh.id.startsWith(it) } }.map { it.id } } ?: s.cat.toList()
         val paths = if (!oracle && !oracleAll) null
             else reality?.let { r -> ids.mapNotNull { id -> r.path(id, s.time, s.params.steps)?.let { id to it } }.toMap() }
         val audit = auditOut?.let { FireAudit() }
@@ -931,7 +934,48 @@ private val dumpIds = System.getenv("REPLAY_SHIPDUMP_IDS")?.split(',')?.map { it
  * table counts them, flux level, hull and armor lost, raw landed on it, position error), as a JSON line: the per-ship
  * comparison against the sim's own noise (run it under several REPLAY_SALTs).
  */
-fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot, id: String, f: ShipForecast, r0: Reality.Rec, real: Reality) {
+/** REPLAY_SHIPDUMP's nearest-enemy distance at +2.5 / 5 / 7.5 / 10 s, sim (nS) and real (nR). */
+private fun nearField(s: Snapshot, id: String, f: ShipForecast, real: Reality, fc: Map<String, ShipForecast>): String {
+    val sb = StringBuilder(); val rb = StringBuilder()
+    for (h in floatArrayOf(2.5f, 5f, 7.5f, 10f)) {
+        val i = (h / DT).roundToInt() - 1
+        val r1 = real.at(id, s.time + h)
+        var nf = Float.MAX_VALUE; var nr = Float.MAX_VALUE
+        if (r1 != null && i < f.x.size) for ((oid, o) in fc) {
+            if (o.owner == f.owner || o.owner !in 0..1) continue
+            val ro = real.at(oid, s.time + h) ?: continue
+            if (ro.fighter || (abs(ro.x) > PARKED && abs(ro.y) > PARKED)) continue
+            nf = minOf(nf, hypot(o.x[i] - f.x[i], o.y[i] - f.y[i])); nr = minOf(nr, hypot(ro.x - r1.x, ro.y - r1.y))
+        }
+        if (sb.isNotEmpty()) { sb.append(','); rb.append(',') }
+        sb.append(if (nf == Float.MAX_VALUE) "-1" else nf.roundToInt().toString())
+        rb.append(if (nr == Float.MAX_VALUE) "-1" else nr.roundToInt().toString())
+    }
+    // facing error, mean |sim - real| over (1, 10] s (degrees), when the forecast has facings
+    var fe = 0f; var fn = 0
+    val fa = f.facing
+    if (fa != null) {
+        var k = (1f / DT).roundToInt()
+        while (k < minOf(fa.size, (10f / DT).roundToInt())) {
+            real.at(id, s.time + (k + 1) * DT)?.let { q -> var d = abs(fa[k] - q.facing) % 360f; if (d > 180f) d = 360f - d; fe += d; fn++ }
+            k += 5
+        }
+    }
+    return ",\"nS\":[$sb],\"nR\":[$rb],\"fe\":${if (fn == 0) -1 else (fe / fn).roundToInt()}"
+}
+
+/** REPLAY_SHIPDUMP's phase fields of a phase ship: share of steps phased over (1, 10] s, and phased at +5 s. */
+private fun phaseField(id: String): String {
+    val log = org.starficz.combataitweaks.sim.SimDebug.phaseLog?.get(id) ?: return ""
+    val from = (1f / DT).roundToInt(); val to = minOf(log.size, (10f / DT).roundToInt())
+    var n = 0
+    for (k in from until to) if (log[k]) n++
+    val p5 = log.getOrNull((5f / DT).roundToInt() - 1) == true
+    return ",\"ph\":%.2f,\"p5\":%d".format(n.toFloat() / maxOf(1, to - from), if (p5) 1 else 0)
+}
+
+fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot, id: String, f: ShipForecast, r0: Reality.Rec, real: Reality,
+             fc: Map<String, ShipForecast>) {
     if (dumpIds != null && dumpIds.none { id.startsWith(it) }) return
     val h = 10f
     val i = (h / DT).roundToInt() - 1
@@ -972,7 +1016,7 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
         ",\"tF\":%.0f,\"tR\":%.0f,\"bF\":%.0f,\"bR\":%.0f,\"mF\":%.0f,\"mR\":%.0f".format(f.rawAll?.getOrNull(i) ?: -1f, tR,
             o?.let { it.rawShieldUp - it.rawArcMiss } ?: -1f, bR, o?.rawArcMiss ?: -1f, mR) +
         ",\"vRr\":%.0f,\"oRr\":%.0f,\"why\":{$why}".format(vR, oR)
-    w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f}".format(
+    w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f,\"su\":[${f.sysStarts.filter { it >= 0f && it <= h }.joinToString(",") { "%.2f".format(it) }}]${phaseField(id)}${nearField(s, id, f, real, fc)}}".format(
         s.time, ff, fr, lf, lr, f.flux?.let { it[i] / f.maxFlux } ?: -1f, r1.flux / maxOf(1f, r1.maxFlux),
         f.hullLost?.get(i) ?: -1f, hl, f.armorLost?.get(i) ?: -1f, al, f.raw?.get(i) ?: -1f, rr,
         hypot(f.x[i] - r1.x, f.y[i] - r1.y), r0.flux / maxOf(1f, r0.maxFlux)).dropLast(1) + extra + "}")
@@ -1054,6 +1098,7 @@ fun main(args: Array<String>) {
                 ?.takeIf { dbgSnap == null || kotlin.math.abs(s.time - dbgSnap) < 0.05f }
             if (org.starficz.combataitweaks.sim.SimDebug.ship != null) println("debug snapshot %.2f".format(s.time))
             org.starficz.combataitweaks.sim.SimDebug.downRaw?.clear()
+            if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.phaseLog = HashMap()
             val forecasts = models.associate { m ->
                 val c0 = cpu.currentThreadCpuTime; val w0 = System.nanoTime()
                 val r = m.run(s)
@@ -1113,7 +1158,7 @@ fun main(args: Array<String>) {
                 }
                 w.flush()
             }
-            // REPLAY_POSDUMP=<file>: per model x non-fighter ship x snapshot, sim and real position every second to +10 s
+            // REPLAY_POSDUMP=<file>: per model x non-fighter ship x snapshot, sim and real position (and facing) every second to +10 s
             // (null when the trace lacks it), for per-ship position-error rankings offline
             posDump?.let { w ->
                 val per = (1f / DT).roundToInt()
@@ -1123,7 +1168,8 @@ fun main(args: Array<String>) {
                     val pts = (0..10).joinToString(",") { k ->
                         val i = minOf(f.x.size - 1, maxOf(0, k * per - 1)); val r = real.at(id, s.time + k)
                         val sx = if (k == 0) r0.x else f.x[i]; val sy = if (k == 0) r0.y else f.y[i]
-                        if (r == null) "[%.0f,%.0f,null,null]".format(sx, sy) else "[%.0f,%.0f,%.0f,%.0f]".format(sx, sy, r.x, r.y)
+                        val sf = if (k == 0) r0.facing else f.facing?.get(i) ?: Float.NaN
+                        if (r == null) "[%.0f,%.0f,null,null,%.0f,null]".format(sx, sy, sf) else "[%.0f,%.0f,%.0f,%.0f,%.0f,%.0f]".format(sx, sy, r.x, r.y, sf, r.facing)
                     }
                     val cls = s.ships.firstOrNull { it.id == id }?.hullClass?.name ?: "?"
                     val tg = f.targets?.let { ts -> (0..10).joinToString(",") { k -> ts.getOrNull(maxOf(0, k * per - 1))?.let { "\"${it.take(8)}\"" } ?: "null" } } ?: ""
@@ -1157,7 +1203,7 @@ fun main(args: Array<String>) {
                     // are flown by vanilla's AI in the game and by the vanilla rules in the sim
                     val group = if (id in s.cat) "CAT " + (r0.st ?: "?") else if (f.owner == 0) "own-vanilla" else "vanilla"
                     val cells = table.getOrPut(mname) { HashMap() }.getOrPut(group) { Array(HORIZONS.size) { Acc() } }
-                    shipDump?.let { w -> dumpShip(w, mname, folder.name, s, id, f, r0, real) }
+                    shipDump?.let { w -> dumpShip(w, mname, folder.name, s, id, f, r0, real, fc) }
                     val all = table[mname]!!.getOrPut("CAT all") { Array(HORIZONS.size) { Acc() } }
                     for ((hi, h) in HORIZONS.withIndex()) {
                         val i = (h / DT).roundToInt() - 1
