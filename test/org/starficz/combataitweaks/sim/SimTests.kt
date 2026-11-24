@@ -70,6 +70,7 @@ fun main() {
     damageSideTests()
     weaponsLaneTests()
     phasePassTests()
+    empPhaseTests()
     ventDangerTests()
     policyTests()
     retreatResumeTests()
