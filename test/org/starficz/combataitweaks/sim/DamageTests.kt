@@ -806,12 +806,18 @@ private fun missiles() {
     // step-wise (the vanilla sim): a MIRV of projectile warheads (a Sabot) credits its hits to its launcher
     val sabotSub = SubmunitionInfo(200f, 0f, DamageKind.KINETIC, null, 1000f)
     val sabot = missileInfo(mirv = MirvInfo(600f, 0f, 5, 20f, 0f, 1000f, true, sabotSub))
-    val stepMirv = MissileSim(defense(), 0, still(400))
-    stepMirv.launch(missile(1500f, info = sabot).let { m -> InFlightMissile(m.x, m.y, m.vx, m.vy, m.facing, 0f, 1, m.damage, 0f,
-        m.kind, false, m.info, 0f, m.targetId, sourceId = "S") })
-    for (i in 0 until 400) stepMirv.advanceTo(i)
+    fun stepSabot(radius: Float) = MissileSim(defense(radius = radius), 0, still(400)).also { sim ->
+        sim.launch(missile(1500f, info = sabot).let { m -> InFlightMissile(m.x, m.y, m.vx, m.vy, m.facing, 0f, 1, m.damage, 0f,
+            m.kind, false, m.info, 0f, m.targetId, sourceId = "S") })
+        for (i in 0 until 400) sim.advanceTo(i)
+    }
+    val stepMirv = stepSabot(radius = 200f)
     check(stepMirv.hits.size == 5 && stepMirv.hits.all { it.sourceId == "S" }, "mirv step-wise: projectile warheads' hits are the launcher's") {
         "${stepMirv.hits.size} ${stepMirv.hits.map { it.sourceId }}" }
+    // ... and each flies straight from the split (MirvAI.java:238-264): split ~650 out, the +-10-degree outer pair
+    // passes a 50-radius target (+10) ~110 to the side, the +-5-degree pair (~57) and the middle one hit
+    val smallMirv = stepSabot(radius = 50f)
+    check(smallMirv.hits.size == 3, "mirv step-wise: a projectile warhead off the target misses") { "${smallMirv.hits.size}" }
 
     // MIRV facing away (just launched sideways) doesn't split until it turns
     val sideways = MissileSim(defense(), 0, still(400))

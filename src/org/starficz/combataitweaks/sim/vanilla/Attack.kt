@@ -650,8 +650,10 @@ private fun VanillaSim.atkTargetCommon(g: Gun, a: Agent, tCruise: Float, i: Int)
     val armor = aDef?.armor; val cells = aSt?.armorCells
     val armorLow = rating > 0f && armor != null && cells != null &&
         armorArc(armor, cells, tg.bearing - a.body.facing, 90f, a) <= rating * 0.6f
+    // var42 reads the phase slot (getPhaseCloak), the 3/4-hull rule the hull spec (isPhaseShip): a Vanguard's damper
+    // slot counts as a defence but doesn't make it a phase ship
     val defended = (aDef?.shield ?: ShieldKind.NONE) != ShieldKind.NONE || a.ship.isPhaseShip
-    var panic = missilePanic(hull, maxHull, defended, a.ship.isPhaseShip, armorLow) && !tg.isFighter
+    var panic = missilePanic(hull, maxHull, defended, specPhase(a.ship.isPhaseShip, a.ship.reallyPhaseShip), armorLow) && !tg.isFighter
     val sys = a.ship.system
     if (!panic && !tg.isFighter && sys != null && sys.aiType == "AMMO_RELOAD" &&
         (sys.charges == Int.MAX_VALUE || sys.charges > 3 || (sys.charges > 1 && sys.regen > 0f))) {
@@ -976,7 +978,7 @@ private fun VanillaSim.atkRules(g: Gun, a: Agent, k: Int, seed: Long) {
     val wt = e.wt
     var big = tg.ord >= 3 || tg.panic || tg.module || (w.vsFrigates && frigate) || (antiFtr && tg.isFighter)
     val hullLevel = (a.stepper?.hull ?: 1f) / max(1f, a.def?.maxHull ?: 1f)
-    val defended = (a.def?.shield ?: ShieldKind.NONE) != ShieldKind.NONE || a.ship.isPhaseShip
+    val defended = useItDefended((a.def?.shield ?: ShieldKind.NONE) != ShieldKind.NONE, a.ship.isPhaseShip, a.ship.reallyPhaseShip)
     val useIt = (e.uses && w.maxAmmo > 0 && useMissilesUp(tg.panic, e.ammo, w.maxAmmo, hullLevel, a.hard(), defended,
         roll01(seed, 8))) || tg.panic
     if (frigate) {
@@ -1121,6 +1123,20 @@ internal fun missilePanic(hull: Float, maxHull: Float, defended: Boolean, phase:
     val level = hull / max(1f, maxHull)
     return hull < min(500f, maxHull * 0.5f) || (!defended && (level < 0.5f || armorLow)) || (phase && level < 0.75f)
 }
+
+/**
+ * Vanilla's Ship.isPhaseShip() (Ship.java:5473-5475, RC7): the hull spec is phase, i.e. the PHASE hint or a "phasecloak"
+ * defense (O00o.java:812-813). A phase slot holding another system (the Vanguard's damper: [phaseSlot]) isn't; older
+ * snapshots without [reallyPhaseShip] read the slot.
+ */
+internal fun specPhase(phaseSlot: Boolean, reallyPhaseShip: Boolean?): Boolean = reallyPhaseShip ?: phaseSlot
+
+/**
+ * The use-it rule's "defended" (AttackAIModule.java:1360, var103, RC7): a shield, or a phase slot on a ship that is a
+ * phase ship by its hull spec ([specPhase]). A Vanguard (damper in the slot, no shield) is not.
+ */
+internal fun useItDefended(shield: Boolean, phaseSlot: Boolean, reallyPhaseShip: Boolean?): Boolean =
+    shield || (phaseSlot && specPhase(phaseSlot, reallyPhaseShip))
 
 /**
  * Vanilla's use-it (AttackAIModule.java:1353-1371, var101, RC7): fire the missiles freely (no holds, no one-shot) in

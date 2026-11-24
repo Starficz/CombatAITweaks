@@ -594,20 +594,40 @@ class MissileSim(
             while (liveQueue.isNotEmpty()) launch(liveQueue.removeFirst())
         }
         // indexed (perf): a for-in here allocated an iterator per target per step, almost always over an empty list
-        for (sk in liveSubShots.indices) {
-            val shot = liveSubShots[sk]
-            val d = length(timeline.x[i] - shot.x, timeline.y[i] - shot.y)
-            val speed = max(1f, length(shot.vx, shot.vy))
-            hits += pool.hit(
-                time = shot.delay + d / speed, damage = shot.damage, hitStrength = shot.hitStrength, emp = shot.emp,
-                kind = shot.kind, delivery = shot.delivery, softFlux = shot.softFlux, conservative = false,
-                // the MIRV's launcher, as the trace credits the warheads' hits (they used to be no one's: a Shrike's
-                // Sabot hits counted in nobody's landed damage, vv-capture5 seed 5)
-                fromX = shot.x, fromY = shot.y, sourceId = liveSubSources.getOrElse(sk) { IN_FLIGHT },
-            )
-            audit?.subShotHit(shot, hits[hits.size - 1])
-        }
+        // the MIRV's launcher, as the trace credits the warheads' hits (they used to be no one's: a Shrike's Sabot
+        // hits counted in nobody's landed damage, vv-capture5 seed 5)
+        for (sk in liveSubShots.indices) sweepSubShot(liveSubShots[sk], i, liveSubSources.getOrElse(sk) { IN_FLIGHT })
         liveSubShots.clear(); liveSubSources.clear()
+    }
+
+    /**
+     * A split's projectile warhead (a Sabot's), spawned at the end of step [i]: it flies straight from the split point
+     * at the missile's velocity + its spread (MirvAI.java:238-264) for projectileRange, and hits only if it meets the
+     * target's hit circle (+10, as [shoot]) on the way. The target's path past step [i] isn't known yet: it is swept
+     * against the target's current motion. (It used to land every warhead after distance / speed: the outer ones of a
+     * 20-degree fan hit frigates they fly past.)
+     */
+    private fun sweepSubShot(shot: InFlightShot, i: Int, sourceId: String) {
+        val r = target.hitRadius + 10f
+        val dx = shot.x - timeline.x[i]; val dy = shot.y - timeline.y[i]
+        val rvx = shot.vx - FireControl.velocityX(timeline, i)
+        val rvy = shot.vy - FireControl.velocityY(timeline, i)
+        val c = dx * dx + dy * dy - r * r
+        var tau = 0f
+        if (c > 0f) {
+            val dot = dx * rvx + dy * rvy
+            val a = rvx * rvx + rvy * rvy
+            val disc = dot * dot - a * c
+            if (dot >= 0f || a < 1e-4f || disc < 0f) return
+            tau = (-dot - sqrt(disc)) / a
+            if (tau > shot.timeLeft) return
+        }
+        hits += pool.hit(
+            time = shot.delay + tau, damage = shot.damage, hitStrength = shot.hitStrength, emp = shot.emp,
+            kind = shot.kind, delivery = shot.delivery, softFlux = shot.softFlux, conservative = false,
+            fromX = shot.x + shot.vx * tau, fromY = shot.y + shot.vy * tau, sourceId = sourceId,
+        )
+        audit?.subShotHit(shot, hits[hits.size - 1])
     }
 
     /**
