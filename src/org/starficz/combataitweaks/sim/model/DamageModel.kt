@@ -55,13 +55,19 @@ class Hit(
     /** Shooter ship id, or "in flight" for shots already fired. */
     var sourceId: String,
 ) {
+    /**
+     * Extra base damage when a shield takes it: the Squall's 150 (SquallOnFireEffect.modifyDamageDealt, RC7: a shield
+     * hit by a missile of the weapon gets base + 150). Set by the missile sim; 0 otherwise.
+     */
+    var shieldBonus = 0f
+
     internal fun set(
         time: Float, damage: Float, hitStrength: Float, emp: Float, kind: DamageKind, delivery: Delivery,
         softFlux: Boolean, conservative: Boolean, fromX: Float, fromY: Float, sourceId: String,
     ): Hit {
         this.time = time; this.damage = damage; this.hitStrength = hitStrength; this.emp = emp; this.kind = kind
         this.delivery = delivery; this.softFlux = softFlux; this.conservative = conservative
-        this.fromX = fromX; this.fromY = fromY; this.sourceId = sourceId
+        this.fromX = fromX; this.fromY = fromY; this.sourceId = sourceId; this.shieldBonus = 0f
         return this
     }
 }

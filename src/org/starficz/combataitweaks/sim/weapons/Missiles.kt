@@ -53,6 +53,18 @@ fun interface LiveMissileVisitor {
  * CIRCLE_TARGET and MIRV are; ROCKET isn't; mines fly a GuidedProximityFuseAI (guided). Read by the flare AI's arc
  * (E.java:96-115: 180 deg guided, 90 unguided). Unknown type (older snapshots): it turns.
  */
+/** The spec's missile type MISSILE_TWO_STAGE_SECOND_UNGUIDED: MissileTwoStageSecondUnguidedAI (Squall, Atropos, MIRV warheads). */
+internal const val TWO_STAGE = "MISSILE_TWO_STAGE_SECOND_UNGUIDED"
+
+/**
+ * A two-stage missile in flight past its aiming stage (MissileTwoStageSecondUnguidedAI.seekTarget, RC7): the AI holds
+ * the flight time at 0 while it aims, so a captured one that has flown longer than a frame flies a fixed heading.
+ */
+internal fun InFlightMissile.twoStageLocked(): Boolean = info.aiType == TWO_STAGE && flightTime > 0.15f
+
+/** Flies straight on whatever it meets: no target (rockets, lost targets) or a two-stage missile past its aiming. */
+internal fun InFlightMissile.fliesStraight(): Boolean = targetId == null || twoStageLocked()
+
 fun MissileInfo.isGuidedMissile(): Boolean = when (aiType) {
     "MISSILE", "MISSILE_TWO_STAGE_SECOND_UNGUIDED", "HEATSEEKER", "CIRCLE_TARGET", "MIRV" -> true
     "" -> isMine || maxTurnRate > 0f
@@ -160,6 +172,9 @@ class MissileSim(
         /** A proximity mine primed at this flight time (NaN: not yet); hit by a hostile missile (destroyed). */
         var primedAt = Float.NaN
         var clashed = false
+        /** MissileTwoStageSecondUnguidedAI: seconds spent aiming, and the heading it locked (NaN: still aiming). */
+        var seekElapsed = 0f
+        var fixedHeading = if (m.twoStageLocked()) m.facing else Float.NaN
     }
 
     fun run(missiles: List<InFlightMissile>) {
@@ -514,7 +529,7 @@ class MissileSim(
      */
     fun launch(m: InFlightMissile) {
         if (m.owner == targetOwner) return
-        if (!m.info.isMine && m.targetId != null && m.targetId != target.shipId) return
+        if (!m.info.isMine && !m.fliesStraight() && m.targetId != target.shipId) return
         live += Flight(m).also { it.tracks = tracksFor(m) }
     }
 
@@ -582,7 +597,7 @@ class MissileSim(
         while (k < live.size) {
             val f = live[k]
             val info = f.m.info
-            if (f.flight < 0f || f.m.targetId == null || info.isMine || info.maxTurnRate <= 0f || info.aiType == "ROCKET" ||
+            if (f.flight < 0f || f.m.targetId == null || info.isMine || info.maxTurnRate <= 0f || info.aiType == "ROCKET" || info.aiType == TWO_STAGE ||
                 (info.dem != null && f.dem != DemState.WAIT)) { k++; continue }
             val to = pick.pick(f.x, f.y, f.m.owner)
             if (to == null || to === this) { k++; continue }
@@ -775,7 +790,8 @@ class MissileSim(
                 // RocketAI (and any missile without a target, or at a phased one): no steering, full thrust
                 dampTurn(f, info.turnAcceleration)
                 false
-            } else if (info.aiType == "HEATSEEKER") { heatseek(f, tx, ty, dist, i); false }
+            } else if (info.aiType == TWO_STAGE) twoStage(f, info, tx, ty, tvx, tvy, dist)
+            else if (info.aiType == "HEATSEEKER") { heatseek(f, tx, ty, dist, i); false }
             else if (info.aiType == "CIRCLE_TARGET") { circleTarget(f, info, tx, ty, dist); false }
             else steer(f, info, tx, ty, tvx, tvy, dist)
             if (brake == null) { f.x += f.vx * DT; f.y += f.vy * DT } else thrust(f, info, brake)
@@ -935,6 +951,7 @@ class MissileSim(
             kind = m.kind, delivery = delivery, softFlux = soft, conservative = m.conservative,
             fromX = f.x, fromY = f.y, sourceId = m.sourceId,
         )
+        hits[hits.size - 1].shieldBonus = m.info.shieldBonus * scale
         audit?.missileHit(m, hits[hits.size - 1])
     }
 
@@ -1023,6 +1040,36 @@ class MissileSim(
         val v = info.maxSpeed + max(0f, tvx * ux + tvy * uy)
         val near = v * v / max(10f, info.acceleration) / 2f + 300f
         return if (dist > near) cosOff < 0f else cosOff < COS_20
+    }
+
+    /**
+     * MissileTwoStageSecondUnguidedAI (missile/MissileTwoStageSecondUnguidedAI.java:139-218, RC7; Squall, Atropos, MIRV
+     * warheads): while aiming it only turns to MissileAI's lead point (no thrust, no course offset) and holds its flight
+     * time at 0; once facing within 1 deg of it after 0.5 s, or after 3 s, or when the target phases, it locks its
+     * heading and flies it at full thrust for its whole flight time. Returns null while aiming (no thrust), else false.
+     * Not ported: MISSILE_SPREAD's aim offset across the target (:178-194, up to 0.67 x the targeting radius sideways;
+     * the hint is captured now, not yet used). Before: flown as MissileAI (acquire within 10 deg, then homing with the
+     * 15-30 deg course offset), flight time counted from launch: vv-capture8 Squalls hit 0.61 of launches vs real 0.44,
+     * ran out 0.13 vs 0.36 (seed 4's atlas2 vs frigates: hit 0.70 vs 0.33); with this 0.39 / 0.31.
+     */
+    private fun twoStage(f: Flight, info: MissileInfo, tx: Float, ty: Float, tvx: Float, tvy: Float, dist: Float): Boolean? {
+        if (f.fixedHeading.isNaN()) {
+            if (targetPhased) f.fixedHeading = f.facing
+            else {
+                f.seekElapsed += DT
+                vanillaLead(f, info, tx, ty, tvx, tvy, dist)
+                val bearing = angleOf(leadX - f.x, leadY - f.y)
+                val off = abs(shortestRotation(f.facing, bearing))
+                if ((off < 1f && f.seekElapsed > 0.5f) || f.seekElapsed > 3f) f.fixedHeading = f.facing
+                else {
+                    f.flight = 0f
+                    turnToward(f, bearing, info.maxTurnRate, info.turnAcceleration)
+                    return null
+                }
+            }
+        }
+        turnToward(f, f.fixedHeading, info.maxTurnRate, info.turnAcceleration)
+        return false
     }
 
     /**
@@ -1242,7 +1289,7 @@ internal fun VanillaSim.missileBlockers(
             if (qx * qx + qy * qy <= r * r) { best = t; hitF = q }
         }
         val h = if (hitK < 0 && hitF < 0) null else Hit(time - DT + best * DT, m.damage, m.damage, m.emp, m.kind,
-            Delivery.MISSILE, m.softFlux, m.conservative, x0, y0, m.sourceId)
+            Delivery.MISSILE, m.softFlux, m.conservative, x0, y0, m.sourceId).also { it.shieldBonus = m.info.shieldBonus }
         when {
             h == null -> false
             hitF >= 0 -> { fs[hitF].queue += h; true }
