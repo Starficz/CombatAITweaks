@@ -383,6 +383,8 @@ private fun ShipAPI.captureSystemThreat(): SystemThreat? {
         inTime = sys.chargeUpDur, activeDur = sys.chargeActiveDur, outTime = sys.chargeDownDur, cooldownDur = sys.cooldown,
         sysRange = runCatching { spec.getRange(mutableStats) }.getOrNull() ?: -1f,
         restrict = SystemSpecs.of(spec).restrict,
+        slotForward = hullSpec.allWeaponSlotsCopy.filter { it.isSystemSlot }.map { it.location.x }.toFloatArray(),
+        slotSide = hullSpec.allWeaponSlotsCopy.filter { it.isSystemSlot }.map { it.location.y }.toFloatArray(),
     )
 }
 

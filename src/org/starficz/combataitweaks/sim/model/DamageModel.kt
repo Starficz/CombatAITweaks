@@ -688,6 +688,13 @@ class SystemThreat(
     val cooldownDur: Float = -1f,
     val sysRange: Float = -1f,
     val restrict: Int = -1,
+    /**
+     * Ship-local positions (forward, port) of the hull's SYSTEM slots, weapon or not (HullSpec system slots: the EMP
+     * emitter measures its reach from them, systems/D.java:60, :188-196; the Omen's WS 004 at 35, -2 holds no weapon);
+     * empty: unknown (older snapshots).
+     */
+    val slotForward: FloatArray = FloatArray(0),
+    val slotSide: FloatArray = FloatArray(0),
 )
 
 /** The Tempest's / Apex's drone strike (Termination Sequence); older snapshots: by its hints (1,200 at 400). */

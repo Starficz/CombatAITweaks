@@ -806,6 +806,8 @@ object SnapshotCodec {
         w.key("cooldownDur"); w.num(x.cooldownDur)
         w.key("sysRange"); w.num(x.sysRange)
         w.key("restrict"); w.int(x.restrict)
+        w.key("slotForward"); w.floats(x.slotForward)
+        w.key("slotSide"); w.floats(x.slotSide)
         w.endObj()
     }
 
@@ -837,6 +839,8 @@ object SnapshotCodec {
         cooldownDur = if (o.has("cooldownDur")) o.f("cooldownDur") else -1f,
         sysRange = if (o.has("sysRange")) o.f("sysRange") else -1f,
         restrict = if (o.has("restrict")) o.i("restrict") else -1,
+        slotForward = if (o.has("slotForward")) o.floats("slotForward") else FloatArray(0),
+        slotSide = if (o.has("slotSide")) o.floats("slotSide") else FloatArray(0),
     )
 
     fun encIdleWeapon(w: JsonW, x: IdleWeapon) {
