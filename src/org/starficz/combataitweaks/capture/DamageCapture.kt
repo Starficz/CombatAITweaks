@@ -671,6 +671,8 @@ private fun buildMissileInfo(spec: MissileSpecAPI, live: MissileAPI?): MissileIn
         dudChance = spec.dudProbabilityOnFlameout,
         mineTrigger = behavior?.takeIf { it.optString("behavior") == "PROXIMITY_FUSE" }?.optDouble("range", 0.0)?.toFloat() ?: 0f,
         mineDelay = behavior?.takeIf { it.optString("behavior") == "PROXIMITY_FUSE" }?.optDouble("delay", 0.0)?.toFloat() ?: 0f,
+        shieldBonus = if (spec.onFireEffect is com.fs.starfarer.api.impl.combat.SquallOnFireEffect)
+            com.fs.starfarer.api.impl.combat.SquallOnFireEffect.DAMAGE else 0f,
     )
 }
 

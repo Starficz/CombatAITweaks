@@ -174,11 +174,16 @@ class MissileInfo(
     /** Proximity-fuse mines (GuidedProximityFuseAI): trigger range and delay; 0 unknown (the old drift-and-touch rule). */
     val mineTrigger: Float = 0f,
     val mineDelay: Float = 0f,
+    /**
+     * Extra base damage on shield hits (vanilla's SquallOnFireEffect.modifyDamageDealt: +150 on a Squall's shield hits;
+     * n=vv-capture7 Squall raw 100 on hull, 250 on shields); 0 none.
+     */
+    val shieldBonus: Float = 0f,
 ) {
     /** This flight model at another max speed (a launcher's missiles under its ship's missile speed bonus). */
     fun withMaxSpeed(v: Float) = MissileInfo(v, acceleration, maxTurnRate, turnAcceleration, launchSpeed, maxFlightTime,
         flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange, mirv, dem,
-        hitpoints, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay)
+        hitpoints, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus)
 
     /** This flight model under the launcher ship's missile stats (Missile.java:237-301), recursively on MIRV submunitions. */
     fun withBoost(
@@ -209,7 +214,7 @@ class MissileInfo(
         val newHp = if (hitpoints > 0f && health !== Bonus.NONE) health.apply(hitpoints) else hitpoints
         return MissileInfo(newSpeed, newAcc, newTurn, newTurnAcc, launchSpeed, newFlight,
             flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange,
-            m, dem, newHp, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay)
+            m, dem, newHp, radius, aiType, flameoutCollides, dudChance, mineTrigger, mineDelay, shieldBonus)
     }
 }
 

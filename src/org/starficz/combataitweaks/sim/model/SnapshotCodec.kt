@@ -629,6 +629,7 @@ object SnapshotCodec {
         w.key("dudChance"); w.num(x.dudChance)
         w.key("mineTrigger"); w.num(x.mineTrigger)
         w.key("mineDelay"); w.num(x.mineDelay)
+        w.key("shieldBonus"); w.num(x.shieldBonus)
         w.endObj()
     }
 
@@ -655,6 +656,7 @@ object SnapshotCodec {
         dudChance = if (o.has("dudChance")) o.f("dudChance") else 0f,
         mineTrigger = if (o.has("mineTrigger")) o.f("mineTrigger") else 0f,
         mineDelay = if (o.has("mineDelay")) o.f("mineDelay") else 0f,
+        shieldBonus = if (o.has("shieldBonus")) o.f("shieldBonus") else 0f,
     )
 
     fun encMirvInfo(w: JsonW, x: MirvInfo) {
