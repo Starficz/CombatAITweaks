@@ -1142,12 +1142,16 @@ class V4Measure : Model {
     private val model = System.getenv("REPLAY_V4_MODEL")?.takeIf { it.isNotBlank() }?.let { org.starficz.combataitweaks.plan2.RolloutModel.load(File(it)) }
     /** REPLAY_V4_TERMINAL=<json>: the learned terminal value (tools/v4/futures.py); unset: none. */
     private val terminal = System.getenv("REPLAY_V4_TERMINAL")?.takeIf { it.isNotBlank() }?.let { org.starficz.combataitweaks.plan2.TerminalModel.load(File(it)) }
-    private val tac = org.starficz.combataitweaks.plan2.Tactical(v4Pool, model = model, terminal = terminal)
+    /** REPLAY_V4_CARRY=0: v4 published cold (no warm start from the last snapshot's intents); default warm. */
+    private val tac = org.starficz.combataitweaks.plan2.Tactical(v4Pool, carry = System.getenv("REPLAY_V4_CARRY") != "0", model = model, terminal = terminal)
     /** REPLAY_V4_COLD_LABELS=1: also a cold v4 search per snapshot (no warm start) for the stand-in's label "yC". */
     private val coldTac = if (System.getenv("REPLAY_V4_COLD_LABELS") == "1")
         org.starficz.combataitweaks.plan2.Tactical(v4Pool, carry = false, model = model, terminal = terminal) else null
     /** REPLAY_V4_LABEL_ONLY=1: only v4 (and the reference every REPLAY_V4_EVERY-th snapshot) and the feature dump. */
     private val labelOnly = System.getenv("REPLAY_V4_LABEL_ONLY") == "1"
+    /** REPLAY_V4_BACKDIAG=<file> (label-only runs): why v4 backs off ([V4BackDiag]), every REPLAY_V4_EVERY-th snapshot. */
+    private val backDiag = System.getenv("REPLAY_V4_BACKDIAG")?.takeIf { it.isNotBlank() }?.let {
+        V4BackDiag(v4Pool, java.io.PrintWriter(java.io.FileWriter(it, true), true), (101 until 101 + (System.getenv("REPLAY_V4_FRESH")?.toIntOrNull() ?: 6)).toList()) }
     /** REPLAY_V4_ASCAT=<owner>: plan a vanilla-vs-vanilla capture as if that side's ships were CAT's. */
     private val asCat = System.getenv("REPLAY_V4_ASCAT")?.toIntOrNull()
     /** REPLAY_V4FEAT=<file>: one JSON line per CAT ship-snapshot: the stand-in's features at t = 0 and the labels. */
@@ -1187,6 +1191,7 @@ class V4Measure : Model {
         for (t in d4.tried) verdicts.merge(t.cand.part.name + " " + t.verdict.name, 1, Int::plus)
         val opts = d4.options
         if (labelOnly) {
+            backDiag?.let { if (n++ % every == 0) it.run(s, opts, d4); return emptyMap() }
             val dr = if (n++ % every == 0) refSearch(s, opts, listOf(opts.ships.keys.associateWith { opts.normalize(it, null) }, d4.intents)) else null
             features(s, opts, d4, dr)
             return emptyMap()

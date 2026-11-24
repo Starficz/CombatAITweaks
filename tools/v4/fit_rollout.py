@@ -208,6 +208,12 @@ def run_part(train, test, part, col, l2, inter):
         if part == "stance":
             keep = np.array([2 if o["x"][IX["sBack"]] > 0.5 else 1 if o["x"][IX["sHold"]] > 0.5 else 0 for o in te])
             out["keep"] = metrics(hard_probs(keep, mte), yte)
+            # the change rows (label stance != the previous stance): how often they happen, how often the model's
+            # argmax changes, and its hit rate on them (a stand-in that never changes scores 0 there)
+            ch = keep != yte
+            pc = P.argmax(axis=1) != keep
+            out["change"] = (float(ch.mean()), float(pc.mean()), float((P.argmax(axis=1) == yte)[ch].mean()) if ch.any() else 0.0,
+                             float((P.argmax(axis=1) == yte)[pc].mean()) if pc.any() else 0.0)
         out["classes"] = np.bincount(yte, minlength=mtr.shape[1]).tolist()
     return out
 
@@ -284,6 +290,8 @@ def report(res, title):
             part, r["n"], r["model"][0], r["model"][1], r["majority"][0], r["majority"][1], r["hand"][0], r["hand"][1],
             ("  classes " + str(r["classes"])) if "classes" in r else "") +
             ("  keep-previous %.3f / %.3f" % r["keep"] if "keep" in r else ""))
+        if "change" in r:
+            print("         changes: label %.3f  predicted %.3f  hit on label changes %.3f  precision of predicted changes %.3f" % r["change"])
 
 
 def export(res, path, name):
