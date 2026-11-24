@@ -15,6 +15,10 @@ import org.starficz.combataitweaks.sim.vanilla.pickSlot
 import org.starficz.combataitweaks.sim.vanilla.slotBlocked
 import org.starficz.combataitweaks.sim.vanilla.escapeHeading
 import org.starficz.combataitweaks.sim.vanilla.fallbackTarget
+import org.starficz.combataitweaks.sim.vanilla.clusterFighter
+import org.starficz.combataitweaks.sim.vanilla.closing
+import org.starficz.combataitweaks.sim.vanilla.tgtOf
+import org.starficz.combataitweaks.sim.vanilla.tgt
 import org.starficz.combataitweaks.sim.vanilla.missileAvoidScan
 import org.starficz.combataitweaks.sim.vanilla.missileEvasionHeading
 import org.starficz.combataitweaks.sim.vanilla.pickManeuver
@@ -44,6 +48,7 @@ internal fun vanillaMotionTests() {
     cornerCheeseTests()
     avgSpeedTests()
     collisionMassTests()
+    fighterTargetTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -134,10 +139,10 @@ private fun borderEscapeTests() {
     val sim = destroyerVsFrigate(listOf(gun(700f)), y = 8800f, fdx = 0f, fdy = -1300f)
     val d = sim.agents.first { it.id == "D" }
     val f = sim.agents.first { it.id == "F" }
-    val plain = with(sim) { escapeHeading(d, f, 90f, true, 0f) }
+    val plain = with(sim) { escapeHeading(d, tgt(d, f), 90f, true, 0f) }
     d.borderUntil = 5f
     d.escapeNext = 0f
-    val border = with(sim) { escapeHeading(d, f, 90f, true, 0f) }
+    val border = with(sim) { escapeHeading(d, tgt(d, f), 90f, true, 0f) }
     fun off(h: Float) = kotlin.math.abs(shortestRotation(h, 270f))
     check(off(border) < off(plain) - 30f, "escape heading, AVOIDING_BORDER: turned toward the map centre") {
         "plain $plain border $border"
@@ -454,4 +459,63 @@ private fun collisionMassTests() {
     check(!pair(8000f, 300f), "collision: a cruiser ignores a light frigate")
     check(pair(8000f, 11000f), "collision: a cruiser avoids a smaller ship much heavier than itself")
     check(!pair(0f, 0f), "collision: without masses a cruiser ignores a frigate")
+}
+
+/**
+ * A destroyer "D" (owner 1, or [hull]) at the origin; an enemy destroyer "E" at ([ex], 0); an enemy carrier "C" at
+ * (0, 4000) ([pullBack]) whose one-fighter wing "W" flies at ([wx], [wy]) ([drone]: a drone, sight radius 0); run 2 steps.
+ */
+private fun fighterScene(wx: Float, wy: Float = 0f, ex: Float = 3400f, hull: HullClass = HullClass.DESTROYER,
+                         drone: Boolean = false, pullBack: Boolean = false): VanillaSim {
+    val gunW = SimWeapon(
+        0f, 0f, 0f, 120f, 360f, 0f, 600f, FireMode.PROJECTILE, 50f, 0f, DamageKind.KINETIC,
+        softFlux = false, chargeUp = 0f, burstSize = 1, burstDelay = 0f, burstDuration = 0f, cooldown = 1f,
+        fluxCost = 10f, phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0, disabledFor = 0f,
+        ammo = -1, maxAmmo = -1, ammoPerSecond = 0f, reloadSize = 0f, speed = 1000f, spread = 2f,
+        conservative = false, noAim = false, missile = null, sustainedDps = 50f, group = 0, aitAutofire = false,
+    )
+    val d = ship("D", owner = 1, hull = hull, radius = 50f, maxSpeed = 0f, accel = 0f, decel = 0f)
+    val e = ship("E", owner = 0, x = ex, hull = HullClass.DESTROYER, radius = 80f, maxSpeed = 0f, accel = 0f, decel = 0f)
+    val c = ship("C", owner = 0, y = 4000f, hull = HullClass.DESTROYER, radius = 80f, maxSpeed = 0f, accel = 0f, decel = 0f)
+    val w = SimShip("W", 0, HullClass.FIGHTER, 15f, wx, wy, 0f, 0f, 180f, 0f, 0f, 0f, 0f, 60f, 30f, 1f, 0f,
+        0f, 0f, false, null, 600f, 600f, 0f, null, null, "C", 0f, null, 0f, 0f, 0f,
+        sightRadius = if (drone) 0f else 3000f)
+    val bay = BayInfo("FIGHTER", 1, listOf("W"), 10f, 1f, -1f, 0, 6000f, 1000f)
+    fun vi(bays: List<BayInfo>) = VanillaInfo(personality = "steady", recklessMode = false, weapons = listOf(gun(700f)),
+        threatRange = 900f, projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f, bays = bays,
+        pullBackFighters = pullBack)
+    val snap = Snapshot(
+        time = 100f, ships = listOf(d, e, c, w), params = SimParams(2),
+        targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
+        inputs = DamageInputs(listOf(SimShooter("W", 0, 0f, 0f, 1000f, 100f, 1f, 0f, FloatArray(6) { 1f }, listOf(gunW))),
+            emptyList(), emptyList(),
+            mapOf("D" to motionDef("D", 1, hull, 50f), "E" to motionDef("E", 0, HullClass.DESTROYER, 80f),
+                "C" to motionDef("C", 0, HullClass.DESTROYER, 80f)), DamageRules()),
+        cat = emptySet(), vanilla = mapOf("D" to vi(emptyList()), "E" to vi(emptyList()), "C" to vi(listOf(bay))),
+        mapHalfW = 9000f, mapHalfH = 9000f,
+    )
+    return VanillaSim(snap).also { it.run() }
+}
+
+private fun fighterTargetTests() {
+    fun cand(sim: VanillaSim) = with(sim) { clusterFighter(agents.first { it.id == "D" }, fighterList.indexOfFirst { it.id == "W" }) }
+    // the cluster picker takes enemy wing leaders for frigates and destroyers (OO0O.java:1666-1720, RC7): not within
+    // 1250 of a destroyer's edge, not drones, not for cruisers, not by a carrier pulling its fighters back
+    check(cand(fighterScene(1500f)), "cluster: a fighter 1500 from a destroyer is a candidate")
+    check(!cand(fighterScene(1100f)), "cluster: one within 1250 of its edge isn't")
+    check(!cand(fighterScene(1500f, hull = HullClass.CRUISER)), "cluster: a cruiser never takes fighters")
+    check(!cand(fighterScene(1500f, drone = true)), "cluster: a drone is never a candidate")
+    check(!cand(fighterScene(300f, 3800f, pullBack = true)), "cluster: a fighter by its carrier pulling back isn't")
+    // the fallbacks (BasicShipAI.java:885-920): with the order's 3000 cap, no ship in reach -> the nearest fighter
+    val sim = fighterScene(2000f)
+    val d = sim.agents.first { it.id == "D" }
+    val fk = sim.fighterList.indexOfFirst { it.id == "W" }
+    d.maxAttack = 3000f
+    check(with(sim) { fallbackTarget(d) } == -2 - fk, "fallback: beyond the order's cap, the nearest fighter")
+    d.maxAttack = Float.MAX_VALUE
+    check(with(sim) { fallbackTarget(d) }.let { it >= 0 && sim.agents[it].id == "E" }, "fallback: uncapped, the nearest ship")
+    // the strafe reads a fighter target as a ship: its place, size FIGHTER, no flux state
+    d.target = -1; d.ftgt = fk
+    val t = with(sim) { tgtOf(d) }
+    check(t != null && t.isFighter && t.ord() == 1 && !t.down() && with(sim) { closing(t, d) } == 0f, "a fighter target view")
 }

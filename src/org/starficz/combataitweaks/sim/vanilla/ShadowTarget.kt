@@ -35,11 +35,11 @@ internal class ShadowTarget(private val sim: VanillaSim) {
             next[k] = time + Tuning.shadowRepick
             // the first call at t = 0 keeps the captured target (vanilla picked it a moment ago)
             if (time > 0f || dead) {
-                val keep = a.target; val keepBad = a.badTarget; val keepPicked = a.picked
-                a.picked = true; a.target = if (dead) -1 else cur
+                val keep = a.target; val keepBad = a.badTarget; val keepPicked = a.picked; val keepF = a.ftgt
+                a.picked = true; a.target = if (dead) -1 else cur; a.ftgt = -1
                 sim.pickTarget(a, time)
                 val p = a.target
-                a.target = keep; a.badTarget = keepBad; a.picked = keepPicked
+                a.target = keep; a.badTarget = keepBad; a.picked = keepPicked; a.ftgt = keepF
                 if (p >= 0 && sim.alive(agents[p])) target[k] = p
             }
         }

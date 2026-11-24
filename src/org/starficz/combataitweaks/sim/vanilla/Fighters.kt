@@ -576,6 +576,16 @@ internal fun VanillaSim.carrierOwnTarget(c: Agent): Int {
 }
 
 /**
+ * [carrierOwnTarget] as a target code: a fighter or drone its maneuver fights too (FighterAI.getCarrierTarget reads
+ * MANEUVER_TARGET, any enemy Ship, FighterAI.java:641-646, RC7), -2 - its index.
+ */
+internal fun VanillaSim.carrierOwnCode(c: Agent): Int {
+    val t = carrierOwnTarget(c)
+    if (t >= 0 || c.cat || c.ftgt < 0) return t
+    return if (fighterList[c.ftgt].dead) -1 else -2 - c.ftgt
+}
+
+/**
  * The nearest enemy that has the carrier in reach (its threat range to the carrier's surface): what the carrier's
  * threat evaluator reports as its threat (simplified: vanilla weighs threats, E.java:213-232).
  */
@@ -804,7 +814,7 @@ internal fun VanillaSim.pickWing(w: Wing, lead: Fighter, time: Float) {
     }
     if (c == null || !cAlive) { wingAttack(w, lead, -1, false); return }
     if (cf?.pullBack == true) { w.mode = FLY_ESCORT; w.escort = c.index; w.target = -1; return }
-    var ct = if (cf != null && cf.target >= 0 && time < cf.targetUntil && alive(agents[cf.target])) cf.target else carrierOwnTarget(c)
+    var ct = if (cf != null && cf.target >= 0 && time < cf.targetUntil && alive(agents[cf.target])) cf.target else carrierOwnCode(c)
     if (ct >= 0 && agents[ct].owner == lead.ship.owner) {
         if (wingKeep(w, lead, ct) >= 0) { w.mode = FLY_ESCORT; w.escort = ct; w.target = -1; return }
         ct = -1

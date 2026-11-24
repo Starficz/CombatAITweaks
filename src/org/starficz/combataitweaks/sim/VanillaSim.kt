@@ -226,6 +226,13 @@ class VanillaSim(
 
         // decisions
         var target = -1
+        /**
+         * A fighter or drone it targets instead of a ship (index into [fighterList], -1 none; [target] is -1 meanwhile):
+         * vanilla's target picks take them (OO0O.java:1666-1720, BasicShipAI.java:885-920, RC7).
+         */
+        var ftgt = -1
+        /** BasicShipAI.maxAttackRange: set by an order near its location (_c66.java:340-342), cleared by the next pick. */
+        var maxAttack = Float.MAX_VALUE
         var badTarget = false
         var maneuverLeft = 0f
         /** Whether [pickManeuver] has run in this sim (its first pick takes the captured live target). */
@@ -911,6 +918,7 @@ class VanillaSim(
             if (field.fogOn && i % FieldState.FOG_STEPS == 0) updateFog(time)
             for (a in agents) {
                 a.targets[i] = if (a.cat) catTargets[a.index]?.get(i) else a.target.takeIf { it >= 0 }?.let { agents[it].id }
+                    ?: a.ftgt.takeIf { it >= 0 }?.let { fighterList[it].id }
                 a.tl.x[i] = a.body.x; a.tl.y[i] = a.body.y; a.tl.facing[i] = a.body.facing
                 if (i == 0 && steps > 1) { a.tl.x[1] = a.body.x + a.body.vx * DT; a.tl.y[1] = a.body.y + a.body.vy * DT }
                 for (m in a.modules) {
@@ -943,7 +951,9 @@ class VanillaSim(
                     // a steered ship's target by index (what catTargets holds as its id this step; no map lookup)
                     a.cat && steer != null && steer.steers(a) -> steer.gunTarget(a, time).let { if (it >= 0) gunIndex[gk][it] else -1 }
                     a.cat -> catTargets[a.index]?.get(i)?.let { g.index[it] } ?: -1
-                    else -> a.target.takeIf { it >= 0 }?.let { gunIndex[gk][it] } ?: -1
+                    // (a fighter or drone it fights: that fighter, as for a ship target)
+                    else -> a.target.takeIf { it >= 0 }?.let { gunIndex[gk][it] }
+                        ?: a.ftgt.takeIf { it >= 0 }?.let { g.index[fighterList[it].id] } ?: -1
                 }
                 // a phase ship's time mult follows its cloak (a temporal shell's, its shell): its guns, flux and
                 // defence run at it this step

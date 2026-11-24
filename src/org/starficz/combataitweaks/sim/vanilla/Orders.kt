@@ -103,6 +103,8 @@ private fun VanillaSim.taskMove(a: Agent, time: Float): Boolean {
         nearT = min(nearT, length(e.body.x - tx, e.body.y - ty))
         nearA = min(nearA, dist(a, e))
     }
+    // (the nearest enemy any kind, fighters too, not drones: OO0O.ø00000, _c66.java:253, 340)
+    nearestAnyEnemy(a, null).takeIf { it <= -2 }?.let { nearA = min(nearA, codeDist(a, it)) }
     if ((kind == "DEFEND" || kind == "CONTROL" || kind == "HARASS" || kind == "ENGAGE") && nearT > d + 300f && d < 2000f && nearA < 3000f) return false
     val lvl = threatLevel(a)
     var direct = false
@@ -131,7 +133,11 @@ private fun VanillaSim.taskMove(a: Agent, time: Float): Boolean {
             }
             if (d >= 1500f && blockers == 0) { setMoveTo(a, tx, ty, 3f); return true }
             return false
-        } else if (d < 2000f && nearA < 3000f) return false
+        } else if (d < 2000f) {
+            // near the location the order caps the next target pick at 3000 (_c66.java:340-342, setMaxTargetRange)
+            a.maxAttack = 3000f
+            if (nearA < 3000f) return false
+        }
     }
     var px = tx; var py = ty
     val ship = inf.assignmentTargetId?.let { id -> agents.firstOrNull { it.id == id && it.owner == a.owner } }
@@ -203,10 +209,12 @@ internal fun VanillaSim.borderAvoid(a: Agent, time: Float, escorting: Boolean): 
     val x = a.body.x; val y = a.body.y
     if (x <= hw - m && x >= -hw + m && y <= hh - m && y >= -hh + m) return false
     a.borderUntil = time + dur
-    if (a.target >= 0 && alive(agents[a.target])) {
+    // (its target, a fighter too: BasicShipAI.target)
+    val t = tgtCode(a)
+    if (t != -1 && codeAlive(t)) {
         a.badTarget = false
         a.ventStandoff = false
-        setStrafe(a, 1200f, 5f, 0, dist(a, agents[a.target]), time)
+        setStrafe(a, 1200f, 5f, 0, codeDist(a, t), time)
     } else setMoveTo(a, 0f, 0f, 5f)
     return true
 }
