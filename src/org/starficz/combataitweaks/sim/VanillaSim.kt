@@ -368,6 +368,11 @@ class VanillaSim(
         internal var capturedArmorSet = false
         /** [broadsideOffset]'s sweep, scored once (it reads only fixed per-run data). */
         internal var broadsideScan: FloatArray? = null
+        /** The threat evaluator's flee ([VentShields.kt] fleeing): running until, the threat, the 22 s clock's ready time, next check. */
+        internal var fleeUntil = -1f
+        internal var fleeFrom = -1
+        internal var fleeReadyAt = -1f
+        internal var fleeNext = 0f
         var broadsideNext = 0f
         /** AI Tweaks `WeaponGroups.findGroups` cache ([aitAttackFacing]). */
         internal var aitGroupsCache: List<AitWeaponGroup>? = null
@@ -384,6 +389,13 @@ class VanillaSim(
         var evalNext = 0f
         /** A front shield's facing shift toward the biggest other threat (StrafeTargetManeuverV2.java:647-660). */
         var coverShift = 0f
+        /**
+         * The cover's missile part, every step ([missileCover]): the shift toward the missile threat replacing
+         * [coverShift] (NaN: none), the facing base on the missile instead of the lead (NaN: none), its cover verdict.
+         */
+        var mslShift = Float.NaN
+        var mslBase = Float.NaN
+        var mslCovers = true
         /** The strafe may take the safe-vent stand-off (pickManeuver's last strafe argument: not when harassing). */
         var ventStandoff = true
         /** The orbit update's next time (every 0.2-0.4 s), and the side out of an ally's line of fire (+1: it crosses on the left). */

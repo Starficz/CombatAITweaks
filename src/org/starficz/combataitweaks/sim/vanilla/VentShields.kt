@@ -1415,20 +1415,74 @@ private fun VanillaSim.nearestWithin(a: Agent, r: Float): Float {
 }
 
 /**
- * Vanilla's DO_NOT_USE_FLUX, approximated (shields.md §5.1): in RC7 only the threat-flee maneuver sets it, while the
- * ship doesn't face within 30 deg of the threat (maneuvers/G.java:75-81); the back-off maneuver's set is dead code
- * (O0oO.java:29-31: its flag is never true). Here: backing off (CAT ships: retreating) and facing more than 30 deg
- * away from [t]; a vanilla ship only when the threat evaluator could have picked the flee for it ([fleeEligible]).
- * It stops manual fire and drops a shield.
+ * Vanilla's DO_NOT_USE_FLUX (shields.md §5.1): in RC7 only the threat-flee maneuver sets it, every frame it runs while
+ * the ship doesn't face within 15 deg of the threat (maneuvers/G.java:75-81: a 30-deg arc); the back-off maneuver's set
+ * is dead code (O0oO.java:29-31: its flag is never true). A vanilla ship: while its flee runs ([fleeing]). CAT ships:
+ * retreating and facing more than 30 deg away from [t]. It stops manual fire and drops a shield.
  */
 internal fun VanillaSim.doNotUseFlux(a: Agent, time: Float, t: Agent?): Boolean {
-    val backing = if (a.cat) steering?.mode(a, time) == SteerMode.RETREAT else a.backingOff
-    if (!backing) return false
     if (!a.cat) {
-        if (t == null || !fleeEligible(a.ship.cruiseSpeed, a.ship.maxTurnRate, a.def?.shield, a.ship.hullClass, t.ship.hullClass,
-                (a.stepper?.engineMult ?: 1f) <= 0f)) return false
-    } else if (t == null) return true
+        val from = fleeing(a, time)
+        if (from < 0) return false
+        val e = agents[from]
+        return abs(shortestRotation(a.body.facing, angleOf(e.body.x - a.body.x, e.body.y - a.body.y))) > 15f
+    }
+    if (steering?.mode(a, time) != SteerMode.RETREAT) return false
+    if (t == null) return true
     return abs(shortestRotation(a.body.facing, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))) > 30f
+}
+
+/**
+ * The threat evaluator's flee (_c57.java:93-224, RC7), checked on its 0.25-0.5 s interval: the index of the threat a
+ * vanilla ship flees from, or -1. It starts when the ship has a threat (total > 0), its primary threat is its ship
+ * target and passes [fleeEligible] (no frigate threat among several), the ship faces within 30 deg of the middle of
+ * the widest gap between its listed threats' bearings (away from them: Utils.o00000(List)), a raised front shield
+ * doesn't cover the threat, and 22 s have passed on the evaluator's clock (since the AI started: ready at the
+ * capture; after a flee, re-rolled to 0-10 s). It runs 7 s + the time to vent (the maneuver's length, :224). The sim
+ * took any backing-off slow ship facing away from its target for a flee: a Pegasus dropped its shield for 30 % of the
+ * raw past it (capture9), while no slow ship ever held DO_NOT_USE_FLUX in reality.
+ */
+internal fun VanillaSim.fleeing(a: Agent, time: Float): Int {
+    if (time < a.fleeUntil) return a.fleeFrom
+    if (time < a.fleeNext) return -1
+    a.fleeNext = time + 0.25f + 0.25f * roll01(a, time, 21)
+    if (time < a.fleeReadyAt) return -1
+    val vs = vsOf(a)
+    val p = vs.primary
+    if (vs.total <= 0f || p < 0 || a.target != p) return -1
+    val e = agents[p]
+    if (!alive(e) || !fleeEligible(a.ship.cruiseSpeed, a.ship.maxTurnRate, a.def?.shield, a.ship.hullClass, e.ship.hullClass,
+            (a.stepper?.engineMult ?: 1f) <= 0f)) return -1
+    var n = 0
+    val bearings = FloatArray(agents.size)
+    for (o in agents) if (vs.listed[o.index]) bearings[n++] = normalizeAngle(angleOf(o.body.x - a.body.x, o.body.y - a.body.y))
+    if (e.ship.hullClass == HullClass.FRIGATE && n > 1) return -1
+    val away = widestGapMiddle(bearings, n)
+    if (abs(shortestRotation(a.body.facing, away)) >= 30f) return -1
+    val st = a.stepper
+    if (st != null && st.shieldUp && a.def?.shield == ShieldKind.FRONT &&
+        abs(shortestRotation(a.body.facing, angleOf(e.body.x - a.body.x, e.body.y - a.body.y))) <= st.activeArc / 2f) return -1
+    val def = a.def
+    val ventT = if (st == null || def == null) 0f else min(st.flux / max(1f, def.ventRate), st.flux / max(1f, def.dissipation))
+    a.fleeUntil = time + 7f + ventT; a.fleeFrom = p
+    a.fleeReadyAt = time + 22f - 10f * roll01(a, time, 22)
+    return p
+}
+
+/**
+ * Utils.o00000(List) (RC7): the middle of the widest gap between the sorted bearings [b] (first [n], 0..360), the last
+ * gap wrapping round; one bearing: its opposite. 0 for none.
+ */
+internal fun widestGapMiddle(b: FloatArray, n: Int): Float {
+    if (n == 0) return 0f
+    java.util.Arrays.sort(b, 0, n)
+    var best = 0f; var mid = -1f
+    for (i in 1..n) {
+        val prev = b[i - 1]
+        val gap = if (i == n) b[0] + 360f - prev else b[i] - prev
+        if (gap > best) { best = gap; mid = prev + gap / 2f }
+    }
+    return normalizeAngle(mid)
 }
 
 /**

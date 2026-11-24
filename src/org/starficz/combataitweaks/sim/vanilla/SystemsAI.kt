@@ -851,19 +851,22 @@ private fun applyFortressStage(fs: Fortress, st: DefenseResolver.Stepper, stages
  * its target within 600 (n50: CAT Omens 0.98 vs 0.67 real per 10 s; a real Omen facing a shielded Kite held it 13 s). Returns the ship trigger's agent index,
  * -1 for a missile / fighter trigger, -2 for none.
  */
-internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Float): Int {
+internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Float, threat: SystemThreat? = null): Int {
     if (a.down() || a.flux() > 0.9f) return -2
     val b = a.body
+    // the emitter: the first SYSTEM slot (the centre without the captured slots)
+    val em = empSlot(threat, 0, b.x, b.y, b.facing)
+    val ex = em[0]; val ey = em[1]
     var ship = -2
     var bestD = Float.MAX_VALUE
     for (e in agents) {
         if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.phased) continue
         val d = dist(a, e)
-        if (d > a.ship.collisionRadius + e.ship.collisionRadius + range) continue
+        if (length(e.body.x - ex, e.body.y - ey) > a.ship.collisionRadius + e.ship.collisionRadius + range) continue
         val f = Math.toRadians(e.body.facing.toDouble())
         val rx = e.body.x - cos(f).toFloat() * e.ship.collisionRadius * 0.8f
         val ry = e.body.y - sin(f).toFloat() * e.ship.collisionRadius * 0.8f
-        if (length(rx - b.x, ry - b.y) > range) continue
+        if (length(rx - ex, ry - ey) > range) continue
         val est = e.stepper
         val edef = e.def
         if (est != null && edef != null && est.shieldUp && e.flux() <= 0.95f) {
@@ -876,12 +879,35 @@ internal fun VanillaSim.empTrigger(a: Agent, fighters: Array<Fighter>, range: Fl
     if (ship >= 0) return ship
     for (f in fighters) {
         if (f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
-        if (length(f.body.x - b.x, f.body.y - b.y) <= range) return -1
+        if (length(f.body.x - ex, f.body.y - ey) <= range) return -1
     }
+    // a missile within range of any SYSTEM slot (D.java:199-205)
     val xy = missileXY(a.owner)
+    val n = max(1, threat?.slotForward?.size ?: 0)
     var k = 0
-    while (k < xy.size) { if (length(xy[k] - b.x, xy[k + 1] - b.y) <= range) return -1; k += 2 }
+    while (k < xy.size) {
+        for (s in 0 until n) {
+            val p = if (s == 0) em else empSlot(threat, s, b.x, b.y, b.facing)
+            if (length(xy[k] - p[0], xy[k + 1] - p[1]) <= range) return -1
+        }
+        k += 2
+    }
     return -2
+}
+
+/**
+ * The world position of [threat]'s SYSTEM slot [s] (Y.computePosition: the slot's ship-local forward and port offsets
+ * turned by the facing) for a ship at [x], [y] facing [facing]; the centre when the snapshot has no slots (older
+ * captures, or none on the hull: D.java:61-64's fake slot at the centre). The EMP emitter measures its reach from the
+ * first one (systems/D.java:188-189, 207-230), missiles from any (:199-205).
+ */
+internal fun empSlot(threat: SystemThreat?, s: Int, x: Float, y: Float, facing: Float): FloatArray {
+    val fw = threat?.slotForward
+    val sd = threat?.slotSide
+    if (fw == null || sd == null || s >= fw.size || s >= sd.size) return floatArrayOf(x, y)
+    val f = Math.toRadians(facing.toDouble())
+    val c = cos(f).toFloat(); val n = sin(f).toFloat()
+    return floatArrayOf(x + fw[s] * c - sd[s] * n, y + fw[s] * n + sd[s] * c)
 }
 
 /**
@@ -900,7 +926,7 @@ internal fun VanillaSim.empSystem(g: Gun, a: Agent, idx: IntArray, i: Int, time:
     if (a.phased) { empPhaseCut(g, a, time, threat); return }
     if (a.down() || time + DT < g.sysNext || time < g.empNextEval || travelBlocksSystem(a, time)) return
     g.empNextEval = time + 0.25f + 0.25f * (rnd(a.id + i))
-    if (empTrigger(a, fighters, empRange(threat)) == -2) return
+    if (empTrigger(a, fighters, empRange(threat), threat) == -2) return
     val st = a.stepper
     if (st != null && st.flux + threat.fluxPerUse > st.maxFlux) return
     if (threat.fluxPerUse > 0f) st?.addFlux(threat.fluxPerUse)
@@ -952,26 +978,31 @@ private fun VanillaSim.empPhaseCut(g: Gun, a: Agent, time: Float, threat: System
  */
 private fun VanillaSim.empArc(g: Gun, a: Agent, idx: IntArray, i: Int, fighters: Array<Fighter>, u: Float) {
     val b = a.body
-    val range = empRange(g.shooter.systemThreat)
-    val reach = range + 0.5f * a.ship.collisionRadius
+    val threat = g.shooter.systemThreat
+    val range = empRange(threat)
+    // from the emitter slot when captured: the range itself; else from the centre, range + half the radius
+    val slotted = (threat?.slotForward?.size ?: 0) > 0
+    val em = empSlot(threat, 0, b.x, b.y, b.facing)
+    val ex = em[0]; val ey = em[1]
+    val reach = if (slotted) range else range + 0.5f * a.ship.collisionRadius
     val xy = missileXY(a.owner)
     var nm = 0
     var k = 0
-    while (k < xy.size) { if (length(xy[k] - b.x, xy[k + 1] - b.y) <= reach) nm++; k += 2 }
+    while (k < xy.size) { if (length(xy[k] - ex, xy[k + 1] - ey) <= reach) nm++; k += 2 }
     var total = nm.toFloat()
     for (pass in 0..1) {
         var acc = nm.toFloat()
         val pick = u * total
-        if (pass == 1 && pick < nm) { missileZap(a.owner, b.x, b.y, reach); return }
+        if (pass == 1 && pick < nm) { missileZap(a.owner, ex, ey, reach); return }
         for (e in agents) {
-            val w = empParts(a, e, reach, range)
+            val w = empParts(a, e, reach, range, ex, ey)
             if (w <= 0f) continue
             acc += w
             if (pass == 1 && pick < acc) { val ti = idx[e.index]; if (ti >= 0) g.targets[ti].systemHit(g.shooter, g.tl, i); return }
         }
         for (f in fighters) {
             if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
-            if (length(f.body.x - b.x, f.body.y - b.y) > reach + f.ship.collisionRadius) continue
+            if (length(f.body.x - ex, f.body.y - ey) > reach + f.ship.collisionRadius) continue
             acc += 1f
             if (pass == 1 && pick < acc) { g.index[f.ship.id]?.let { g.targets[it].systemHit(g.shooter, g.tl, i) }; return }
         }
@@ -980,10 +1011,10 @@ private fun VanillaSim.empArc(g: Gun, a: Agent, idx: IntArray, i: Int, fighters:
 }
 
 /** An enemy ship's engines and weapons within [reach] of [a]'s emitter, as EMP arc candidates (0: none; phased ships none). */
-private fun VanillaSim.empParts(a: Agent, e: Agent, reach: Float, range: Float): Float {
+private fun VanillaSim.empParts(a: Agent, e: Agent, reach: Float, range: Float, ex: Float, ey: Float): Float {
     if (e.owner == a.owner || e.owner !in 0..1 || !alive(e) || e.phased) return 0f
     val r = max(1f, e.ship.collisionRadius)
-    val d = dist(a, e)
+    val d = length(e.body.x - ex, e.body.y - ey)
     if (d > r + a.ship.collisionRadius + range) return 0f
     val share = ((reach - (d - r)) / (2f * r)).coerceIn(0f, 1f)
     val parts = (e.shooter?.weapons?.size ?: 0) + 2 * max(1, e.ord() - 1)
