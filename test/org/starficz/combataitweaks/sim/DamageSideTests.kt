@@ -8,6 +8,11 @@ package org.starficz.combataitweaks.sim
 import org.starficz.combataitweaks.sim.damage.SourceMods
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.criticalLapseRule
+import org.starficz.combataitweaks.sim.vanilla.dashFacingTolOf
+import org.starficz.combataitweaks.sim.vanilla.dashOrderFacing
+import org.starficz.combataitweaks.sim.vanilla.derivedBurstDamage
+import org.starficz.combataitweaks.sim.vanilla.scanBurstDps
+import org.starficz.combataitweaks.sim.vanilla.volleyDamage
 import org.starficz.combataitweaks.sim.vanilla.fleeEligible
 import org.starficz.combataitweaks.sim.vanilla.phaseCruiseSpeed
 import org.starficz.combataitweaks.sim.vanilla.widestGapMiddle
@@ -17,6 +22,8 @@ internal fun damageSideTests() {
     fleeTests()
     criticalLapseTests()
     phaseCruiseTests()
+    phaseBurstTests()
+    dashFacingTests()
 }
 
 private fun phaseCruiseTests() {
@@ -73,4 +80,47 @@ private fun fleeTests() {
     near(widestGapMiddle(floatArrayOf(80f, 100f), 2), 270f, 1e-3f, "flee: two threats ahead, behind")
     near(widestGapMiddle(floatArrayOf(350f, 10f, 180f), 3), 95f, 1e-3f, "flee: the gap from 10 to 180")
     near(widestGapMiddle(floatArrayOf(), 0), 0f, 1e-3f, "flee: none, 0")
+}
+
+private fun burstGun(mode: FireMode, damage: Float, burstSize: Int = 1, burstDelay: Float = 0f, cooldown: Float = 1f,
+                     chargeUp: Float = 0f, burstDuration: Float = 0f, sustained: Float = damage) = SimWeapon(
+    mountX = 0f, mountY = 0f, slotAngle = 0f, arc = 30f, turnRate = 90f, angle = 0f, range = 800f, mode = mode,
+    damage = damage, emp = 0f, kind = DamageKind.ENERGY, softFlux = false, chargeUp = chargeUp, burstSize = burstSize,
+    burstDelay = burstDelay, burstDuration = burstDuration, cooldown = cooldown, fluxCost = 0f, phase = WeaponPhase.READY,
+    phaseTimeLeft = 0f, shotsLeftInBurst = 0, disabledFor = 0f, ammo = -1, maxAmmo = 0, ammoPerSecond = 0f, reloadSize = 0f,
+    speed = 1000f, spread = 0f, conservative = false, noAim = false, missile = null, sustainedDps = sustained,
+)
+
+private fun phaseBurstTests() {
+    // C.java:867-889 on the spec's derived stats (WeaponSpreadsheetLoader.java:337-415): a continuous beam keeps its DPS
+    val laser = burstGun(FireMode.BEAM, 75f)
+    near(scanBurstDps(laser, 3f), 75f, 1e-3f, "phase scan: a continuous beam reads its sustained DPS, not DPS / 0.05 s")
+    check(derivedBurstDamage(laser) < 0f, "phase scan: a continuous beam has no burst damage")
+    // a single shot: its damage over min(charge + refire, look)
+    near(scanBurstDps(burstGun(FireMode.PROJECTILE, 200f, cooldown = 0.5f, chargeUp = 0.5f, sustained = 200f), 3f), 200f, 1e-3f,
+        "phase scan: a shot over its charge + refire")
+    near(scanBurstDps(burstGun(FireMode.PROJECTILE, 200f, cooldown = 0.01f), 3f), 4000f, 1e-2f, "phase scan: a shot over at least 0.05 s")
+    // a projectile burst (delay under the refire): its shots over the charge + the delays
+    val burst = burstGun(FireMode.PROJECTILE, 100f, burstSize = 3, burstDelay = 0.1f, cooldown = 2f)
+    near(derivedBurstDamage(burst), 300f, 1e-3f, "phase scan: a 3-shot burst's damage")
+    near(scanBurstDps(burst, 3f), 1500f, 1e-2f, "phase scan: a 3-shot burst over its 0.2 s of delays")
+    // a burst delay at or over the refire isn't a burst: one shot over the averaged cycle
+    val chain = burstGun(FireMode.PROJECTILE, 100f, burstSize = 2, burstDelay = 0.5f, cooldown = 0.5f)
+    check(derivedBurstDamage(chain) < 0f, "phase scan: a delay >= refire has no burst damage")
+    near(scanBurstDps(chain, 3f), 200f, 1e-2f, "phase scan: such a weapon reads a shot per (delay + refire) / 2")
+    // null.java:485-511: a beam's volley is its DPS, a burst beam's its burst
+    near(volleyDamage(laser), 75f, 1e-3f, "volley: a beam its DPS")
+    near(volleyDamage(burstGun(FireMode.BURST_BEAM, 400f, burstDuration = 1.5f)), 600f, 1e-3f, "volley: a burst beam its burst")
+}
+
+private fun dashFacingTests() {
+    // A.java:375-384, 462 / ifsuper.java:337-344, 419: (30 + tol) / 2, tol 5 when the best weapon facing is near the nose
+    near(dashFacingTolOf(0f, false), 17.5f, 1e-4f, "dash facing: forward guns, 17.5 deg")
+    near(dashFacingTolOf(10f, false), 17.5f, 1e-4f, "dash facing: a non-frigate within 11 deg is forward")
+    near(dashFacingTolOf(10f, true), 30f, 1e-4f, "dash facing: a frigate past 5 deg is broadside, 30 deg")
+    near(dashFacingTolOf(-90f, false), 30f, 1e-4f, "dash facing: broadside guns, 30 deg")
+    // A.java:229-232: the order location within 5 deg; an AVOID task never faces
+    check(dashOrderFacing("CAPTURE", 4f), "dash order: within 5 deg faces it")
+    check(!dashOrderFacing("CAPTURE", -6f), "dash order: 6 deg off doesn't")
+    check(!dashOrderFacing("AVOID", 0f), "dash order: an AVOID task never faces")
 }

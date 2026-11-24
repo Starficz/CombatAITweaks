@@ -808,7 +808,7 @@ internal fun VanillaSim.broadsideOffset(a: Agent, time: Float): Float {
 }
 
 /** [broadsideOffset]'s sweep: nose score, best left score and direction, best right score and direction. */
-private fun broadsideSweep(a: Agent, ws: List<SimWeapon>, r0: Float): FloatArray {
+internal fun broadsideSweep(a: Agent, ws: List<SimWeapon>, r0: Float): FloatArray {
     val reach = max(0.8f * r0, r0 - 0.75f * a.ship.collisionRadius)
     val def = a.def
     val front = def?.shield == ShieldKind.FRONT

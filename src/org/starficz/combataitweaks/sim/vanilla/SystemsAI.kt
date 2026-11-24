@@ -1192,6 +1192,55 @@ internal fun VanillaSim.lowHull(a: Agent) = (a.stepper?.hull ?: Float.MAX_VALUE)
 internal fun VanillaSim.burnSizeDrop(a: Agent) = (if (armorFine(a)) 0 else 1) + (if (lowHull(a)) 1 else 0)
 
 /**
+ * The order the dash AIs read (A.java:181-232, ifsuper.java:172-223, RC7): the fleet member's assignment's target
+ * location (a ship target's live position; none when it is gone) as [DashOrder.x]/[DashOrder.y], NaN none; the
+ * facing test (within 5 deg, never for an AVOID task), CAPTURE (switch index 6 = CombatTaskType ordinal 5: no attack
+ * dash without high threat) and the order's distance. Null: no order.
+ */
+internal class DashOrder(val x: Float, val y: Float, val d: Float, val facing: Boolean, val capture: Boolean)
+
+internal fun VanillaSim.dashOrder(a: Agent): DashOrder? {
+    val inf = a.info ?: return null
+    val kind = taskKind(a)
+    if (kind.isEmpty()) return null
+    var x = inf.assignmentX; var y = inf.assignmentY
+    inf.assignmentTargetId?.let { id ->
+        val e = agents.firstOrNull { it.id == id } ?: return@let
+        if (!alive(e)) return null
+        x = e.body.x; y = e.body.y
+    }
+    if (x.isNaN() || y.isNaN()) return null
+    val b = a.body
+    val facing = dashOrderFacing(kind, shortestRotation(b.facing, angleOf(x - b.x, y - b.y)))
+    return DashOrder(x, y, length(x - b.x, y - b.y), facing, kind == "CAPTURE")
+}
+
+/** [dashOrder]'s facing test: the order location within 5 deg of the facing; an AVOID task never counts (var15 / var14). */
+internal fun dashOrderFacing(kind: String, off: Float): Boolean = kind != "AVOID" && abs(off) <= 5f
+
+/** An AVOID task's ship within 4,000 and 5 deg of the facing blocks the dash (A.java:362-371, ifsuper.java:321-330). */
+internal fun VanillaSim.avoidAhead(a: Agent): Boolean {
+    val set = avoided(a.owner) ?: return false
+    val b = a.body
+    for (e in agents) {
+        if (!set[e.index] || e.owner == a.owner || !alive(e)) continue
+        val dx = e.body.x - b.x; val dy = e.body.y - b.y
+        if (dx * dx + dy * dy <= 4000f * 4000f && abs(shortestRotation(b.facing, angleOf(dx, dy))) <= 5f) return true
+    }
+    return false
+}
+
+/**
+ * The maneuver heading gate (A.java:453-466, ifsuper.java:390-401, RC7): moving to a location, escorting or
+ * retreating, a dash at a target waits while the maneuver's heading is over 20 deg off the facing.
+ */
+internal fun VanillaSim.dashHeadingOff(a: Agent): Boolean {
+    if (a.mv != MV_MOVE && a.mv != MV_ESCORT && a.mv != MV_RETREAT) return false
+    val want = mobView.desiredFacing
+    return !want.isNaN() && abs(shortestRotation(a.body.facing, want)) > 20f
+}
+
+/**
  * Vanilla's burn drive toggle activation (A.java:375-605, systems.md §9.2), for a ship with no orders, not
  * retreating: the coast-out rule with no target, then the attack dashes R1-R6 and the dodge (left out: its
  * dangerous-volume scan). Path safety and the surround test are [MobilityView.pathSafe] ([dashPathSafe],
@@ -1212,7 +1261,15 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     if (t?.agent != null && aboutToExplode(a, t.agent, run.info.cooldownDur)) return false
     // BACK_OFF: only facing away (>= 100 deg) from the target
     if (backOff) { if (t == null) return false; if (abs(shortestRotation(angleOf(t.body.x - b.x, t.body.y - b.y), b.facing)) < 100f) return false }
+    // an order location not within 5 deg of the facing: no dash (A.java:349-356; RUN_QUICKLY not modelled); facing a
+    // far one (beyond the reach + 500), settled at full speed: dash to it (A.java:373-376)
+    val ord = dashOrder(a)
+    if (ord != null && !ord.facing) return false
+    if (avoidAhead(a)) return false
+    val ordFar = ord != null && ord.d > range + 500f
+    if (ordFar && settledFull) return true
     if (t == null) {
+        if (ord != null && !ordFar) return false
         // coast out: no threat, the maneuver's heading within 5 deg of the facing (none wished counts: A.java:385-389),
         // settled at full speed, not engaged
         val v = mobView
@@ -1221,6 +1278,9 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
         // (then the dodge: A.java:590-605)
         return (threatLevel(a) <= 0f && settledFull && aligned) || burnDodge(a, time)
     }
+    // a CAPTURE order dashes at a target only under high threat (A.java:400, var14); the maneuver's heading gate
+    if (ord != null && ord.capture && !vsOf(a).underThreat()) return false
+    if (dashHeadingOff(a)) return false
     val flux = a.flux(); val tf = t.flux()
     // moving well away from the enemy centroid lifts the flux guard (A.java:345, var41)
     if (!movingAwayFromEnemies(a, look) && flux > 0.75f) return false
@@ -1241,9 +1301,8 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     // 0.18 -> 0.20 (0.23); totals unchanged.
     val lp = floatArrayOf(t.body.x, t.body.y)
     val off = abs(shortestRotation(b.facing, angleOf(lp[0] - b.x, lp[1] - b.y)))
-    // facing the target: within (30 + tol) / 2 with tol 5 when its weapons are on it (|off| <= 5 frigate, 11 others:
-    // maneuvers/V.java:36-62), else 30 (A.java:375-384): either way within 30 deg
-    val facingTgt = off <= 30f
+    // facing the target: within (30 + tol) / 2 ([dashFacingTol], A.java:375-384, 462)
+    val facingTgt = off <= dashFacingTol(a)
     val band = d > 0.25f * range && d <= 0.7f * range
     // lead: the target's miss distance from the dash segment, 1.3 rr .. 0.75 gun range + rr, within +-80 deg
     val gun = a.ranges?.maxGun ?: a.ship.weaponReach
@@ -1301,6 +1360,34 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     // the dodge: a dangerous volume within 1,000 the shield can't take (A.java:590-605)
     return burnDodge(a, time)
 }
+
+/**
+ * The dash AIs' aimed-test tolerance (A.java:375-384, 462; ifsuper.java:337-344, 419, RC7): the target within
+ * (30 + tol) / 2 of the facing, tol 5 when maneuvers/V.java's best weapon facing for a point at the ship's radius
+ * (V.super(ship, target, radius + 100): [broadsideSweep] at r0 = radius) is within 5 deg (frigates) or 11 deg (others)
+ * of the nose, else 30: 17.5 deg for a ship whose guns bear forward, 30 for a broadside one. The sim took 30 for all.
+ */
+internal fun VanillaSim.dashFacingTol(a: Agent): Float {
+    if (!a.dashFacingTol.isNaN()) return a.dashFacingTol
+    val ws = a.shooter?.weapons
+    val off = if (ws == null) 0f else {
+        val sc = broadsideSweep(a, ws, a.ship.collisionRadius)
+        val nose = sc[0]; val bestL = sc[1]; val dirL = sc[2]; val bestR = sc[3]; val dirR = sc[4]
+        when {
+            nose >= bestL - 0.5f && nose >= bestR - 0.5f -> 0f
+            bestL <= 0f && bestR <= 0f -> 0f
+            bestL > bestR -> dirL
+            bestR > bestL -> dirR - 360f
+            else -> min(dirL, 360f - dirR)
+        }
+    }
+    a.dashFacingTol = dashFacingTolOf(off, a.ship.hullClass == HullClass.FRIGATE)
+    return a.dashFacingTol
+}
+
+/** [dashFacingTol]'s rule: best facing [off] from the nose within 5 (frigate) / 11 deg -> 17.5, else 30. */
+internal fun dashFacingTolOf(off: Float, frigate: Boolean): Float =
+    (30f + if (abs(off) <= (if (frigate) 5f else 11f)) 5f else 30f) / 2f
 
 /**
  * Vanilla's microburn AI (systems.md §8.2-8.3, system.a / _c78.java), for a ship with no orders, not retreating:
@@ -1371,10 +1458,21 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Tgt?, time:
     }
     val ahead = a.reckless || allied + a.weight() >= 2f * enemy + (if (t == null) 0f else t.agent?.weight() ?: 1f)
     val ahead2 = a.reckless || allied >= 2f * enemy
+    // the order block (ifsuper.java:310-320, 332-335, RC7): an order location not within 5 deg of the facing, no use;
+    // facing one beyond the reach + 750, settled at full speed with the path clear: burst to it
+    val ord = dashOrder(a)
+    if (ord != null && !ord.facing) return false
+    if (avoidAhead(a)) return false
+    val ordFar = ord != null && ord.d > range + 750f
+    if (ordFar && settledFull && pathOK && ahead) return true
     if (t == null) {
+        if (ord != null && !ordFar) return false
         // (1) coast out: no threat, settled at full speed, not engaged
         return (threatLevel(a) <= 0f && pathOK && ahead && settledFull && !a.backingOff) || (pathOK && ahead && burnDodge(a, time))
     }
+    // a CAPTURE order bursts at a target only under high threat (ifsuper.java:376, var13); the heading gate
+    if (ord != null && ord.capture && !vsOf(a).underThreat()) return false
+    if (dashHeadingOff(a)) return false
     val flux = a.flux(); val tf = t.flux()
     if (flux > 0.75f) return false
     val armorOk = armorFine(a); val low = lowHull(a)
@@ -1391,10 +1489,12 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Tgt?, time:
     val lp = dashLead(a, t, if (burst) range else dashSpeed)
     val off = abs(shortestRotation(b.facing, angleOf(lp[0] - b.x, lp[1] - b.y)))
     val offT = abs(shortestRotation(b.facing, angleOf(t.body.x - b.x, t.body.y - b.y)))
-    // within 30 deg (the aimed test's tolerance: maneuvers/V.java, _c78.java:338-346)
-    val facingTgt = off <= 30f
+    // within (30 + tol) / 2 ([dashFacingTol], ifsuper.java:337-344, 419, RC7)
+    val facingTgt = off <= dashFacingTol(a)
     val band = d > 0.25f * range && d <= 0.7f * range
-    val gun = a.ranges?.maxGun ?: a.ship.weaponReach
+    // the attack module's weapon range (AttackAIModule.õ00000: the best non-missile group's shortest range, ranges.gun)
+    // for the lead, far, far3 and longer-reach tests (ifsuper.java:426, 484-496, RC7); the sim read the longest gun
+    val gun = a.ranges?.gun ?: a.ship.weaponReach
     val along = ((lp[0] - b.x) * ux + (lp[1] - b.y) * uy).coerceIn(0f, reachEnd)
     val miss = length(b.x + ux * along - lp[0], b.y + uy * along - lp[1])
     val lead = miss > 1.3f * rr && miss < 0.75f * gun + rr && off <= 80f
