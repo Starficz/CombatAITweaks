@@ -93,7 +93,7 @@ private val MOVE_ORDERS = setOf("CAPTURE", "CONTROL", "ASSAULT", "DEFEND", "RALL
  */
 private fun VanillaSim.taskMove(a: Agent, time: Float): Boolean {
     val inf = a.info ?: return false
-    val kind = inf.assignment
+    val kind = taskKind(a)
     if (kind !in MOVE_ORDERS || inf.assignmentX.isNaN()) return false
     val tx = inf.assignmentX; val ty = inf.assignmentY
     val d = length(tx - a.body.x, ty - a.body.y)
@@ -111,7 +111,8 @@ private fun VanillaSim.taskMove(a: Agent, time: Float): Boolean {
     if (kind == "CAPTURE" || kind == "ASSAULT") {
         var closest = true
         for (o in agents) if (o !== a && o.owner == a.owner && alive(o) && length(o.body.x - tx, o.body.y - ty) < d) { closest = false; break }
-        direct = closest && lvl <= 0.5f && nearT > d + 500f
+        // (not on an objective it already holds: _c66.java:299)
+        direct = closest && lvl <= 0.5f && nearT > d + 500f && objectiveAt(tx, ty)?.owner != a.owner
     }
     if (!direct) {
         val vs = vsOf(a)

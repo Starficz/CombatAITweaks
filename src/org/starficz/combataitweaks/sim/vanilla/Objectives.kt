@@ -176,3 +176,126 @@ internal fun VanillaSim.moveToSteer(a: Agent, time: Float) {
     mobility(a, time, d > 1500f)
     applyAndTurn(a, cmd, face, dt, time)
 }
+
+// ---------------------------------------------------------------------------------------------- capture and ownership
+
+/** Seconds to capture, every type (data/config/battle_objectives.json captureTime: nav_buoy, sensor_array, comm_relay). */
+internal const val OBJ_CAP_TIME = 10f
+/** BattleObjective.CAP_RANGE (the default ship_objective_cap_range_mod), counted to the ship's centre + 200. */
+internal const val OBJ_CAP_RANGE = 500f
+/** Seconds from an ownership change to the task manager's next reassign (every 0.5-1 s, admiral.md 5.2): its mean. */
+internal const val OBJ_REASSIGN_DELAY = 0.75f
+
+/**
+ * One objective's capture state (BattleObjective, entities/BattleObjective.java, RC7): [owner] (0 / 1, 100 neutral),
+ * the side capturing it ([capOwner]), [progress] toward [OBJ_CAP_TIME] and its direction, the controlling side's rate
+ * and the 1 s interval tracker's time to its next count. A snapshot holds only the owner: a held objective starts
+ * captured, a neutral one at 0 (capture gap: capProgress / capOwner aren't in the API). [convertAt]: when the task
+ * manager next sees an ownership change (-1 none).
+ */
+internal class ObjState(val id: String, val x: Float, val y: Float, val type: String, owner0: Int, phase: Float) {
+    var owner = owner0
+    var capOwner = owner0
+    var progress = if (owner0 == 100) 0f else OBJ_CAP_TIME
+    var dir = 0f
+    var rate = 1f
+    var tick = phase
+    var convertAt = -1f
+}
+
+/** An ownership change the sim forecast: objective [id] went from [from] to [to] (0 / 1, 100 neutral) at [time] s. */
+class ObjectiveFlip(val id: String, val time: Float, val from: Int, val to: Int)
+
+/** The snapshot's objectives as capture states; the interval tracker's random start (BattleObjective.java:58) rolled per objective. */
+internal fun VanillaSim.objectiveStates(): Array<ObjState> = Array(snap.objectives.size) { k ->
+    val o = snap.objectives[k]
+    ObjState(o.id, o.x, o.y, o.type, o.owner, (hash(o.id) % 1000) / 1000f)
+}
+
+/**
+ * The capture state machine (BattleObjective.advance, entities/BattleObjective.java:85-170, RC7), every sim step: each
+ * 1 s the side with ships (not fighters, drones or shuttles) within the cap range + 200 and none of the other's
+ * controls it (both or none: neither). A side other than the owner (or neutral, or progress part way) moves the
+ * progress: a fresh capture starts at 0 for the controller; the capturing side pushes it up, the other down; nobody
+ * there lets it settle back (down while neutral, up while held). Under 0 the objective turns neutral, past the
+ * capture time the capturer's. The cap range and rate are the default (500, x1): the Electronic Warfare skill's
+ * (+500, x5, ElectronicWarfare.java:100-104) isn't captured. Each change is logged ([VanillaSim.objectiveFlips]) and
+ * sets the task conversion ([objectiveTasks]) for the next reassign.
+ */
+internal fun VanillaSim.objectivesStep(time: Float) {
+    val objs = objStates
+    if (objs.isEmpty()) return
+    for (o in objs) {
+        o.tick -= DT
+        if (o.tick <= 0f) {
+            o.tick += 1f
+            var n0 = 0; var n1 = 0
+            val r = OBJ_CAP_RANGE + 200f
+            for (a in agents) {
+                if (!alive(a) || a.owner !in 0..1 || length(a.body.x - o.x, a.body.y - o.y) >= r) continue
+                if (a.owner == 0) n0++ else n1++
+            }
+            val c = if (n0 > 0 && n1 == 0) 0 else if (n1 > 0 && n0 == 0) 1 else 100
+            if (c != 100) o.rate = 1f
+            o.dir = if (o.owner != c || c == 100 || (o.progress > 0f && o.progress < OBJ_CAP_TIME)) when {
+                o.capOwner == 100 && c != 100 -> { o.capOwner = c; o.progress = 0f; 1f }
+                c != 100 -> if (c == o.capOwner) 1f else -1f
+                o.progress > 0f && o.progress < OBJ_CAP_TIME -> if (o.owner == 100) -1f else 1f
+                else -> 0f
+            } else 0f
+        }
+        o.progress += DT * o.dir * o.rate
+        val from = o.owner
+        if (o.progress < 0f) {
+            o.owner = 100; o.capOwner = 100; o.progress = 0f; o.dir = 0f
+        } else if (o.progress > OBJ_CAP_TIME) {
+            o.progress = OBJ_CAP_TIME; o.owner = o.capOwner; o.dir = 0f
+        }
+        if (o.owner != from) {
+            objectiveFlips += ObjectiveFlip(o.id, time + DT, from, o.owner)
+            o.convertAt = time + DT + OBJ_REASSIGN_DELAY
+        }
+        if (o.convertAt in 0f..time) { o.convertAt = -1f; objectiveTasks(o) }
+    }
+}
+
+/** The objective at ([x], [y]) (an assignment's target location), or null. */
+internal fun VanillaSim.objectiveAt(x: Float, y: Float): ObjState? {
+    for (o in objStates) if (abs(o.x - x) < 1f && abs(o.y - y) < 1f) return o
+    return null
+}
+
+/** [a]'s task now: the snapshot's assignment, or what an ownership change turned it into ([objectiveTasks]). */
+internal fun taskKind(a: Agent): String = a.task ?: a.info?.assignment ?: ""
+
+/**
+ * The task manager's conversions on an ownership change (CombatTaskManager.java:729-759, RC7), for the ships on a task
+ * on [o]: ASSAULT on an objective now its own -> DEFEND, DEFEND on one it no longer holds -> ASSAULT, CAPTURE on its
+ * own -> CONTROL, CONTROL on one it lost -> CAPTURE. A CONTROL task's capacity is the weight of the enemy ships within
+ * 3000 of the objective (frigate 1, destroyer 2, cruiser 3, capital 4; o0OO.java:28-82, admiral.md 5.3): with none
+ * the capturers are released (no order). [I]: the refill keeps every assignee (vanilla refills by ETA up to capacity).
+ */
+internal fun VanillaSim.objectiveTasks(o: ObjState) {
+    for (a in agents) {
+        if (!alive(a)) continue
+        val inf = a.info ?: continue
+        if (inf.assignmentX.isNaN() || abs(inf.assignmentX - o.x) >= 1f || abs(inf.assignmentY - o.y) >= 1f) continue
+        val mine = o.owner == a.owner
+        when (taskKind(a)) {
+            "ASSAULT" -> if (mine) a.task = "DEFEND"
+            "DEFEND" -> if (!mine) a.task = "ASSAULT"
+            "CAPTURE" -> if (mine) a.task = if (enemyWeightNear(a.owner, o.x, o.y, 3000f) > 0f) "CONTROL" else ""
+            "CONTROL" -> if (!mine) a.task = "CAPTURE"
+        }
+    }
+}
+
+/** The task manager's weight (frigate 1, destroyer 2, cruiser 3, capital 4) of [owner]'s enemies within [r] of ([x], [y]). */
+internal fun VanillaSim.enemyWeightNear(owner: Int, x: Float, y: Float, r: Float): Float {
+    var w = 0f
+    for (e in agents) {
+        if (e.owner == owner || e.owner !in 0..1 || !alive(e) || length(e.body.x - x, e.body.y - y) >= r) continue
+        w += when (e.ship.hullClass) { HullClass.CAPITAL -> 4f; HullClass.CRUISER -> 3f; HullClass.DESTROYER -> 2f; else -> 1f }
+    }
+    return w
+}

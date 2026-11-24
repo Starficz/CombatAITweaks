@@ -1,7 +1,8 @@
 package org.starficz.combataitweaks.sim
 
 // Unit tests for the vanilla sim's objective rules (vv-capture9obj, 2026-11-24): the move-to maneuver's steering
-// (maneuvers ooOo, _c65.java, RC7).
+// (maneuvers ooOo, _c65.java, RC7), the capture state machine (BattleObjective.advance) and the task conversions an
+// ownership change causes (CombatTaskManager.java:729-759).
 
 import kotlin.math.abs
 import org.starficz.combataitweaks.sim.model.*
@@ -10,9 +11,12 @@ import org.starficz.combataitweaks.sim.vanilla.moveSteerOf
 import org.starficz.combataitweaks.sim.vanilla.moveSteerRefresh
 import org.starficz.combataitweaks.sim.vanilla.moveAimPoint
 import org.starficz.combataitweaks.sim.vanilla.setMoveTo
+import org.starficz.combataitweaks.sim.vanilla.objectivesStep
+import org.starficz.combataitweaks.sim.vanilla.taskKind
 
 internal fun objectivesTests() {
     moveSteerTests()
+    captureTests()
 }
 
 private fun objDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -104,5 +108,56 @@ private fun moveSteerTests() {
             moveAimPoint(d, s.aim)
             check(s.aim[0] < -1f && s.aim[1] < 1500f, "move-to: an eastward drift aims west of the point") { "${s.aim.toList()}" }
         }
+    }
+}
+
+private fun captureTests() {
+    val obj = ObjectiveInfo("obj0", 3000f, 0f, 100, "nav_buoy")
+    // [ex]: the enemy's x (owner 0); D (owner 1, CAPTURE on obj0) sits on the objective; the objective starts [own]
+    fun scene(ex: Float, own: Int, dOn: Boolean = true): Pair<VanillaSim, org.starficz.combataitweaks.sim.vanilla.ObjState> {
+        val sim = objScene(listOf(Triple("E1", ex, 0f)), objs = listOf(obj), asg = "CAPTURE", ax = 3000f, ay = 0f)
+        val d = sim.agents.first { it.id == "D" }
+        d.body.x = if (dOn) 3000f else -6000f; d.body.y = 0f
+        sim.agents.first { it.id == "E1" }.let { it.body.x = ex; it.body.y = 0f }
+        d.task = null
+        val o = sim.objStates[0]
+        o.owner = own; o.capOwner = own; o.progress = if (own == 100) 0f else 10f; o.dir = 0f; o.tick = 0f; o.convertAt = -1f
+        sim.objectiveFlips.clear()
+        return sim to o
+    }
+    fun advance(sim: VanillaSim, seconds: Float) { var t = 0f; while (t < seconds) { sim.objectivesStep(t); t += DT } }
+    // alone on a neutral objective: captured after 10 s (BattleObjective.java:85-170), not before
+    run {
+        val (sim, o) = scene(9000f, 100)
+        advance(sim, 9.5f)
+        check(o.owner == 100, "capture: 9.5 s alone on a neutral objective -> still neutral") { "owner ${o.owner} progress ${o.progress}" }
+        advance(sim, 1.5f)
+        check(o.owner == 1 && sim.objectiveFlips.size == 1 && sim.objectiveFlips[0].to == 1, "capture: 10 s alone -> the capturer's") { "owner ${o.owner}" }
+    }
+    // contested (an enemy within 700 too): no progress
+    run {
+        val (sim, o) = scene(3400f, 100)
+        advance(sim, 12f)
+        check(o.owner == 100 && o.progress == 0f, "capture: both sides within 700 -> no progress") { "owner ${o.owner} progress ${o.progress}" }
+    }
+    // held by the enemy, D alone on it: neutral after 10 s, D's 10 s after that
+    run {
+        val (sim, o) = scene(9000f, 0)
+        advance(sim, 10.5f)
+        check(o.owner == 100, "capture: a held objective, the other side alone -> neutral after 10 s") { "owner ${o.owner}" }
+        advance(sim, 11f)
+        check(o.owner == 1, "capture: ... then captured 10 s later") { "owner ${o.owner}" }
+    }
+    // the conversion: CAPTURE on its own objective -> CONTROL with an enemy within 3000 of it, else released
+    run {
+        val (sim, _) = scene(4500f, 100)
+        // the enemy outside the cap range (700) but within 3000
+        advance(sim, 12f)
+        val d = sim.agents.first { it.id == "D" }
+        check(taskKind(d) == "CONTROL", "capture: CAPTURE on an objective now held, an enemy within 3000 -> CONTROL") { taskKind(d) }
+        val (sim2, _) = scene(9000f, 100)
+        advance(sim2, 12f)
+        val d2 = sim2.agents.first { it.id == "D" }
+        check(taskKind(d2) == "", "capture: ... no enemy within 3000 -> released") { "'${taskKind(d2)}'" }
     }
 }
