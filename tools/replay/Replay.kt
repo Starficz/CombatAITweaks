@@ -796,7 +796,9 @@ class Reality(folder: File) {
               /** Phased (ShipAPI.isPhased; traces since vv-capture, false before). */
               val ph: Boolean = false,
               /** Vanilla's attack module: state letter (S / F / W) + the plan's group index ("F2"); null: not recorded. */
-              val ap: String? = null)
+              val ap: String? = null,
+              /** Its recorded velocity (NaN: not in the trace). */
+              val vx: Float = Float.NaN, val vy: Float = Float.NaN)
 
     val ships = HashMap<String, ArrayList<Rec>>()
     /** Per shooter: (time, projectile damage fired over the second before) per fire record. */
@@ -822,7 +824,8 @@ class Reality(folder: File) {
                     ships.getOrPut(o.s("id")) { ArrayList() } += Rec(o.f("t"), o.f("x"), o.f("y"), o.fOr("f", 0f), o.fOr("flux", 0f),
                         o.fOr("maxFlux", 1f), o.has("ovl") && o.b("ovl"), o.has("vent") && o.b("vent"), o.i("own"),
                         if (o.has("st")) o.sOrNull("st") else null, o.has("ftr") && o.map["ftr"] == true, o.has("sys") && o.map["sys"] == true,
-                        o.fOr("hp", 0f), o.has("sh") && o.map["sh"] == true, o.map["ph"] == true, o.map["ap"] as? String)
+                        o.fOr("hp", 0f), o.has("sh") && o.map["sh"] == true, o.map["ph"] == true, o.map["ap"] as? String,
+                        o.fOr("vx", Float.NaN), o.fOr("vy", Float.NaN))
                 }
                 line.startsWith("{\"k\":\"dmg\"") -> runCatching {
                     val o = JsonR(line).parseObj()
@@ -872,8 +875,20 @@ class Reality(folder: File) {
             val t = t0 + (i + 1) * DT
             while (k + 1 < l.size && l[k + 1].t < t) k++
             val a = l[k]; val b = l.getOrElse(k + 1) { a }
-            val f = if (b.t > a.t) ((t - a.t) / (b.t - a.t)).coerceIn(0f, 1f) else 0f
-            tl.x[i] = a.x + (b.x - a.x) * f; tl.y[i] = a.y + (b.y - a.y) * f
+            val h = b.t - a.t
+            val f = if (h > 0f) ((t - a.t) / h).coerceIn(0f, 1f) else 0f
+            if (h > 0f && !a.vx.isNaN() && !b.vx.isNaN() && !a.ph && !b.ph) {
+                // cubic Hermite through both records with their recorded velocities as tangents: the differenced
+                // velocity the sim reads (FireControl.velocityX, the oracle bodies) follows the trace's own, not a
+                // chord that jumps at every record (2026-11-24: a target's velocity jumped 75 su/s in a step and the
+                // attack module's lead point with it); phased records keep the chord (their velocity is in ship time)
+                val f2 = f * f; val f3 = f2 * f
+                val h00 = 2f * f3 - 3f * f2 + 1f; val h10 = f3 - 2f * f2 + f; val h01 = -2f * f3 + 3f * f2; val h11 = f3 - f2
+                tl.x[i] = h00 * a.x + h10 * h * a.vx + h01 * b.x + h11 * h * b.vx
+                tl.y[i] = h00 * a.y + h10 * h * a.vy + h01 * b.y + h11 * h * b.vy
+            } else {
+                tl.x[i] = a.x + (b.x - a.x) * f; tl.y[i] = a.y + (b.y - a.y) * f
+            }
             tl.facing[i] = a.facing
         }
         return tl
@@ -975,6 +990,12 @@ private fun nearField(s: Snapshot, id: String, f: ShipForecast, real: Reality, f
     return ",\"nS\":[$sb],\"nR\":[$rb],\"fe\":${if (fn == 0) -1 else (fe / fn).roundToInt()}"
 }
 
+/** REPLAY_SHIPDUMP's attack-module plan every 0.5 s ("ap": "group:target" or "-"), when its module ran. */
+private fun attackField(id: String): String {
+    val row = org.starficz.combataitweaks.sim.SimDebug.attackLog?.get(id) ?: return ""
+    return ",\"ap\":[" + row.joinToString(",") { if (it == null) "null" else "\"$it\"" } + "]"
+}
+
 /** REPLAY_SHIPDUMP's phase fields of a phase ship: share of steps phased over (1, 10] s, and phased at +5 s. */
 private fun phaseField(id: String): String {
     val log = org.starficz.combataitweaks.sim.SimDebug.phaseLog?.get(id) ?: return ""
@@ -1029,7 +1050,7 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
         ",\"tF\":%.0f,\"tR\":%.0f,\"bF\":%.0f,\"bR\":%.0f,\"mF\":%.0f,\"mR\":%.0f".format(f.rawAll?.getOrNull(i) ?: -1f, tR,
             o?.let { it.rawShieldUp - it.rawArcMiss } ?: -1f, bR, o?.rawArcMiss ?: -1f, mR) +
         ",\"vRr\":%.0f,\"oRr\":%.0f,\"phR\":%.2f,\"why\":{$why}".format(vR, oR, if (phN > 0) phR.toFloat() / phN else -1f)
-    w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f,\"su\":[${f.sysStarts.filter { it >= 0f && it <= h }.joinToString(",") { "%.2f".format(it) }}]${phaseField(id)}${nearField(s, id, f, real, fc)}}".format(
+    w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f,\"su\":[${f.sysStarts.filter { it >= 0f && it <= h }.joinToString(",") { "%.2f".format(it) }}]${phaseField(id)}${attackField(id)}${nearField(s, id, f, real, fc)}}".format(
         s.time, ff, fr, lf, lr, f.flux?.let { it[i] / f.maxFlux } ?: -1f, r1.flux / maxOf(1f, r1.maxFlux),
         f.hullLost?.get(i) ?: -1f, hl, f.armorLost?.get(i) ?: -1f, al, f.raw?.get(i) ?: -1f, rr,
         hypot(f.x[i] - r1.x, f.y[i] - r1.y), r0.flux / maxOf(1f, r0.maxFlux)).dropLast(1) + extra + "}")
@@ -1112,6 +1133,7 @@ fun main(args: Array<String>) {
             if (org.starficz.combataitweaks.sim.SimDebug.ship != null) println("debug snapshot %.2f".format(s.time))
             org.starficz.combataitweaks.sim.SimDebug.downRaw?.clear()
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.phaseLog = HashMap()
+            if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.attackLog = HashMap()
             val forecasts = models.associate { m ->
                 val c0 = cpu.currentThreadCpuTime; val w0 = System.nanoTime()
                 val r = m.run(s)

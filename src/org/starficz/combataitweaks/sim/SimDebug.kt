@@ -24,6 +24,11 @@ object SimDebug {
      * null: off, the game and every other run).
      */
     @JvmField var phaseLog: HashMap<String, BooleanArray>? = null
+    /**
+     * The runner's REPLAY_SHIPDUMP diagnostics: per ship id, its attack module's plan every 0.5 s ("group:target id
+     * prefix", "-" none; null: not run that step). Thread-confined; null: off.
+     */
+    @JvmField var attackLog: HashMap<String, Array<String?>>? = null
     /** Where the lines go. */
     @JvmField var out: (String) -> Unit = { println(it) }
     /**
