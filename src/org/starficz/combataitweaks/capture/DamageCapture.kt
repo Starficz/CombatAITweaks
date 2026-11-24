@@ -268,6 +268,32 @@ private fun ShipAPI.toShooter(): SimShooter? {
         attackPlan = AttackPlanCapture.of(this, engineTm),
         autofireOn = autofireOn,
         fluxHistory = sampleFluxHistory(),
+        idle = allWeapons.mapNotNull { captureIdleWeapon(it) },
+    )
+}
+
+/** A mounted weapon [captureWeapon] leaves out for being unusable, as vanilla's racks AI still weighs it. */
+private fun ShipAPI.captureIdleWeapon(w: WeaponAPI): IdleWeapon? {
+    if (w.isDecorative || w.slot.isDecorative || w.slot.isSystemSlot || w.type == WeaponAPI.WeaponType.SYSTEM ||
+        w.type == WeaponAPI.WeaponType.LAUNCH_BAY) return null
+    val unusable = w.isPermanentlyDisabled || w.hasAIHint(WeaponAPI.AIHints.PD_ONLY) ||
+        (w.usesAmmo() && w.ammo <= 0 && w.ammoPerSecond <= 0f)
+    if (!unusable) return null
+    val cls = w.weaponClass()
+    val rof = when (cls) {
+        WeaponClass.BALLISTIC -> mutableStats.ballisticRoFMult.modifiedValue
+        WeaponClass.ENERGY -> mutableStats.energyRoFMult.modifiedValue
+        WeaponClass.MISSILE -> mutableStats.missileRoFMult.modifiedValue
+        WeaponClass.OTHER -> 1f
+    }.coerceAtLeast(0.01f)
+    return IdleWeapon(
+        op = opCost(w),
+        pd = (w.hasAIHint(WeaponAPI.AIHints.PD) || w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)) &&
+            !w.hasAIHint(WeaponAPI.AIHints.PD_ALSO) && !w.hasAIHint(WeaponAPI.AIHints.STRIKE),
+        strike = w.hasAIHint(WeaponAPI.AIHints.STRIKE),
+        weaponClass = cls,
+        cooldown = refireDelay(w.cooldown, rof),
+        cooldownLeft = w.cooldownRemaining / rof,
     )
 }
 

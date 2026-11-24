@@ -533,10 +533,30 @@ class SimShooter(
     val missileRange: Bonus = Bonus.NONE,
     /** Its attack module's state and plan at the snapshot; null: not captured (older snapshots, other AIs). */
     val attackPlan: AttackPlan? = null,
+    /**
+     * Its mounted weapons left out of [weapons] (empty launchers without regeneration, PD_ONLY, disabled for good) that
+     * vanilla's system AIs still weigh; empty in older snapshots.
+     */
+    val idle: List<IdleWeapon> = emptyList(),
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f
 }
+
+/**
+ * A weapon its ship can't fire (an empty launcher, PD_ONLY, disabled for good) that vanilla's fast missile racks AI
+ * still counts: its OP weight in the total and, if of the system's types, its cooldown in the cooldown sum (RC7
+ * ai/system/F.java:66-93). n=vv-capture7 seed 2: two empty Dragonfire pods kept a Pegasus's racks unused (0 uses in
+ * real, 22 in the sim without them). [cooldown] and [cooldownLeft] in the ship's seconds, as [SimWeapon.cooldown].
+ */
+class IdleWeapon(
+    val op: Float,
+    val pd: Boolean,
+    val strike: Boolean,
+    val weaponClass: WeaponClass,
+    val cooldown: Float,
+    val cooldownLeft: Float,
+)
 
 /**
  * Vanilla's attack module at the snapshot (AttackAIModule, RC7; [org.starficz.combataitweaks.capture.AttackPlanCapture]):

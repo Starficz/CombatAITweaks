@@ -329,6 +329,18 @@ private fun VanillaSim.fastReloadAI(a: Agent, s: SupportSystem, time: Float) {
         if (!g.volley.inBurst(k)) left += g.volley.cooldownLeft(k)
         boosted += wt
     }
+    // weapons it can't fire still count (empty launchers, PD_ONLY): F.java iterates every weapon module
+    for (w in g.shooter.idle) {
+        var wt = w.op.coerceAtLeast(0f)
+        if (w.pd) wt *= 0.1f
+        if (w.strike) wt *= 2f
+        if (w.weaponClass == WeaponClass.MISSILE) wt *= 1.5f
+        total += wt
+        if (!WeaponTypes.has(s.reloadTypes, w.weaponClass, false) || w.cooldown < 2f + use * 5f) continue
+        cd += w.cooldown
+        left += w.cooldownLeft
+        boosted += wt
+    }
     if (cd <= 0f || left <= 0f || total <= 0f) return
     var share = boosted / total
     if (agents[ti].disabled(5f, 5f)) share *= 2f

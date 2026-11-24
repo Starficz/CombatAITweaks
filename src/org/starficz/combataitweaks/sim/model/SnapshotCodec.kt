@@ -370,6 +370,7 @@ object SnapshotCodec {
         w.key("missileTurnAccel"); encBonus(w, x.missileTurnAccel)
         w.key("missileRange"); encBonus(w, x.missileRange)
         w.key("attackPlan"); x.attackPlan.let { n -> if (n == null) w.nul() else { encAttackPlan(w, n) } }
+        w.key("idle"); run { w.beginArr(); for (e in x.idle) { encIdleWeapon(w, e) }; w.endArr() }
         w.endObj()
     }
 
@@ -406,6 +407,7 @@ object SnapshotCodec {
         missileTurnAccel = if (o.has("missileTurnAccel")) decBonus(o.obj("missileTurnAccel")) else Bonus.NONE,
         missileRange = if (o.has("missileRange")) decBonus(o.obj("missileRange")) else Bonus.NONE,
         attackPlan = if (o.has("attackPlan")) (if (o.isNull("attackPlan")) null else decAttackPlan(o.obj("attackPlan"))) else null,
+        idle = if (o.has("idle")) o.objs("idle").map { decIdleWeapon(it) } else emptyList(),
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {
@@ -823,6 +825,26 @@ object SnapshotCodec {
         cooldownDur = if (o.has("cooldownDur")) o.f("cooldownDur") else -1f,
         sysRange = if (o.has("sysRange")) o.f("sysRange") else -1f,
         restrict = if (o.has("restrict")) o.i("restrict") else -1,
+    )
+
+    fun encIdleWeapon(w: JsonW, x: IdleWeapon) {
+        w.beginObj()
+        w.key("op"); w.num(x.op)
+        w.key("pd"); w.bool(x.pd)
+        w.key("strike"); w.bool(x.strike)
+        w.key("weaponClass"); w.str(x.weaponClass.name)
+        w.key("cooldown"); w.num(x.cooldown)
+        w.key("cooldownLeft"); w.num(x.cooldownLeft)
+        w.endObj()
+    }
+
+    fun decIdleWeapon(o: JObj): IdleWeapon = IdleWeapon(
+        op = o.f("op"),
+        pd = o.b("pd"),
+        strike = o.b("strike"),
+        weaponClass = WeaponClass.valueOf(o.s("weaponClass")),
+        cooldown = o.f("cooldown"),
+        cooldownLeft = o.f("cooldownLeft"),
     )
 
     fun encInFlightShot(w: JsonW, x: InFlightShot) {
