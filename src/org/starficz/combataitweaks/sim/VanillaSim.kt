@@ -724,7 +724,8 @@ class VanillaSim(
             val fleet = if (a.owner in 0..1) pdFleetBySide[a.owner] else null
             missiles[a.id] = MissileSim(a.def, a.owner, a.tl, pd = inputs.pointDefense[a.id],
                 fleetPd = if (fleet == null) pdOfSide[a.owner] ?: emptyList() else null)
-                .also { it.pdFleet = fleet; it.audit = audit; it.firedBy = firedBy }
+                .also { it.pdFleet = fleet; it.audit = audit; it.firedBy = firedBy
+                    sinkOf[a.id]?.let { sk -> it.hitShape = HitShape { x, y, i -> sk.collisionRadius(x, y, i) } } }
         }
         // missiles without a target (rockets, unguided second stages) and two-stage missiles past their aiming fly on
         // straight: see unguidedSink
