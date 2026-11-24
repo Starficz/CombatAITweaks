@@ -3,9 +3,11 @@ package org.starficz.combataitweaks.sim
 // Unit tests for the fortress shield's toggle (sim/systems/FortressShield.kt): vanilla's charge tracker for a toggle
 // keeps the effect level when toggled mid-ramp, and a toggle during OUT goes back to IN without a new use.
 
+import kotlin.math.abs
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.systems.*
 import org.starficz.combataitweaks.sim.vanilla.collisionComing
+import org.starficz.combataitweaks.sim.vanilla.collisionLook
 import org.starficz.combataitweaks.sim.vanilla.collisionMatters
 import org.starficz.combataitweaks.sim.vanilla.flareSlotSees
 import org.starficz.combataitweaks.sim.vanilla.damperDecision
@@ -57,6 +59,13 @@ internal fun burnResumeTests() {
         "burn resume: a run on at the capture is marked so (its captured defence system ends when it stops)")
     check(collisionComing(150f, 200f, 5f) && !collisionComing(150f, 200f, 0f) && collisionComing(500f, 200f, 200f) &&
         !collisionComing(500f, 200f, 100f), "collisionDir: closing, inside the radii or reaching them within 2 s")
+    // a Medusa (100 / 90 / 60: look 1.33 s) and a Fury bursting at 600 su/s: 1.5 s out is past its look-ahead;
+    // beyond the radii + 750 nothing counts (CollisionAnalysisModule.java:333, 407, 414, 693, RC7)
+    val look = collisionLook(100f, 90f, 60f)
+    check(abs(look - 1.333f) < 0.01f && collisionLook(500f, 10f, 10f) == 5f, "collisionDir: look-ahead speed / mean accel, at most 5 s")
+    check(collisionComing(800f, 200f, 600f, look) && !collisionComing(1100f, 200f, 600f, look) &&
+        !collisionComing(960f, 200f, 2000f, look) && collisionComing(240f, 200f, 30f, look),
+        "collisionDir: under the look-ahead (or within 50 of the radii) and inside the radii + 750")
 }
 
 // The Vanguard's damper sits in its phase slot (SimShip.slotSystem): its AI runs, its uses aren't the ship system's.
