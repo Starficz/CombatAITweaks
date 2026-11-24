@@ -228,8 +228,7 @@ class MissileSim(
     /** The PD trackers for missile [m]: every defender's (fleet-wide) or the target's own; null when none or [pdFleet] handles it. */
     private fun tracksFor(m: InFlightMissile): Array<PdFire.Track>? {
         if (pdFleet != null) return null
-        val list = fleetPd?.mapNotNull { it.track(m.hitpoints, m.radius, m.info.spriteW, m.info.spriteH) } ?:
-            listOfNotNull(pdFire?.track(m.hitpoints, m.radius, m.info.spriteW, m.info.spriteH))
+        val list = fleetPd?.mapNotNull { it.track(m.hitpoints, m.radius) } ?: listOfNotNull(pdFire?.track(m.hitpoints, m.radius))
         return if (list.isEmpty()) null else list.toTypedArray()
     }
 
@@ -306,12 +305,11 @@ class MissileSim(
         if (pf != null) {
             if (m.hitpoints > 0f) {
                 val ax = (f.vx - f.pvx) / DT; val ay = (f.vy - f.pvy) / DT
-                f.activeTracks = pf.engage(f.activeTracks, i, f.x, f.y, f.vx, f.vy, ax, ay, m.hitpoints, m.radius,
-                    m.info.spriteW, m.info.spriteH, f.facing)
+                f.activeTracks = pf.engage(f.activeTracks, i, f.x, f.y, f.vx, f.vy, ax, ay, m.hitpoints, m.radius)
             }
         } else if (tracks != null) {
             val ax = (f.vx - f.pvx) / DT; val ay = (f.vy - f.pvy) / DT
-            for (t in tracks) { t.facing = f.facing; t.engage(i, f.x, f.y, f.vx, f.vy, ax, ay) }
+            for (t in tracks) t.engage(i, f.x, f.y, f.vx, f.vy, ax, ay)
         }
         if (tracksMissiles && powered && dist < 600f && dist < missileDistance[i]) {
             missileDistance[i] = dist
@@ -575,8 +573,7 @@ class MissileSim(
     /**
      * [MissileScreen]: this sim's live missiles that a projectile from (mx, my) at world velocity (wx, wy) meets within
      * [tMax] s, with the chance it hits each (its spread cone, half-angle tangent [tanHalf], uniform across the missile's
-     * width: a projectile collides as a point, its segment per frame against the missile's triangle ([MissileBounds]),
-     * or its circle when the sprite isn't captured), added to [buf].
+     * width: a projectile collides as a point, its segment per frame against the missile's circle), added to [buf].
      */
     internal fun screenShot(buf: MissileScreen.Buf, mx: Float, my: Float, wx: Float, wy: Float, tMax: Float, tanHalf: Float) {
         val sp = sqrt(wx * wx + wy * wy)
@@ -590,21 +587,11 @@ class MissileSim(
             val tc = -(px * qx + py * qy) / q2
             if (tc <= 0f || tc > tMax) continue
             val ex = px + qx * tc; val ey = py + qy * tc
+            val miss = sqrt(ex * ex + ey * ey)
             val r = f.m.radius
             val spreadR = sp * tc * tanHalf
-            val info = f.m.info
-            val p = if (MissileBounds.known(info.spriteW, info.spriteH)) {
-                // its triangle across the shot's path (relative to it), the missile's centre at en off the line
-                val ql = sqrt(q2); val nx = -qy / ql; val ny = qx / ql
-                MissileBounds.across(r, info.spriteW, info.spriteH, f.facing, nx, ny, 0f, bounds)
-                MissileBounds.shotSpan(nx, ny, wx / sp, wy / sp, sp * PdFire.SHOT_FRAMES, PdFire.SHOT_HALF_WIDTH, shotB)
-                MissileBounds.band(ex * nx + ey * ny, bounds, shotB, shotB)
-                MissileBounds.share(shotB[0], shotB[1], spreadR)
-            } else {
-                val miss = sqrt(ex * ex + ey * ey)
-                if (spreadR < 1f) { if (miss <= r) 1f else 0f }
+            val p = if (spreadR < 1f) { if (miss <= r) 1f else 0f }
                 else max(0f, min(miss + r, spreadR) - max(miss - r, -spreadR)) / (2f * spreadR)
-            }
             if (p > 0f) buf.add(this, k, tc, p)
         }
     }
@@ -618,30 +605,8 @@ class MissileSim(
             val along = px * ux + py * uy
             if (along <= 0f || along > len) continue
             val side = px * uy - py * ux
-            val info = f.m.info
-            if (MissileBounds.known(info.spriteW, info.spriteH)) {
-                // the beam's line against its triangle: the offset of the beam from the missile's centre, -side, along
-                // the beam's normal (uy, -ux)
-                MissileBounds.across(f.m.radius, info.spriteW, info.spriteH, f.facing, uy, -ux, 0f, bounds)
-                if (-side >= bounds[0] && -side <= bounds[1]) buf.add(this, k, along, 1f)
-            } else if (abs(side) <= f.m.radius) buf.add(this, k, along, 1f)
+            if (abs(side) <= f.m.radius) buf.add(this, k, along, 1f)
         }
-    }
-
-    /** [MissileBounds]' scratch. */
-    private val bounds = FloatArray(2)
-    private val shotB = FloatArray(2)
-
-    /**
-     * How far missile [f] reaches from its centre toward the target's centre (dx, dy away, [dist]): its triangle's
-     * extent that way ([MissileBounds]: a Squall reaches 11 su nose first, 3.4 side on), else its collision radius.
-     */
-    private fun reachToward(f: Flight, dx: Float, dy: Float, dist: Float): Float {
-        val m = f.m; val info = m.info
-        if (!MissileBounds.known(info.spriteW, info.spriteH) || m.radius <= 0f || dist < 1e-3f)
-            return if (m.radius > 0f) m.radius else MISSILE_RADIUS
-        MissileBounds.across(m.radius, info.spriteW, info.spriteH, f.facing, dx / dist, dy / dist, 0f, bounds)
-        return bounds[1]
     }
 
     /** [MissileScreen]: [d] of gunfire lands on live missile [k] at step [at]. */
@@ -923,7 +888,7 @@ class MissileSim(
         if (dist > target.hitRadius + MISSILE_RADIUS) return false
         // the collision is with the shield circle on the side it covers, else with the hull (the ellipse toward the
         // missile); the hit radius all round made rockets that cross a frigate's or a shield-down ship's flank hit
-        if (dist > (hitShape?.radius(f.x, f.y, i) ?: target.hitRadius) + reachToward(f, tx - f.x, ty - f.y, dist)) return false
+        if (dist > (hitShape?.radius(f.x, f.y, i) ?: target.hitRadius) + (if (m.radius > 0f) m.radius else MISSILE_RADIUS)) return false
         if (f.flight < info.armingTime) return false
         var scale = 1f
         var soft = m.softFlux
