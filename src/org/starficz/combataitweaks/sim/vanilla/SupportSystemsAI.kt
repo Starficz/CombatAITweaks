@@ -181,9 +181,10 @@ private fun VanillaSim.flareAI(a: Agent, s: SupportSystem, time: Float, incoming
     if (dir.isNaN()) return
     if (s.maxCharges > 0 && s.charges <= 3f && !dangerNear(a, time, incoming, 1000f)) return
     if (s.maxCharges > 0 && a.flux() < 0.9f && shieldCovers(a, dir)) {
-        val ti = targetOf(a)
+        // the threat evaluator's primary threat, not the target (E.java:63-77, RC7: _c57.Ò00000(), as P.java:142 reads it)
         val high = threatLevel(a) > 0.5f
-        if (!high || ti < 0 || shieldCovers(a, angleOf(agents[ti].body.x - a.body.x, agents[ti].body.y - a.body.y))) return
+        val p = vsOf(a).primary
+        if (!high || p < 0 || shieldCovers(a, angleOf(agents[p].body.x - a.body.x, agents[p].body.y - a.body.y))) return
     }
     val spec = s.flare ?: return
     val active = s.info.id.contains("active")
@@ -311,8 +312,8 @@ private fun VanillaSim.flakTick(a: Agent, s: SupportSystem, time: Float) {
  */
 private fun VanillaSim.fastReloadAI(a: Agent, s: SupportSystem, time: Float) {
     if (!s.ready(time) || a.down()) return
-    val ti = targetOf(a)
-    if (ti < 0) return
+    // a ship or a fighter / drone target (F.java:40-56, RC7: the system AI's target)
+    val t = sysTgtOf(a) ?: return
     val g = gunFor(a) ?: return
     val st = a.stepper ?: return
     val use = s.info.fluxPerUse / max(1f, st.maxFlux)
@@ -343,7 +344,7 @@ private fun VanillaSim.fastReloadAI(a: Agent, s: SupportSystem, time: Float) {
     }
     if (cd <= 0f || left <= 0f || total <= 0f) return
     var share = boosted / total
-    if (agents[ti].disabled(5f, 5f)) share *= 2f
+    if (t.disabled(5f, 5f)) share *= 2f
     val flux = a.flux()
     if (use > 1f - flux) return
     if (flux + use > share || (flux + use > 0.9f && use > 0.025f)) return
@@ -566,15 +567,15 @@ private fun VanillaSim.feedWanted(cf: CarrierFighters): Boolean {
 }
 
 /**
- * The reserve deployment's vote (_c73.java:61-143): a ship target within its shortest wing range; at most half its
+ * The reserve deployment's vote (_c73.java:61-143): a target (a ship or a fighter) within its shortest wing range; at most half its
  * members (and of the full wings) in attack runs; the extra craft already out at most a quarter of what it can add.
  */
 private fun VanillaSim.reserveWanted(a: Agent, cf: CarrierFighters): Boolean {
-    val ti = targetOf(a)
-    if (ti < 0) return false
+    // a ship or a fighter / drone target (_c73.java:63-67, RC7: the system AI's target)
+    val t = sysTgtOf(a) ?: return false
     var range = Float.MAX_VALUE
     for (w in cf.wings) if (w.range > 0f && w.range < range) range = w.range
-    if (dist(a, agents[ti]) > range) return false
+    if (dist(a, t) > range) return false
     var att = 0f; var cur = 0f; var full = 0f; var extra = 0f; var add = 0f
     for (w in cf.wings) {
         val k = wingWeight(w, 0.5f)
@@ -589,14 +590,15 @@ private fun VanillaSim.reserveWanted(a: Agent, cf: CarrierFighters): Boolean {
 }
 
 /**
- * The recall device's vote (if.java:63-166): with a ship target, over its fighters in space (weight 1, bombers 2,
+ * The recall device's vote (if.java:63-166): with a target (a ship or a fighter), over its fighters in space (weight 1, bombers 2,
  * interceptors 0.1) those needing a refit (M.fighterNeedsRefit, or under 40 % hull); used when three quarters of them
  * and a third of the full wings' weight need one, or once its timer runs out: 5 s from the last check with over 60 % /
  * 40 % (the timer starts at 100,000 s and is reset to that by a use).
  */
 private fun VanillaSim.recallWanted(a: Agent, cf: CarrierFighters, s: SupportSystem, time: Float, fluxOk: Boolean): Boolean {
     if (s.timer == 0f) s.timer = RECALL_TIMER
-    if (targetOf(a) < 0) return false
+    // a ship or a fighter / drone target (if.java:65, RC7)
+    if (sysTgtOf(a) == null) return false
     var need = 0f; var all = 0f; var n = 0; var full = 0f
     for (w in cf.wings) {
         val k = wingWeight(w, 0.1f)
