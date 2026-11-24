@@ -1101,10 +1101,11 @@ internal fun VanillaSim.widestGap(a: Agent, padded: Boolean): Pair<Float, Float>
 
 /**
  * The shield's cover of the biggest other threat (StrafeTargetManeuverV2.java:557-661, RC7), on the slow update: of
- * the enemies other than the target that threaten us ([enemyThreat]) and whose reach + radii + 500 is at least the
- * target's distance (vanilla compares with the target's), the biggest threat whose biggest per-shot hit is at least
- * 0.2 x our armor (any, at low hull); it is covered when within 0.6 x (shield arc - 20) of the lead bearing (no shield,
- * full arc: always; reckless mode: always). A front shield turns toward it by min(off - cover / 2, cover / 2)
+ * the threat evaluator's entries other than the target (ships, and fighters within 3,000: _c57.java:467) whose reach +
+ * radii + 500 is at least the target's distance (vanilla compares with the target's), the biggest active (not passive)
+ * one whose biggest hit (the entry's Ó00000: [VsState.hit], [fighterHit]) is at least 0.2 x our armor toward it (90
+ * deg; any, at low hull); it is covered when within 0.6 x (shield arc - 20) of the lead bearing (no shield, full arc:
+ * always; reckless mode: always). A front shield turns toward it by min(off - cover / 2, cover / 2)
  * ([Agent.coverShift]). Not modelled: the missile-avoidance heading's part (the flocking AI's dodge).
  */
 internal fun VanillaSim.shieldCovers(a: Agent, t: Tgt, time: Float): Boolean {
@@ -1115,20 +1116,31 @@ internal fun VanillaSim.shieldCovers(a: Agent, t: Tgt, time: Float): Boolean {
     val lead = leadBearing(a, t)
     val dT = dist(a, t)
     val lowHull = (a.stepper?.hull ?: Float.MAX_VALUE) < 150f * a.ord()
-    val armor = def.armor?.rating ?: 0f
+    threatEval(a, time)
+    val vs = vsOf(a)
     var best = 0f; var bestB = 0f
     for (e in agents) {
         if (e === t.agent || e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
         if (e.threatRange() + a.ship.collisionRadius + e.ship.collisionRadius + 500f < dT) continue
-        val d = dist(a, e)
-        val th = enemyThreat(a, e, d, time)
-        if (th <= best) continue
-        if (!lowHull) {
-            var shot = 0f
-            for (w in e.shooter?.weapons ?: emptyList()) shot = max(shot, w.damage)
-            if (shot < 0.2f * armor) continue
-        }
-        best = th; bestB = angleOf(e.body.x - a.body.x, e.body.y - a.body.y)
+        val k = e.index
+        if (!vs.listed[k] || vs.passive[k] || vs.w[k] <= best) continue
+        val b = angleOf(e.body.x - a.body.x, e.body.y - a.body.y)
+        if (!lowHull && vs.hit[k] < 0.2f * armorToward(a, b, 90f)) continue
+        best = vs.w[k]; bestB = b
+    }
+    val fs = fighterList
+    for (fk in fs.indices) {
+        val f = fs[fk]
+        if (f.dead || f === t.fighter || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
+        val dx = f.body.x - a.body.x; val dy = f.body.y - a.body.y
+        if (length(dx, dy) > 3000f) continue
+        if (fighterReach(a, fk) + a.ship.collisionRadius + f.ship.collisionRadius + 500f < dT) continue
+        val w = fighterEntry(a, fk)
+        // a fighter's entry is active when negative ([fighterEntry]); a passive one is skipped
+        if (w >= 0f || -w <= best) continue
+        val b = angleOf(dx, dy)
+        if (!lowHull && fighterHit(a, fk) < 0.2f * armorToward(a, b, 90f)) continue
+        best = -w; bestB = b
     }
     if (best <= 0f) return true
     val off = abs(shortestRotation(lead, bestB))
