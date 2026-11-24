@@ -473,6 +473,26 @@ internal fun VanillaSim.setStrafe(a: Agent, arg: Float, dur: Float, side: Int, d
     a.orbitFlipped = false
     a.orbitNext = 0f
     orbitUpdate(a, time)
+    if (time < 1e-3f) seedStrafe(a, side)
+}
+
+/**
+ * The run's first strafe on the target vanilla's strafe had at the capture continues that one ([StrafeState],
+ * StrafeTargetManeuverV2.java:34-73, RC7): its pick's flag, what is behind it, the shield's cover, its side when none
+ * was passed, the orbit update's coin, and both trackers' phases (the slow update with the re-pick, the orbit update).
+ * The orbit side is not captured: its update at construction stands.
+ */
+internal fun VanillaSim.seedStrafe(a: Agent, passedSide: Int) {
+    val s = a.info?.strafe ?: return
+    val t = tgtOf(a) ?: return
+    if (s.targetId != t.id) return
+    a.badTarget = s.pickFlag
+    a.enemiesBehind = s.blockedBehind
+    a.covers = s.shieldCovers
+    if (passedSide == 0) a.sideCentroid = s.side.toInt()
+    a.strafeRoll = s.armorCoin
+    if (s.slowLeft >= 0f) { a.nextSlow = s.slowLeft; a.nextRepick = s.slowLeft }
+    if (s.orbitLeft >= 0f) a.orbitNext = s.orbitLeft
 }
 
 /** Starts vanilla's pursuit (maneuvers/super.java, RC7) with speed cap [frac] for [dur] (+-0.5 s). */
@@ -853,11 +873,14 @@ internal fun segHit(px: Float, py: Float, rx: Float, ry: Float, qx: Float, qy: F
 }
 
 /**
- * The strafe's in-danger flag (StrafeTargetManeuverV2.java:462-543, RC7), on the slow update: overloaded or venting for
- * over 2 s more; low hull (under 150 x size) with flux >= 0.8 or the shield down; a shield that is down (not in a safe
- * vent hold); or no shield at over 0.95 flux. Only in some enemy's reach (vanilla: the biggest threat's, with the
- * threat evaluator's incoming damage); a front shield needs armor over 50 x size, a phase ship flux >= 0.85, a ship with
- * neither shield nor cloak a 25 % roll. It blocks the close-in branch and backs the ship off.
+ * The strafe's in-danger flag (`ØÓ0000`, StrafeTargetManeuverV2.java:495-545, RC7), every frame: overloaded or venting
+ * for over 2 s more; low hull (under 150 x size) with flux >= 0.8 or the shield down; a shield that is down (not in a
+ * safe vent hold) with a biggest threat; or no shield at over 0.95 flux. Then only with the eval's incoming damage
+ * (HAS_INCOMING_DAMAGE) or a threat level over 0.05 not all passive, and a biggest threat (the threat evaluator's highest
+ * weight) whose reach covers us by both radii (:528-536: distance + radii over its reach clears it); a front shield
+ * needs armor over 50 x size, a phase ship flux >= 0.85, a ship with neither shield nor cloak the orbit update's coin
+ * ([Agent.strafeRoll], `ÔÔ0000`, :369). It blocks the close-in branch and backs the ship off.
+ * The sim took any enemy's reach + radii: at the capture10 snapshots it was set for 898 strafes, vanilla for 168.
  */
 internal fun VanillaSim.inDanger(a: Agent, time: Float): Boolean {
     val st = a.stepper ?: return false
@@ -866,22 +889,26 @@ internal fun VanillaSim.inDanger(a: Agent, time: Float): Boolean {
     val flux = a.flux()
     val lowHull = st.hull < 150f * a.ord()
     val over = a.overloadLeft() > 2f || (a.venting() && a.ventLeft() > 2f)
+    val vs = vsOf(a)
+    threatEval(a, time)
+    val p = vs.primary
     var d = over || (lowHull && (flux >= 0.8f || !st.shieldUp)) ||
-        (shield && !st.shieldUp && time >= a.safeVentUntil) || (!shield && flux > 0.95f)
-    if (!d) return false
+        (shield && !st.shieldUp && time >= a.safeVentUntil && p >= 0) || (!shield && flux > 0.95f)
+    if (!d || p < 0) return false
+    if (!vs.hasIncoming && !(vs.threatLevel() > 0.05f && !vs.allPassiveA)) return false
     if (def.shield == ShieldKind.FRONT && (def.armor?.rating ?: 0f) <= 50f * a.ord()) return false
+    if (a.phased) return false
     // (isReallyPhaseShip: a damper "phase" ship such as the Vanguard is not one; older snapshots: isPhaseShip)
     if ((a.ship.reallyPhaseShip ?: a.ship.isPhaseShip) && flux < 0.85f) return false
-    if (!shield && !a.ship.isPhaseShip) {
-        val h = ((a.index * 92821) xor ((time * 4f).toInt() * 68917)) and 0xFFFF
-        if (h / 65535f >= 0.25f) return false
-    }
-    return inEnemyReach(a)
+    if (!shield && !a.ship.isPhaseShip && !a.strafeRoll) return false
+    val e = agents[p]
+    return dist(a, e) + a.ship.collisionRadius + e.ship.collisionRadius <= vs.reach[p]
 }
 
 /** The strafe maneuver each step: hold, press, back-off, then the movement branch (movement.md §4.3-4.6). */
 internal fun VanillaSim.strafe(a: Agent, time: Float) {
     val t = tgtOf(a)!!
+    a.inDanger = inDanger(a, time)
     val d = dist(a, t)
     val radii = radii(a, t)
     val holdBase = a.range + radii
