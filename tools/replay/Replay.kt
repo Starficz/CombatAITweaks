@@ -1002,9 +1002,11 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
     // the defence side (2026-11-23, vv-damage): armor HP and shield flux taken, shield-up share, vent / overload start
     var shR = 0f
     for (d in real.dmg[id] ?: emptyList<FloatArray>()) if (d[0] > s.time && d[0] <= s.time + h && d.size > 3) shR += d[3]
-    var upR = 0; var nR = 0; var ventR = -1f; var ovlR = -1f
+    var upR = 0; var nR = 0; var ventR = -1f; var ovlR = -1f; var phN = 0; var phR = 0
     for (rec in real.ships[id] ?: emptyList<Reality.Rec>()) if (rec.t > s.time && rec.t <= s.time + h) {
         nR++; if (rec.sh) upR++
+        // the trace's phase flag (vv-capture4 on), over (t+1, t+10] as the sim's "ph" counts it
+        if (rec.t > s.time + 1f) { phN++; if (rec.ph) phR++ }
         if (rec.vent && ventR < 0f) ventR = rec.t - s.time
         if (rec.ovl && ovlR < 0f) ovlR = rec.t - s.time
     }
@@ -1026,7 +1028,7 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
         f.vents.firstOrNull() ?: -1f, ventR, o?.overloadStart ?: -1f, ovlR) +
         ",\"tF\":%.0f,\"tR\":%.0f,\"bF\":%.0f,\"bR\":%.0f,\"mF\":%.0f,\"mR\":%.0f".format(f.rawAll?.getOrNull(i) ?: -1f, tR,
             o?.let { it.rawShieldUp - it.rawArcMiss } ?: -1f, bR, o?.rawArcMiss ?: -1f, mR) +
-        ",\"vRr\":%.0f,\"oRr\":%.0f,\"why\":{$why}".format(vR, oR)
+        ",\"vRr\":%.0f,\"oRr\":%.0f,\"phR\":%.2f,\"why\":{$why}".format(vR, oR, if (phN > 0) phR.toFloat() / phN else -1f)
     w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f,\"su\":[${f.sysStarts.filter { it >= 0f && it <= h }.joinToString(",") { "%.2f".format(it) }}]${phaseField(id)}${nearField(s, id, f, real, fc)}}".format(
         s.time, ff, fr, lf, lr, f.flux?.let { it[i] / f.maxFlux } ?: -1f, r1.flux / maxOf(1f, r1.maxFlux),
         f.hullLost?.get(i) ?: -1f, hl, f.armorLost?.get(i) ?: -1f, al, f.raw?.get(i) ?: -1f, rr,

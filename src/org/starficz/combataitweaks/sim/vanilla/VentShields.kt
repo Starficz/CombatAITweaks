@@ -483,7 +483,7 @@ private fun VanillaSim.phaseRest(a: Agent, vs: VsState, ph: PhaseInfo, st: Defen
     var critical = armorDps > armor0 * 3f ||
         ((hullDps > hp * 0.2f && hullLevel < 0.75f) || hullDps > hp * 0.33f) && (!behindWide || hullLevel < 0.25f)
     val deadly = hullDps > hp * 0.5f
-    if (t != null && !far && vs.cloakedFor > 3f && phased && !bigShot && !deadly) critical = false
+    if (t != null && !far && vs.cloakedFor > 3f && phased && !bigShot && !deadly && criticalLapses(a, vs, t)) critical = false
     // IN_CRITICAL_DPS_DANGER: 0.2 s while critical, else unset (null.java:359-363; the disruptor's and entropy AIs read it)
     vs.criticalUntil = if (critical) time + 0.2f else -1f
     val armor = armor0 * 0.5f
@@ -523,6 +523,42 @@ private fun VanillaSim.phaseRest(a: Agent, vs: VsState, ph: PhaseInfo, st: Defen
     }
     phaseChoose(a, vs, ph, st, time, t, bigShot, danger, critical, deadly, far, armorHit, lowHull, explode, overlap,
         deepOverlap, missileDir)
+}
+
+/**
+ * Whether 3 s cloaked near its target lets the critical danger lapse (null.java:318-357, RC7): only when no other ship
+ * of its side (not a fighter) is within 3,000 + the target's radius of the target, or the nearest such one is engaging
+ * it: the target's own target, or within 30 deg of the target's facing, and closer to it (edge to edge) than both their
+ * reaches. (Vanilla also lets it lapse when the ship's CR rose above its deployment CR, which doesn't happen in a
+ * fight.) The sim used to let it lapse always, so a phase ship under fire uncloaked to attack after 3 s where vanilla
+ * stays cloaked up to its flux limit (vv-capture3 seed 1, a Grendel at 418-423: cloaked 5 s really, 0.3 of it in the sim).
+ */
+private fun VanillaSim.criticalLapses(a: Agent, vs: VsState, t: Agent): Boolean {
+    var ally: Agent? = null; var best = 3000f + t.ship.collisionRadius
+    for (e in agents) {
+        if (e === a || e.owner != a.owner || !alive(e) || e.ship.isFighter || e.ship.isModule) continue
+        val d = dist(t, e)
+        if (d < best) { best = d; ally = e }
+    }
+    if (ally == null) return criticalLapseRule(false, false, 0f, 0f, 0f)
+    val engaged = (t.target >= 0 && agents[t.target] === ally) ||
+        abs(shortestRotation(t.body.facing, angleOf(ally.body.x - t.body.x, ally.body.y - t.body.y))) <= 15f
+    return criticalLapseRule(true, engaged, best - ally.ship.collisionRadius - t.ship.collisionRadius, reachOf(ally), vs.reach[t.index])
+}
+
+/** [criticalLapses]' rule (null.java:349-353): no ally near the target, or the nearest one engaging it within both reaches. */
+internal fun criticalLapseRule(hasAlly: Boolean, engaged: Boolean, edge: Float, allyReach: Float, targetReach: Float): Boolean =
+    !hasAlly || (engaged && edge < allyReach && edge < targetReach)
+
+/** A ship's threat reach as the evaluator's entry holds it: its longest aimed (not poorly guided, not bomb) weapon, >= 300. */
+private fun VanillaSim.reachOf(e: Agent): Float {
+    var r = 300f
+    val g = gunFor(e) ?: return r
+    for (w in g.shooter.weapons) {
+        val poor = w.missile != null && (w.noAim || w.aimHint == 1)
+        if (!poor && !w.bomb) r = max(r, w.range)
+    }
+    return r
 }
 
 /**

@@ -7,11 +7,23 @@ package org.starficz.combataitweaks.sim
 
 import org.starficz.combataitweaks.sim.damage.SourceMods
 import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.vanilla.criticalLapseRule
 import org.starficz.combataitweaks.sim.vanilla.fleeEligible
 
 internal fun damageSideTests() {
     traceRawTests()
     fleeTests()
+    criticalLapseTests()
+}
+
+private fun criticalLapseTests() {
+    // null.java:318-357: 3 s cloaked by its target, the critical danger lapses only with no ally near the target or one
+    // fighting it in reach; otherwise a phase ship under fire stays cloaked
+    check(criticalLapseRule(false, false, 0f, 0f, 0f), "critical: lapses with no ally near the target")
+    check(criticalLapseRule(true, true, 500f, 900f, 800f), "critical: lapses with an ally fighting the target in both reaches")
+    check(!criticalLapseRule(true, false, 500f, 900f, 800f), "critical: holds with an ally near but not engaged")
+    check(!criticalLapseRule(true, true, 850f, 900f, 800f), "critical: holds with the ally beyond the target's reach")
+    check(!criticalLapseRule(true, true, 950f, 900f, 1000f), "critical: holds with the target beyond the ally's reach")
 }
 
 private fun traceRawTests() {
