@@ -994,8 +994,9 @@ private fun nearField(s: Snapshot, id: String, f: ShipForecast, real: Reality, f
 
 /** REPLAY_SHIPDUMP's attack-module plan every 0.5 s ("ap": "group:target" or "-"), when its module ran. */
 private fun attackField(id: String): String {
-    val row = org.starficz.combataitweaks.sim.SimDebug.attackLog?.get(id) ?: return ""
-    return ",\"ap\":[" + row.joinToString(",") { if (it == null) "null" else "\"$it\"" } + "]"
+    val mv = org.starficz.combataitweaks.sim.SimDebug.mvLog?.get(id)?.let { ",\"mv\":\"${String(it)}\"" } ?: ""
+    val row = org.starficz.combataitweaks.sim.SimDebug.attackLog?.get(id) ?: return mv
+    return ",\"ap\":[" + row.joinToString(",") { if (it == null) "null" else "\"$it\"" } + "]" + mv
 }
 
 private val rawByOn = System.getenv("REPLAY_RAWBY") == "1"
@@ -1150,6 +1151,7 @@ fun main(args: Array<String>) {
             org.starficz.combataitweaks.sim.SimDebug.downRaw?.clear()
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.phaseLog = HashMap()
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.attackLog = HashMap()
+            if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.mvLog = HashMap()
             val forecasts = models.associate { m ->
                 val c0 = cpu.currentThreadCpuTime; val w0 = System.nanoTime()
                 val r = m.run(s)

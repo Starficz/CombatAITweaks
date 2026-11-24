@@ -5,8 +5,22 @@ package org.starficz.combataitweaks.sim
 // them as landed: Grendel 1.76x and Harbinger 2.59x raw taken vs the trace on vv-capture8.
 
 import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.vanilla.backingOffFlag
 
 internal fun phasePassTests() {
+    backingOffFlagTests()
+    phasePassHitTests()
+}
+
+/** The strafe's BACKING_OFF flag (StrafeTargetManeuverV2.java:1032-1041). */
+private fun backingOffFlagTests() {
+    check(backingOffFlag(true, false, false), "backing off: a back-off sets it")
+    check(backingOffFlag(false, true, false), "backing off: a flux disadvantage alone sets it")
+    check(!backingOffFlag(true, true, true), "backing off: never while it engages anyway (safe-vent hold, phase ship)")
+    check(!backingOffFlag(false, false, false), "backing off: neither, not set")
+}
+
+private fun phasePassHitTests() {
     fun defOf(id: String, own: Int) = SimDefense(
         shipId = id, hullClass = HullClass.CRUISER, isDrone = false, collisionRadius = 50f, hitRadius = 60f, timeMult = 1f,
         shield = ShieldKind.NONE, shieldArc = 0f, shieldOffset = 0f, shieldOn = false, shieldActiveArc = 0f,
