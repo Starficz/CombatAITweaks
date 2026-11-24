@@ -1478,8 +1478,8 @@ internal fun VanillaSim.leadBearing(a: Agent, t: Agent, proj: Float = a.info?.pr
 /** The debug ship's maneuver every 0.5 s (SimDebug.ship; the runner's REPLAY_DEBUG_SHIP): kind, target, range, motion. */
 private fun VanillaSim.debugManeuver(a: Agent, time: Float) {
     val t = a.target.takeIf { it >= 0 }?.let { agents[it] }
-    SimDebug.out("  mv t+%.1f %s mv %d %s left %.1f range %.0f -> %s d %.0f | pos %.0f %.0f v %.0f max %.0f facing %.0f | flux %.2f backOffFlag %s backingOff %s".format(
+    SimDebug.out("  mv t+%.1f %s mv %d %s left %.1f range %.0f -> %s d %.0f | pos %.0f %.0f v %.0f max %.0f facing %.0f | flux %.2f backOffFlag %s backingOff %s broadside %.0f scan %s".format(
         time, a.id.take(8), a.mv, if (a.inPursuit) "pursuit" else "strafe", a.maneuverLeft, a.range, t?.id?.take(8) ?: "-",
         t?.let { dist(a, it) } ?: 0f, a.body.x, a.body.y, length(a.body.vx, a.body.vy), a.lim.maxSpeed, a.body.facing,
-        a.flux(), time < a.backOffFlagUntil, a.backingOff))
+        a.flux(), time < a.backOffFlagUntil, a.backingOff, a.broadside, a.broadsideScan?.joinToString(",") { "%.0f".format(it) }))
 }
