@@ -5,6 +5,7 @@ package org.starficz.combataitweaks.sim
 
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.systems.*
+import org.starficz.combataitweaks.sim.vanilla.damperDecision
 
 internal fun fortressTests() {
     val info = SystemInfo(0f, 0f, 0f, 0f, 0f, id = "fortressshield", aiType = "FORTRESS_SHIELD", inTime = 1.5f, outTime = 1.5f,
@@ -51,4 +52,28 @@ internal fun burnResumeTests() {
 internal fun slotDamperTests() {
     val dmp = SystemInfo(0f, 0f, 0f, 0f, 0f, id = "damper", aiType = "DAMPER_FIELD", inTime = 0.5f, activeDur = 2.5f, outTime = 0.5f)
     check(isDamper(dmp) && Damper(dmp, slot = true).slot && !Damper(dmp).slot, "slot damper: found by its AI type, marked as the slot's")
+}
+
+// The damper / temporal shell AI's decision (P.java:124-181, G.java:183-245): unshielded, the armor damage per second
+// aimed at it over its budget uses it (the sim used to read only big shots from outside a 90-deg arc toward its target).
+internal fun damperDecisionTests() {
+    fun d(shielded: Boolean = false, otherPhase: Boolean = false, temporal: Boolean = false, bigShot: Boolean = false,
+          eta: Float = 1000f, lowHull: Boolean = false, drop: Boolean = false, mCov: Boolean = false, tCov: Boolean = false,
+          pressure: Float = 0f, budget: Float = 900f, dyingNear: Boolean = false, allPassive: Boolean = false,
+          highFlux: Boolean = false) = damperDecision(shielded, otherPhase, temporal, bigShot, eta, lowHull, drop, mCov, tCov,
+        pressure, budget, dyingNear, allPassive, highFlux)
+    check(d(pressure = 1000f) && !d(pressure = 800f), "damper: no shield, pressure over the budget uses it")
+    check(!d(pressure = 1000f, allPassive = true), "damper: not when every threat is passive")
+    check(d(pressure = 300f, lowHull = true) && !d(pressure = 200f, lowHull = true), "damper: low hull, a quarter of the budget")
+    check(d(bigShot = true, eta = 0.5f) && !d(bigShot = true, eta = 1.5f), "damper: a big shot due within 1 s")
+    check(!d(otherPhase = true, pressure = 1000f) && d(otherPhase = true, pressure = 1000f, highFlux = true),
+        "damper: beside a phase cloak only above 0.9 flux")
+    check(d(shielded = true, drop = true) && !d(shielded = true), "damper: shielded, the overload-avoidance drop uses it")
+    check(!d(shielded = true, bigShot = true, eta = 0.5f, mCov = true) && d(shielded = true, bigShot = true, eta = 0.5f),
+        "damper: shielded, a big shot the shield covers doesn't")
+    check(!d(shielded = true, bigShot = true, eta = 0.5f, lowHull = true) &&
+        d(shielded = true, temporal = true, bigShot = true, eta = 0.5f, lowHull = true),
+        "damper: low hull blocks the shielded big-shot rule, the temporal shell's doesn't")
+    check(d(shielded = true, pressure = 1000f, tCov = true) && !d(shielded = true, pressure = 100f, dyingNear = true, tCov = true),
+        "damper: shielded pressure; a dying target the shield covers doesn't count")
 }

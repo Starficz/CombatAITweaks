@@ -501,14 +501,11 @@ internal fun VanillaSim.droneStrikeAI(g: Gun, a: Agent, time: Float, i: Int, fig
 }
 
 /**
- * Vanilla's DamperFieldAI (systems.md §3.2, O00O.java:18-215) every ~0.1 s, on the sim's view of incoming damage
- * (the hits queued for the ship, their source positions giving the direction):
- * USE on a big inbound hit (armor damage over half the armor rating or a quarter of the hull) arriving within 1 s
- * that the shield won't take (down, or the overload drop wants it down; not when low on hull with a shield), on
- * the shield's overload-avoidance drop, or on sustained pressure (armor damage queued against an unshielded hull
- * over armor + 10 % hull: the armor toward its target, the worst region's left), or a dying target about to explode
- * on it. The restrictions (no shield, vent, firing) hold for IN + ACTIVE, the damage cut to the end of OUT. Not
- * modelled: the omega's disabled-weapons rule (the sim disables no weapons), the EMP damage cut.
+ * Vanilla's DamperFieldAI (P.java:70-218, RC7; systems.md §3.2) every 0.2 s with a charge left, not overloaded or
+ * venting: the use test is [damperWants] (a big hit due within 1 s the shield won't take, the shield's overload-avoidance
+ * drop, the armor damage per second aimed at it over its budget, a dying target about to explode on it). The
+ * restrictions (no shield, vent, firing) hold for IN + ACTIVE, the damage cut to the end of OUT. Not modelled: the
+ * omega's disabled-weapons rule (the sim disables no weapons), the EMP damage cut.
  */
 internal fun VanillaSim.damperAI(a: Agent, dm: Damper, time: Float, incoming: PriorityQueue<Hit>?) {
     val st = a.stepper ?: return
@@ -525,9 +522,9 @@ internal fun VanillaSim.damperAI(a: Agent, dm: Damper, time: Float, incoming: Pr
         dm.onUntil = -1f
     }
     if (time < dm.nextEval || dm.charges < 1f || a.down()) return
-    dm.nextEval = time + 0.1f
+    dm.nextEval = time + 0.2f
     // the omega's rule (P.java:200-226): the shield's overload-avoidance drop with disabled weapons / engines weighing over 0.33
-    if (!damperWants(a, time, incoming) && !(dm.omega && disabledWeight(a) > 0.33f && evalDrop(a, time, incoming))) return
+    if (!damperWants(a, time, incoming, slot = dm.slot) && !(dm.omega && disabledWeight(a) > 0.33f && evalDrop(a, time, incoming))) return
     dm.charges -= 1f
     val armorMult = (def.armor?.armorDamageTakenMult ?: 1f) * dm.armorMult(a.ord())
     val hullMult = (def.armor?.hullDamageTakenMult ?: 1f) * dm.hullMult(a.ord())
@@ -544,62 +541,118 @@ internal fun VanillaSim.damperAI(a: Agent, dm: Damper, time: Float, incoming: Pr
 }
 
 /**
- * The damper field AI's use test (P.java:70-200, RC7; shared with the temporal shell AI's defensive half, G.java:
- * 160-247, which has the same rules): a big inbound hit the shield won't take, the shield's overload-avoidance drop,
- * or sustained pressure from outside the evaluated arc, or a dying target about to explode (see [damperAI]).
+ * The damper field AI's use test (P.java:70-181, RC7), and the temporal shell AI's defensive half ([temporal]: G.java:
+ * 150-245, the same but for its pressure, which keeps the shield arc's share, and its big-shot test, which ignores low
+ * hull). Its incoming-damage eval (a C with the flux component and the public mode: P.java:45-48, C.java:175-224) scans
+ * 360 deg: the hits inbound ([projScan]: a big volume makes the big shot when a missile is coming, missileDir) and the
+ * enemy weapons firing and aimed at it within 2,500 ([weaponScan]), their armor damage per second the pressure; a shield
+ * takes off its arc's share (the shield eval's, C.java:234-390; the whole when that eval stops short). The budget: the
+ * armor over 90 deg toward the threat evaluator's primary threat + 10 % of the hull. A dying target about to explode on
+ * it counts unless the shield covers it. The sim used to count only big shots from outside a 90-deg arc toward its
+ * target, without the weapon scan: the Vanguard's damper fired 2 times in ~12k evaluations (capture5 seed 5).
  */
-internal fun VanillaSim.damperWants(a: Agent, time: Float, incoming: PriorityQueue<Hit>?): Boolean {
+internal fun VanillaSim.damperWants(a: Agent, time: Float, incoming: PriorityQueue<Hit>?, temporal: Boolean = false,
+                                    slot: Boolean = false): Boolean {
     val st = a.stepper ?: return false
     val def = a.def ?: return false
-    val rating = def.armor?.rating ?: 0f
-    val maxHull = max(1f, def.maxHull)
-    // the evaluated arc (C.java:101-130): the shield's when it is up, else toward the primary threat (its target)
-    val shieldUp = def.shield != ShieldKind.NONE && st.shieldUp
-    val arcCentre = if (shieldUp) a.body.facing + def.shieldOffset
-        else if (a.target >= 0) angleOf(agents[a.target].body.x - a.body.x, agents[a.target].body.y - a.body.y) else a.body.facing
-    val arcHalf = (if (def.shield != ShieldKind.NONE) def.shieldArc else 90f) / 2f
-    var soon = 0f; var outside = 0f; var minEta = Float.MAX_VALUE
-    if (incoming != null) for (h in incoming) {
-        val armorDmg = h.damage * inputs.rules.armorMult[h.kind.ordinal]
-        val eta = max(0f, h.time - time)
-        if (h.time < time + 1f) { soon += armorDmg; minEta = min(minEta, eta) }
-        // per second (C.java:578-585: damage / max(eta, 1 kinetic, else 3)), only shots over 5 % of max hull or
-        // 25 % of the hull, and only from outside the evaluated arc
-        if (armorDmg < 0.05f * maxHull && armorDmg < 0.25f * st.hull) continue
-        val from = angleOf(h.fromX - a.body.x, h.fromY - a.body.y)
-        if (abs(shortestRotation(arcCentre, from)) <= arcHalf) continue
-        outside += armorDmg / max(eta, if (h.kind == DamageKind.KINETIC) 1f else 3f)
-    }
-    // bigShot needs an imminent hostile missile (O00O.java:97, missileDir); the sim fired on any 2-3 HE shots
-    val missileSoon = missileEtaAt(a) < 2f
-    val bigShot = missileSoon && minEta < 1f && (soon > 0.5f * rating || soon > 0.25f * st.hull)
-    val lowHull = st.hull < 150f * a.ord()
     val shielded = def.shield != ShieldKind.NONE
-    val covered = shielded && st.shieldUp
     val drop = shielded && evalDrop(a, time, incoming)
-    // the budget (P.java:139-143): the armor toward the primary threat (the sim: its target, the worst region's armor
-    // left) + 10 % of the hull, else the rating + 10 %
+    threatEval(a, time)
+    val vs = vsOf(a)
+    val md = missileDirOf(a, (time / DT + 0.5f).toInt())
     val ti = targetOf(a)
     val t = if (ti >= 0 && alive(agents[ti])) agents[ti] else null
-    val budget = (if (t != null) max(0f, rating - st.armorLostMax) else rating) + 0.1f * st.hull
-    var pressure = outside > budget
-    // the target's coverage (P.java:85-110): within max(90, the active arc) of a raised shield; an omni shield down
-    // covers all, a front one down its 90 deg ahead
-    val tCov = t != null && shielded && (if (st.shieldUp) abs(shortestRotation(arcCentre, angleOf(t.body.x - a.body.x,
-        t.body.y - a.body.y))) <= max(90f, def.shieldArc) / 2f else def.shield == ShieldKind.OMNI ||
-        abs(shortestRotation(a.body.facing, angleOf(t.body.x - a.body.x, t.body.y - a.body.y))) <= 45f)
+    // the shield's cover of the missile and the target (P.java:84-112): within max(90, the active arc) of a raised
+    // shield; an omni shield down covers all, a front one down its 90 deg ahead; no shield: none
+    val omni = def.shield == ShieldKind.OMNI
+    val shF = normalizeAngle(a.body.facing + (if (omni && !vs.rel.isNaN()) vs.rel else def.shieldOffset))
+    val covArc = max(90f, st.activeArc)
+    fun covers(ang: Float) = when {
+        !shielded -> false
+        st.shieldUp -> abs(shortestRotation(shF, ang)) <= covArc / 2f
+        omni -> true
+        else -> abs(shortestRotation(a.body.facing, ang)) <= 45f
+    }
+    val mCov = !md.isNaN() && covers(md)
+    val tCov = t != null && covers(angleOf(t.body.x - a.body.x, t.body.y - a.body.y))
+    // the 360-deg eval (C.ö00000); the scans' shared buffers are restored after (the vent and shield modules read theirs)
+    val keep = vs.dps.copyOf(); val eta0 = vs.scanEta; val burst0 = vs.oneBurst; val any0 = vs.scanAny
+    vs.clearScan()
+    val big = projScan(a, vs, incoming, time, 0f, 360f, 1e6f, 0f)
+    weaponScan(a, vs, time, 0f, 360f, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
+    val eta = vs.scanEta
+    var pressure = armorDpsOf(a, vs)
+    if (shielded && !temporal) pressure -= damperArcShare(a, vs, time, incoming, shF, md, pressure)
+    keep.copyInto(vs.dps); vs.scanEta = eta0; vs.oneBurst = burst0; vs.scanAny = any0
+    val rating = def.armor?.rating ?: 0f
+    val bigShot = !md.isNaN() && (big > 0.5f * rating || big > 0.25f * st.hull)
+    val p = vs.primary
+    val budget = (if (p >= 0) armorToward(a, angleOf(agents[p].body.x - a.body.x, agents[p].body.y - a.body.y), 90f)
+        else rating) + 0.1f * st.hull
+    // a dying target (hull < 150 x size) about to explode on it: within my radius + its explosion radius
+    // (r + min(200, r), DamagingExplosionSpec.getShipExplosionRadius) + 50 (P.java:149-155)
+    val dyingNear = t != null && t.ship.hullClass != HullClass.FIGHTER && (t.stepper?.hull ?: Float.MAX_VALUE) < 150f * t.ord() &&
+        dist(a, t) < a.ship.collisionRadius + t.ship.collisionRadius + min(200f, t.ship.collisionRadius) + 50f
+    // another phase slot (a phase cloak beside the system): only above 0.9 flux (P.java:130, :173; G.java:191, :237)
+    val otherPhase = !shielded && a.ship.isPhaseShip && (temporal || !slot)
+    return damperDecision(shielded, otherPhase, temporal, bigShot, eta, lowHull(a), drop, mCov, tCov, pressure, budget,
+        dyingNear, vs.allPassiveB, a.flux() > 0.9f)
+}
+
+/**
+ * The shield arc's share of the damper eval's pressure (P.java:119-122: the shield eval's armor damage per second in
+ * its arc, C.java:234-390 in the public mode): the arc is the raised shield's active arc (at least 20 deg), else the
+ * omni's toward missileDir [md] or the primary threat, the front's ahead. When that eval stops short (no direction, or
+ * a dangerous volume in the arc) its figure stays the 360-deg one: all of [total].
+ */
+private fun VanillaSim.damperArcShare(a: Agent, vs: VsState, time: Float, incoming: PriorityQueue<Hit>?, shF: Float,
+                                      md: Float, total: Float): Float {
+    val st = a.stepper ?: return total
+    val def = a.def ?: return total
+    val p = vs.primary
+    val facing = when {
+        st.shieldUp -> shF
+        def.shield == ShieldKind.OMNI -> if (!md.isNaN()) md else if (p >= 0) angleOf(agents[p].body.x - a.body.x,
+            agents[p].body.y - a.body.y) else return total
+        else -> if (!md.isNaN() || p >= 0) a.body.facing else return total
+    }
+    val arc = max(20f, st.activeArc)
+    val rating = def.armor?.rating ?: 0f
+    vs.clearScan()
+    val big = projScan(a, vs, incoming, time, facing, arc, 1e5f, 0f)
+    if ((big > rating * 0.5f && big > st.hull * 0.25f) || big > rating * 4f) return total
+    weaponScan(a, vs, time, facing, arc, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
+    // the arc's figure leaves out the armor damage taken mult (C.java:332-338)
+    val taken = max(1e-3f, def.armor?.armorDamageTakenMult ?: 1f)
+    return (armorDpsOf(a, vs) - vs.dps[5]) / taken + vs.dps[5]
+}
+
+/**
+ * The damper / temporal shell AI's decision on its eval (P.java:124-181, G.java:183-245): [bigShot] due within 1 s
+ * ([eta]) the shield won't take ([drop] or the missile outside its cover [mCov]; the damper: not on [lowHull]); no
+ * shield: at once, beside another phase slot ([otherPhase]) only at [highFlux]. Then [pressure] over [budget] (or, low
+ * on hull, a quarter of it), or a dying target close by ([dyingNear]) unless the shield covers the target ([tCov]):
+ * shielded, also on the overload-avoidance [drop] unless the target is about to blow; unshielded, when some threat isn't
+ * passive ([allPassive]: the threat evaluator's every-entry-passive).
+ */
+internal fun damperDecision(shielded: Boolean, otherPhase: Boolean, temporal: Boolean, bigShot: Boolean, eta: Float,
+                            lowHull: Boolean, drop: Boolean, mCov: Boolean, tCov: Boolean, pressure: Float, budget: Float,
+                            dyingNear: Boolean, allPassive: Boolean, highFlux: Boolean): Boolean {
+    val soon = bigShot && eta < 1f
+    if (shielded) { if (soon && (temporal || !lowHull) && (drop || !mCov)) return true }
+    else if (otherPhase) { if (soon && (drop || !mCov) && highFlux) return true }
+    else if (soon) return true
+    var over = pressure > budget
     var nearTgt = false
     if (!shielded || !tCov) {
-        // a dying target (hull < 150 x size) about to explode on it: within my radius + its explosion radius
-        // (r + min(200, r), DamagingExplosionSpec.getShipExplosionRadius) + 50 (P.java:150-160)
-        if (t != null && t.ship.hullClass != HullClass.FIGHTER && (t.stepper?.hull ?: Float.MAX_VALUE) < 150f * t.ord() &&
-            dist(a, t) < a.ship.collisionRadius + t.ship.collisionRadius + min(200f, t.ship.collisionRadius) + 50f) {
-            pressure = true; nearTgt = true
-        }
-        if (lowHull && outside > 0.25f * budget) pressure = true
+        if (dyingNear) { over = true; nearTgt = true }
+        if (lowHull && pressure > 0.25f * budget) over = true
     }
-    return if (shielded) (bigShot && !lowHull && (drop || !covered)) || (drop && !nearTgt) || pressure
-        else bigShot || pressure
+    return when {
+        shielded -> (drop && !nearTgt) || (over && (!nearTgt || !tCov))
+        otherPhase -> over && !allPassive && highFlux
+        else -> over && !allPassive
+    }
 }
 
 /**
@@ -935,7 +988,7 @@ internal fun VanillaSim.temporalShellAI(a: Agent, ts: TemporalShell, time: Float
     } else if (st.flux <= 0f) {
         use = agents.none { e -> e.owner != a.owner && e.owner in 0..1 && alive(e) && dist(a, e) < 5000f }
     }
-    if (!use) use = damperWants(a, time, incoming)
+    if (!use) use = damperWants(a, time, incoming, temporal = true)
     if (!use) return
     if (ts.info.fluxPerUse > 0f) st.addFlux(ts.info.fluxPerUse)
     // the time mult without the shell (it is off now)
