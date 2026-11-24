@@ -1076,7 +1076,7 @@ class VanillaSim(
                 st[2] -= DT
                 if (hitBy != null) {
                     queue(hitBy.id) += Hit(max(time, info.delay) + best * DT, info.damage, info.hitStrength, info.emp, info.kind,
-                        info.delivery, info.softFlux, false, x0, y0, "in flight")
+                        info.delivery, info.softFlux, false, x0, y0, info.sourceId)
                 }
                 if (hitBy != null || st[2] <= 0f) {
                     shots[si] = shots[shots.size - 1]; shots.removeAt(shots.size - 1)

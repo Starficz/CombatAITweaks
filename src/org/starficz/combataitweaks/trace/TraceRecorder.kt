@@ -211,6 +211,9 @@ class TraceRecorder private constructor() {
             if (sys.maxAmmo in 2 until Int.MAX_VALUE) l.int("sam", sys.ammo)
             if (sys.cooldownRemaining > 0f) l.num("scd", sys.cooldownRemaining, 2)
         }
+        // the phase slot's system when it isn't a phase cloak (the Vanguard's damper field): its state, so the replay
+        // can judge the slot system's use against reality ("pst"; absent: no such slot or a real cloak)
+        s.phaseCloak?.takeIf { it.specAPI?.isPhaseCloak != true }?.let { l.str("pst", it.state.name) }
         s.shipAI?.aiFlags?.let { flags ->
             VanillaTarget.of(s)?.let { l.str("mt", it.id) }
             // the target of the maneuver vanilla's sequence switched to in the last second, if any
