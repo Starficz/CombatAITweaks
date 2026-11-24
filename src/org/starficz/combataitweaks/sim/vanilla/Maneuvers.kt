@@ -1083,10 +1083,14 @@ private fun VanillaSim.strafeMove(a: Agent, t: Tgt, time: Float, d: Float, hold:
         val turnLeft = if (a.allySide != 0) a.allySide >= 0 else shortestRotation(a.body.facing, bearing) > 0f
         val vs = a.vs
         if (!backOff && vs != null && vs.attackRun && !vs.goodSpot && d < 2f * radii) {
-            // the attack run's last leg: toward the point 5,000 behind the target (StrafeTargetManeuverV2.java:1186-1198)
+            // the attack run's last leg: toward the point 5,000 behind the target (StrafeTargetManeuverV2.java:1186-1198);
+            // no strafe side after it (that part is the other branch's, :1199-1384): sideways thrust kept the Shade
+            // hovering 60-80 su in front of its Shrike, capture10 seed 8 at 1199.7 (vanilla flew through to d 12)
             val back = Math.toRadians((t.body.facing + 180f).toDouble())
             moveInDirection(a, angleOf(t.body.x + cos(back).toFloat() * 5000f - a.body.x,
                 t.body.y + sin(back).toFloat() * 5000f - a.body.y), cmd)
+            applyAndTurn(a, cmd, desiredFacing, dt, time, rate)
+            return
         } else if (helplessT && d > blast && d > 200f + radii && !a.badTarget && covers && !fluxDisadv) {
             cmd.fwd = true
             approaching = true
@@ -1464,6 +1468,16 @@ internal fun VanillaSim.escortsOf(f: Agent, a: Agent): Boolean {
  * ship: toward its rear.
  */
 internal fun VanillaSim.strafeSide(a: Agent, t: Tgt, helplessT: Boolean, approaching: Boolean, d: Float, dt: Float, time: Float): Int {
+    // the phase attack run (cloaked) or its good spot replaces the pick (StrafeTargetManeuverV2.java:1358-1371, RC7):
+    // within radii + 100 (or uncloaked in the good spot) toward the target's rear, else the raw orbit side
+    val vs = a.vs
+    if (vs != null && ((vs.attackRun && a.phased) || vs.goodSpot)) {
+        if (d <= radii(a, t) + 100f || (!a.phased && vs.goodSpot)) {
+            val rel = shortestRotation(t.body.facing, angleOf(a.body.x - t.body.x, a.body.y - t.body.y))
+            return if (rel > 0f) 1 else -1
+        }
+        return if (a.orbitSide >= 0) 1 else -1
+    }
     if (a.allySide != 0) return a.allySide
     if (a.sideCentroid != 0) return a.sideCentroid
     val fromNose = abs(shortestRotation(angleOf(a.body.x - t.body.x, a.body.y - t.body.y), t.body.facing))
