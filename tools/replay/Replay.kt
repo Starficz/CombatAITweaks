@@ -1081,6 +1081,24 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
 
 val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)
 
+/** REPLAY_DECIDE=<file>: the vanilla-decide model's decision lines ([org.starficz.combataitweaks.sim.DecisionLog]). */
+private val decideOut = System.getenv("REPLAY_DECIDE")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
+
+private fun decideBegin() {
+    if (decideOut == null) return
+    org.starficz.combataitweaks.sim.DecisionLog.until = System.getenv("REPLAY_DECIDE_UNTIL")?.toFloatOrNull() ?: 3f
+    org.starficz.combataitweaks.sim.DecisionLog.out = StringBuilder()
+}
+
+private fun decideEnd(folder: String, time: Float) {
+    val sb = org.starficz.combataitweaks.sim.DecisionLog.out ?: return
+    org.starficz.combataitweaks.sim.DecisionLog.out = null
+    val w = decideOut ?: return
+    val pre = "{\"f\":\"$folder\",\"s\":$time,"
+    for (line in sb.lineSequence()) if (line.length > 1) w.println(pre + line.substring(1))
+    w.flush()
+}
+
 fun main(args: Array<String>) {
     // the sim-budget study (BudgetStudy): the cluster search at 12 / 24 / 48 / 96 sims, the last the reference
     val budget = BudgetStudy("v3plan96s")
@@ -1096,6 +1114,9 @@ fun main(args: Array<String>) {
         Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls)),
         Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "v-oracle", oracle = true),
         Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "v-oracle-all", oracleAll = true),
+        // the decision diff (DecisionLog, .devtools/decide): the vanilla sim with every vanilla ship's decisions in the
+        // first seconds logged to REPLAY_DECIDE=<file> (REPLAY_DECIDE_UNTIL=<s>, default 3)
+        Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "vanilla-decide"),
         // the planner (v3plan12: the golden replays' model, tools/golden), and without the safety margin
         V3Plan(), V3Plan("v3plan12", maxSims = 12), V3Plan("v3plan-nomargin", useMargin = false),
         // re-sims of the published plan under other roll salts: the winner's-curse check
@@ -1161,7 +1182,9 @@ fun main(args: Array<String>) {
             if (shipDump != null) org.starficz.combataitweaks.sim.SimDebug.mvLog = HashMap()
             val forecasts = models.associate { m ->
                 val c0 = cpu.currentThreadCpuTime; val w0 = System.nanoTime()
+                if (m.name == "vanilla-decide") decideBegin()
                 val r = m.run(s)
+                if (m.name == "vanilla-decide") decideEnd(folder.name, s.time)
                 runCpu[m.name] = (runCpu[m.name] ?: 0L) + (cpu.currentThreadCpuTime - c0)
                 runWall[m.name] = (runWall[m.name] ?: 0L) + (System.nanoTime() - w0)
                 m.name to r

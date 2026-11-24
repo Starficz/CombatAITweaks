@@ -74,7 +74,7 @@ class TraceRecorder private constructor() {
     private var snapshotIndex = 0
 
     /** Whether a forecast batch launched now should be kept as a snapshot ([recordSnapshot]). */
-    fun snapshotDue(now: Float): Boolean = now - lastSnapshot >= SNAPSHOT_EVERY
+    fun snapshotDue(now: Float): Boolean = now - lastSnapshot >= snapshotEvery
 
     /**
      * A batch's full input (docs/vanilla-sim-plan.md), written at once as `snap_NNN_K` (K: chunks of [CHUNK]
@@ -441,6 +441,12 @@ class TraceRecorder private constructor() {
         const val FLUSH_EVERY = 5f
         /** A forecast batch's full input is kept as a snapshot at most this often (game seconds). */
         const val SNAPSHOT_EVERY = 5f
+        /**
+         * The snapshot interval in use: [SNAPSHOT_EVERY], or the system property `cat.trace.snapshotEvery` (seconds, > 0)
+         * for a dedicated decision capture (tools/replay vanilla-decide wants one every 1 s). Opt-in; the default is unchanged.
+         */
+        @JvmStatic val snapshotEvery: Float =
+            System.getProperty("cat.trace.snapshotEvery")?.toFloatOrNull()?.takeIf { it > 0f } ?: SNAPSHOT_EVERY
         const val MISSILE_RANGE = 3000f
         /** Characters per part file; the game refuses writes over 1 MiB. */
         private const val CHUNK = 900_000
