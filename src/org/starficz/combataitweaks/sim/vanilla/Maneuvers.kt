@@ -763,7 +763,6 @@ internal fun VanillaSim.slowGeometry(a: Agent, time: Float) {
     a.covers = shieldCovers(a, t, time)
     a.broadside = broadsideOffset(a, time)
     a.inDanger = inDanger(a, time)
-    if (aheadOfFriends(a, t)) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f)
 }
 
 /**
@@ -1260,10 +1259,11 @@ internal fun VanillaSim.aheadOfFriends(a: Agent, t: Agent): Boolean {
     val lowHull = (a.stepper?.hull ?: Float.MAX_VALUE) < 150f * a.ord()
     if (a.aggressive && !lowHull) return false
     if (a.ship.isPhaseShip || t.ord() <= a.ord() || t.disabled(3f, 4f) || (t.phased && t.flux() > 0.8f)) return false
-    var tSpeed = t.cruiseLim.maxSpeed * (if (t.ship.isPhaseShip && t.hard() < 0.2f) 2f else 1f)
+    var tSpeed = cruiseWithBoost(t) * (if (t.ship.isPhaseShip && t.hard() < 0.2f) 2f else 1f)
     // OO0O.ÕO0000 (OO0O.java:3571-3582): plus its system's AI hint averageSpeedIncrease (an Aurora's plasma jets +80)
     tSpeed += avgSpeedIncrease(t.ship.system?.id)
-    if (tSpeed >= a.baseLim.maxSpeed + 30f) return false
+    // vs our effective max speed now (getEffectiveMaxSpeed: boost and system effects included, N.java:258)
+    if (tSpeed >= a.lim.maxSpeed + 30f) return false
     val dealt = a.dealtHist.mean(5f)
     if (dealt > 3f * a.takenHist.mean(5f) && dealt > 33f * t.ord() && !lowHull) return false
     val behindT = run {
@@ -1295,13 +1295,51 @@ internal fun VanillaSim.aheadOfFriends(a: Agent, t: Agent): Boolean {
     return avg - mine > thr && avg > thr
 }
 
-/** A friend's target for [aheadOfFriends] (N.java:760-767, RC7): an agent index, -1 none, < -1 a fighter. */
+/**
+ * [f]'s target as the behaviour module reads it (N.o00000, N.java:760-767, RC7), for itself and each friend: its ship
+ * target first ([shipTargetCode]), then its maneuver target (before its first pick in the run: the captured live
+ * target), else its nearest enemy ship (OO0O.java:624-653). An agent index, -1 none, < -1 a fighter. The maneuver
+ * target alone missed the attack plan's target: a Sunder firing at a frigate while its maneuver target was a bigger
+ * ship ran the check vs the wrong ship (vv9).
+ */
 internal fun VanillaSim.friendTarget(f: Agent): Int {
-    var c = tgtCode(f)
-    if (c == -1 && !f.picked) c = f.ship.shipTargetId?.let { id -> agents.indexOfFirst { it.id == id && alive(it) } }?.takeIf { it >= 0 } ?: liveCode(f)
+    var c = shipTargetCode(f)
+    if (c == -1) c = tgtCode(f)
+    if (c == -1 && !f.picked) c = liveCode(f)
     if (c == -1) c = nearestEnemy(f, 0)
     return c
 }
+
+/**
+ * [a]'s ship target as a code ([tgtCode]): the attack module's plan target (set on a plan's start, cleared on its end:
+ * AttackAIModule.java:287-308, RC7; [AttackState.shipTarget]); before the module's first step the snapshot's. Gone
+ * (BasicShipAI.java:272-274): -1.
+ */
+internal fun VanillaSim.shipTargetCode(a: Agent): Int {
+    val g = gunFor(a)
+    val st = g?.atk?.shipTarget ?: -2
+    val id = when {
+        st == -2 || g == null -> a.ship.shipTargetId ?: return -1
+        st < 0 -> return -1
+        else -> g.targets.getOrNull(st)?.target?.shipId ?: return -1
+    }
+    for (e in agents) if (e.id == id) return if (e.owner != a.owner && alive(e)) e.index else -1
+    for (fk in fighterList.indices) if (fighterList[fk].id == id) return if (!fighterList[fk].dead) -2 - fk else -1
+    return -1
+}
+
+/** [code] ([tgtCode]) as a target seen from [a], or null. */
+internal fun VanillaSim.tgtOfCode(a: Agent, code: Int): Tgt? = when {
+    code >= 0 -> Tgt(agents[code], null, a, this)
+    code <= -2 -> Tgt(null, fighterList[-2 - code], a, this)
+    else -> null
+}
+
+/**
+ * Vanilla's cruise speed (OO0O.ÕO0000's getCruiseSpeed, ship/H.java:573-580, RC7): the max speed with the zero-flux
+ * boost whether it is on or not, and with whatever system effect is on now.
+ */
+internal fun cruiseWithBoost(t: Agent): Float = t.lim.maxSpeed + if (t.baseLim === t.boostedLim) 0f else t.boostSpeed
 
 /** [f] escorts [a], directly or by escorting one of its escorts (OO0O.super(Ship, Ship, depth < 2), RC7). */
 internal fun VanillaSim.escortsOf(f: Agent, a: Agent): Boolean {
@@ -1629,11 +1667,20 @@ internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
     val h = ((a.index * 40503) xor ((time * 1000f).toInt() * 2654435)) and 0xFFFF
     a.nextStall = time + 0.25f + 0.5f * h / 65535f
     battleLost(a, time)
+    // both checks run vs the target as vanilla reads it (var77: the ship target first, N.java:213, 760-767, RC7)
+    val vt = friendTarget(a)
+    stalled(a, time, h, tgtOfCode(a, vt))
+    // then the ahead-of-friends check on the same tick (N.java:236-306): never vs a fighter (N.java:262)
+    if (vt >= 0 && aheadOfFriends(a, agents[vt])) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f)
+}
+
+/** [stalledBackOff]'s stall check vs [t]. */
+private fun VanillaSim.stalled(a: Agent, time: Float, h: Int, t: Tgt?) {
+    if (t == null) return
     // its statistics' range history full: 20 samples on a 0.75-1.25 s tick from deployment (N.java:100, ship/I.java,
     // entities/A.java, RC7); after that the sim's prefill stands for the battle before the snapshot. Hammerheads at
     // deployment backed off for 1-6 s while vanilla's charged in (vv6 seed 6)
     if ((a.info?.deployedFor ?: Float.MAX_VALUE) + time < STAT_HISTORY_FULL) return
-    val t = tgtOf(a) ?: return
     if (a.backingHist.mean(5f) >= 0.01f) return
     val slope = a.nearestHist.slope(5f)
     if (slope <= -2f || slope >= 5f) return

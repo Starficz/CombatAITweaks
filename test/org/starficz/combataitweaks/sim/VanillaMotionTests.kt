@@ -76,8 +76,9 @@ private fun gun(range: Float, kind: WeaponKind = WeaponKind.BALLISTIC, usable: B
  * cruiser 3,400 west; [live]: the destroyer's captured target; the map is 18,000 square.
  */
 private fun destroyerVsFrigate(weapons: List<WeaponInfo>, y: Float = 0f, live: String? = null,
-                               fdx: Float = 1300f, fdy: Float = 0f, deployedFor: Float = 300f): VanillaSim {
-    val d = ship("D", owner = 1, y = y, hull = HullClass.DESTROYER, radius = 50f, maxSpeed = 60f, maneuverTarget = live)
+                               fdx: Float = 1300f, fdy: Float = 0f, deployedFor: Float = 300f, shipTgt: String? = null): VanillaSim {
+    val d = ship("D", owner = 1, y = y, hull = HullClass.DESTROYER, radius = 50f, maxSpeed = 60f, maneuverTarget = live,
+        shipTarget = shipTgt)
     val f = ship("F", owner = 0, x = fdx, y = y + fdy, hull = HullClass.FRIGATE, radius = 50f)
     val c = ship("C", owner = 0, x = -3400f, y = y, hull = HullClass.CRUISER, radius = 150f)
     val vi = VanillaInfo(personality = "steady", recklessMode = false, weapons = weapons, threatRange = 900f,
@@ -114,6 +115,11 @@ private fun friendTargetTests() {
     val d2 = live.agents.first { it.id == "D" }
     val lt = with(live) { friendTarget(d2) }
     check(lt >= 0 && live.agents[lt].id == "C", "friend target: before its first pick, the captured target") { "got $lt" }
+    // the ship target comes first (N.o00000, N.java:760-767): an attack plan on the frigate while maneuvering vs the cruiser
+    val st = destroyerVsFrigate(listOf(gun(700f)), live = "C", shipTgt = "F")
+    val d3 = st.agents.first { it.id == "D" }
+    val sk = with(st) { friendTarget(d3) }
+    check(sk >= 0 && st.agents[sk].id == "F", "friend target: the ship target before the maneuver target") { "got $sk" }
 }
 
 private fun stalledReachTests() {
