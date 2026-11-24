@@ -1182,8 +1182,11 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     val sameSize = t.ord() == a.ord()
     val d = dist(a, t)
     val rr = 0.75f * (a.ship.collisionRadius + t.ship.collisionRadius)
-    // the aimed tests take the target's lead point for the dash speed (A.java:460, OO0O.java:3103-3182)
-    val lp = dashLead(a, t, speed)
+    // the aimed tests take the target's position: A.java:460 computes the lead point for the dash speed
+    // (OO0O.java:3103-3182) and :461 overwrites it with the target's location (RC7). On top of the allied-crossing
+    // veto (vv-capture8 dumps, salt 0): enforcer uses 0.29 -> 0.26 (real 0.24), vanguard 0.26 -> 0.24 (0.15), legion
+    // 0.18 -> 0.20 (0.23); totals unchanged.
+    val lp = floatArrayOf(t.body.x, t.body.y)
     val off = abs(shortestRotation(b.facing, angleOf(lp[0] - b.x, lp[1] - b.y)))
     // facing the target: within (30 + tol) / 2 with tol 5 when its weapons are on it (|off| <= 5 frigate, 11 others:
     // maneuvers/V.java:36-62), else 30 (A.java:375-384): either way within 30 deg
