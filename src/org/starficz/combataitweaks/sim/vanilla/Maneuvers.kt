@@ -605,9 +605,24 @@ internal fun VanillaSim.backOffThreshold(a: Agent, t: Tgt): Float {
     var thr = base
     val sizeDiff = t.ord() - a.ord()
     if (sizeDiff > 0) thr = max(floor, base - step * sizeDiff)
-    if (a.ship.isPhaseShip) thr = min(thr + 0.1f, 0.8f)
+    thr = phaseBackOffThreshold(thr, a.ship.isPhaseShip, a.vs?.goodSpot == true, a.vs?.attackRun == true)
     return thr + (a.ship.backOff?.crOffset ?: 0f)
 }
+
+/**
+ * The back-off threshold's phase raises (StrafeTargetManeuverV2.java:828-838): +0.1 for a phase ship, +0.25 in the
+ * phase AI's good spot and +0.25 on its attack run, each capped at 0.8.
+ */
+internal fun phaseBackOffThreshold(thr0: Float, phaseShip: Boolean, goodSpot: Boolean, attackRun: Boolean): Float {
+    var thr = thr0
+    if (phaseShip) thr = min(thr + 0.1f, 0.8f)
+    if (goodSpot) thr = min(thr + 0.25f, 0.8f)
+    if (attackRun) thr = min(thr + 0.25f, 0.8f)
+    return thr
+}
+
+/** The strafe's hard-flux lead counts on a phase attack run only above half hard flux (StrafeTargetManeuverV2.java:927-932). */
+internal fun hardLeadCounts(attackRun: Boolean, hard: Float): Boolean = !attackRun || hard > 0.5f
 
 /**
  * The sign of the turn from the bearing to [t] to the bearing to the enemy centroid (OO0O.java:1966-2027, RC7): the
@@ -882,7 +897,9 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     if (!helplessT) {
         if (a.flux() > t.flux() + 0.1f + cr && a.flux() > 0.5f + cr) fluxDisadv = true
         val tSmaller = t.ord() < a.ord()
-        if (a.hard() > t.hard() + 0.25f + cr && !tSmaller && a.flux() > t.flux() + 0.1f) fluxDisadv = true
+        // (b) the hard-flux lead: on a phase attack run only above half hard flux (StrafeTargetManeuverV2.java:927-932)
+        if (a.hard() > t.hard() + 0.25f + cr && !tSmaller && a.flux() > t.flux() + 0.1f &&
+            hardLeadCounts(a.vs?.attackRun == true, a.hard())) fluxDisadv = true
         // (c) the sticky retreat (StrafeTargetManeuverV2:931-940): backing off over half of the last 5 s and the
         // nearest enemy's distance opening over 10 s or 2 s
         if (a.backingHist.mean(5f) > 0.5f &&
@@ -1037,7 +1054,13 @@ private fun VanillaSim.strafeMove(a: Agent, t: Tgt, time: Float, d: Float, hold:
         var approaching = false
         val off = abs(shortestRotation(a.body.facing, bearing))
         val turnLeft = if (a.allySide != 0) a.allySide >= 0 else shortestRotation(a.body.facing, bearing) > 0f
-        if (helplessT && d > blast && d > 200f + radii && !a.badTarget && covers && !fluxDisadv) {
+        val vs = a.vs
+        if (!backOff && vs != null && vs.attackRun && !vs.goodSpot && d < 2f * radii) {
+            // the attack run's last leg: toward the point 5,000 behind the target (StrafeTargetManeuverV2.java:1186-1198)
+            val back = Math.toRadians((t.body.facing + 180f).toDouble())
+            moveInDirection(a, angleOf(t.body.x + cos(back).toFloat() * 5000f - a.body.x,
+                t.body.y + sin(back).toFloat() * 5000f - a.body.y), cmd)
+        } else if (helplessT && d > blast && d > 200f + radii && !a.badTarget && covers && !fluxDisadv) {
             cmd.fwd = true
             approaching = true
             if (off > 60f) { if (turnLeft) cmd.left = true else cmd.right = true; strafedToTurn = true }
