@@ -192,6 +192,11 @@ class TraceRecorder private constructor() {
             .bool("sys", s.system?.isActive == true)
         // phased (ShipAPI.isPhased): written only while phased, absent = not phased
         if (s.isPhased) l.bool("ph", true)
+        // vanilla's attack module (AttackPlanCapture, as snapshots read it): its state, S select / F fire / W wait, then
+        // the plan's weapon group index if it has one ("F2"); absent: not vanilla's AI, or the capture is off
+        AttackPlanCapture.of(s, 1f)?.let { p ->
+            l.str("ap", "${"SFW".getOrElse(p.state) { '?' }}${if (p.group >= 0) p.group.toString() else ""}")
+        }
         // gun use: non-missile weapons (nw), how many are firing (fw), how many are waiting out a cooldown (wcd)
         var nw = 0; var fw = 0; var wcd = 0
         for (w in s.allWeapons) {

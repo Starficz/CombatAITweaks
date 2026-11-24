@@ -135,7 +135,11 @@ private fun CombatEngineAPI.seenEnemies(owner: Int): Map<String, Float> {
             out[id] = tracker.getRemaining(item)
         }
         out
-    }.getOrElse { seenBroken = true; emptyMap() }
+    }.getOrElse {
+        seenBroken = true
+        Global.getLogger(MotionCapture::class.java).warn("CAT: seen-enemies capture off: $it")
+        emptyMap()
+    }
 }
 
 /** The seen-enemies read failed once (another game version): stop trying. */

@@ -86,12 +86,13 @@ class VanillaInfo(
     val aitHef: Boolean = false,
     /** Installed `aitweaks_*` hullmods on this ship. */
     val aitHullmods: List<String> = emptyList(),
-    /** Vanilla's burn drive AI's own state, for a BURN_DRIVE system ([BurnAiState]); null: none, unreadable, or older snapshots. */
+    /** Vanilla's burn drive AI's own state, for a BURN_DRIVE_TOGGLE system ([BurnAiState]); null: none, unreadable, or older snapshots. */
     val burnAi: BurnAiState? = null,
 )
 
 /**
- * Vanilla's burn drive AI (obf combat/ai/system/A.java, RC7; the BURN_DRIVE aiType) between frames: no API reads it.
+ * Vanilla's burn drive AI (obf combat/ai/system/A.java, RC7; the BURN_DRIVE_TOGGLE aiType: burndrive, combat_burn)
+ * between frames: no API reads it.
  * Times are engine seconds (the AI's clocks run on the ship's time, divided by its base time mult as the attack plan's).
  */
 class BurnAiState(

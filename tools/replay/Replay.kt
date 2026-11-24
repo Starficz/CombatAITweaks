@@ -794,7 +794,9 @@ class Reality(folder: File) {
               /** Shield on (ShieldAPI.isOn). */
               val sh: Boolean = false,
               /** Phased (ShipAPI.isPhased; traces since vv-capture, false before). */
-              val ph: Boolean = false)
+              val ph: Boolean = false,
+              /** Vanilla's attack module: state letter (S / F / W) + the plan's group index ("F2"); null: not recorded. */
+              val ap: String? = null)
 
     val ships = HashMap<String, ArrayList<Rec>>()
     /** Per shooter: (time, projectile damage fired over the second before) per fire record. */
@@ -820,7 +822,7 @@ class Reality(folder: File) {
                     ships.getOrPut(o.s("id")) { ArrayList() } += Rec(o.f("t"), o.f("x"), o.f("y"), o.fOr("f", 0f), o.fOr("flux", 0f),
                         o.fOr("maxFlux", 1f), o.has("ovl") && o.b("ovl"), o.has("vent") && o.b("vent"), o.i("own"),
                         if (o.has("st")) o.sOrNull("st") else null, o.has("ftr") && o.map["ftr"] == true, o.has("sys") && o.map["sys"] == true,
-                        o.fOr("hp", 0f), o.has("sh") && o.map["sh"] == true, o.map["ph"] == true)
+                        o.fOr("hp", 0f), o.has("sh") && o.map["sh"] == true, o.map["ph"] == true, o.map["ap"] as? String)
                 }
                 line.startsWith("{\"k\":\"dmg\"") -> runCatching {
                     val o = JsonR(line).parseObj()
