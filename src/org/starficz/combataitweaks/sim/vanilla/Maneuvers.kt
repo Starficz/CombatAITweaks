@@ -56,6 +56,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
         else -> a.target < 0 || agents[a.target].stepper?.let { it.hull <= 0f } == true
     }
     if (a.maneuverLeft <= 0f || tgtGone) pickManeuver(a, time)
+    SimDebug.ship?.let { pre -> if (a.id.startsWith(pre) && ((time / DT).toInt() % 10 == 0)) debugManeuver(a, time) }
     when (a.mv) {
         MV_RETREAT -> { retreatMove(a, time); return }
         MV_ESCORT -> { escortMove(a, time); return }
@@ -129,19 +130,21 @@ private fun VanillaSim.clusterCand(a: Agent, e: Agent) = e.owner != a.owner && e
 /**
  * pickManeuver's fallbacks when the cluster picker has no say (BasicShipAI.java:878-920, RC7; OO0O.java:655-786): a
  * cruiser or capital takes the nearest enemy cruiser / capital (not an AVOID task's target: N.java:220-261, 648-675)
- * within its longest range + 500; then a frigate the nearest enemy, the others the nearest enemy destroyer or bigger at
- * any range; then the nearest enemy.
+ * within its longest range + 500; then a frigate the nearest enemy, the others the nearest enemy not an AVOID task's
+ * target, any size, at any range; then the nearest enemy.
  */
 internal fun VanillaSim.fallbackTarget(a: Agent): Int {
     val big = a.ship.hullClass == HullClass.CRUISER || a.ship.hullClass == HullClass.CAPITAL
+    // (the AVOID filter lets a retreating ship or one with an escort order take them)
+    val skip = if (a.retreatOrder || orderEscortee(a) >= 0) null else avoided(a.owner)
     if (big) {
-        // (the AVOID filter lets a retreating ship or one with an escort order take them)
-        val skip = if (a.retreatOrder || orderEscortee(a) >= 0) null else avoided(a.owner)
         val e = nearestEnemy(a, 4, skip)
         val reach = a.shooter?.maxRange ?: a.ship.weaponReach
         if (e >= 0 && dist(a, agents[e]) <= reach + 500f) return e
     }
-    if (a.ship.hullClass != HullClass.FRIGATE) { val e = nearestEnemy(a, 3); if (e >= 0) return e }
+    // the others: the nearest non-fighter enemy of any size, AVOID-filtered (OO0O.String(ship, true), OO0O.java:624-653,
+    // RC7). Not "destroyer or bigger": a destroyer fighting a lone frigate switched to a cruiser 3,400 away (n vv2 seed 1)
+    if (a.ship.hullClass != HullClass.FRIGATE) { val e = nearestEnemy(a, 0, skip); if (e >= 0) return e }
     return nearestEnemy(a, 0)
 }
 
@@ -155,14 +158,19 @@ internal fun VanillaSim.nearestEnemy(a: Agent, minOrd: Int, skip: BooleanArray? 
     return best
 }
 
+/** The live (BasicShipAI) target the snapshot captured: an enemy agent still alive, or null. */
+internal fun VanillaSim.liveTarget(a: Agent): Int? = a.ship.maneuverTargetId?.let { id ->
+    agents.firstOrNull { it.id == id && it.owner != a.owner && it.owner in 0..1 && alive(it) }?.index
+}
+
 /** pickManeuver's target (decisions.md §2.2): the captured live target first, then the cluster picker, then the fallbacks. */
 internal fun VanillaSim.pickTarget(a: Agent, time: Float) {
     // the first pick of the run takes the live target the snapshot captured (maneuverLeft is already below 0 by
     // then: the step decrements it first, so "== 0" never held and every vanilla ship ignored its live target,
     // n46 seed 6: an Eagle fighting a Hammerhead 900 away switched to a cruiser 2,900 away and vented)
-    val first = a.target < 0 && !a.picked
+    val first = !a.picked
     a.picked = true
-    val live = if (first) a.ship.maneuverTargetId?.let { id -> agents.firstOrNull { it.id == id && it.owner != a.owner } } else null
+    val live = if (first) liveTarget(a)?.let { agents[it] } else null
     val pick = cluster(a, time)
     if (live != null) { a.target = live.index; a.badTarget = pick?.takeIf { it.first == live.index }?.second ?: false }
     else if (pick != null) { a.target = pick.first; a.badTarget = pick.second }
@@ -219,6 +227,10 @@ internal fun VanillaSim.maneuverRange(a: Agent, t: Agent, harass: Boolean, moveI
 internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
     a.pursuing = false
     a.ventStandoff = true
+    // before the run's first pick, the target vanilla's AI holds is the captured one: the orders and the map border
+    // run before the new pick and read it (BasicShipAI.java:772-803, RC7: the border strafes it at 1200, and only
+    // without one moves to the map centre; an Enforcer by the edge flew 1,100 to the centre, vv2 seed 1)
+    if (!a.picked && a.target < 0) a.target = liveTarget(a) ?: -1
     if (pickOrders(a, time)) return
     pickTarget(a, time)
     // an ordered intercept / strike target within 2700 is forced (_c66.java; BasicShipAI.java:810-829)
@@ -914,7 +926,7 @@ private fun VanillaSim.fleeWant(a: Agent, t: Agent, lead: Float): Float {
  * allies within 300 + radii (their angular size) and by enemies within 1800 + radii (radius + 200 + min(1000, threat
  * range + distance), no pad within radii + 100, capped at 210 deg), for ships at most two sizes smaller; [want] is
  * clamped into the widest free gap's centre +- a quarter of its width (half for a frigate target). No gap: retried
- * without the padding; still none: [want].
+ * without the padding; still none: [want]. AVOIDING_BORDER: the map centre instead of [want], within 0.75 of the gap.
  */
 internal fun VanillaSim.escapeHeading(a: Agent, t: Agent, want: Float, backOff: Boolean, time: Float): Float {
     if (time >= a.escapeNext || backOff != a.escapeFor) {
@@ -924,12 +936,16 @@ internal fun VanillaSim.escapeHeading(a: Agent, t: Agent, want: Float, backOff: 
         a.escapeCentre = g?.first ?: Float.NaN
         a.escapeWidth = g?.second ?: 0f
     }
+    // AVOIDING_BORDER: the wish is the map centre's bearing, kept within 0.75 of the gap (no gap: the centre itself)
+    // (StrafeTargetManeuverV2.java:1548-1564, RC7); without it a ship backing off at the edge left the map (vv2 seed 1)
+    val border = time < a.borderUntil
+    val wish = if (border) angleOf(-a.body.x, -a.body.y) else want
     val centre = a.escapeCentre
-    if (centre.isNaN()) return want
+    if (centre.isNaN()) return wish
     val width = a.escapeWidth
-    val k = if (t.ship.hullClass == HullClass.FRIGATE) 0.5f else 0.25f
+    val k = if (border) 0.75f else if (t.ship.hullClass == HullClass.FRIGATE) 0.5f else 0.25f
     val lim = k * width / 2f
-    val diff = shortestRotation(centre, want)
+    val diff = shortestRotation(centre, wish)
     return centre + diff.coerceIn(-lim, lim)
 }
 
@@ -1388,7 +1404,7 @@ internal fun VanillaSim.sampleStats(a: Agent, time: Float) {
 /**
  * Vanilla's behaviour module, stalled outside range (N.java:227-235, RC7; every 0.25-0.75 s): a ship that hasn't backed
  * off for 5 s (BACKING_OFF mean < 0.01) with its nearest enemy's range neither closing nor opening (slope in (-2, 5) per
- * s), and its target beyond its guns (max gun range + the target's radius + 0.75 x its own + 100)
+ * s), and its target beyond its reach (its longest weapon's range, missiles included, + the target's radius + 0.75 x its own + 100)
  * but within 3000, backs off for 1-6 s (BACK_OFF).
  */
 internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
@@ -1402,7 +1418,9 @@ internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
     val slope = a.nearestHist.slope(5f)
     if (slope <= -2f || slope >= 5f) return
     val t = agents[a.target]
-    val range = (a.ranges?.maxGun ?: 0f) + t.ship.collisionRadius + 0.75f * a.ship.collisionRadius + 100f
+    // the attack module's longest range of any weapon with ammo, missiles included (AttackAIModule.java:1767-1812,
+    // 2038, RC7), not the longest gun: an Enforcer with 2,400 missiles never stalls at 1,300 (vv2 seed 1)
+    val range = (a.ranges?.maxRange ?: 0f) + t.ship.collisionRadius + 0.75f * a.ship.collisionRadius + 100f
     val d = dist(a, t)
     if (d > range && d < 3000f) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f + 5f * (h * 7919 and 0xFFFF) / 65535f)
 }
@@ -1455,4 +1473,13 @@ internal fun VanillaSim.leadBearing(a: Agent, t: Agent, proj: Float = a.info?.pr
     if (spd <= 10f) spd = 20f
     val lt = ((dp - close * (dp / spd)) / spd).coerceIn(0f, 10f)
     return angleOf(t.body.x + rvx * lt - a.body.x, t.body.y + rvy * lt - a.body.y)
+}
+
+/** The debug ship's maneuver every 0.5 s (SimDebug.ship; the runner's REPLAY_DEBUG_SHIP): kind, target, range, motion. */
+private fun VanillaSim.debugManeuver(a: Agent, time: Float) {
+    val t = a.target.takeIf { it >= 0 }?.let { agents[it] }
+    SimDebug.out("  mv t+%.1f %s mv %d %s left %.1f range %.0f -> %s d %.0f | pos %.0f %.0f v %.0f max %.0f facing %.0f | flux %.2f backOffFlag %s backingOff %s broadside %.0f scan %s".format(
+        time, a.id.take(8), a.mv, if (a.inPursuit) "pursuit" else "strafe", a.maneuverLeft, a.range, t?.id?.take(8) ?: "-",
+        t?.let { dist(a, it) } ?: 0f, a.body.x, a.body.y, length(a.body.vx, a.body.vy), a.lim.maxSpeed, a.body.facing,
+        a.flux(), time < a.backOffFlagUntil, a.backingOff, a.broadside, a.broadsideScan?.joinToString(",") { "%.0f".format(it) }))
 }

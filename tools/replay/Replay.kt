@@ -34,6 +34,8 @@ class ShipForecast(
     val sysStarts: List<Float> = emptyList(),
     /** The sim's defence outcome (v3plan models; REPLAY_OVLDUMP reads its flux accounting). */
     val outcome: DefenseOutcome? = null,
+    /** Its target per step (vanilla models; REPLAY_POSDUMP). */
+    val targets: Array<String?>? = null,
 )
 
 /** A forecast model under test. */
@@ -55,7 +57,11 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
     var folder = ""
     override fun run(s: Snapshot): Map<String, ShipForecast> {
         if (s.vanilla.isEmpty()) return emptyMap()
-        val ids = if (oracleAll) s.ships.filter { !it.isFighter && !it.isModule }.map { it.id } else s.cat.toList()
+        // REPLAY_FREE=<id prefix>,...: with oracleAll, those ships still fly the sim's own rules (one ship's own motion
+        // error among neighbours on their real paths)
+        val free = System.getenv("REPLAY_FREE")?.split(',')?.filter { it.isNotBlank() } ?: emptyList()
+        val ids = if (oracleAll) s.ships.filter { sh -> !sh.isFighter && !sh.isModule && free.none { sh.id.startsWith(it) } }.map { it.id }
+            else s.cat.toList()
         val paths = if (!oracle && !oracleAll) null
             else reality?.let { r -> ids.mapNotNull { id -> r.path(id, s.time, s.params.steps)?.let { id to it } }.toMap() }
         val audit = auditOut?.let { FireAudit() }
@@ -63,7 +69,8 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         if (audit != null) auditOut!!.write(folder, s, audit, results)
         return results.mapValues { (_, r) ->
             ShipForecast(r.owner, r.timeline.x, r.timeline.y, r.outcome?.flux, r.maxFlux, r.outcome?.hullLost,
-                r.outcome?.armorLost, r.outcome?.overloadStart ?: -1f, r.raw, r.fired, r.landed, r.timeline.facing, r.sysStarts)
+                r.outcome?.armorLost, r.outcome?.overloadStart ?: -1f, r.raw, r.fired, r.landed, r.timeline.facing, r.sysStarts,
+                targets = r.targets)
         }
     }
 }
@@ -905,7 +912,10 @@ fun loadSnapshots(folder: File): List<Snapshot> {
     val files = folder.listFiles { f -> f.name.startsWith("snap_") && f.name.endsWith(".data") } ?: return emptyList()
     val groups = files.groupBy { it.name.split('_')[1] }
     return groups.toSortedMap().mapNotNull { (_, fs) ->
-        val text = fs.sortedBy { it.name.substringAfterLast('_').substringBefore('.').toInt() }.joinToString("") { it.readText() }
+        var text = fs.sortedBy { it.name.substringAfterLast('_').substringBefore('.').toInt() }.joinToString("") { it.readText() }
+        // REPLAY_NORETREAT=1: no ship may retreat (canRetreat false), as in battles with aiRetreatAllowed off (the
+        // tuning harness's TuneBattle), which captures before 2026-11-23 recorded as canRetreat true
+        if (System.getenv("REPLAY_NORETREAT") == "1") text = text.replace("\"canRetreat\":true", "\"canRetreat\":false")
         runCatching { Snapshot.decode(text) }.onFailure { System.err.println("skip ${fs.first().name}: $it") }.getOrNull()
     }
 }
@@ -988,6 +998,7 @@ fun main(args: Array<String>) {
     // REPLAY_SHIPDUMP=<file> (+ REPLAY_SHIPDUMP_IDS=<prefix>,...): one line per ship-snapshot at +10 s (dumpShip)
     val shipDump = System.getenv("REPLAY_SHIPDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
     val ovlDump = System.getenv("REPLAY_OVLDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
+    val posDump = System.getenv("REPLAY_POSDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
     // REPLAY_FROM=<s>: skip snapshots taken before this game time (the deploy fly-in, controls locked)
     val from = System.getenv("REPLAY_FROM")?.toFloatOrNull() ?: 0f
     // REPLAY_TO=<s>: stop after this game time
@@ -1065,6 +1076,24 @@ fun main(args: Array<String>) {
                     val xy = (1..10).joinToString(",") { k -> val i = minOf(f.x.size - 1, k * per - 1); "%.0f,%.0f".format(f.x[i], f.y[i]) }
                     w.println("{\"m\":\"$mname\",\"f\":\"${folder.name}\",\"s\":%.2f,\"id\":\"$id\",\"ov\":%.2f,\"mx\":%.0f,\"fx\":[${sec(o.flux, f.maxFlux)}],\"hx\":[${sec(o.hardFlux, f.maxFlux)}],\"up\":[$up],\"sf\":[${sec(o.shieldFlux)}],\"ff\":[${sec(o.fireFlux)}],\"uk\":[${sec(o.upkeepFlux)}],\"raw\":[${f.raw?.let { sec(it) } ?: ""}],\"hl\":[${sec(o.hullLost)}],\"xy\":[$xy]}"
                         .format(s.time, o.overloadStart, f.maxFlux))
+                }
+                w.flush()
+            }
+            // REPLAY_POSDUMP=<file>: per model x non-fighter ship x snapshot, sim and real position every second to +10 s
+            // (null when the trace lacks it), for per-ship position-error rankings offline
+            posDump?.let { w ->
+                val per = (1f / DT).roundToInt()
+                for ((mname, fc) in forecasts) for ((id, f) in fc) {
+                    val r0 = real.at(id, s.time) ?: continue
+                    if (r0.fighter || (abs(r0.x) > PARKED && abs(r0.y) > PARKED)) continue
+                    val pts = (0..10).joinToString(",") { k ->
+                        val i = minOf(f.x.size - 1, maxOf(0, k * per - 1)); val r = real.at(id, s.time + k)
+                        val sx = if (k == 0) r0.x else f.x[i]; val sy = if (k == 0) r0.y else f.y[i]
+                        if (r == null) "[%.0f,%.0f,null,null]".format(sx, sy) else "[%.0f,%.0f,%.0f,%.0f]".format(sx, sy, r.x, r.y)
+                    }
+                    val cls = s.ships.firstOrNull { it.id == id }?.hullClass?.name ?: "?"
+                    val tg = f.targets?.let { ts -> (0..10).joinToString(",") { k -> ts.getOrNull(maxOf(0, k * per - 1))?.let { "\"${it.take(8)}\"" } ?: "null" } } ?: ""
+                    w.println("{\"m\":\"$mname\",\"f\":\"${folder.name}\",\"s\":%.2f,\"id\":\"$id\",\"o\":${f.owner},\"c\":\"$cls\",\"p\":[$pts],\"t\":[$tg]}".format(s.time))
                 }
                 w.flush()
             }
@@ -1212,6 +1241,7 @@ fun main(args: Array<String>) {
     }
     auditWriter?.close()
     ovlDump?.close()
+    posDump?.close()
     shipDump?.close()
     for (m in models) if (m is V3Plan) m.report()
     budget.print()

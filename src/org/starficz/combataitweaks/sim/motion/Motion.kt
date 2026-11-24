@@ -127,6 +127,33 @@ object Motion {
         body.facing = normalizeAngle(body.facing + body.angularVelocity * dt)
     }
 
+    /** The map's push-back band inside each edge, the push's floor (CombatMap.advance, _c91.java:140-170, RC7). */
+    const val MAP_EDGE_BAND = 200f
+    const val MAP_PUSH_MIN = 25f
+
+    /**
+     * The map's push-back (CombatMap.advance, _c91.java:127-176, RC7), every frame for every ship not a hulk and not
+     * leaving on its travel drive: within [MAP_EDGE_BAND] of an edge of the map (+-[halfW], +-[halfH]), its velocity
+     * gains dt x p toward the map centre, p = max(max speed, 2 x acceleration, 25) (engines out: max(25, speed)); then,
+     * at or over max(max speed, 25), it loses 2 p dt of speed, not below max speed. Real ships pile up 100-200 inside
+     * the edge and almost never cross it (vv2: 4 of 87,000 ship-seconds beyond it; the sim, without this, 413).
+     */
+    fun mapPush(body: Body, limits: EngineLimits, halfW: Float, halfH: Float, dt: Float, enginesOut: Boolean) {
+        if (halfW <= 0f || halfH <= 0f) return
+        val x = body.x; val y = body.y
+        if (x > -halfW + MAP_EDGE_BAND && x < halfW - MAP_EDGE_BAND && y > -halfH + MAP_EDGE_BAND && y < halfH - MAP_EDGE_BAND) return
+        var p = max(max(limits.maxSpeed, 2f * limits.acceleration), MAP_PUSH_MIN)
+        if (enginesOut) p = max(MAP_PUSH_MIN, body.speed)
+        val d = length(x, y)
+        if (d > 1e-3f) { body.vx -= x / d * p * dt; body.vy -= y / d * p * dt }
+        val v = body.speed
+        if (v >= max(limits.maxSpeed, MAP_PUSH_MIN)) {
+            var cut = 2f * p * dt
+            if (v - cut < limits.maxSpeed) cut = v - limits.maxSpeed
+            body.vx *= (v - cut) / v; body.vy *= (v - cut) / v
+        }
+    }
+
     /** Lets the rotation die down when there is nothing to turn toward. */
     fun damp(body: Body, limits: EngineLimits, dt: Float) {
         val w = body.angularVelocity
