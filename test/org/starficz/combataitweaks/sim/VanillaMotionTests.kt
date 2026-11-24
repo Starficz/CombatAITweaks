@@ -8,6 +8,8 @@ import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.MV_MOVE
 import org.starficz.combataitweaks.sim.vanilla.escapeHeading
 import org.starficz.combataitweaks.sim.vanilla.fallbackTarget
+import org.starficz.combataitweaks.sim.vanilla.missileAvoidScan
+import org.starficz.combataitweaks.sim.vanilla.missileEvasionHeading
 import org.starficz.combataitweaks.sim.vanilla.pickManeuver
 import org.starficz.combataitweaks.sim.vanilla.updateFog
 import org.starficz.combataitweaks.sim.vanilla.sampleStats
@@ -20,6 +22,7 @@ internal fun vanillaMotionTests() {
     borderEscapeTests()
     mapPushTests()
     exploreTests()
+    missileAvoidTests()
 }
 
 private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -164,4 +167,23 @@ private fun exploreTests() {
     check(b.agents.first { it.id == "F" }.hidden, "explore: the frigate 6,000 away is out of the 3,000 sight")
     with(b) { pickManeuver(d2, 0f) }
     check(d2.mv != MV_MOVE, "explore: a target seen at the capture is not explored for") { "mv ${d2.mv}" }
+}
+
+private fun missileAvoidTests() {
+    // the evasion heading (CollisionAnalysisModule.java:555-667): per free gap its centre turned 45 toward the wish
+    val blocked = BooleanArray(72)
+    for (k in 0 until 10) blocked[k] = true          // 0-50 deg
+    for (k in 36 until 46) blocked[k] = true         // 180-230 deg
+    near(missileEvasionHeading(blocked, 60f, 45f), 70f, 0.01f, "missile evasion: the nearer gap's centre (115) turned 45 toward the wish (60)")
+    // the scan: a missile 300 away closing at 500 with 800 damage triggers; one with 200 damage (under its distance) or
+    // opening away doesn't
+    fun scan(dmg: Float, vx: Float): Boolean {
+        val sim = destroyerVsFrigate(listOf(gun(700f)))
+        val d = sim.agents.first { it.id == "D" }
+        sim.forEachHostileMissile = { _, v -> v.visit(300f, 0f, vx, 0f, 10f, 0, dmg, 600f, 0f, "D", false, 0f, Float.NaN) }
+        return with(sim) { missileAvoidScan(d, 2f) }
+    }
+    check(scan(800f, -500f), "missile avoidance: a closing missile due within tau triggers it")
+    check(!scan(200f, -500f), "missile avoidance: not one farther than its damage")
+    check(!scan(800f, 500f), "missile avoidance: not one flying away")
 }
