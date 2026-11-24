@@ -867,6 +867,8 @@ class VanillaSim(
         fun moveStep(i: Int, time: Float) {
             field.drift()
             for (a in agents) { boostTick(a); a.mob?.let { tickMobility(a, it) } ?: run { a.lim = a.baseLim } }
+            // the deployment travel drive's share of the engines while it runs down (Motion.travelLimits)
+            for (a in agents) a.ship.travel?.let { tr -> a.lim = Motion.travelLimits(tr, time, a.lim) }
             for (a in agents) engineDamage(a)
             for (a in agents) a.disp?.let { ds -> displacerTick(a, ds, time) }
             // decisions and movement
@@ -895,7 +897,7 @@ class VanillaSim(
             for (a in agents) if (catTl[a.index] == null && oraclePath[a.index] == null && !a.travel && alive(a))
                 Motion.mapPush(a.body, a.lim, snap.mapHalfW, snap.mapHalfH, DT, (a.stepper?.engineMult ?: 1f) <= 0f)
             if (fighters.isNotEmpty()) flyFighters(fighters, time)
-            if (field.fogOn && i % FieldState.FOG_STEPS == 0) updateFog()
+            if (field.fogOn && i % FieldState.FOG_STEPS == 0) updateFog(time)
             for (a in agents) {
                 a.targets[i] = if (a.cat) catTargets[a.index]?.get(i) else a.target.takeIf { it >= 0 }?.let { agents[it].id }
                 a.tl.x[i] = a.body.x; a.tl.y[i] = a.body.y; a.tl.facing[i] = a.body.facing

@@ -238,7 +238,7 @@ internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
     if (a.target < 0) return
     // a target the side neither sees (the fog) nor has seen (its seen-enemies list): the explore maneuver, 2-4 s
     // (BasicShipAI.java:936-941, OO0O.java:3483-3505, RC7)
-    if (field.fogOn && agents[a.target].let { it.hidden && field.seen[it.id] != true }) { setExplore(a, time); return }
+    if (field.fogOn && agents[a.target].let { it.hidden && !field.seen(it.id, time) }) { setExplore(a, time); return }
     if (autoEscort(a, time)) return
     val t = agents[a.target]
     val d = dist(a, t)
