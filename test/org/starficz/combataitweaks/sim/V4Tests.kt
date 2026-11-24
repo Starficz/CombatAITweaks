@@ -59,6 +59,7 @@ internal fun v4Tests() {
         v4SimTests()
         v4SearchTests()
         v4RolloutTests()
+        v4TerminalAdaptTests()
     } finally {
         Tuning.reset()
     }
@@ -167,4 +168,27 @@ private fun v4RolloutTests() {
     check(s0 != null && s0.stance == 0 && s0.hasTarget && s0.nCands == 2 && s0.cCur[0] && s0.cNear[0], "v4 rollout: the t = 0 state") {
         "${s0?.stance} ${s0?.nCands}" }
     check(log.stanceAt["P"]?.toList() == listOf(2, 2), "v4 rollout: the stance at +2 / +4 s") { "${log.stanceAt["P"]?.toList()}" }
+}
+
+private fun v4TerminalAdaptTests() {
+    val snap = v4Snap()
+    val names = org.starficz.combataitweaks.plan2.TerminalFeatures.NAMES
+    val x0 = org.starficz.combataitweaks.plan2.TerminalFeatures.vector(org.starficz.combataitweaks.plan2.TerminalFeatures.ships(snap), 0)
+    // P (worth 3,000 / 1,000 = 3: 1,000 hull x 3, no armor) at full hull; E1 and E2 enemies
+    check(kotlin.math.abs(x0[names.indexOf("own_worth")] - 3.0) < 1e-6 && kotlin.math.abs(x0[names.indexOf("own_hull")] - 3.0) < 1e-6 &&
+        x0[names.indexOf("en_worth")] > 3.0, "v4 terminal: the snapshot's side features") { x0.toList().toString() }
+    val r = VanillaSim(snap, VanillaSimParams(), catPolicy = Options.build(snap).policy(mapOf("P" to Intent()))).run()
+    val x1 = org.starficz.combataitweaks.plan2.TerminalFeatures.vector(org.starficz.combataitweaks.plan2.TerminalFeatures.ships(snap, r), 0)
+    check(x1[names.indexOf("own_hull")] < x0[names.indexOf("own_hull")], "v4 terminal: the end state's own hull reflects the losses") {
+        "${x1[names.indexOf("own_hull")]}" }
+    val w = DoubleArray(names.size); w[names.indexOf("own_hull")] = 1.0
+    val tm = org.starficz.combataitweaks.plan2.TerminalModel(DoubleArray(names.size), DoubleArray(names.size) { 1.0 }, w, 0.0, 1000.0)
+    check(kotlin.math.abs(tm.value(x0) - 3000.0) < 1e-6, "v4 terminal: the model's value")
+    // adaptive K: within the budget, and the search still leaves the deadly press
+    Tuning.set("v4AdaptK", 2f)
+    val tac = Tactical(null, sims = 60, k = 3, passCands = 12)
+    val d = tac.run(snap)
+    Tuning.reset()
+    check(d.sims <= 60 && (d.intents["P"]!!.stance == Stance.BACK || d.intents["P"]!!.target == "E2"),
+        "v4 adaptive K: within the budget, same decision") { "sims ${d.sims} ${d.intents["P"]?.code()} adapted ${tac.adapted}" }
 }
