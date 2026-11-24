@@ -29,6 +29,8 @@ import org.starficz.combataitweaks.sim.vanilla.clearScan
 import org.starficz.combataitweaks.sim.vanilla.threatEval
 import org.starficz.combataitweaks.sim.vanilla.weaponScan
 import org.starficz.combataitweaks.sim.vanilla.vsOf
+import org.starficz.combataitweaks.sim.vanilla.shieldCovers
+import org.starficz.combataitweaks.sim.vanilla.fighterHit
 
 internal fun vanillaMotionTests() {
     fallbackAnySizeTests()
@@ -51,15 +53,16 @@ internal fun vanillaMotionTests() {
     fighterTargetTests()
 }
 
-private fun motionDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
+private fun motionDef(id: String, own: Int, hc: HullClass, r: Float, frontArc: Float = 0f, hull: Float = 6000f) = SimDefense(
     shipId = id, hullClass = hc, isDrone = false, collisionRadius = r, hitRadius = r, timeMult = 1f,
-    shield = ShieldKind.NONE, shieldArc = 0f, shieldOffset = 0f, shieldOn = false, shieldActiveArc = 0f,
+    shield = if (frontArc > 0f) ShieldKind.FRONT else ShieldKind.NONE, shieldArc = frontArc, shieldOffset = 0f,
+    shieldOn = false, shieldActiveArc = frontArc,
     unfoldTime = 0f, upkeep = 0f, fluxPerDamage = 1f, shieldDamageTakenMult = 1f,
     shieldKindMult = FloatArray(5) { 1f }, shieldDeliveryMult = FloatArray(3) { 1f },
     flux = 0f, hardFlux = 0f, maxFlux = 5000f, dissipation = 200f, hardFluxDissipationFraction = 0f,
     ventRate = 500f, isVenting = false, overloadLeft = 0f, overloadTimeMod = Bonus.NONE,
     kindMult = FloatArray(5) { 1f }, deliveryMult = FloatArray(3) { 1f },
-    armor = null, rayCells = IntArray(SimDefense.RAYS) { -1 }, hull = 6000f, maxHull = 6000f,
+    armor = null, rayCells = IntArray(SimDefense.RAYS) { -1 }, hull = hull, maxHull = 6000f,
     modules = emptyList(), owner = own, system = null,
 )
 
@@ -463,10 +466,11 @@ private fun collisionMassTests() {
 
 /**
  * A destroyer "D" (owner 1, or [hull]) at the origin; an enemy destroyer "E" at ([ex], 0); an enemy carrier "C" at
- * (0, 4000) ([pullBack]) whose one-fighter wing "W" flies at ([wx], [wy]) ([drone]: a drone, sight radius 0); run 2 steps.
+ * (0, 4000) ([pullBack]) whose one-fighter wing "W" flies at ([wx], [wy]) facing [wf] ([drone]: a drone, sight radius 0);
+ * [shieldArc] > 0: "D" has a front shield of that arc and 100 hull left; run 2 steps.
  */
 private fun fighterScene(wx: Float, wy: Float = 0f, ex: Float = 3400f, hull: HullClass = HullClass.DESTROYER,
-                         drone: Boolean = false, pullBack: Boolean = false): VanillaSim {
+                         drone: Boolean = false, pullBack: Boolean = false, wf: Float = 180f, shieldArc: Float = 0f): VanillaSim {
     val gunW = SimWeapon(
         0f, 0f, 0f, 120f, 360f, 0f, 600f, FireMode.PROJECTILE, 50f, 0f, DamageKind.KINETIC,
         softFlux = false, chargeUp = 0f, burstSize = 1, burstDelay = 0f, burstDuration = 0f, cooldown = 1f,
@@ -477,7 +481,7 @@ private fun fighterScene(wx: Float, wy: Float = 0f, ex: Float = 3400f, hull: Hul
     val d = ship("D", owner = 1, hull = hull, radius = 50f, maxSpeed = 0f, accel = 0f, decel = 0f)
     val e = ship("E", owner = 0, x = ex, hull = HullClass.DESTROYER, radius = 80f, maxSpeed = 0f, accel = 0f, decel = 0f)
     val c = ship("C", owner = 0, y = 4000f, hull = HullClass.DESTROYER, radius = 80f, maxSpeed = 0f, accel = 0f, decel = 0f)
-    val w = SimShip("W", 0, HullClass.FIGHTER, 15f, wx, wy, 0f, 0f, 180f, 0f, 0f, 0f, 0f, 60f, 30f, 1f, 0f,
+    val w = SimShip("W", 0, HullClass.FIGHTER, 15f, wx, wy, 0f, 0f, wf, 0f, 0f, 0f, 0f, 60f, 30f, 1f, 0f,
         0f, 0f, false, null, 600f, 600f, 0f, null, null, "C", 0f, null, 0f, 0f, 0f,
         sightRadius = if (drone) 0f else 3000f)
     val bay = BayInfo("FIGHTER", 1, listOf("W"), 10f, 1f, -1f, 0, 6000f, 1000f)
@@ -489,7 +493,8 @@ private fun fighterScene(wx: Float, wy: Float = 0f, ex: Float = 3400f, hull: Hul
         targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
         inputs = DamageInputs(listOf(SimShooter("W", 0, 0f, 0f, 1000f, 100f, 1f, 0f, FloatArray(6) { 1f }, listOf(gunW))),
             emptyList(), emptyList(),
-            mapOf("D" to motionDef("D", 1, hull, 50f), "E" to motionDef("E", 0, HullClass.DESTROYER, 80f),
+            mapOf("D" to motionDef("D", 1, hull, 50f, shieldArc, if (shieldArc > 0f) 100f else 6000f),
+                "E" to motionDef("E", 0, HullClass.DESTROYER, 80f),
                 "C" to motionDef("C", 0, HullClass.DESTROYER, 80f)), DamageRules()),
         cat = emptySet(), vanilla = mapOf("D" to vi(emptyList()), "E" to vi(emptyList()), "C" to vi(listOf(bay))),
         mapHalfW = 9000f, mapHalfH = 9000f,
@@ -518,4 +523,28 @@ private fun fighterTargetTests() {
     d.target = -1; d.ftgt = fk
     val t = with(sim) { tgtOf(d) }
     check(t != null && t.isFighter && t.ord() == 1 && !t.down() && with(sim) { closing(t, d) } == 0f, "a fighter target view")
+    shieldCoverFighterTests()
+}
+
+private fun shieldCoverFighterTests() {
+    // the shield's cover of the biggest other threat loops every threat entry, fighters included
+    // (StrafeTargetManeuverV2.java:589-620, RC7): an active fighter 700 north, aiming at a low-hull destroyer whose
+    // front shield (90 deg: cover 42) leads east at its target 1000 away, isn't covered; the shield turns toward it
+    fun covers(wy: Float): Pair<Boolean, Float> {
+        val sim = fighterScene(0f, wy, ex = 1000f, wf = 270f, shieldArc = 90f)
+        val d = sim.agents.first { it.id == "D" }
+        val e = sim.agents.first { it.id == "E" }
+        val c = with(sim) { shieldCovers(d, tgt(d, e), 200f) }
+        return c to d.coverShift
+    }
+    val (near, shift) = covers(700f)
+    check(!near && shift > 0f, "covers: an active fighter 90 deg off the lead isn't covered (shift ${'$'}shift)")
+    check(covers(3500f).first, "covers: a fighter beyond 3,000 isn't a threat entry")
+    val sim = fighterScene(700f, shieldArc = 90f)
+    val d = sim.agents.first { it.id == "D" }
+    val fk = sim.fighterList.indexOfFirst { it.id == "W" }
+    check(with(sim) { fighterHit(d, fk) } > 0f, "fighterHit: a gun within its reach (+150, +250 front shield) hits")
+    val far = fighterScene(1400f, shieldArc = 90f)
+    check(with(far) { fighterHit(far.agents.first { it.id == "D" }, far.fighterList.indexOfFirst { it.id == "W" }) } == 0f,
+        "fighterHit: none beyond its reach")
 }

@@ -7,6 +7,7 @@ import kotlin.math.min
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
 import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.motion.*
 import org.starficz.combataitweaks.sim.weapons.TurretRate
 
 // The inputs vanilla's vent, shield and phase AIs share: the threat evaluator (obf combat/ai/_c57.java, RC7) and the
@@ -407,6 +408,44 @@ internal fun VanillaSim.fighterReach(a: Agent, fk: Int): Float {
         reach = max(reach, wp.range + extra + if (!beam && wp.fadeRange > 0f) wp.fadeRange else 0f)
     }
     return max(reach, 300f)
+}
+
+/**
+ * Fighter [fk]'s biggest hit on [a] (its threat entry's Ó00000, _c57.java:617-626, :684-734, RC7): the [shotStrength]
+ * of its weapons with ammo whose reach covers [a]: (range + 150, + 250 vs a front shield, + the projectile's fade but
+ * not for beams or poorly guided missiles) x 1.05 (beams 1; a front shield + twice the closing speed over the range),
+ * + radii.
+ */
+internal fun VanillaSim.fighterHit(a: Agent, fk: Int): Float {
+    val f = fighterList[fk]
+    val g = gunByFighterShip[fk] ?: return 0f
+    val d = length(a.body.x - f.body.x, a.body.y - f.body.y)
+    val radii = a.ship.collisionRadius + f.ship.collisionRadius
+    val front = a.def?.shield == ShieldKind.FRONT
+    val closing = if (front) closingOn(f.body, a) else 0f
+    val ws = g.shooter.weapons
+    val str = shotStrengths(g)
+    var hit = 0f
+    for (q in ws.indices) {
+        val wp = ws[q]
+        val beam = wp.mode == FireMode.BEAM || wp.mode == FireMode.BURST_BEAM
+        val poor = wp.missile != null && (wp.noAim || wp.aimHint == 1)
+        var r = wp.range + 150f + (if (front) 250f else 0f)
+        if (!beam && !poor && wp.fadeRange > 0f) r += wp.fadeRange
+        var kk = if (beam) 1f else 1.05f
+        if (!beam && front && closing > 0f) kk += 2f * closing / max(1f, wp.range)
+        if (d > r * kk + radii) continue
+        if (g.volley.ammoLeft(q) == 0 && wp.ammoPerSecond <= 0f) continue
+        hit = max(hit, str[q])
+    }
+    return hit
+}
+
+/** Closing speed of [b] on [a] (positive: approaching). */
+private fun closingOn(b: Body, a: Agent): Float {
+    val dx = a.body.x - b.x; val dy = a.body.y - b.y
+    val d = max(1e-3f, length(dx, dy))
+    return ((b.vx - a.body.vx) * dx + (b.vy - a.body.vy) * dy) / d
 }
 
 /** C.java's armor reduction (B.computeDamageMultiplier): hit / (hit + armor), at least 15 %. */
