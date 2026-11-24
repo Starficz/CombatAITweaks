@@ -34,6 +34,8 @@ class ShipForecast(
     val sysStarts: List<Float> = emptyList(),
     /** The sim's defence outcome (v3plan models; REPLAY_OVLDUMP reads its flux accounting). */
     val outcome: DefenseOutcome? = null,
+    /** Its target per step (vanilla models; REPLAY_POSDUMP). */
+    val targets: Array<String?>? = null,
 )
 
 /** A forecast model under test. */
@@ -55,7 +57,11 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
     var folder = ""
     override fun run(s: Snapshot): Map<String, ShipForecast> {
         if (s.vanilla.isEmpty()) return emptyMap()
-        val ids = if (oracleAll) s.ships.filter { !it.isFighter && !it.isModule }.map { it.id } else s.cat.toList()
+        // REPLAY_FREE=<id prefix>,...: with oracleAll, those ships still fly the sim's own rules (one ship's own motion
+        // error among neighbours on their real paths)
+        val free = System.getenv("REPLAY_FREE")?.split(',')?.filter { it.isNotBlank() } ?: emptyList()
+        val ids = if (oracleAll) s.ships.filter { sh -> !sh.isFighter && !sh.isModule && free.none { sh.id.startsWith(it) } }.map { it.id }
+            else s.cat.toList()
         val paths = if (!oracle && !oracleAll) null
             else reality?.let { r -> ids.mapNotNull { id -> r.path(id, s.time, s.params.steps)?.let { id to it } }.toMap() }
         val audit = auditOut?.let { FireAudit() }
@@ -65,7 +71,8 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         if (audit != null) auditOut!!.write(folder, s, audit, results)
         return results.mapValues { (_, r) ->
             ShipForecast(r.owner, r.timeline.x, r.timeline.y, r.outcome?.flux, r.maxFlux, r.outcome?.hullLost,
-                r.outcome?.armorLost, r.outcome?.overloadStart ?: -1f, r.raw, r.fired, r.landed, r.timeline.facing, r.sysStarts)
+                r.outcome?.armorLost, r.outcome?.overloadStart ?: -1f, r.raw, r.fired, r.landed, r.timeline.facing, r.sysStarts,
+                targets = r.targets)
         }
     }
 }
@@ -1051,7 +1058,8 @@ fun main(args: Array<String>) {
                         if (r == null) "[%.0f,%.0f,null,null]".format(sx, sy) else "[%.0f,%.0f,%.0f,%.0f]".format(sx, sy, r.x, r.y)
                     }
                     val cls = s.ships.firstOrNull { it.id == id }?.hullClass?.name ?: "?"
-                    w.println("{\"m\":\"$mname\",\"f\":\"${folder.name}\",\"s\":%.2f,\"id\":\"$id\",\"o\":${f.owner},\"c\":\"$cls\",\"p\":[$pts]}".format(s.time))
+                    val tg = f.targets?.let { ts -> (0..10).joinToString(",") { k -> ts.getOrNull(maxOf(0, k * per - 1))?.let { "\"${it.take(8)}\"" } ?: "null" } } ?: ""
+                    w.println("{\"m\":\"$mname\",\"f\":\"${folder.name}\",\"s\":%.2f,\"id\":\"$id\",\"o\":${f.owner},\"c\":\"$cls\",\"p\":[$pts],\"t\":[$tg]}".format(s.time))
                 }
                 w.flush()
             }
