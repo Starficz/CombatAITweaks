@@ -5,6 +5,7 @@ package org.starficz.combataitweaks.sim
 // Shades 0.35 uses per 10 s vs 0.15 real on vv-capture9.
 
 import org.starficz.combataitweaks.sim.model.*
+import org.starficz.combataitweaks.sim.vanilla.empSlot
 
 internal fun empPhaseTests() {
     fun defOf(id: String, own: Int) = SimDefense(
@@ -37,4 +38,20 @@ internal fun empPhaseTests() {
     val open = firstUse(false); val cloaked = firstUse(true)
     check(open < 1f, "emp phase: an unphased emitter uses it on engines in reach") { "$open" }
     check(cloaked > open + 0.3f, "emp phase: a phased emitter waits until it uncloaks") { "open $open, phased $cloaked" }
+}
+
+// Unit test (2026-11-24, vv-systems): the EMP emitter measures its reach from the hull's first SYSTEM slot
+// (systems/D.java:188-230; SystemThreat.slotForward / slotSide, captured from capture10 on), the centre without them.
+internal fun empSlotTests() {
+    fun t(fw: FloatArray, sd: FloatArray) = SystemThreat(0f, 8f, Int.MAX_VALUE, 100f, 500f, DamageKind.ENERGY, 600f, 360f, 0f,
+        100000f, id = "emp", aiType = "EMP", inTime = 0.5f, activeDur = 4f, outTime = 0.5f, cooldownDur = 3f, sysRange = 500f,
+        slotForward = fw, slotSide = sd)
+    val none = empSlot(t(FloatArray(0), FloatArray(0)), 0, 10f, 20f, 90f)
+    check(none[0] == 10f && none[1] == 20f, "emp slot: no captured slots, the centre")
+    // facing 90 (+y): 35 forward is +y; 10 to port is -x
+    val p = empSlot(t(floatArrayOf(35f), floatArrayOf(10f)), 0, 0f, 0f, 90f)
+    near(p[0], -10f, 1e-3f, "emp slot: port offset turned by the facing (x)")
+    near(p[1], 35f, 1e-3f, "emp slot: forward offset turned by the facing (y)")
+    val q = empSlot(t(floatArrayOf(35f, -20f), floatArrayOf(0f, 5f)), 1, 100f, 0f, 0f)
+    near(q[0], 80f, 1e-3f, "emp slot: the second slot (x)"); near(q[1], 5f, 1e-3f, "emp slot: the second slot (y)")
 }
