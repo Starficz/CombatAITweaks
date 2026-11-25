@@ -1615,8 +1615,7 @@ internal fun VanillaSim.applyAndTurn(a: Agent, cmd: Cmd, wantFacing: Float, dt: 
             val n = sqrt(x * x + y * y)
             dvx = x / n * a.baseLim.maxSpeed; dvy = y / n * a.baseLim.maxSpeed
         }
-        // the dash AIs read BACK_OFF only (A.java:130, 648; ifsuper.java:114, RC7), not BACKING_OFF
-        val backOff = time < a.backOffFlagUntil
+        val backOff = a.backingOff || time < a.backOffFlagUntil
         mobilityAI(a, time, a.target, wantFacing, dvx, dvy, !a.backingOff, backOff)
         // the spec's restrictions (burn drive / microburn: thrusters locked, forced forward, no strafing; burn drive:
         // no turning)
