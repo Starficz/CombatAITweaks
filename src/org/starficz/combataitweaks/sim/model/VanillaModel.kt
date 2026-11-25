@@ -115,6 +115,11 @@ class VanillaInfo(
     val avoidingCollision: Boolean = false,
     /** Vanilla's strafe maneuver's hidden state while it runs one ([StrafeState]); null: another maneuver, unreadable, or older snapshots. */
     val strafe: StrafeState? = null,
+    /**
+     * Its ship AI runs this frame: it has one, and it isn't the player's ship with the autopilot off (the player flagship
+     * in the tuning harness sits AI-less: decision log 2026-11-24, no BasicShipAI.advance for it). true for older snapshots.
+     */
+    val aiRunning: Boolean = true,
 )
 
 /**

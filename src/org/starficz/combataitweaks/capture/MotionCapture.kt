@@ -643,6 +643,7 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             maneuverElapsed = clock?.get(0) ?: -1f,
             maneuverDuration = clock?.get(1) ?: -1f,
             strafe = StrafeCapture.of(ship, ship.baseTimeMult()),
+            aiRunning = ai != null && !(ship == playerShip && !isUIAutopilotOn),
         )
     }
     return out
