@@ -83,6 +83,8 @@ private fun VanillaSim.decisionLine(sb: StringBuilder, a: Agent, time: Float, ki
     sb.append(",\"ns\":").append(a.sysStarts.size).append(",\"sd\":").append(a.sideCentroid).append(",\"so\":").append(a.orbitSide)
         .append(",\"cm\":").append(a.cmdMask)
     b("dg", a.inDanger); b("cr", a.crowded)
+    // HAS_INCOMING_DAMAGE: the ship's own eval's (I) and the shield eval's (Is)
+    a.vs?.let { b("I", it.hasIncoming); b("Is", it.hasIncomingShield) }
     f("fx", a.flux()); f("hf", a.hard()); f("rg", a.range); f("th", a.threat); f("hT", a.highT)
     if (a.target >= 0) f("d", dist(a, agents[a.target]))
     if (g != null) {

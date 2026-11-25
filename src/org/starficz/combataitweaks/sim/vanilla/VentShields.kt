@@ -417,7 +417,7 @@ private fun VanillaSim.phaseDecide(a: Agent, vs: VsState, ph: PhaseInfo, st: Def
     val p = vs.primary
     val armor = if (p >= 0) armorToward(a, angleOf(agents[p].body.x - a.body.x, agents[p].body.y - a.body.y), 90f) else rating
     vs.clearScan()
-    val bigTotal = projScan(a, vs, incoming, time, 0f, 360f, ph.cooldown + 1f, armor)
+    val bigTotal = projScan(a, vs, incoming, time, 0f, 360f, ph.cooldown + 1f, SCAN_PHASE, 5000f)
     weaponScan(a, vs, time, 0f, 360f, 5000f, ph.cooldown * (if (phased) 1f else 0.5f), assumeFiring = phased, burst = true, missiles = false)
     val bigShot = bigTotal > rating * 0.5f || bigTotal > st.hull * 0.25f
     var danger = bigShot
@@ -1160,7 +1160,7 @@ internal fun VanillaSim.evalDrop(a: Agent, time: Float, incoming: PriorityQueue<
     val rating = def.armor?.rating ?: 0f
     val armor = armorToward(a, facing, arc)
     vs.clearScan()
-    val big = projScan(a, vs, incoming, time, facing, arc, 1e5f, armor)
+    val big = projScan(a, vs, incoming, time, facing, arc, 1e5f, SCAN_SHIELD)
     vs.hasIncomingShield = vs.scanAny
     if ((big > rating * 0.5f && big > st.hull * 0.25f) || big > rating * 4f) { vs.bigInArc = true; return false }
     vs.bigInArc = false

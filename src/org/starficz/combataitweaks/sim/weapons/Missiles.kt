@@ -38,6 +38,31 @@ fun interface MissileBlockers {
 /** A ship's collision radius toward (x, y) at step i ([MissileSim.hitShape]). */
 fun interface HitShape { fun radius(x: Float, y: Float, i: Int): Float }
 
+/** One live missile for vanilla's incoming-damage scan ([MissileSim.forEachIncoming]); a reused view. */
+class IncomingMissile {
+    var x = 0f; var y = 0f; var vx = 0f; var vy = 0f
+    var owner = 0
+    var sourceId = ""
+    var targetId: String? = null
+    /** Damage per hit (with the shooter's damage-vs-size), EMP, type. */
+    var damage = 0f; var emp = 0f
+    var kind = DamageKind.ENERGY
+    /** Its collision class hits its own side's ships too (MISSILE_FF). */
+    var friendlyFire = false
+    var fizzling = false
+    /** Missile.getEtaModifier (negative for a waiting DEM or a DEM-carrying MIRV). */
+    var etaModifier = 0f
+    /** Its AI is a GuidedMissileAI, and it is agile (C.java:476-484: heatseeker, or fast-turning and quick). */
+    var guided = false
+    var agile = false
+    var isMine = false
+    var minePrimed = false
+    var untilBlast = 0f
+    var mineRange = 0f
+}
+
+fun interface IncomingMissileVisitor { fun visit(m: IncomingMissile) }
+
 fun interface LiveMissileVisitor {
     /**
      * One live missile: position and velocity (world, engine units), collision radius, owner, damage per hit (with the
@@ -428,6 +453,41 @@ class MissileSim(
         return n
     }
 
+    /** The field's projectiles in flight ([ShotField]): MIRV projectile warheads join it; null: not kept. */
+    internal var shots: ShotField? = null
+
+    /** [forEachIncoming]'s view, reused. */
+    private val incomingView = IncomingMissile()
+
+    /**
+     * Read-only: each live missile in flight (launched, not yet over) of this sim, for vanilla's incoming-damage scan
+     * (C.java:427-480, RC7). Changes nothing.
+     */
+    fun forEachIncoming(visit: IncomingMissileVisitor) {
+        val v = incomingView
+        for (k in live.indices) {
+            val f = live[k]
+            if (!(f.flight >= 0f)) continue
+            val m = f.m; val info = m.info
+            v.x = f.x; v.y = f.y; v.vx = f.vx; v.vy = f.vy
+            v.owner = m.owner; v.sourceId = m.sourceId; v.targetId = m.targetId
+            v.damage = m.damage; v.emp = m.emp; v.kind = m.kind; v.friendlyFire = m.friendlyFire
+            // Missile.isFizzling: past its flight time (flamed out)
+            v.fizzling = info.maxFlightTime > 0f && f.flight > info.maxFlightTime
+            v.etaModifier = etaMod(f)
+            // its AI a GuidedMissileAI (a DEM's until DEMScript takes over past its WAIT, DEMScript.java:257)
+            v.guided = info.isGuidedMissile() && (info.dem == null || f.dem == DemState.WAIT)
+            // C.java:476-484: a heatseeker, or turning >= 180 deg/s with acceleration >= its max speed >= 100
+            v.agile = info.aiType == "HEATSEEKER" ||
+                (info.maxTurnRate >= 180f && info.acceleration >= info.maxSpeed && info.maxSpeed >= 100f)
+            v.isMine = info.isMine
+            v.minePrimed = info.isMine && !f.primedAt.isNaN()
+            v.untilBlast = if (v.minePrimed) max(0f, info.mineDelay - (f.flight - f.primedAt)) else 0f
+            v.mineRange = if (info.mineRange > 0f) info.mineRange else info.mineTrigger
+            visit.visit(v)
+        }
+    }
+
     /**
      * Read-only: each live step-wise missile in flight (launched, not yet over) of this sim, for the collision-avoidance
      * scan (CollisionAnalysisModule.java:300-430, 555-667, RC7). Changes nothing.
@@ -785,6 +845,10 @@ class MissileSim(
         // the MIRV's launcher, as the trace credits the warheads' hits (they used to be no one's: a Shrike's Sabot
         // hits counted in nobody's landed damage, vv-capture5 seed 5)
         for (sk in liveSubShots.indices) sweepSubShot(liveSubShots[sk], i, liveSubSources.getOrElse(sk) { IN_FLIGHT })
+        // and they fly on the field (a missile's projectiles: vanilla's scan counts them at any size)
+        shots?.let { fs -> for (sk in liveSubShots.indices) { val s = liveSubShots[sk]; val t0 = (i + 1) * DT
+            fs.add(s.x, s.y, s.vx, s.vy, t0, t0 + s.timeLeft, s.owner, fs.srcOf(liveSubSources.getOrElse(sk) { IN_FLIGHT }),
+                s.damage, s.emp, s.kind, ShotField.FROM_MISSILE) } }
         liveSubShots.clear(); liveSubSources.clear()
     }
 

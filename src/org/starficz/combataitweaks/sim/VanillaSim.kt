@@ -814,9 +814,9 @@ class VanillaSim(
         // missiles without a target (rockets, unguided second stages) and two-stage missiles past their aiming fly on
         // straight: see unguidedSink
         for (m in inputs.missiles) (if (m.fliesStraight()) unguidedSink(missiles, m) else missiles[m.targetId!!])?.launch(m)
-        // projectiles already in flight at the snapshot: position, velocity and time left
-        val shots = inputs.shots.map { floatArrayOf(it.x, it.y, it.timeLeft) }.toMutableList()
-        val shotInfo = inputs.shots.toMutableList()
+        // projectiles already in flight at the snapshot: position, velocity and time left (the field's: [startShots])
+        val shots = shotField.capXY
+        val shotInfo = shotField.capInfo
 
         val queues = HashMap<String, PriorityQueue<Hit>>()
         // projectiles' aim points (where they miss a moving target), by hit
@@ -852,6 +852,8 @@ class VanillaSim(
         // gunfire meets the hostile missiles on its line of fire; real rolls under the roll salt
         wireMissileFire(missileSims, sinkOf.values + fighters.map { it.sink }, if (p.realRolls) p.rollSalt else null,
             { id -> inputs.shooterById[id]?.missileGuidance ?: -1f })
+        // every projectile in flight on the field, for vanilla's incoming-damage scan (IncomingScan.kt)
+        startShots(missileSims, sinkOf.values, fighters)
         // per step, per side: the live missiles flying at its ships (launches and flights only move after the guns)
         val liveByOwner = HashMap<Int, FloatList>()
         val guidedByOwner = HashMap<Int, FloatList>()
@@ -1171,6 +1173,7 @@ class VanillaSim(
         fun hitStep(i: Int, time: Float, stepEnd: Float) {
             pdFleetBySide[0]?.prepare(i)
             pdFleetBySide[1]?.prepare(i)
+            shotField.compact(time)
             fillBlockerGrids(sinkAt, shipBlockerGrid, fighterBlockerGrid)
             // shots in flight: one step along their path, onto the first hostile ship whose hit circle they cross
             var si = 0
@@ -1441,6 +1444,9 @@ class VanillaSim(
     internal var missileDecoy: (own: Int, x: Float, y: Float, reach: Float, p: Float, cloud: Int) -> Int = { _, _, _, _, _, _ -> 0 }
     /** The run's missile sims and the side each one's missiles fly at (CAT's shield rule, [catShield]); set by [run]. */
     internal var catMissileSims: Array<MissileSim> = emptyArray()
+    /** The field's projectiles in flight ([ShotField], wired by [startShots]) and the incoming-damage scan's state. */
+    internal val shotField = ShotField()
+    internal var incomingScanner: org.starficz.combataitweaks.sim.vanilla.IncomingScanner? = null
     internal var catMissileOwner: IntArray = IntArray(0)
 
     /** The hits queued for a ship (its landing queue); set by [run]. */

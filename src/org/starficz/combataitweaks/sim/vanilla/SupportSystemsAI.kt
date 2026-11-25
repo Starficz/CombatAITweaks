@@ -103,14 +103,24 @@ private const val COLLISION_RANGE = 750f
 
 /**
  * The incoming-ordnance assessor's non-strict danger (C.java:400-410, RC7: armor damage over half the armor rating or a
- * quarter of the hull) for what is within [range] of the ship, scored as C.java:420-684 does: each hostile live missile
- * within the range ([DangerScan]) and each queued hit due within range / 1,000 s (projectiles at ~1,000 su/s; not
- * beams; non-missile hits only when big for the hull, as [projScan]) counts its armor damage x the proximity weight
- * 1 - min(1, max(1, eta) / 5) after the armor toward it. Before this every missile in range counted its full damage,
- * closing or not, and every queued hit its full armor damage: the eval saw danger for most ships under any missile
- * volley (the strafe's missile cover then backed off; capture8 Pegasus).
+ * quarter of the hull) for what is within [range] of the ship (C.o00000(range, C.o): 360 deg, any ETA), scored by the
+ * scan on the field's shots and missiles ([incomingScan]). With [SCAN_DANGER] in [ShotScanMode.legacy]: the older
+ * stand-in, [dangerNearQueued].
  */
 internal fun VanillaSim.dangerNear(a: Agent, time: Float, incoming: PriorityQueue<Hit>?, range: Float): Boolean {
+    if (ShotScanMode.legacy and SCAN_DANGER != 0) return dangerNearQueued(a, time, incoming, range)
+    val st = a.stepper ?: return false
+    val total = incomingScan(a, null, time, 0f, 360f, range, 1e6f)
+    val rating = a.def?.armor?.rating ?: 0f
+    return total > 0.5f * rating || total > 0.25f * st.hull
+}
+
+/**
+ * The older stand-in for [dangerNear]: each hostile live missile within the range ([DangerScan]) and each queued hit
+ * due within range / 1,000 s (projectiles at ~1,000 su/s; not beams; non-missile hits only when big for the hull)
+ * counts its armor damage x the proximity weight 1 - min(1, max(1, eta) / 5) after the armor toward it.
+ */
+private fun VanillaSim.dangerNearQueued(a: Agent, time: Float, incoming: PriorityQueue<Hit>?, range: Float): Boolean {
     val st = a.stepper ?: return false
     val scan = DangerScan(this, a, range)
     forEachHostileMissile(a, scan)

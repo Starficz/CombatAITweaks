@@ -689,7 +689,7 @@ internal fun VanillaSim.damperWants(a: Agent, time: Float, incoming: PriorityQue
     // the 360-deg eval (C.ö00000); the scans' shared buffers are restored after (the vent and shield modules read theirs)
     val keep = vs.dps.copyOf(); val eta0 = vs.scanEta; val burst0 = vs.oneBurst; val any0 = vs.scanAny
     vs.clearScan()
-    val big = projScan(a, vs, incoming, time, 0f, 360f, 1e6f, 0f)
+    val big = projScan(a, vs, incoming, time, 0f, 360f, 1e6f, SCAN_DAMPER)
     weaponScan(a, vs, time, 0f, 360f, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
     val eta = vs.scanEta
     var pressure = armorDpsOf(a, vs)
@@ -730,7 +730,7 @@ private fun VanillaSim.damperArcShare(a: Agent, vs: VsState, time: Float, incomi
     val arc = max(20f, st.activeArc)
     val rating = def.armor?.rating ?: 0f
     vs.clearScan()
-    val big = projScan(a, vs, incoming, time, facing, arc, 1e5f, 0f)
+    val big = projScan(a, vs, incoming, time, facing, arc, 1e5f, SCAN_DAMPER)
     if ((big > rating * 0.5f && big > st.hull * 0.25f) || big > rating * 4f) return total
     weaponScan(a, vs, time, facing, arc, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
     // the arc's figure leaves out the armor damage taken mult (C.java:332-338)
@@ -782,9 +782,10 @@ internal fun VanillaSim.shieldFluxRate(a: Agent, time: Float, incoming: Priority
     val keep = vs.dps.copyOf()
     val eta = vs.scanEta; val burst = vs.oneBurst; val any = vs.scanAny
     vs.clearScan()
-    projScan(a, vs, incoming, time, 0f, 360f, 1e6f, 0f)
-    weaponScan(a, vs, time, 0f, 360f, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
+    projScan(a, vs, incoming, time, 0f, 360f, 1e6f, SCAN_FORTRESS)
     val r = inputs.rules
+    if (DecisionLog.out != null) { var p = 0f; for (k in 0..4) p += vs.dps[k] * r.shieldMult[k]; vs.dbgProj = p * d.fluxPerDamage * taken }
+    weaponScan(a, vs, time, 0f, 360f, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
     var s = 0f
     for (k in 0..4) s += vs.dps[k] * r.shieldMult[k]
     keep.copyInto(vs.dps); vs.scanEta = eta; vs.oneBurst = burst; vs.scanAny = any
@@ -824,6 +825,7 @@ internal fun VanillaSim.fortressAI(a: Agent, fs: Fortress, time: Float, incoming
         val full = max(1e-3f, fs.shieldFull)
         val k = fs.stage
         val inc = shieldFluxRate(a, time, incoming, if (k in 0..3) stages[k].shieldDamageTakenMult else def.shieldDamageTakenMult)
+        DecisionLog.out?.let { decisionEvent(a, time, "fort|inc=" + inc + "|st=" + fs.state + "|p=" + vsOf(a).dbgProj) }
         val cost = fps + if (fs.on) inc else inc * full
         val without = if (fs.on) inc / full else inc
         if (fs.on && without * 1.5f < cost) fs.turnOff()
