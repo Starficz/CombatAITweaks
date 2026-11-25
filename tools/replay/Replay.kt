@@ -1220,7 +1220,9 @@ class V4Measure : Model {
     /** REPLAY_V4_TERMINAL=<json>: the learned terminal value (tools/v4/futures.py); unset: none. */
     private val terminal = System.getenv("REPLAY_V4_TERMINAL")?.takeIf { it.isNotBlank() }?.let { loadTerminalModel(File(it)) }
     /** REPLAY_V4_CARRY=0: v4 published cold (no warm start from the last snapshot's intents); default warm. */
-    private val tac = org.starficz.combataitweaks.plan2.Tactical(v4Pool, carry = System.getenv("REPLAY_V4_CARRY") != "0", model = model, terminal = terminal)
+    private val tac = org.starficz.combataitweaks.plan2.Tactical(v4Pool, carry = System.getenv("REPLAY_V4_CARRY") != "0", model = model, terminal = terminal,
+        // REPLAY_V4_SALTBASE=<n>: v4's planning salts n..n+k-1 (default 1): the decision noise floor under other salts
+        saltBase = System.getenv("REPLAY_V4_SALTBASE")?.toIntOrNull() ?: 1)
         .also { t -> t.prepare = { o -> o.controller = controller; m2.prepare(o, true) } }
     /** REPLAY_V4_COLD_LABELS=1: also a cold v4 search per snapshot (no warm start) for the stand-in's label "yC". */
     private val coldTac = if (System.getenv("REPLAY_V4_COLD_LABELS") == "1")
