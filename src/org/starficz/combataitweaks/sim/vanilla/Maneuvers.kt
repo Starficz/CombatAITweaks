@@ -641,7 +641,7 @@ internal fun VanillaSim.pursue(a: Agent, time: Float) {
         else -> Float.MAX_VALUE
     }
     val heading = leadBearing(a, t, proj)
-    a.backingOff = false
+    a.backingOff = time < a.backingOffUntil
     a.pursuing = true
     a.pursuingUntil = time + 0.5f
     mobility(a, time, d > a.pursueHold0 + 500f)
@@ -1078,7 +1078,8 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     if (time < a.backOffMinUntil) hold = max(hold, a.backOffMinRange)
     val big = a.ship.hullClass == HullClass.CRUISER || a.ship.hullClass == HullClass.CAPITAL
     val engage = ventHold || (!backOff && !a.down()) || (d >= hold && big)
-    a.backingOff = backingOffFlag(backOff, fluxDisadv, ventHold)
+    if (backingOffFlag(backOff, fluxDisadv, ventHold)) a.backingOffUntil = time + 0.5f
+    a.backingOff = time < a.backingOffUntil
     SimDebug.ship?.let { pre -> if (a.id.startsWith(pre) && ((time / DT).toInt() % 10 == 0)) SimDebug.out(
         "  strafe t+%.1f %s -> %s d %.0f hold %.0f backOff %s (flag %s, flux %.2f hard %.2f thr %.2f, badTarget %s, enemiesBehind %s covers %s fluxDisadv %s inDanger %s) engage %s ventHold %s".format(
         time, a.id.take(8), t.id.take(8), d, hold, backOff, time < a.backOffFlagUntil, a.flux(), a.hard(), thr, a.badTarget,

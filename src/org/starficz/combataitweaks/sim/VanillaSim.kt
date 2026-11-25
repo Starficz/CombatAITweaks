@@ -311,6 +311,11 @@ class VanillaSim(
          * burned their drives at distant targets: n48 seed 1, the Mora's predicted death).
          */
         var backingOff = info?.flags?.contains("BACKING_OFF") == true
+        /**
+         * BACKING_OFF lasts ShipwideAIFlags' default 0.5 s past its last set (StrafeTargetManeuverV2.java:1040, O0oO.java:44,
+         * RC7): [backingOff] holds until then after the strafe stops backing off; captured with its time left.
+         */
+        var backingOffUntil = capturedFlagLeft("BACKING_OFF", 0.5f)
         /** Vanilla's ship statistics (obf combat/entities/oooO.java), sampled every ~1 s: BACKING_OFF, nearest-enemy edge distance. */
         val backingHist = StatHistory(20)
         val nearestHist = StatHistory(20)
