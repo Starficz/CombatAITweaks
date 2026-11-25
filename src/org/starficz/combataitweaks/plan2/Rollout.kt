@@ -78,14 +78,42 @@ class RolloutModel(
 }
 
 /**
+ * v4's in-rollout re-decision (C, [org.starficz.combataitweaks.config.V4Tuning.v4ReDecide]): linear predictions, on a
+ * ship's standardized [RolloutFeatures.base] at a decision point, of the fleet value gained by switching its stance
+ * there: [gainBack] (a pressing or holding ship backs off now) and [gainPress] (a backing ship presses again). Fitted
+ * offline (scratchpad v4-debug fit_switch.py) on paired sims: the same intents and salt, with and without the switch
+ * at that point. A cheap stand-in for a look-ahead from the decision point (the sim's state can't be forked).
+ */
+class SwitchModel(val mean: DoubleArray, val std: DoubleArray, val backW: DoubleArray, val backB: Double,
+                  val pressW: DoubleArray, val pressB: Double, val name: String = "") {
+    private fun lin(w: DoubleArray, b: Double, s: RolloutState): Double {
+        val x = RolloutFeatures.base(s)
+        var t = b
+        for (i in w.indices) t += w[i] * (x[i] - mean[i]) / std[i]
+        return t
+    }
+    fun gainBack(s: RolloutState): Double = lin(backW, backB, s)
+    fun gainPress(s: RolloutState): Double = lin(pressW, pressB, s)
+
+    /** The stance [out] takes at a re-decision point of [s] (0 / 1 / 2, as RolloutChoice), [margin]: the least gain. */
+    fun redecide(s: RolloutState, out: RolloutChoice, margin: Float) {
+        if (s.stance != 2) { if (gainBack(s) > margin) out.stance = 2 }
+        else if (gainPress(s) > margin) out.stance = 0
+    }
+}
+
+/**
  * What one sim's rollout saw (the replay's training dump and the consistency check): each CAT ship's state at t = 0,
  * and its stance at the [marks] (seconds). One per sim: not shared between threads.
  */
-class RolloutLog(val marks: FloatArray = floatArrayOf(2f, 4f)) {
+class RolloutLog(val marks: FloatArray = floatArrayOf(2f, 4f), val atTime: Float = -1f) {
     val first = HashMap<String, RolloutState>()
     val stanceAt = HashMap<String, IntArray>()
+    /** Each CAT ship's state at the decision point [atTime] (none when negative). */
+    val at = HashMap<String, RolloutState>()
     fun see(id: String, s: RolloutState) {
         if (s.time <= 0f) first[id] = copy(s)
+        if (atTime >= 0f && kotlin.math.abs(s.time - atTime) < 0.01f) at[id] = copy(s)
         for ((j, m) in marks.withIndex()) if (kotlin.math.abs(s.time - m) < 0.01f)
             stanceAt.getOrPut(id) { IntArray(marks.size) { -1 } }[j] = s.stance
     }

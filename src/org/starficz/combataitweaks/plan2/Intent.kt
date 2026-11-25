@@ -37,13 +37,20 @@ data class Intent(
     val target: String? = null,
     val flux: FluxUse = FluxUse.NORMAL,
     val sys: SysUse = SysUse.HOLD,
+    /**
+     * A pressing or holding ship's back-off time (s from the decision's snapshot; [org.starficz.combataitweaks.config.V4Tuning.v4BackTimes]):
+     * the stance until then, then the back-off; -1: none. Always -1 for [Stance.BACK] (it backs off at 0).
+     */
+    val backAt: Float = -1f,
 ) {
-    /** Short trace form: stance, flux, system, then the target's first 8 characters ("-": nearest). */
-    fun code(): String = stance.code + flux.code + sys.code + ":" + (target?.take(8) ?: "-")
+    /** Short trace form: stance (with "@t" for a timed back-off), flux, system, then the target's first 8 characters ("-": nearest). */
+    fun code(): String = stance.code + (if (backAt >= 0f) "@" + fmtTime(backAt) else "") + flux.code + sys.code + ":" + (target?.take(8) ?: "-")
+
+    private fun fmtTime(t: Float): String = if (t == t.toInt().toFloat()) t.toInt().toString() else t.toString()
 
     /** The part that differs from [o] (the first, in [Part] order); null when equal. */
     fun changed(o: Intent): Part? = when {
-        stance != o.stance -> Part.STANCE
+        stance != o.stance || backAt != o.backAt -> Part.STANCE
         target != o.target -> Part.TARGET
         flux != o.flux -> Part.FLUX
         sys != o.sys -> Part.SYS

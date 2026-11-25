@@ -142,6 +142,8 @@ class Tactical(
     val terminal: TerminalModel? = null,
 ) {
     val rollout = Rollout(pool)
+    /** The in-rollout re-decision's switch model ([Options.switchModel]); null: none. */
+    var switchModel: SwitchModel? = null
     /** Fills the fleet layer's goal targets, the controller and the calibration's scale into each snapshot's options. */
     var prepare: ((Options) -> Unit)? = null
     private val incumbent = HashMap<String, Intent>()
@@ -166,6 +168,7 @@ class Tactical(
         val opts = Options.build(snap)
         opts.model = model
         opts.terminal = terminal
+        opts.switchModel = switchModel
         // the shield forecast and re-plan vents (v4Forecast): the last decision's first draw, moved to this snapshot
         if (V4Tuning.v4Forecast != 0f && lastRawTime >= 0f && snap.time >= lastRawTime)
             opts.incoming = lastRaw.mapValues { (_, r) -> org.starficz.combataitweaks.plan.CatShield.Forecast(r, snap.time - lastRawTime) }

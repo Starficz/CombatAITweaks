@@ -1006,6 +1006,7 @@ private fun attackField(id: String): String {
 }
 
 private val rawByOn = System.getenv("REPLAY_RAWBY") == "1"
+private val keepDead = System.getenv("REPLAY_SHIPDUMP_DEAD") == "1"
 
 /** REPLAY_SHIPDUMP with REPLAY_RAWBY=1: raw landed on it per source (id prefix), [projectile, missile, beam], sim and real. */
 private fun rawByField(id: String, f: ShipForecast, s: Snapshot, real: Reality, h: Float): String {
@@ -1105,7 +1106,10 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
     val h = 10f
     val i = (h / DT).roundToInt() - 1
     if (i >= f.x.size) return
-    val r1 = real.at(id, s.time + h) ?: return
+    // REPLAY_SHIPDUMP_DEAD=1: a ship that dies within the window is kept (its last record stands in for t + 10 s; "dead": its time)
+    val last = real.ships[id]?.lastOrNull()
+    val died = keepDead && real.at(id, s.time + h) == null && last != null && last.t > s.time && last.t < s.time + h
+    val r1 = (if (died) last else real.at(id, s.time + h)) ?: return
     var fr = 0f; var lr = 0f; var rr = 0f
     for (e in real.fireRec[id] ?: emptyList<FloatArray>()) if (e[0] > s.time + 1f && e[0] <= s.time + h) fr += e[1]
     for (e in real.landRec[id] ?: emptyList<FloatArray>()) if (e[0] > s.time + 1f && e[0] <= s.time + h) lr += e[1]
@@ -1143,7 +1147,7 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
         ",\"tF\":%.0f,\"tR\":%.0f,\"bF\":%.0f,\"bR\":%.0f,\"mF\":%.0f,\"mR\":%.0f".format(f.rawAll?.getOrNull(i) ?: -1f, tR,
             o?.let { it.rawShieldUp - it.rawArcMiss } ?: -1f, bR, o?.rawArcMiss ?: -1f, mR) +
         ",\"vRr\":%.0f,\"oRr\":%.0f,\"phR\":%.2f,\"why\":{$why}".format(vR, oR, if (phN > 0) phR.toFloat() / phN else -1f) +
-        rawByField(id, f, s, real, h) + horizonField(id, f, s, real, fc)
+        rawByField(id, f, s, real, h) + horizonField(id, f, s, real, fc) + (if (died) ",\"dead\":%.2f".format(last!!.t - s.time) else "")
     w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f,\"su\":[${f.sysStarts.filter { it >= 0f && it <= h }.joinToString(",") { "%.2f".format(it) }}]${phaseField(id)}${attackField(id)}${nearField(s, id, f, real, fc)}}".format(
         s.time, ff, fr, lf, lr, f.flux?.let { it[i] / f.maxFlux } ?: -1f, r1.flux / maxOf(1f, r1.maxFlux),
         f.hullLost?.get(i) ?: -1f, hl, f.armorLost?.get(i) ?: -1f, al, f.raw?.get(i) ?: -1f, rr,
@@ -1160,6 +1164,8 @@ internal val v4Pool = (System.getenv("REPLAY_WORKERS")?.toIntOrNull() ?: 1).let 
 }
 
 /** [ShipForecast]s from one sim's results (the main table's input). */
+internal fun v4ForecastsOf(r: Map<String, VanillaSim.Result>): Map<String, ShipForecast> = v4Forecasts(r)
+
 private fun v4Forecasts(r: Map<String, VanillaSim.Result>): Map<String, ShipForecast> = r.mapValues { (_, x) ->
     ShipForecast(x.owner, x.timeline.x, x.timeline.y, x.outcome?.flux, x.maxFlux, x.outcome?.hullLost,
         x.outcome?.armorLost, x.outcome?.overloadStart ?: -1f, x.raw, x.fired, x.landed, x.timeline.facing, x.sysStarts, x.outcome)
@@ -1223,11 +1229,14 @@ class V4Measure : Model {
     private val tac = org.starficz.combataitweaks.plan2.Tactical(v4Pool, carry = System.getenv("REPLAY_V4_CARRY") != "0", model = model, terminal = terminal,
         // REPLAY_V4_SALTBASE=<n>: v4's planning salts n..n+k-1 (default 1): the decision noise floor under other salts
         saltBase = System.getenv("REPLAY_V4_SALTBASE")?.toIntOrNull() ?: 1)
-        .also { t -> t.prepare = { o -> o.controller = controller; m2.prepare(o, true) } }
+        .also { t -> t.prepare = { o -> o.controller = controller; m2.prepare(o, true) }; t.switchModel = replaySwitchModel }
+    /** REPLAY_V4_SWITCHDATA=<file> (label-only runs): the switch model's training rows ([V4SwitchData]), every REPLAY_V4_EVERY-th snapshot. */
+    private val switchData = System.getenv("REPLAY_V4_SWITCHDATA")?.takeIf { it.isNotBlank() }?.let {
+        V4SwitchData(v4Pool, java.io.PrintWriter(java.io.FileWriter(it, true), true), (101 until 101 + (System.getenv("REPLAY_V4_FRESH")?.toIntOrNull() ?: 2)).toList()) }
     /** REPLAY_V4_COLD_LABELS=1: also a cold v4 search per snapshot (no warm start) for the stand-in's label "yC". */
     private val coldTac = if (System.getenv("REPLAY_V4_COLD_LABELS") == "1")
         org.starficz.combataitweaks.plan2.Tactical(v4Pool, carry = false, model = model, terminal = terminal)
-            .also { t -> t.prepare = { o -> o.controller = controller; m2.prepare(o, false) } } else null
+            .also { t -> t.prepare = { o -> o.controller = controller; m2.prepare(o, false) }; t.switchModel = replaySwitchModel } else null
     /** REPLAY_V4_LABEL_ONLY=1: only v4 (and the reference every REPLAY_V4_EVERY-th snapshot) and the feature dump. */
     private val labelOnly = System.getenv("REPLAY_V4_LABEL_ONLY") == "1"
     /** REPLAY_V4_BACKDIAG=<file> (label-only runs): why v4 backs off ([V4BackDiag]), every REPLAY_V4_EVERY-th snapshot. */
@@ -1279,6 +1288,7 @@ class V4Measure : Model {
         val opts = d4.options
         if (labelOnly) {
             backDiag?.let { if (n++ % every == 0) it.run(s, opts, d4); return emptyMap() }
+            switchData?.let { if (n++ % every == 0) it.run(s, opts, d4); return emptyMap() }
             val dr = if (n++ % every == 0) refSearch(s, opts, listOf(opts.ships.keys.associateWith { opts.normalize(it, null) }, d4.intents)) else null
             features(s, opts, d4, dr)
             return emptyMap()
@@ -1327,6 +1337,7 @@ class V4Measure : Model {
                           seeds: List<Map<String, org.starficz.combataitweaks.plan2.Intent>>): org.starficz.combataitweaks.plan2.Decision {
         val ref = org.starficz.combataitweaks.plan2.Tactical(v4Pool, sims = refSims, k = refK, saltBase = 201, passCands = refPass, carry = false, model = model, terminal = terminal)
         ref.prepare = { o -> o.controller = controller; m2.prepare(o, false) }
+        ref.switchModel = replaySwitchModel
         val sv = ref.rollout.draws(opts, seeds.flatMap { m -> ref.salts.map { m to it } })
         val seedScore = seeds.indices.map { j -> org.starficz.combataitweaks.plan2.Score.score(DoubleArray(refK) { sv[j * refK + it].value(opts.ships.keys) }) }
         return ref.run(s, seeds[seedScore.indices.maxBy { seedScore[it] }])

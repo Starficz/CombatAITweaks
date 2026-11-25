@@ -107,6 +107,28 @@ object V4Tuning {
     /** v4 calibration: a side's sample counts only when the sim or the snapshots show at least this much lost (hull + armor points). */
     val v4CalMinLoss by knob("v4CalMinLoss", 200f, 0f, 100000f, Group.V4)
 
+    // ---- back-off timing (2026-11-25, scratchpad v4-debug): the "when" v3's retreat-time bisection searched
+
+    /**
+     * v4 back-off timing in the search space: 1 offers each pressing or holding ship "back off at t" for every t of
+     * [BACK_TIMES] (s from the snapshot) as stance candidates; the sim flies the intent until t, then retreats. In the
+     * game the published retreat time is the decision's snapshot time + t (the frame AI retreats once it is due, so in
+     * practice only t = 0, the back stance, retreats before the next decision). 0: off (back off now or never).
+     */
+    val v4BackTimes by knob("v4BackTimes", 0f, 0f, 1f, Group.V4)
+    /** The back-off times [v4BackTimes] offers (s from the snapshot; multiples of the rollout's 0.5 s decision step). */
+    val BACK_TIMES = floatArrayOf(1.5f, 3f, 5f, 7f)
+
+    /**
+     * v4's in-rollout re-decision (C): every this many seconds after [v4Window] each rolled-out CAT ship weighs keeping
+     * its stance against backing off now (a backing ship: against pressing again) by the switch model (plan2
+     * SwitchModel: the fleet-value gain of that switch, fitted on paired switched sims), and switches when the predicted
+     * gain beats [v4ReMargin]. 0: off (the stand-in alone). Only with a switch model loaded.
+     */
+    val v4ReDecide by knob("v4ReDecide", 0f, 0f, 5f, Group.V4)
+    /** v4 in-rollout re-decision: the least predicted gain (net value points) a switch needs. */
+    val v4ReMargin by knob("v4ReMargin", 0f, -1000f, 5000f, Group.V4)
+
     /** Ensures `V4Tuning`'s knobs are registered in [Tuning] when [Tuning] initializes first. */
     internal fun ensureRegistered() {}
 }

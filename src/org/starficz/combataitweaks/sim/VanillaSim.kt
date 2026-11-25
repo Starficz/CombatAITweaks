@@ -1767,7 +1767,14 @@ class VanillaSim(
                 fillRollout(a, time, target[k], now, time - rSince[k], if (back > 0) rRaw[k][(slot + 1) % ROLL_HIST] else 0f,
                     from, dps, rState)
                 rRaw[k][slot] = a.rawAllSum
-                if (!p.rollout(a.id, rState, rChoice)) continue
+                // a timed back-off (v4's "press, back off at t": its retreat time inside the run) fires at its
+                // decision point, whatever the continuation says; before it the continuation decides as usual
+                val due = retreatAtOf[k] > 0f && retreatAtOf[k] < NEVER && time >= retreatAtOf[k] - 1e-3f && now != 2
+                if (!p.rollout(a.id, rState, rChoice)) {
+                    if (!due) continue
+                    rChoice.stance = now; rChoice.target = -1; rChoice.flux = 0; rChoice.sys = false
+                }
+                if (due) rChoice.stance = 2
                 applyRollout(a, time, now, rChoice)
             }
         }

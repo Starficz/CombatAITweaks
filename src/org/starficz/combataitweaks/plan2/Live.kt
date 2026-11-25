@@ -22,7 +22,13 @@ import org.starficz.combataitweaks.sim.model.Snapshot
  * decision's forecast raw landing on it per bin from this snapshot).
  */
 class LiveShip(val intent: Intent, val target: String, val range: Float, val back: Boolean, val bleed: Float,
-               val vent: Boolean, val sys: SysOrder, val incoming: FloatArray?)
+               val vent: Boolean, val sys: SysOrder, val incoming: FloatArray?,
+               /**
+                * A timed back-off's retreat time as the frame AI reads it (game time; NEVER: none): the decision's
+                * snapshot time + [Intent.backAt] + [Tuning.retreatBuffer], since the frame AI retreats once the
+                * published time is within the buffer (FrameAI.move) and the sim retreats at exactly backAt.
+                */
+               val retreatAt: Float = org.starficz.combataitweaks.sim.model.NEVER)
 
 /** Every CAT ship's [LiveShip] on one snapshot; [fresh]: the first publication of its decision (made at [decisionTime]). */
 class LiveOrders(val snapTime: Float, val decisionTime: Float, val fresh: Boolean, val ships: Map<String, LiveShip>)
@@ -96,8 +102,10 @@ class V4Live(val tac: Tactical, private val every: Float = V4Tuning.v4Every) {
             val bleed = if (i.flux == FluxUse.BLEED) max(0f, V4Tuning.v4Bleed - age) else 0f
             val vent = i.flux == FluxUse.VENT && age <= Tuning.maxVentAge
             val sys = SysOrder(if (i.sys == SysUse.USE) SysAction.USE else SysAction.HOLD, pubFirst)
+            val retreatAt = if (i.stance != Stance.BACK && i.backAt > 0f) h.time + i.backAt + Tuning.retreatBuffer
+                else org.starficz.combataitweaks.sim.model.NEVER
             out[id] = LiveShip(i, target, range, i.stance == Stance.BACK, bleed, vent, sys,
-                h.raw[id]?.let { incomingBins(it, shift, per, nBins) })
+                h.raw[id]?.let { incomingBins(it, shift, per, nBins) }, retreatAt)
         }
         return LiveOrders(snap.time, h.time, fresh, out)
     }

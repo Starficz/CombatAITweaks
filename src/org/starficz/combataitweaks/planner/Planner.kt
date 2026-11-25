@@ -384,7 +384,7 @@ class Planner private constructor() {
         val incoming = HashMap<String, FloatArray>(); val intents = HashMap<String, org.starficz.combataitweaks.plan2.Intent>()
         val trace = HashMap<String, String>()
         for ((id, o) in lo.ships) {
-            retreat[id] = if (o.back) snap.time else NEVER
+            retreat[id] = if (o.back) snap.time else o.retreatAt
             targets[id] = o.target; ranges[id] = o.range
             if (o.bleed > 0f) bleed[id] = o.bleed
             if (o.vent) vent += id

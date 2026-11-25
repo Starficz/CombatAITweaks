@@ -63,6 +63,8 @@ internal fun v4Tests() {
         v4ControllerTests()
         v4FleetTests()
         v4LiveTests()
+        v4BackTimeTests()
+        v4SwitchTests()
     } finally {
         Tuning.reset()
     }
@@ -350,4 +352,78 @@ private fun v4LiveTests() {
     check(b0.toList() == listOf(5f, 5f, 5f) && b1.toList() == listOf(5f, 5f, 5f) &&
         org.starficz.combataitweaks.plan2.V4Live.incomingBins(raw, 36, 5, 3).toList() == listOf(4f, 0f, 0f), "v4 live: forecast bins shift and end") {
         "${b0.toList()} ${b1.toList()}" }
+}
+
+/** v4's back-off timing (v4BackTimes): the intent "press, back off at t", its candidates, code, sim flight and live orders. */
+private fun v4BackTimeTests() {
+    val snap = v4Snap(100f)
+    val opts0 = Options.build(snap)
+    check(opts0.alternatives("P", Intent()).none { it.intent.backAt >= 0f }, "v4 back times: none offered when off")
+    check(opts0.normalize("P", Intent(backAt = 3f)).backAt == -1f, "v4 back times: dropped by normalize when off")
+    Tuning.set("v4BackTimes", 1f)
+    try {
+        val opts = Options.build(snap)
+        val alts = opts.alternatives("P", Intent())
+        check(org.starficz.combataitweaks.config.V4Tuning.BACK_TIMES.all { t -> alts.any { it.intent.backAt == t && it.intent.stance == Stance.PRESS && it.part == Part.STANCE } },
+            "v4 back times: each time offered as a stance candidate") { alts.map { it.intent.code() }.toString() }
+        check(alts.none { it.intent.stance == Stance.BACK && it.intent.backAt >= 0f }, "v4 back times: the back stance has no time")
+        check(opts.alternatives("P", Intent(backAt = 3f)).any { it.intent.backAt == -1f && it.intent.stance == Stance.PRESS }, "v4 back times: clearing the time offered")
+        check(opts.normalize("P", Intent(backAt = 3f)).backAt == 3f && opts.normalize("P", Intent(stance = Stance.BACK, backAt = 3f)).backAt == -1f,
+            "v4 back times: normalize keeps a press's time, drops a back's")
+        check(Intent(backAt = 3f).code() == "p@3nh:-" && Intent(backAt = 1.5f).code() == "p@1.5nh:-" && Intent().code() == "pnh:-", "v4 back times: the trace code")
+        check(Intent(backAt = 3f).changed(Intent()) == Part.STANCE, "v4 back times: a time change is a stance change")
+        val pol = opts.policy(mapOf("P" to Intent(backAt = 3f)))
+        check(pol.retreatAt("P") == 3f, "v4 back times: the policy's retreat time") { "${pol.retreatAt("P")}" }
+        // flown: P presses E1 (east) for 3 s, then backs off: it ends west of pressing all horizon, east of backing at 0;
+        // with the stand-in (press, persistent) the timed back-off still fires at its decision point
+        fun run(i: Intent, m: org.starficz.combataitweaks.plan2.RolloutModel?): Map<String, VanillaSim.Result> {
+            val o = Options.build(snap); o.model = m
+            return VanillaSim(snap, VanillaSimParams(), catPolicy = o.policy(mapOf("P" to i))).run()
+        }
+        fun endX(r: Map<String, VanillaSim.Result>) = r["P"]!!.timeline.x.last()
+        fun xAt(r: Map<String, VanillaSim.Result>, t: Float) = r["P"]!!.timeline.x[(t / DT).toInt() - 1]
+        for (m in listOf(null, fixedModel(0))) {
+            val press = run(Intent(), m); val timed = run(Intent(backAt = 3f), m); val back = run(Intent(stance = Stance.BACK), m)
+            // (backing off from 0 holds at the edge of E1's reach, so its end isn't a bound on the timed one's)
+            check(endX(timed) < endX(press) - 50f && xAt(timed, 6f) < xAt(press, 6f) - 20f, "v4 back times: pressed, then backed off (stand-in ${m != null})") {
+                "press ${endX(press)} timed ${endX(timed)} back ${endX(back)}" }
+            check(kotlin.math.abs(xAt(timed, 2.5f) - xAt(press, 2.5f)) < 1f, "v4 back times: the same flight as press before t (stand-in ${m != null})") {
+                "${xAt(timed, 2.5f)} vs ${xAt(press, 2.5f)}" }
+        }
+        // live: the published retreat time is the decision's time + t + the frame AI's buffer; back = false
+        val live = org.starficz.combataitweaks.plan2.V4Live(Tactical(null, sims = 60, k = 3, passCands = 12), every = 0.5f)
+        live.decide(snap)
+        val o = live.orders(snap, 0.25f, 16)!!.ships["P"]!!
+        val want = if (o.intent.stance != Stance.BACK && o.intent.backAt > 0f) o.intent.backAt + Tuning.retreatBuffer else org.starficz.combataitweaks.sim.model.NEVER
+        check(o.retreatAt == want && o.back == (o.intent.stance == Stance.BACK), "v4 back times: the live retreat time") { "${o.intent.code()} ${o.retreatAt}" }
+    } finally {
+        Tuning.set("v4BackTimes", 0f)
+    }
+}
+
+/** v4's in-rollout re-decision (v4ReDecide): the switch model's rule and its flight in the sim. */
+private fun v4SwitchTests() {
+    val nb = org.starficz.combataitweaks.plan2.RolloutFeatures.BASE.size
+    fun sw(back: Double, press: Double) = org.starficz.combataitweaks.plan2.SwitchModel(DoubleArray(nb), DoubleArray(nb) { 1.0 },
+        DoubleArray(nb), back, DoubleArray(nb), press)
+    val st = org.starficz.combataitweaks.plan.RolloutState(); val c = org.starficz.combataitweaks.plan.RolloutChoice()
+    st.stance = 0; c.stance = 0; sw(100.0, -100.0).redecide(st, c, 0f)
+    check(c.stance == 2, "v4 switch: a pressing ship backs off when backing gains")
+    st.stance = 0; c.stance = 0; sw(-100.0, 100.0).redecide(st, c, 0f)
+    check(c.stance == 0, "v4 switch: a pressing ship keeps pressing when backing loses")
+    st.stance = 2; c.stance = 2; sw(-100.0, 100.0).redecide(st, c, 0f)
+    check(c.stance == 0, "v4 switch: a backing ship presses again when pressing gains")
+    st.stance = 2; c.stance = 2; sw(100.0, 50.0).redecide(st, c, 60f)
+    check(c.stance == 2, "v4 switch: the margin holds a small gain back")
+    // in the sim: pressing E1 under a press stand-in; a switch model that always backs off turns P back after the window
+    val snap = v4Snap(100f)
+    fun run(m: org.starficz.combataitweaks.plan2.SwitchModel?, every: Float): Map<String, VanillaSim.Result> {
+        val o = Options.build(snap); o.model = fixedModel(0); o.switchModel = m
+        Tuning.set("v4ReDecide", every)
+        try { return VanillaSim(snap, VanillaSimParams(), catPolicy = o.policy(mapOf("P" to Intent()))).run() } finally { Tuning.set("v4ReDecide", 0f) }
+    }
+    fun endX(r: Map<String, VanillaSim.Result>) = r["P"]!!.timeline.x.last()
+    val press = run(null, 0f); val off = run(sw(100.0, -100.0), 0f); val switched = run(sw(100.0, -100.0), 1f)
+    check(endX(off) == endX(press), "v4 switch: off (v4ReDecide 0) changes nothing")
+    check(endX(switched) < endX(press) - 50f, "v4 switch: the re-decision's back-off is flown") { "${endX(switched)} vs ${endX(press)}" }
 }

@@ -49,6 +49,8 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
     var model: RolloutModel? = null
     /** The learned terminal value added to every draw's fleet value at the forecast's end; null: none. */
     var terminal: TerminalModel? = null
+    /** The in-rollout re-decision's switch model ([V4Tuning.v4ReDecide]); null: none. */
+    var switchModel: SwitchModel? = null
     /**
      * Each CAT ship's incoming fire as the last decision forecast it (CAT's shield rule reads it, as the frame AI reads
      * the published orders; the re-plan vents read it too, [V4Tuning.v4Forecast]); empty: the sim's own hits only.
@@ -84,7 +86,8 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
             FluxUse.NORMAL -> FluxUse.NORMAL
         }
         val sys = if (x.sys == SysUse.USE && o.canUseSys) SysUse.USE else SysUse.HOLD
-        return Intent(stance, target, flux, sys)
+        val backAt = if (stance != Stance.BACK && V4Tuning.v4BackTimes != 0f && x.backAt > 0f) x.backAt else -1f
+        return Intent(stance, target, flux, sys, backAt)
     }
 
     /** Every one-part change of [cur] that [id] may take. */
@@ -92,7 +95,12 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
         val o = ships[id] ?: return emptyList()
         val out = ArrayList<Candidate>()
         for (s in Stance.entries) if (s != cur.stance && (s != Stance.HOLD || o.standoff(cur.target) != null))
-            out += Candidate(id, cur.copy(stance = s), Part.STANCE)
+            out += Candidate(id, cur.copy(stance = s, backAt = if (s == Stance.BACK) -1f else cur.backAt), Part.STANCE)
+        // the back-off timing (v4BackTimes): the stance until t, then back off; or no timed back-off
+        if (V4Tuning.v4BackTimes != 0f && cur.stance != Stance.BACK) {
+            for (t in V4Tuning.BACK_TIMES) if (t != cur.backAt) out += Candidate(id, cur.copy(backAt = t), Part.STANCE)
+            if (cur.backAt >= 0f) out += Candidate(id, cur.copy(backAt = -1f), Part.STANCE)
+        }
         // a null target flies the nearest first: the explicit nearest isn't a change
         val now = cur.target ?: o.nearest
         val goal = goalTarget[id]?.takeIf { it in o.enemies && it !in o.targets }
@@ -113,13 +121,16 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
      * rollout saw.
      */
     fun policy(intents: Map<String, Intent>, log: RolloutLog? = null,
-               ctlLog: ((org.starficz.combataitweaks.plan.ControlRecord) -> Unit)? = null): CatPolicy {
+               ctlLog: ((org.starficz.combataitweaks.plan.ControlRecord) -> Unit)? = null,
+               /** The replay's switch data ([V4Tuning.v4ReDecide]'s labels): true when it set [RolloutChoice] itself. */
+               override: ((String, RolloutState, RolloutChoice) -> Boolean)? = null): CatPolicy {
         val retreat = HashMap<String, Float>(); val bleed = HashMap<String, Float>()
         val vent = HashSet<String>(); val sys = HashMap<String, SysOrder>()
         val pin = HashMap<String, String>(); val stand = HashMap<String, Float>(); val floor = HashMap<String, Float>()
         for ((id, o) in ships) {
             val i = intents[id] ?: Intent()
             if (i.stance == Stance.BACK) retreat[id] = 0f
+            else if (i.backAt > 0f) retreat[id] = i.backAt
             if (i.stance != Stance.BACK || model != null) floor[id] = o.hullFloor
             if (i.stance == Stance.HOLD) o.standoff(i.target)?.let { stand[id] = it }
             i.target?.let { pin[id] = it }
@@ -133,6 +144,9 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
         val m = model
         val window = V4Tuning.v4Window
         val since = since
+        val sw = switchModel?.takeIf { V4Tuning.v4ReDecide > 0f }
+        val every = V4Tuning.v4ReDecide
+        val margin = V4Tuning.v4ReMargin
         val hooks = object : CatIntents {
             override fun pinned(id: String) = pin[id]
             override fun standoff(id: String) = stand[id] ?: 0f
@@ -140,8 +154,13 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
             override fun since(id: String) = since[id] ?: 0f
             override fun rollout(id: String, s: RolloutState, out: RolloutChoice): Boolean {
                 log?.see(id, s)
+                if (override != null && override(id, s, out)) return true
                 if (m == null || s.time < window - 1e-3f) return false
                 m.decide(s, out)
+                if (sw != null) {
+                    val k = (s.time - window) / every
+                    if (kotlin.math.abs(k - kotlin.math.round(k)) < 1e-3f) sw.redecide(s, out, margin)
+                }
                 return true
             }
         }
