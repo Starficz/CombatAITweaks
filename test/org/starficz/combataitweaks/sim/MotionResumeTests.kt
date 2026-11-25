@@ -14,6 +14,7 @@ import org.starficz.combataitweaks.sim.vanilla.vsOf
 import org.starficz.combataitweaks.sim.weapons.MissileSim
 import org.starficz.combataitweaks.sim.vanilla.simManeuverKind
 import org.starficz.combataitweaks.sim.vanilla.stalledBackOff
+import org.starficz.combataitweaks.sim.vanilla.resumeAvoidance
 
 internal fun motionResumeTests() {
     maneuverResumeTests()
@@ -24,6 +25,7 @@ internal fun motionResumeTests() {
     cornerSeedTests()
     statsResumeTests()
     demEntryTests()
+    captureRound3Tests()
 }
 
 private fun resumeDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -247,3 +249,51 @@ private fun demEntryTests() {
     near(weight(DemState.FIRE, 1200f), 0f, 1e-4f, "dem entry: beyond its reach (700 + 150 + radii)")
     near(weight(DemState.SIGNAL, 100f), 1.5f, 1e-4f, "dem entry: within 150 the targeting laser fires (1) besides the payload (0.5)")
 }
+
+// ---------------------------------------------------------------------------------------------- capture15 (round 17)
+
+private fun captureRound3Tests() {
+    // the strafe resumes its captured orbit side, flip latch and offensive coin (StrafeTargetManeuverV2.java:151-152,
+    // 352-361, RC7) instead of rolling them at construction
+    fun resumed(st: StrafeState): VanillaSim.Agent {
+        val sim = duel(info("StrafeTargetManeuverV2", 1f, 2.5f, strafe = st), mr = 600f)
+        val d = sim.agents.first { it.id == "D" }
+        with(sim) { pickManeuver(d, 0f); resumeManeuver(d) }
+        return d
+    }
+    val base = strafeState("F", 1f)
+    fun st(side: Float, flipped: Boolean, coin: Int) = StrafeState(base.targetId, base.side, base.escapeHeading, pickFlag = false,
+        blockedBehind = false, armorCoin = false, shieldCovers = true, orbitSide = side, orbitFlipped = flipped, offenseCoin = coin)
+    val r1 = resumed(st(-1f, true, 1))
+    check(r1.orbitSide == -1 && r1.orbitFlipped && r1.offenseCoin, "strafe seed: captured orbit side -1, latched, coin true")
+    val r2 = resumed(st(1f, false, 0))
+    check(r2.orbitSide == 1 && !r2.orbitFlipped && !r2.offenseCoin, "strafe seed: captured orbit side +1, unlatched, coin false")
+
+    // collision avoidance resumes until its last sticky flag's age passes the window (CollisionAnalysisModule.java:516-534)
+    fun avoidUntil(c: CollisionAvoidState?, avc: Boolean): Float {
+        val inf = VanillaInfo(personality = "steady", recklessMode = false, weapons = emptyList(), threatRange = 700f,
+            projectileSpeed = 800f, automated = false, flags = emptyList(), avoidingCollision = avc, collision = c)
+        val sim = duel(inf)
+        val d = sim.agents.first { it.id == "D" }
+        with(sim) { resumeAvoidance(d) }
+        return d.avoidUntil
+    }
+    near(avoidUntil(CollisionAvoidState(0.4f, course = true, courseAge = 0.1f, body = false, bodyAge = 9f, missile = true,
+        missileAge = 0.3f), true), 0.3f, 1e-5f, "avoid resume: the freshest flag holds window - age")
+    check(avoidUntil(CollisionAvoidState(0.4f, false, 9f, false, 9f, missile = false, missileAge = 9f), false) < 0f,
+        "avoid resume: no flag set, not avoiding")
+    near(avoidUntil(null, true), DT, 1e-6f, "avoid resume: older snapshot avoiding: one check")
+
+    // a DEM drone weapon weighs its mount (S1 M2 L4) + 4 x (hull size - 1) with STRIKE / DANGEROUS (_c57.java:608-630)
+    val sim = duel(info())
+    val a = sim.agents.first { it.id == "D" }
+    val v = MissileSim.DemView().apply {
+        x = 500f; y = 0f; facing = 180f; owner = 0; state = DemState.FIRE
+        laserRange = 0f; payloadRange = 700f; payloadDamage = 500f; payloadIsBeam = true; payloadSize = 3; payloadStrike = true
+    }
+    near(with(sim) { val vs = vsOf(a); vs.demW = 0f; demEntry(a, vs, v); vs.demW }, 4f + 4f * 2f, 1e-4f,
+        "dem entry: a large DANGEROUS payload at a destroyer weighs 4 + 8")
+    near(demMountWeightOf(1), 1f, 0f, "dem entry: a small mount weighs 1")
+}
+
+private fun demMountWeightOf(m: Int) = org.starficz.combataitweaks.sim.vanilla.demMountWeight(m)

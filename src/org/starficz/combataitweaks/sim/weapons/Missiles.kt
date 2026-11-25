@@ -574,6 +574,11 @@ class MissileSim(
         var payloadRange = 0f
         var payloadDamage = 0f
         var payloadIsBeam = false
+        /** The drone weapons' mount sizes ([DemInfo.laserSize] / [DemInfo.payloadSize]: 1 small, 2 medium, 3 large, 0 unknown) and STRIKE / DANGEROUS hints. */
+        var laserSize = 0
+        var payloadSize = 0
+        var laserStrike = false
+        var payloadStrike = false
     }
     private val demView = DemView()
 
@@ -591,6 +596,9 @@ class MissileSim(
             v.x = f.x; v.y = f.y; v.facing = f.facing; v.owner = f.m.owner; v.state = f.dem
             v.laserRange = p.laserRange; v.payloadRange = p.payloadRange; v.payloadDamage = p.payloadDamage
             v.payloadIsBeam = p.payloadIsBeam
+            v.laserSize = p.laserSize; v.payloadSize = p.payloadSize
+            v.laserStrike = "STRIKE" in p.laserHints || "DANGEROUS" in p.laserHints
+            v.payloadStrike = "STRIKE" in p.payloadHints || "DANGEROUS" in p.payloadHints
             visit(v)
         }
     }
