@@ -91,7 +91,8 @@ class SupportSystem(val info: SystemInfo, val kind: SupportKind, phase: Float) {
     /** The current use's end (in + active + out) and when it can be used again. */
     var activeUntil = if (info.state in 1..3) (info.readyIn - info.cooldownDur).coerceIn(0f, 1e9f) else -1f
     var readyAt = if (info.state in 1..4) info.readyIn.coerceAtMost(1e9f) else 0f
-    var nextEval = 0.25f * phase
+    /** Its AI's next evaluation; -1: not yet drawn (the AI's first call draws it from its own tracker: [trackerFirstEval]). */
+    var nextEval = -1f
     var lastUse = -1e9f
     /** The effect running: its start / end, a count (canisters left), a stamp (the flare cloud's id), a timer. */
     var effectFrom = -1f

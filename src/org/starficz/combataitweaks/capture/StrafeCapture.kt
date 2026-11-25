@@ -15,9 +15,10 @@ import org.starficz.combataitweaks.sim.model.StrafeState
  * (declaration order is what the class file keeps; StrafeTargetManeuverV2.java:34-73): its instance fields hold exactly
  * 13 floats, 20 booleans, 2 IntervalTrackers (non-API: matched by simple name), 2 ships and 1 Vector2f, in order
  * - floats: [3] the side (`ÔÓ0000`), [4] the escape heading (`ØÒ0000`, Float.MAX_VALUE none), [5] the turn direction
- *   override (`while.Object`);
- * - booleans: [6] the re-pick's flag (`while.super`), [7] something behind it (`class.Object`), [16] the shieldless
- *   ship's coin (`ÔÔ0000`), [18] turn the armor to the threat (`ØÓ0000`), [19] the shield covers the threat (`õÔ0000`);
+ *   override (`while.Object`), [6] the orbit side (`OÒ0000`, -1 / 0 / +1);
+ * - booleans: [6] the re-pick's flag (`while.super`), [7] something behind it (`class.Object`), [8] the offensive coin
+ *   (`ÔÒ0000`), [15] the orbit side's flip latch (`ÓÓ0000`), [16] the shieldless ship's coin (`ÔÔ0000`), [18] turn
+ *   the armor to the threat (`ØÓ0000`), [19] the shield covers the threat (`õÔ0000`);
  * - trackers: [0] the slow update (`interface.super`, 0.5-1 s), [1] the orbit update (`new.new`, 1-2 at 5x: 0.2-0.4 s);
  * - ships: [0] its own, [1] its target (`Öo0000`).
  * A strafe that doesn't match turns the capture off, logged once: snapshots then carry no strafe state, as before.
@@ -74,6 +75,7 @@ internal object StrafeCapture {
     /**
      * [ship]'s strafe state now, times in engine seconds by [timeMult]; null: not strafing, or the capture is off. Only
      * the fields the sim reads: the turn override, turn-to-armor and the trackers' intervals stay at their defaults.
+     * Cost: three more cached field reads per strafing ship.
      */
     fun of(ship: ShipAPI, timeMult: Float): StrafeState? {
         val (m, s) = current(ship) ?: return null
@@ -84,6 +86,9 @@ internal object StrafeCapture {
             val slow = s.trackers[0].get(m) as? com.fs.starfarer.util.IntervalTracker
             val orbit = s.trackers[1].get(m) as? com.fs.starfarer.util.IntervalTracker
             val escape = fl(4)
+            val orbitSide = fl(6)
+            // the orbit side is only ever 0 or +-1 (:333-366): anything else means the floats moved
+            if (orbitSide != 0f && orbitSide != 1f && orbitSide != -1f) { switchOff("orbit side $orbitSide isn't -1, 0 or 1"); return null }
             StrafeState(
                 targetId = (s.ships[1].get(m) as? ShipAPI)?.id,
                 side = fl(3),
@@ -92,6 +97,7 @@ internal object StrafeCapture {
                 slowLeft = slow?.let { it.remaining / tm } ?: -1f,
                 // the orbit tracker runs at 5x the frame's time (StrafeTargetManeuverV2.java:375)
                 orbitLeft = orbit?.let { it.remaining / 5f / tm } ?: -1f,
+                orbitSide = orbitSide, orbitFlipped = b(15), offenseCoin = if (b(8)) 1 else 0,
             )
         }.getOrElse { switchOff(it.toString()); null }
     }

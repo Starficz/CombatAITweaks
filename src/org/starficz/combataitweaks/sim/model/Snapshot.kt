@@ -52,7 +52,7 @@ class Snapshot(
     @delegate:Transient
     private val fullInputsCache: DamageInputs by lazy(LazyThreadSafetyMode.PUBLICATION) {
         DamageInputs(inputs.shooters, inputs.shots, inputs.missiles,
-            inputs.defenses + extraDefenses, inputs.rules, inputs.pointDefense + extraPointDefense)
+            inputs.defenses + extraDefenses, inputs.rules, inputs.pointDefense + extraPointDefense, inputs.flares)
     }
 
     fun fullInputs(): DamageInputs = fullInputsCache

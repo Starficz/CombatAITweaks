@@ -15,6 +15,8 @@ class DamageInputs(
     val rules: DamageRules = DamageRules(),
     /** Point defense of the ships with captured defences, by ship id (plan §14): it shoots missiles at them. */
     val pointDefense: Map<String, PointDefense> = emptyMap(),
+    /** The flares in flight ([InFlightFlare]); empty in older snapshots (capture15 and before). */
+    val flares: List<InFlightFlare> = emptyList(),
 ) {
     val shooterById: Map<String, SimShooter> = shooters.associateBy { it.shipId }
 }

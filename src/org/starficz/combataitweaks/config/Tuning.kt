@@ -322,6 +322,23 @@ object Tuning {
      * instead of random selection, and `+0.75 * fadeRange` missile engagement fringe).
      */
     val aitPd by knob("aitPd", 1f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * Point defense per shot in the vanilla sim (PdShots.kt): PD weapons fire real projectiles (spread, travel, flak
+     * fuses) and beam ticks that kill the missiles they meet; 0: the older expected-damage model (PdFire.hitChance).
+     */
+    val pdPerShot by knob("pdPerShot", 1f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * Flares in the vanilla sim fly as entities (Flares.kt) that hostile point defense picks and shoots, as vanilla's
+     * does (private.java:412-433); 0 (default): flares are only the decoy roll. Off until snapshots carry the flares in
+     * flight (capture drops them): with sim-launched flares only, capture15's vulcans aimed 36 % of their missile-
+     * defence shots at flares (real 32 %), but +10 s fired error rose 1.3 % and nothing else moved.
+     */
+    val pdFlares by knob("pdFlares", 0f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * Per-shot PD projectiles collide as their segment (a MovingRay's tail-to-head, a ballistic shot's bounds:
+     * [org.starficz.combataitweaks.sim.weapons.ShotTail]); 0: as a point.
+     */
+    val pdTail by knob("pdTail", 1f, 0f, 1f, Group.CALIBRATION)
 
     // ---------------------------------------------------------------- Target rules
 

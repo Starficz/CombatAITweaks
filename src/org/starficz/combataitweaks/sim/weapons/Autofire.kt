@@ -84,6 +84,8 @@ class Volley(
 
     /** Point defense fires weapon [k] once ([Gunnery.pdShot]): the seconds of fire it stands for, 0 when it can't. */
     fun pdShot(k: Int): Float = gunnery.pdShot(k)
+    /** The spread of the last [pdShot] ([Gunnery.pdSpread]). */
+    val pdSpread: Float get() = gunnery.pdSpread
 
     /**
      * Weapons the damage model has disabled (index as the shooter's weapons; null: none): they don't fire, a burst under

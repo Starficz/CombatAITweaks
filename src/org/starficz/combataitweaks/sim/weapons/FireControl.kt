@@ -218,6 +218,11 @@ class FireControl(
             delivery = if (instant) Delivery.PROJECTILE else Delivery.MISSILE,
             softFlux = false, conservative = false, fromX = sx, fromY = sy, sourceId = shooter.shipId,
         )
+        // a travelling system shot is in flight on the field until it lands (counted as a missile's: no size test)
+        if (!instant && dist > 1e-3f) shots?.let { f ->
+            f.add(sx, sy, dx / dist * sys.speed, dy / dist * sys.speed, time, time + travel, shooter.owner,
+                f.srcOf(shooter.shipId), sys.damage, sys.emp, sys.kind, ShotField.FROM_MISSILE)
+        }
         if (instant) (untracedHits ?: java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Hit, Boolean>())
             .also { untracedHits = it }).add(hits[hits.size - 1])
         return true
@@ -314,13 +319,14 @@ class FireControl(
                 damage = w.damage * vsSize, emp = w.emp * vsSize, kind = w.kind, softFlux = w.softFlux,
                 info = info, flightTime = -time, targetId = target.shipId, conservative = w.conservative,
                 sourceId = shooter.shipId, spawnX = mx, spawnY = my, friendlyFire = w.missileFf,
-                spreadAim = w.hint(WeaponHint.MISSILE_SPREAD),
+                spreadAim = w.hint(WeaponHint.MISSILE_SPREAD), weaponId = w.weaponId,
             )
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, onTarget, 1f, null, launched[launched.size - 1])
             return
         }
         if (!onTarget) {
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null)
+            recordShot(w, shooter, time, mx, my, worldAngle, -1f)
             return
         }
         // where the shot goes (v3.5 4c): it leaves the mount along the barrel at its speed plus the ship's velocity
@@ -348,13 +354,18 @@ class FireControl(
         }
         if (chance <= 0f) {
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null)
+            recordShot(w, shooter, time, mx, my, worldAngle, -1f)
             return
         }
         blocking?.let { chance *= it(shooter.owner, mx, my, i) }
         rollSalt?.let { salt ->
             val u = org.starficz.combataitweaks.sim.vanilla.roll01((shooter.shipId.hashCode().toLong() shl 32) +
                 target.shipId.hashCode() * 31L + i * 7919L + rollSeq++ * 104729L, salt)
-            if (u >= chance) { audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null); return }
+            if (u >= chance) {
+                audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null)
+                recordShot(w, shooter, time, mx, my, worldAngle, -1f)
+                return
+            }
             chance = 1f
         }
         // it reaches the rim before the closest approach
@@ -370,6 +381,26 @@ class FireControl(
             fromX = mx, fromY = my, sourceId = shooter.shipId,
         )
         audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, true, chance, hits[hits.size - 1], null)
+        // in flight until it lands (an expected hit under half: it flies on, as it mostly does)
+        recordShot(w, shooter, time, mx, my, worldAngle, if (chance >= 0.5f) time + travel else -1f)
+    }
+
+    /** The field's projectiles in flight ([ShotField]); null: not kept (a sink outside the vanilla sim). */
+    internal var shots: ShotField? = null
+
+    /**
+     * Records a projectile [shoot] fired on the field ([shots]): from the mount at its speed along [worldAngle] plus the
+     * shooter's velocity, until [end] (its impact), or (-1) its range. Its damage is the weapon's, without the
+     * damage-vs-size bonus of the ship it was aimed at (vanilla applies that on the hit).
+     */
+    private fun recordShot(w: SimWeapon, shooter: SimShooter, time: Float, mx: Float, my: Float, worldAngle: Float, end: Float) {
+        val f = shots ?: return
+        if (w.speed <= 0f) return
+        val a = worldAngle * DEG_TO_RAD
+        val src = f.srcOf(shooter.shipId)
+        f.add(mx, my, cos(a) * w.speed + shooterVx, sin(a) * w.speed + shooterVy, time,
+            if (end >= 0f) end else time + ShotField.rangeLife(w.range, w.speed), shooter.owner, src, w.damage, w.emp,
+            w.kind, if (src == ShotField.FIGHTER_SRC) ShotField.NO_FF else 0)
     }
 
     /** A zeroed per-step array: from the scratch when there is one (valid for this run only). */
@@ -437,7 +468,7 @@ class FireControl(
                 reduceDamageWhileFading = m.reduceDamageWhileFading, isMine = m.isMine, mineRange = m.mineRange,
                 mirv = m.mirv, dem = m.dem, hitpoints = m.hitpoints, radius = m.radius, aiType = m.aiType,
                 flameoutCollides = m.flameoutCollides, dudChance = m.dudChance, mineTrigger = m.mineTrigger, mineDelay = m.mineDelay,
-                shieldBonus = m.shieldBonus, spriteW = m.spriteW, spriteH = m.spriteH)
+                shieldBonus = m.shieldBonus, spriteW = m.spriteW, spriteH = m.spriteH, hullId = m.hullId)
         }
 
         /** Velocity at frame [i] from the timeline's positions. */
@@ -451,6 +482,27 @@ class FireControl(
         }
     }
 }
+
+/**
+ * Shots left in the burst under way at the snapshot. The capture's [SimWeapon.shotsLeftInBurst] is
+ * floor(getBurstFireTimeRemaining / burstDelay) + 1, but vanilla's burst time remaining is already (burst size - shots
+ * fired) x burst delay (translation of obfuscated code: ship/A/J.getBurstFireTimeRemaining over the weapon's fire
+ * tracker, trackers/_c87: the first shot leaves as the burst starts and the counter counts it), so the capture counts
+ * one shot too many: 5 of 5 left on a firing Annihilator pod, which can't be. capture13 (decision-log spawn times):
+ * weapons firing at the snapshot shot 1,614 times in the sim's first second against 1,406 in the game.
+ */
+internal fun burstShotsLeft(w: SimWeapon): Int = (w.shotsLeftInBurst - 1).coerceAtLeast(1)
+
+/**
+ * Seconds to the next shot of a projectile burst under way at the snapshot: the capture's [SimWeapon.burstNextShot]
+ * (from the fire tracker's burst-delay timer, trackers/B.java:148-151 + D.java, RC7; ship time, live rate of fire
+ * included). Older snapshots: its expected value, half the delay (getCooldownRemaining reads 0 mid-burst,
+ * ship/A/J.java:1003-1011). capture13: guided launchers firing at the snapshot 383 -> 328 first-second launches (game 329).
+ */
+internal fun burstStartTimer(w: SimWeapon): Float =
+    if (w.phase == WeaponPhase.FIRING && w.mode != FireMode.BEAM && w.mode != FireMode.BURST_BEAM)
+        (if (w.burstNextShot >= 0f) w.burstNextShot else w.burstDelay * 0.5f)
+    else w.phaseTimeLeft
 
 /**
  * The angle offset of the barrel that fires this shot, then the next barrel (translation of obfuscated code:
@@ -526,8 +578,8 @@ class Gunnery(
 
     internal class WeaponState(w: SimWeapon) {
         var phase = w.phase
-        var timeLeft = w.phaseTimeLeft
-        var shotsLeft = if (w.phase == WeaponPhase.FIRING) w.shotsLeftInBurst.coerceAtLeast(1) else 0
+        var timeLeft = burstStartTimer(w)
+        var shotsLeft = if (w.phase == WeaponPhase.FIRING) burstShotsLeft(w) else 0
         var angle = w.angle
         var ammo = w.ammo
         // the reload under way at the snapshot, in ammo (one chunk of reloadSize per full progress)
@@ -590,7 +642,7 @@ class Gunnery(
                 val age = when (w.phase) {
                     WeaponPhase.READY -> -1f
                     WeaponPhase.CHARGING -> max(0f, w.chargeUp - w.phaseTimeLeft)
-                    WeaponPhase.FIRING -> w.chargeUp + max(0, w.burstSize - w.shotsLeftInBurst) * w.burstDelay
+                    WeaponPhase.FIRING -> w.chargeUp + max(0, w.burstSize - burstShotsLeft(w)) * w.burstDelay
                     WeaponPhase.COOLDOWN -> w.chargeUp + max(0, w.burstSize - 1) * w.burstDelay + max(0f, w.cooldown - w.phaseTimeLeft)
                 }
                 if (age >= 0f) last = max(last, -age)
@@ -617,8 +669,8 @@ class Gunnery(
     private val boostAi = if (boostTypes < 0) boosted
         else if (boostAnyType) IntArray(0)
         else weapons.indices.filter { WeaponTypes.has(boostTypes, weapons[it].weaponClass, false) }.toIntArray()
-    private val mountRadius = weapons.maxOfOrNull { sqrt(it.mountX * it.mountX + it.mountY * it.mountY) } ?: 0f
     private var lastSystemDist = Float.NaN
+    private val mountRadius = weapons.maxOfOrNull { sqrt(it.mountX * it.mountX + it.mountY * it.mountY) } ?: 0f
     private val hefActiveDur = shooter.system?.let { max(0.5f, (it.onTime - it.chargeUp - it.chargeDown) * shooter.timeMult) } ?: 2f
 
 
@@ -759,6 +811,8 @@ class Gunnery(
         // weapon's: the sim used the first boosted weapon's autofire target, any nearer ship it was shooting at
         val sink = shipSink ?: run { lastSystemDist = Float.NaN; return false }
         val d = length(sink.targetTimeline.x[i] - sx, sink.targetTimeline.y[i] - sy)
+        // vanilla takes the instantaneous closing speed (OO0O.java:400-409, RC7); the distance change since the last
+        // evaluation tested the same on capture13 (Sunder / Hammerhead uses and every field within noise, 2026-11-24)
         val closing = !lastSystemDist.isNaN() && (lastSystemDist - d) / (SYSTEM_EVAL_STEPS * DT) > 5f
         lastSystemDist = d
         var maxR = 0f; var total = 0f; var firing = 0f
@@ -974,10 +1028,16 @@ class Gunnery(
     /** The turret's current aim of weapon [k], ship-local. */
     fun angle(k: Int): Float = states[k].angle
 
-    /** Whether weapon [k] is in its firing cycle (charging, firing or cooling down: vanilla's isFiring, roughly). */
+    /**
+     * Whether weapon [k] is in its firing cycle (charging, firing or cooling down): vanilla's isFiring, its cooldown
+     * tracker's state not IDLE (O0oO.java:1290, void.java:1012, RC7).
+     */
     fun cycling(k: Int): Boolean = states[k].phase != WeaponPhase.READY
 
-    /** Weapon [k] charging or firing (vanilla's isFiring, for the fighters' manager). */
+    /**
+     * Weapon [k] charging or firing, cool-down left out: NOT vanilla's isFiring ([cycling] is). The fighters' manager
+     * reads it where vanilla's (_c59.java:88) reads isFiring; switching it to [cycling] tested within noise on capture13.
+     */
     fun firing(k: Int): Boolean = states[k].phase == WeaponPhase.FIRING || states[k].phase == WeaponPhase.CHARGING
 
     /** AI Tweaks `WeaponHandle.isInFiringSequence`: warmup (`CHARGING`) or non-interruptible burst (`inBurst`). */
@@ -1301,12 +1361,19 @@ class Gunnery(
         if (w.mode == FireMode.BEAM) return DT
         if (st.phase != WeaponPhase.READY || st.ammo == 0) return 0f
         if (st.ammo > 0) st.ammo--
+        // the shot's spread, and the recoil it builds (trackers/J.java:59-75, as the gun's own shots)
+        pdSpread = if (w.minSpread >= 0f) st.spread else w.spread
+        if (w.minSpread >= 0f) st.spread = min(w.spread, st.spread + w.spreadBuildup)
         val cycle = if (w.mode == FireMode.BURST_BEAM) w.chargeUp + w.burstDuration + w.cooldown
             else (w.chargeUp + w.burstDelay * (w.burstSize - 1) + w.cooldown) / w.burstSize.coerceAtLeast(1)
         val per = max(DT, cycle)
         st.phase = WeaponPhase.COOLDOWN; st.timeLeft = per
         return per
     }
+
+    /** The spread (deg) the last [pdShot] left at: its weapon's spread tracker before that shot's recoil. */
+    var pdSpread = 0f
+        private set
 
     /** Every weapon back to a full magazine and ready (a relaunched fighter). */
     fun rearm() {
@@ -1509,3 +1576,4 @@ class Gunnery(
         }
     }
 }
+

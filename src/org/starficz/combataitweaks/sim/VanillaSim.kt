@@ -133,10 +133,16 @@ class VanillaSim(
         /** Flown by CAT's controller; a CAT ship under a host-flown controller ([CatPolicy.controller]: the mimic) is vanilla's. */
         val cat = id in snap.cat && !catPolicy.controller.hostFlown
         val info = snap.vanilla[id]
+        /**
+         * Its ship AI runs ([VanillaInfo.aiRunning]): false for the AI-less player flagship, which vanilla gives no
+         * commands at all (decision log, capture13: no BasicShipAI.advance, no maneuver, shield or vent command), so the
+         * sim holds it as it holds a ship without vanilla info: no decisions, its engines idle.
+         */
+        val aiOn = info != null && info.aiRunning
         val def = inputs.defenses[id]
         val shooter = inputs.shooterById[id]
         val ranges = snap.vanillaRangesCache[id] ?: info?.let { VanillaRanges(it, ship.collisionRadius) }
-        val body = Body(ship)
+        val body = Body(ship).also { if (SimDebug.perturbSu != 0f && ship.parentId == null) SimDebug.perturb(id, it) }
         /**
          * Engine limits without a system, this step: with or without the zero-flux boost ([boostTick]); [lim] is this
          * step's with its mobility system's effect.
@@ -207,6 +213,17 @@ class VanillaSim(
         val reckless = info?.recklessMode == true
         val aggressive = reckless || personality == "aggressive" || personality == "reckless"
         val defensive = personality == "steady" || personality == "cautious" || personality == "timid"
+        /**
+         * How long a captured AI flag stays set (sim time it lasts until): the snapshot's time left ([VanillaInfo.flagLeft],
+         * ShipwideAIFlags' elapsed against its duration), else [dflt]; -1: not set. (The sim took 0.5 s for all, so a
+         * multi-second BACK_OFF from the behaviour module lapsed early.)
+         */
+        fun capturedFlagLeft(name: String, dflt: Float): Float {
+            val k = info?.flags?.indexOf(name) ?: -1
+            if (k < 0) return -1f
+            val left = info!!.flagLeft.getOrNull(k) ?: -1f
+            return if (left >= 0f) left else dflt
+        }
         /** DO_NOT_BACK_OFF: captured (all horizon), or set for 5 s by its burn drive's long dash (A.java:570). */
         val doNotBackOffFlag = info?.flags?.contains("DO_NOT_BACK_OFF") == true
         var doNotBackOffUntil = -1f
@@ -230,11 +247,9 @@ class VanillaSim(
         /** Its phase displacer (systems.md §10) or phase teleporter; null: none. */
         val disp = ship.system?.takeIf { isDisplacer(it) || isTeleporter(it) }?.let { Displacer(it, phase) }
         /** Its mobility system under the per-system model ([MobilityRun]); null: none. */
-        val mob = ship.system?.let { s -> mobilityKind(s)?.let { MobilityRun(s, it, phase).also { r -> r.resume(info?.burnAi) } } }
-        /** ~5 s averages for the jets AI: the share of time backing off, the hard flux level's slope (per second). */
-        var backOffAvg = 0f
-        var hardSlope = 0f
-        var lastHardLvl = ship.hardFluxLevel
+        /** A 0..1 roll per ship and snapshot: where its system AI's interval tracker stands ([trackerFirstEval]). */
+        val sysRoll = rnd(id + "#sys1st" + snap.time)
+        val mob = ship.system?.let { s -> mobilityKind(s)?.let { MobilityRun(s, it, phase, trackerFirstEval(sysRoll, 0.25f, 0.5f), rnd(id + "#sysForced" + snap.time)).also { r -> r.resume(info?.burnAi) } } }
         /** Seconds its angular velocity has stayed under max(5, turn acceleration / 2) (the burn AI's `settled`). */
         var settledFor = info?.burnAi?.steady ?: 0f
         /** The burn drive is holding its shield down (noShield). */
@@ -247,6 +262,14 @@ class VanillaSim(
          * vanilla's target picks take them (OO0O.java:1666-1720, BasicShipAI.java:885-920, RC7).
          */
         var ftgt = -1
+        /**
+         * BasicShipAI.target as a target code ([tgtCode]; -9: not read yet): set only by the maneuver pick (decision log
+         * capture13: every `tg` change is `by: pick`), while the strafe's own re-pick moves [target] / [ftgt] (its
+         * Öo0000 and MANEUVER_TARGET, StrafeTargetManeuverV2.java:380-400, RC7).
+         */
+        var aiTarget = -9
+        /** The last pick set an order response's maneuver: BasicShipAI.target null ([org.starficz.combataitweaks.sim.vanilla.pickOrders]). */
+        var orderNoTarget = false
         /** BasicShipAI.maxAttackRange: set by an order near its location (_c66.java:340-342), cleared by the next pick. */
         var maxAttack = Float.MAX_VALUE
         var badTarget = false
@@ -259,6 +282,8 @@ class VanillaSim(
         var enemiesBehind = false
         var sideCentroid = 0
         var orbitSide = if (phase < 0.5f) 1 else -1
+        /** Its last frame's thrust commands as the decision log's `c` mask (bits 2 strafe left, 3 right, 4 forward, 5 back, 6 decelerate); diagnostics only. */
+        var cmdMask = 0
         /** The escape heading (movement.md §4.7): its direction (NaN: none), when it's next due, the back-off it was for. */
         var escapeCentre = Float.NaN
         var escapeWidth = 0f
@@ -270,13 +295,13 @@ class VanillaSim(
          * DO_NOT_VENT set by its displacer AI's highThreat (sim time it lasts until); a captured flag lasts its default
          * 0.5 s (ShipwideAIFlags.FLAG_DURATION) unless something sets it again (the phase AI while cloaked).
          */
-        var doNotVentUntil = if (info?.flags?.contains("DO_NOT_VENT") == true) 0.5f else -1f
-        var backOffFlagUntil = if (info?.flags?.contains("BACK_OFF") == true) 0.5f else -1f
+        var doNotVentUntil = capturedFlagLeft("DO_NOT_VENT", 0.5f)
+        var backOffFlagUntil = capturedFlagLeft("BACK_OFF", 0.5f)
         /**
          * DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS until (sim time): the vent module's B back-off sets it with BACK_OFF
          * (new.java:446-448, RC7; the flag's default 0.5 s); autofire reads it ([Volley.nonEssential]).
          */
-        var nonEssentialUntil = if (info?.flags?.contains("DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS") == true) 0.5f else -1f
+        var nonEssentialUntil = capturedFlagLeft("DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS", 0.5f)
         /** BACK_OFF_MIN_RANGE (its value, until): a lidar array's AI sets it for 1 s each interval with a target ([lidarFlags]). */
         var backOffMinRange = 0f
         var backOffMinUntil = -1f
@@ -286,7 +311,8 @@ class VanillaSim(
          * target (the sim dropped BACK_OFF after 0.5 s and closed: n49 seed 1, 153 of 296 snapshots).
          */
         val cornerTarget = if (info?.flags?.contains("STANDING_OFF_VS_SHIP_ON_MAP_BORDER") == true) ship.maneuverTargetId else null
-        var lastDamage = -99f
+        // the captured time since its last damage (the shield and vent AIs' 0.5 s signal); -99: none captured
+        var lastDamage = info?.sinceLastDamage?.takeIf { it >= 0f }?.let { -it } ?: -99f
         /** Backing off this step (no ship-AI missile volleys then: DO_NOT_USE_FLUX). */
         /**
          * Backing off: the strafe's result each step; at the start, the captured BACKING_OFF flag (the "backing off
@@ -294,14 +320,25 @@ class VanillaSim(
          * burned their drives at distant targets: n48 seed 1, the Mora's predicted death).
          */
         var backingOff = info?.flags?.contains("BACKING_OFF") == true
+        /**
+         * BACKING_OFF lasts ShipwideAIFlags' default 0.5 s past its last set (StrafeTargetManeuverV2.java:1040, O0oO.java:44,
+         * RC7): [backingOff] holds until then after the strafe stops backing off; captured with its time left.
+         */
+        var backingOffUntil = capturedFlagLeft("BACKING_OFF", 0.5f)
         /** Vanilla's ship statistics (obf combat/entities/oooO.java), sampled every ~1 s: BACKING_OFF, nearest-enemy edge distance. */
         val backingHist = StatHistory(20)
         val nearestHist = StatHistory(20)
         var nextStat = 0f
-        /** The same statistics' hard-flux level and damage taken per sample (raw damage landed; rawAllSum at the last sample). */
+        /**
+         * The same statistics' hard-flux level and damage taken per sample, in vanilla's units: shield + armor + hull
+         * damage after reductions (I.java:65-70, RC7; [takenSum], its value at the last sample).
+         */
         val hardHist = StatHistory(20)
         val takenHist = StatHistory(20)
         var takenAtSample = 0f
+        var takenSum = 0f
+        /** Its statistics resumed from the capture ([VanillaInfo.stats]) or prefilled, at its first sample. */
+        var statsSeeded = false
         /**
          * The behaviour module's DO_NOT_USE_SHIELDS (hard-flux bleed): the shield stays down until then; its next
          * evaluation (N.java, RC7: every 0.25-0.75 s); whether the real ship had it at the snapshot (the start).
@@ -311,10 +348,14 @@ class VanillaSim(
         /** The behaviour module's stalled-outside-range check: its next evaluation (N.java:227-235, every 0.25-0.75 s). */
         var nextStall = 0f
         var noShieldAtSnapshot = info?.flags?.contains("DO_NOT_USE_SHIELDS") == true
-        var noShieldUntil = if (noShieldAtSnapshot) 1f else -1f
+        var noShieldUntil = capturedFlagLeft("DO_NOT_USE_SHIELDS", 1f)
         var nextBehave = 0f
-        /** Its maneuver is the pursuit (the PURSUING flag): set by the maneuver pick. */
+        /**
+         * The PURSUING flag: the pursuit sets it every frame for ShipwideAIFlags' default 0.5 s (maneuvers/super.java:213,
+         * RC7), so it lapses 0.5 s after the pursuit ends, until [pursuingUntil]; captured with its time left.
+         */
         var pursuing = info?.flags?.contains("PURSUING") == true
+        var pursuingUntil = capturedFlagLeft("PURSUING", 0.5f)
         /** The maneuver is vanilla's pursuit (maneuvers/super.java, RC7), not the strafe: set by [pickManeuver]. */
         var inPursuit = false
         /**
@@ -332,10 +373,12 @@ class VanillaSim(
         /** The vent module's high-flux limit T: U(4, 10) s, re-rolled while flux is at or under 0.7 (new.java:28, 50-54, RC7). */
         var highTLimit = 4f + 6f * phase
         /** HARASS_MOVE_IN (BasicShipAI.java:1095-1102, RC7): a harassing ship moves in to its guns' range until then. */
-        var harassMoveInUntil = -1f
+        var harassMoveInUntil = capturedFlagLeft("HARASS_MOVE_IN", 1f)
         /** The strafe's orbit-side flip latch and its 25 % roll (StrafeTargetManeuverV2.java:430-447, RC7), the approach timer. */
         var orbitFlipped = false
         var strafeRoll = false
+        /** The strafe's offensive coin (`ÔÒ0000`, random > 0.5 once per strafe, StrafeTargetManeuverV2.java:152, RC7). */
+        var offenseCoin = false
         var approachT = 0f
         /**
          * The maneuver beside the strafe and the pursuit ([pickManeuver]): 0 none, [MV_ESCORT] (the escortee [escortee],
@@ -364,7 +407,7 @@ class VanillaSim(
         var retreatOrder = info?.retreating == true
         var travel = false
         /** AVOIDING_BORDER until; collision avoidance active until, its heading (NaN none), its next check. */
-        var borderUntil = if (info?.flags?.contains("AVOIDING_BORDER") == true) 1f else -1f
+        var borderUntil = capturedFlagLeft("AVOIDING_BORDER", 1f)
         var avoidUntil = -1f
         var avoidHeading = Float.NaN
         var avoidNext = 0f
@@ -415,7 +458,7 @@ class VanillaSim(
         /** The orbit update's next time (every 0.2-0.4 s), and the side out of an ally's line of fire (+1: it crosses on the left). */
         var orbitNext = 0f
         var allySide = 0
-        /** Damage it landed (raw, all deliveries), and the behaviour module's dealt series (N.java:93, RC7). */
+        /** Damage it dealt in the statistics' units ([takenSum]'s, all deliveries), and the behaviour module's dealt series (N.java:94, RC7). */
         var dealtAllSum = 0f
         var dealtAtSample = 0f
         val dealtHist = StatHistory(20)
@@ -473,8 +516,11 @@ class VanillaSim(
         var shieldInNow = 0f
         /** The vent / shield / phase modules' state (threat evaluator, scans, timers; sim/vanilla/ThreatEval.kt). */
         var vs: VsState? = null
-        /** SAFE_VENT from the vent module, until; shield coverage of the biggest other threat. */
-        var safeVentUntil = -1f
+        /**
+         * SAFE_VENT from the vent module, until (captured with its time left: a ship venting at the snapshot keeps the
+         * strafe's safe-vent hold, StrafeTargetManeuverV2.java:976-1023, RC7); shield coverage of the biggest other threat.
+         */
+        var safeVentUntil = capturedFlagLeft("SAFE_VENT", 1f)
         var covers = true
         var lastHull = def?.hull ?: 0f
         var lastRawAll = 0f
@@ -776,9 +822,9 @@ class VanillaSim(
         // missiles without a target (rockets, unguided second stages) and two-stage missiles past their aiming fly on
         // straight: see unguidedSink
         for (m in inputs.missiles) (if (m.fliesStraight()) unguidedSink(missiles, m) else missiles[m.targetId!!])?.launch(m)
-        // projectiles already in flight at the snapshot: position, velocity and time left
-        val shots = inputs.shots.map { floatArrayOf(it.x, it.y, it.timeLeft) }.toMutableList()
-        val shotInfo = inputs.shots.toMutableList()
+        // projectiles already in flight at the snapshot: position, velocity and time left (the field's: [startShots])
+        val shots = shotField.capXY
+        val shotInfo = shotField.capInfo
 
         val queues = HashMap<String, PriorityQueue<Hit>>()
         // projectiles' aim points (where they miss a moving target), by hit
@@ -814,6 +860,8 @@ class VanillaSim(
         // gunfire meets the hostile missiles on its line of fire; real rolls under the roll salt
         wireMissileFire(missileSims, sinkOf.values + fighters.map { it.sink }, if (p.realRolls) p.rollSalt else null,
             { id -> inputs.shooterById[id]?.missileGuidance ?: -1f })
+        // every projectile in flight on the field, for vanilla's incoming-damage scan (IncomingScan.kt)
+        startShots(missileSims, sinkOf.values, fighters)
         // per step, per side: the live missiles flying at its ships (launches and flights only move after the guns)
         val liveByOwner = HashMap<Int, FloatList>()
         val guidedByOwner = HashMap<Int, FloatList>()
@@ -837,6 +885,7 @@ class VanillaSim(
             best >= 0 && missileSims[best].zapNearest(x, y, reach).also { if (it) liveAt = -1 }
         }
         forEachHostileMissile = { a, v -> for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) missileSims[mk].forEachLive(v) }
+        forEachHostileDem = { a, v -> for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) missileSims[mk].demFlights(v) }
         missileImminent = { a, tLook, out ->
             out[0] = Float.NaN; out[1] = 0f
             val front = a.def?.shield == ShieldKind.FRONT
@@ -853,6 +902,10 @@ class VanillaSim(
             for (mk in missileSims.indices) if (missileOwner[mk] == own) n += missileSims[mk].decoy(x, y, reach, p, cloud)
             if (n > 0) liveAt = -1
             n
+        }
+        missileLure = { own, x, y, range, chance, fid, i ->
+            for (mk in missileSims.indices) if (missileOwner[mk] == own)
+                missileSims[mk].lure(x, y, range, chance, fid, own, i) { id -> inputs.shooterById[id] }
         }
         launchMine = { t, m -> missiles[t.id]?.launch(m); liveAt = -1 }
         incomingOf = { a -> queues[a.id] }
@@ -873,7 +926,11 @@ class VanillaSim(
             for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) n += missileSims[mk].heavyCount(a.body.x, a.body.y, range, a.body.vx, a.body.vy)
             n
         }
-        missileHeavyAt = { a, range -> missileOfAgent[a.index]?.heavyCount(a.body.x, a.body.y, range, a.body.vx, a.body.vy) ?: 0 }
+        missileHeavyAt = { a, range ->
+            var n = 0
+            for (mk in missileSims.indices) n += missileSims[mk].heavyCountFor(a.id, a.owner, a.body.x, a.body.y, range, a.body.vx, a.body.vy)
+            n
+        }
         // CAT ships' targets; the oracle's paths (CAT ships on one fly it instead of steering)
         val catTl = Array(agents.size) { k -> if (agents[k].cat) catPaths?.get(agents[k].id) else null }
         val oraclePath = Array(agents.size) { k -> if (agents[k].cat) null else catPaths?.get(agents[k].id) }
@@ -899,7 +956,17 @@ class VanillaSim(
                 val q = queueOf[k]
                 val hr = a.def?.hitRadius ?: a.ship.collisionRadius
                 val sk = sinkOf[a.id]
+                // the last hit handed to the stepper, and the ship's damage after reductions before it: the stepper
+                // applies each hit before asking for the next, so the next call measures it (the statistics' units)
+                var applied: Hit? = null
+                var takenBefore = 0f
                 val f: () -> Hit? = {
+                    applied?.let { p ->
+                        val d = st.damageTaken - takenBefore
+                        a.takenSum += d
+                        agentById[p.sourceId]?.let { it.dealtAllSum += d }
+                        applied = null
+                    }
                     var next: Hit? = null
                     while (q != null && q.isNotEmpty() && q.peek().time < landEnd) {
                         val h = q.poll()
@@ -916,7 +983,6 @@ class VanillaSim(
                         a.shieldInNow += st.shieldFluxOf(h)
                         a.rawAllSum += h.damage
                         if (h.delivery == Delivery.BEAM) a.beamAt = landEnd
-                        agentById[h.sourceId]?.let { it.dealtAllSum += h.damage }
                         dealtAllBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += h.damage
                         if (h.delivery != Delivery.BEAM) {
                             // the audit's raw / landed (Result.raw / landed: the replay alone reads them) as the trace counts it
@@ -928,6 +994,7 @@ class VanillaSim(
                             audit?.landed(h, landStep, steps, st.shieldUp, a.id)
                         }
                         next = h
+                        applied = h; takenBefore = st.damageTaken
                         break
                     }
                     next
@@ -957,20 +1024,24 @@ class VanillaSim(
                     val px = a.body.x; val py = a.body.y
                     a.body.x = ctl.x[i]; a.body.y = ctl.y[i]; a.body.facing = ctl.facing[i]
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
-                } else if (a.info != null) {
+                } else if (a.aiOn) {
                     decide(a, time)
                 } else {
-                    Motion.step(a.body, a.lim, 0f, 0f, true, DT)
+                    // (no AI: no DECELERATE either, so an AI-less vanilla ship coasts; a ship without info brakes as before)
+                    Motion.step(a.body, a.lim, 0f, 0f, a.info == null, DT)
                 }
                 // the runner's oracle for vanilla ships too: it still decides (targets, vents), but flies its real path
-                oraclePath[a.index]?.let { ctl ->
-                    val px = a.body.x; val py = a.body.y
+                oraclePath[a.index]?.takeIf { i < SimDebug.oracleSteps }?.let { ctl ->
+                    // its velocity from the path alone: differenced against where its own decision moved it, a phased
+                    // ship's (moving at its time flow) grew geometrically, x(-mult) a step (2026-11-25: 1e7 su/s on
+                    // Harbingers and Shades by 1 s, read by aim and guidance, and a runaway after REPLAY_ORACLE_UNTIL)
+                    val px = if (i > 0) ctl.x[i - 1] else a.ship.x; val py = if (i > 0) ctl.y[i - 1] else a.ship.y
                     a.body.x = ctl.x[i]; a.body.y = ctl.y[i]; a.body.facing = ctl.facing[i]
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
                 }
             }
             // the map's push-back at its edges (Motion.mapPush; not on given paths, not leaving on the travel drive)
-            for (a in agents) if (catTl[a.index] == null && oraclePath[a.index] == null && !a.travel && alive(a))
+            for (a in agents) if (catTl[a.index] == null && (oraclePath[a.index] == null || i >= SimDebug.oracleSteps) && !a.travel && alive(a))
                 Motion.mapPush(a.body, a.lim, snap.mapHalfW, snap.mapHalfH, DT, (a.stepper?.engineMult ?: 1f) <= 0f)
             steer.ctlLog?.after(i, time, steer)
             if (fighters.isNotEmpty()) flyFighters(fighters, time)
@@ -1056,9 +1127,9 @@ class VanillaSim(
                 // the attack module (one plan: a missile volley or switched-off guns), forced on for the plan it
                 // chooses; missiles the ship AI fires itself are held off autofire otherwise
                 // the missiles the ship AI fires itself: AutofireManagerV2's live group vote (Volley.manualNow)
-                if (a != null && a.info != null) g.volley.manualNow(i)?.let { g.manual = it }
+                if (a != null && a.aiOn) g.volley.manualNow(i)?.let { g.manual = it }
                 val msl = a != null && g.manual.isNotEmpty()
-                val gunsOn = a != null && a.info != null
+                val gunsOn = a != null && a.aiOn
                 if (a != null && (msl || gunsOn)) {
                     attackModule(g, a, time, i, msl, gunsOn)
                     if (msl) { for (k in g.manual) { g.hold[k] = !g.force[k] }; g.volley.hold = g.hold }
@@ -1118,6 +1189,7 @@ class VanillaSim(
         fun hitStep(i: Int, time: Float, stepEnd: Float) {
             pdFleetBySide[0]?.prepare(i)
             pdFleetBySide[1]?.prepare(i)
+            shotField.compact(time)
             fillBlockerGrids(sinkAt, shipBlockerGrid, fighterBlockerGrid)
             // shots in flight: one step along their path, onto the first hostile ship whose hit circle they cross
             var si = 0
@@ -1147,7 +1219,13 @@ class VanillaSim(
                     val ax = shotX[c]; val ay = shotY[c]
                     val t = if (len2 <= 1e-6f) 0f else (((ax - x0) * dx + (ay - y0) * dy) / len2).coerceIn(0f, 1f)
                     val qx = x0 + dx * t - ax; val qy = y0 + dy * t - ay
-                    if (qx * qx + qy * qy <= r * r && t < best) { best = t; hitBy = agents[shotCand[c]] }
+                    if (qx * qx + qy * qy <= r * r && t < best) {
+                        // the hull, not its shield circle, unless the shield is up and covers that side (effRadius
+                        // less its +10 aim margin): the weapons lane's hit shape for shots already in flight
+                        val sk = sinkAt[shotCand[c]]
+                        if (sk != null) { val er = sk.effRadius(ax + qx, ay + qy, i, true) - 10f; if (qx * qx + qy * qy > er * er) continue }
+                        best = t; hitBy = agents[shotCand[c]]
+                    }
                 }
                 st[2] -= DT
                 if (hitBy != null) {
@@ -1184,6 +1262,10 @@ class VanillaSim(
                 for (k in mf until ms.hits.size) q += ms.hits[k]
                 missileConsumed[sk] = ms.hits.size
             }
+            // flares fly and offer themselves to the hostile PD ([stepFlares])
+            stepFlares(i, pdFleetBySide)
+            // point defense's shots and beam ticks meet the missiles (lost from their next step)
+            pdSweep?.step(i)
             // hostile missiles that meet destroy each other (lost from their next step)
             missileClash(missileSims)
             if (fighters.isNotEmpty()) fighterDamage(fighters, time, stepEnd)
@@ -1196,7 +1278,7 @@ class VanillaSim(
             for (a in agents) if (a.info?.phase != null && a.stepper != null) phaseAi(a, time, queues[a.id])
             SimDebug.phaseLog?.let { log -> for (a in agents) if (a.info?.phase != null) log.getOrPut(a.id) { BooleanArray(steps) }.let { if (i < it.size) it[i] = a.phased } }
             // vanilla ships' shield AI (shields.md), on this step's threats
-            for (a in agents) if (!a.cat && a.info != null) shieldAi(a, time, queueOf[a.index])
+            for (a in agents) if (!a.cat && a.aiOn) shieldAi(a, time, queueOf[a.index])
             steer.mimicShields(time)
             // the quantum disruptor's AI and hit (CAT ships' too)
             for (a in agents) a.disruptor?.let { dz -> disruptorAI(a, dz, time) }
@@ -1337,7 +1419,7 @@ class VanillaSim(
     internal var missileEtaAt: (Agent) -> Float = { Float.MAX_VALUE }
     /** Vanilla's heavy-missile count for a ship within a range ([MissileSim.heavyCount] over its side's missiles). */
     internal var missileHeavy: (Agent, Float) -> Int = { _, _ -> 0 }
-    /** Vanilla's heavy-missile count for a ship as a volley's target: only the missiles flying at that ship. */
+    /** Vanilla's heavy-missile count for a ship as a kill volley's target ([MissileSim.heavyCountFor] over every sim). */
     internal var missileHeavyAt: (Agent, Float) -> Int = { _, _ -> 0 }
 
     /**
@@ -1375,12 +1457,22 @@ class VanillaSim(
     internal var missileImminent: (Agent, Float, FloatArray) -> Unit = { _, _, _ -> }
     /** Every live hostile missile flying at the agent's side ([MissileSim.forEachLive]); set by [run]. */
     internal var forEachHostileMissile: (Agent, LiveMissileVisitor) -> Unit = { _, _ -> }
+    /** Every live hostile DEM past its wait flying at the agent's side ([MissileSim.demFlights]); set by [run]. */
+    internal var forEachHostileDem: (Agent, (org.starficz.combataitweaks.sim.weapons.MissileSim.DemView) -> Unit) -> Unit = { _, _ -> }
     /** Hostile live missiles' damage within a range of a ship; set by [run]. */
     internal var missileDamageNear: (Agent, Float) -> Float = { _, _ -> 0f }
     /** A flare cloud at (x, y) for side own ([MissileSim.decoy]); set by [run]. */
     internal var missileDecoy: (own: Int, x: Float, y: Float, reach: Float, p: Float, cloud: Int) -> Int = { _, _, _, _, _, _ -> 0 }
+    /** A flare's lure scan ([stepFlares]): owner, position, range, chance, flare id, step. */
+    internal var missileLure: (own: Int, x: Float, y: Float, range: Float, chance: Float, fid: Int, i: Int) -> Unit = { _, _, _, _, _, _, _ -> }
     /** The run's missile sims and the side each one's missiles fly at (CAT's shield rule, [catShield]); set by [run]. */
     internal var catMissileSims: Array<MissileSim> = emptyArray()
+    /** The field's projectiles in flight ([ShotField], wired by [startShots]) and the incoming-damage scan's state. */
+    internal val shotField = ShotField()
+    /** Per-shot point defense's sweep ([PdSweep], made by [startShots]) and its spread rolls' salt. */
+    internal var pdSweep: org.starficz.combataitweaks.sim.weapons.PdSweep? = null
+    internal val pdShotSalt: Int get() = p.rollSalt
+    internal var incomingScanner: org.starficz.combataitweaks.sim.vanilla.IncomingScanner? = null
     internal var catMissileOwner: IntArray = IntArray(0)
 
     /** The hits queued for a ship (its landing queue); set by [run]. */

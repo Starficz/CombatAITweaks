@@ -105,4 +105,21 @@ internal fun mobilityTests() {
         r.advance(10f)
         check(r.ready(), "mobility: a charge regenerates in 10 s")
     }
+    run {
+        // a system AI's first evaluation after a snapshot: the residual life of its U(min, max) tracker interval
+        check(trackerFirstEval(0f, 0.25f, 0.5f) == 0f, "systems: the first evaluation can be at once")
+        check(kotlin.math.abs(trackerFirstEval(1f, 0.25f, 0.5f) - 0.5f) < 1e-4f, "systems: and at most the longest interval")
+        check(kotlin.math.abs(trackerFirstEval(0.5f, 0.25f, 0.5f) - 0.1875f) < 1e-4f, "systems: median 0.1875 s for 0.25-0.5 s") {
+            trackerFirstEval(0.5f, 0.25f, 0.5f).toString() }
+        check(trackerFirstEval(0.5f, 0.5f, 1f) > trackerFirstEval(0.5f, 0.25f, 0.5f), "systems: a longer tracker waits longer")
+    }
+    run {
+        // the microburn's forced evaluation (ifsuper.java:101-108): past 1 s of ready time, at the first settled step
+        val r = MobilityRun(microburn(), MobilityKind.MICROBURN, 0f, 0f, 0.95f)
+        check(!r.forcedDue(0.05f, true), "mobility: no forced evaluation before 1 s")
+        check(!r.forcedDue(0.05f, true), "mobility: the clock passes 1 s on this step, firing on the next")
+        check(!r.forcedDue(0.05f, false), "mobility: none while turning")
+        check(r.forcedDue(0.05f, true), "mobility: the first settled step past 1 s evaluates")
+        check(!r.forcedDue(0.05f, true), "mobility: then the clock restarts")
+    }
 }

@@ -126,11 +126,6 @@ internal fun VanillaSim.tickMobility(a: Agent, run: MobilityRun) {
     }
     a.lim = run.limits(a.baseLim)
     if (abs(a.body.angularVelocity) < max(5f, a.baseLim.turnAcceleration * 0.5f)) a.settledFor += DT * a.tm() else a.settledFor = 0f
-    val k = DT / 5f
-    a.backOffAvg += ((if (a.backingOff) 1f else 0f) - a.backOffAvg) * k
-    val h = a.hard()
-    a.hardSlope += ((h - a.lastHardLvl) / DT - a.hardSlope) * k
-    a.lastHardLvl = h
 }
 
 /**
@@ -208,7 +203,10 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, shipTarget: Int, desir
     // the burn drive keeps a ship target only: with vanilla's fighter target (A.java:376-560) its R3 long dash fired at far
     // fighters ~3x as often as reality's (vv-systems4: enforcer / enforcer_xiv / vanguard uses up, real flat); open
     val target = systemTarget(a, shipTarget, time).let { if (run.kind == MobilityKind.BURN && it <= -2) -1 else it }
-    if (!run.due(time, rnd(a.id + "mob" + (time * 8f).toInt()))) return
+    val due = run.due(time, rnd(a.id + "mob" + (time * 8f).toInt()))
+    // the microburn's forced evaluation, past 1 s at the first settled ready step (ifsuper.java:101-108, RC7)
+    val forced = run.kind == MobilityKind.MICROBURN && !run.on && run.ready() && run.forcedDue(DT * a.tm(), a.settledFor > 0f)
+    if (!due && !forced) return
     if (!run.on && (!run.ready() || a.down() || travelBlocksSystem(a, time))) return
     val st = a.stepper
     if (!run.on && st != null && st.flux + run.info.fluxPerUse > st.maxFlux) return
@@ -227,16 +225,11 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, shipTarget: Int, desir
     // the quiet rule's threat test (W.java:101-105): some threat and not every entry passive (_c57 Ö00000)
     v.threatened = threatLevel(a) > 0f && !vsOf(a).allPassiveA
     v.useLevel = if (st != null) run.info.fluxPerUse / max(1f, st.maxFlux) else 0f
-    v.backingOffAvg = a.backOffAvg; v.hardSlope = a.hardSlope
-    // the nearest enemy ship (frigate or bigger): moving away faster than 20 su/s?
-    var near: Agent? = null; var nearD = Float.MAX_VALUE
-    for (e in agents) {
-        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
-        val dd = dist(a, e)
-        if (dd < nearD) { nearD = dd; near = e }
-    }
-    v.enemyReceding = near != null && nearD > 1f &&
-        ((near.body.x - b.x) * (near.body.vx - b.vx) + (near.body.y - b.y) * (near.body.vy - b.vy)) / nearD > 20f
+    // the jets' stuck rule reads the ship statistics' 5 s windows (W.java:161-171, RC7; series entities/I.java:36-62):
+    // BACKING_OFF's mean, the hard flux level's slope, the nearest enemy's edge distance's slope (over 20 su/s: the
+    // enemy draws away). The sim kept ~5 s running averages and the nearest enemy's speed at the moment
+    v.backingOffAvg = a.backingHist.mean(5f); v.hardSlope = a.hardHist.slope(5f)
+    v.enemyReceding = a.nearestHist.slope(5f) > 20f
     val t = sysTgt(a, target)
     if (t == null) v.targetDist = Float.NaN else {
         val dd = max(1f, dist(a, t))
@@ -262,6 +255,12 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, shipTarget: Int, desir
     if (want) {
         if (run.info.fluxPerUse > 0f) st?.addFlux(run.info.fluxPerUse)
         run.use(); a.sysStarts += time
+        DecisionLog.out?.let {
+            fun r(x: Float) = Math.round(x * 10f) / 10f
+            decisionEvent(a, time, "sys-" + run.why + "|off=" + r(v.targetOff) + "|d=" + r(v.targetDist) + "|st=" + r(a.settledFor) +
+                "|sp=" + r(b.speed) + "|av=" + r(b.angularVelocity) + "|cl=" + r(v.closingSpeed) + "|tol=" + r(dashFacingTol(a)) +
+                "|tg=" + (t?.agent?.id?.take(8) ?: if (t != null) "ftr" else "-") + "|tfx=" + r(v.targetFlux))
+            run.why = "" }
         run.offAtUse = if (t != null) abs(v.targetOff) else 0f
         if (run.kind == MobilityKind.BURN) run.blockedAtUse = burnBlockedAtUse(a, run, target, time)
     }
@@ -690,7 +689,7 @@ internal fun VanillaSim.damperWants(a: Agent, time: Float, incoming: PriorityQue
     // the 360-deg eval (C.ö00000); the scans' shared buffers are restored after (the vent and shield modules read theirs)
     val keep = vs.dps.copyOf(); val eta0 = vs.scanEta; val burst0 = vs.oneBurst; val any0 = vs.scanAny
     vs.clearScan()
-    val big = projScan(a, vs, incoming, time, 0f, 360f, 1e6f, 0f)
+    val big = projScan(a, vs, incoming, time, 0f, 360f, 1e6f, SCAN_DAMPER)
     weaponScan(a, vs, time, 0f, 360f, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
     val eta = vs.scanEta
     var pressure = armorDpsOf(a, vs)
@@ -731,7 +730,7 @@ private fun VanillaSim.damperArcShare(a: Agent, vs: VsState, time: Float, incomi
     val arc = max(20f, st.activeArc)
     val rating = def.armor?.rating ?: 0f
     vs.clearScan()
-    val big = projScan(a, vs, incoming, time, facing, arc, 1e5f, 0f)
+    val big = projScan(a, vs, incoming, time, facing, arc, 1e5f, SCAN_DAMPER)
     if ((big > rating * 0.5f && big > st.hull * 0.25f) || big > rating * 4f) return total
     weaponScan(a, vs, time, facing, arc, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
     // the arc's figure leaves out the armor damage taken mult (C.java:332-338)
@@ -783,9 +782,10 @@ internal fun VanillaSim.shieldFluxRate(a: Agent, time: Float, incoming: Priority
     val keep = vs.dps.copyOf()
     val eta = vs.scanEta; val burst = vs.oneBurst; val any = vs.scanAny
     vs.clearScan()
-    projScan(a, vs, incoming, time, 0f, 360f, 1e6f, 0f)
-    weaponScan(a, vs, time, 0f, 360f, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
+    projScan(a, vs, incoming, time, 0f, 360f, 1e6f, SCAN_FORTRESS)
     val r = inputs.rules
+    if (DecisionLog.out != null) { var p = 0f; for (k in 0..4) p += vs.dps[k] * r.shieldMult[k]; vs.dbgProj = p * d.fluxPerDamage * taken }
+    weaponScan(a, vs, time, 0f, 360f, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)
     var s = 0f
     for (k in 0..4) s += vs.dps[k] * r.shieldMult[k]
     keep.copyInto(vs.dps); vs.scanEta = eta; vs.oneBurst = burst; vs.scanAny = any
@@ -825,6 +825,7 @@ internal fun VanillaSim.fortressAI(a: Agent, fs: Fortress, time: Float, incoming
         val full = max(1e-3f, fs.shieldFull)
         val k = fs.stage
         val inc = shieldFluxRate(a, time, incoming, if (k in 0..3) stages[k].shieldDamageTakenMult else def.shieldDamageTakenMult)
+        DecisionLog.out?.let { decisionEvent(a, time, "fort|inc=" + inc + "|st=" + fs.state + "|p=" + vsOf(a).dbgProj) }
         val cost = fps + if (fs.on) inc else inc * full
         val without = if (fs.on) inc / full else inc
         if (fs.on && without * 1.5f < cost) fs.turnOff()
@@ -1180,11 +1181,15 @@ internal fun VanillaSim.alliesInCone(a: Agent, dir: Float, half: Float, range: F
     return false
 }
 
-/** Weak armor (armor ahead under 75% of its rating: the worst region's loss here) and low hull (< 150 x size): each one size down. */
+/**
+ * The dash AIs' armor test (A.java:239-241, 694-696, ifsuper.java:227-229, RC7): the armor evaluator's mean over the
+ * 90 deg ahead ([armorToward]) over 75 % of the rating; weak armor and low hull (< 150 x size) each take a size down.
+ * The sim read the grid's worst cell loss (one cell stripped anywhere: weak armor).
+ */
 internal fun VanillaSim.armorFine(a: Agent): Boolean {
     val rating = a.def?.armor?.rating ?: return true
     if (rating <= 0f) return true
-    return (rating - (a.stepper?.armorLostMax ?: 0f)) / rating >= 0.75f
+    return armorToward(a, a.body.facing, 90f) / rating > 0.75f
 }
 
 internal fun VanillaSim.lowHull(a: Agent) = (a.stepper?.hull ?: Float.MAX_VALUE) < 150f * a.ord()
@@ -1267,7 +1272,7 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     if (ord != null && !ord.facing) return false
     if (avoidAhead(a)) return false
     val ordFar = ord != null && ord.d > range + 500f
-    if (ordFar && settledFull) return true
+    if (ordFar && settledFull) { run.why = "B1"; return true }
     if (t == null) {
         if (ord != null && !ordFar) return false
         // coast out: no threat, the maneuver's heading within 5 deg of the facing (none wished counts: A.java:385-389),
@@ -1276,6 +1281,7 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
         val aligned = v.desiredVx.isNaN() || (v.desiredVx * v.desiredVx + v.desiredVy * v.desiredVy < 1e-6f) ||
             abs(shortestRotation(angleOf(v.desiredVx, v.desiredVy), b.facing)) < 5f
         // (then the dodge: A.java:590-605)
+        run.why = "Bcoast"
         return (threatLevel(a) <= 0f && settledFull && aligned) || burnDodge(a, time)
     }
     // a CAPTURE order dashes at a target only under high threat (A.java:400, var14); the maneuver's heading gate
@@ -1346,19 +1352,19 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     val far2 = d > 0.5f * look + rr
     val far3 = d > range + rr + 0.5f * gun
     // R1: a flyby strike at a bigger target (or 5% of the time)
-    if ((tgtBigger || rnd(a.id + (time * 4f).toInt()) >= 0.95f) && band && lead) return true
+    if ((tgtBigger || rnd(a.id + (time * 4f).toInt()) >= 0.95f) && band && lead) { run.why = "B2"; return true }
     // R2
     if (danger && !behind && !far3) return false
     // R3: a long dash at a faced target (DO_NOT_BACK_OFF 5 s)
-    if ((want || (far3 && selfLowFlux)) && far1 && facingTgt) { a.doNotBackOffUntil = time + 5f; return true }
+    if ((want || (far3 && selfLowFlux)) && far1 && facingTgt) { a.doNotBackOffUntil = time + 5f; run.why = "BL"; return true }
     // R4
-    if (want && ((sameSize && selfLowFlux && tgtHighFlux) || tgtSmaller) && (far1 || (far2 && tgtSmaller && armorOk && !low)) && facingTgt) return true
+    if (want && ((sameSize && selfLowFlux && tgtHighFlux) || tgtSmaller) && (far1 || (far2 && tgtSmaller && armorOk && !low)) && facingTgt) { run.why = "B3"; return true }
     // R5
-    if (sameSize && selfLowFlux && tgtHighFlux && band && lead) return true
+    if (sameSize && selfLowFlux && tgtHighFlux && band && lead) { run.why = "B4"; return true }
     // R6: chasing a longer-reach or carrier target that runs or is faster
-    if (want && far && carrierOrLong && (faster || opening) && !tgtBigger && facingTgt && far2) return true
+    if (want && far && carrierOrLong && (faster || opening) && !tgtBigger && facingTgt && far2) { run.why = "B5"; return true }
     // the dodge: a dangerous volume within 1,000 the shield can't take (A.java:590-605)
-    return burnDodge(a, time)
+    return burnDodge(a, time).also { if (it) run.why = "Bdodge" }
 }
 
 /**
@@ -1456,6 +1462,16 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Tgt?, time:
             if (d <= 1250f && abs(shortestRotation(b.facing, angleOf(dx, dy))) <= 105f) allied += e.weight()
         } else if (d <= 1750f && (t == null || e.index != t.index)) enemy += e.weight()
     }
+    // fighter wing leaders weigh 1 on both sides (OO0O.java:2929-2954, 3027-3051, RC7: only a wing's other fighters
+    // are skipped; a FIGHTER weighs 1 in OO0O.Ò00000(Ship, boolean), :2988-3021); the sim counted ships only
+    for (f in fighterList) {
+        if (f.dead || f.ship.owner !in 0..1 || f.wing?.leader !== f || (t != null && t.fighter === f)) continue
+        val dx = f.body.x - ex; val dy = f.body.y - ey
+        val d = length(dx, dy)
+        if (f.ship.owner == a.owner) {
+            if (d <= 1250f && abs(shortestRotation(b.facing, angleOf(dx, dy))) <= 105f) allied += 1f
+        } else if (d <= 1750f) enemy += 1f
+    }
     val ahead = a.reckless || allied + a.weight() >= 2f * enemy + (if (t == null) 0f else t.agent?.weight() ?: 1f)
     val ahead2 = a.reckless || allied >= 2f * enemy
     // the order block (ifsuper.java:310-320, 332-335, RC7): an order location not within 5 deg of the facing, no use;
@@ -1464,10 +1480,11 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Tgt?, time:
     if (ord != null && !ord.facing) return false
     if (avoidAhead(a)) return false
     val ordFar = ord != null && ord.d > range + 750f
-    if (ordFar && settledFull && pathOK && ahead) return true
+    if (ordFar && settledFull && pathOK && ahead) { run.why = "M1"; return true }
     if (t == null) {
         if (ord != null && !ordFar) return false
         // (1) coast out: no threat, settled at full speed, not engaged
+        run.why = "Mcoast"
         return (threatLevel(a) <= 0f && pathOK && ahead && settledFull && !a.backingOff) || (pathOK && ahead && burnDodge(a, time))
     }
     // a CAPTURE order bursts at a target only under high threat (ifsuper.java:376, var13); the heading gate
@@ -1519,14 +1536,14 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Tgt?, time:
     val edge = d - a.ship.collisionRadius - t.ship.collisionRadius
     val pathOK2 = enemyAhead2 <= 0 && !missile && !ff && !(offT <= 10f && edge < range)
     val want = !low && selfLower && (tgtSmaller || ((a.def?.armor?.rating ?: 0f) > 1.2f * (t.agent?.def?.armor?.rating ?: 0f) && sameSize) || behind)
-    if ((tgtBigger || rnd(a.id + (time * 4f).toInt()) >= 0.95f) && band && lead && pathOK && ahead2) return true
+    if ((tgtBigger || rnd(a.id + (time * 4f).toInt()) >= 0.95f) && band && lead && pathOK && ahead2) { run.why = "M2"; return true }
     if (danger && !behind && !far3) return false
-    if ((want || (far3 && selfLowFlux)) && far1 && facingTgt && pathOK && ahead) { a.doNotBackOffUntil = time + 5f; return true }
-    if (want && ((sameSize && selfLowFlux && tgtHighFlux) || tgtSmaller) && (far1 || (far2 && tgtSmaller && armorOk && !low)) && facingTgt && pathOK2 && ahead) return true
-    if (sameSize && selfLowFlux && tgtHighFlux && band && lead && pathOK2 && ahead) return true
-    if (want && far && carrierOrLong && (faster || opening) && !tgtBigger && facingTgt && far2 && (pathOK || tgtSmaller) && pathOK2 && ahead2) return true
+    if ((want || (far3 && selfLowFlux)) && far1 && facingTgt && pathOK && ahead) { a.doNotBackOffUntil = time + 5f; run.why = "ML"; return true }
+    if (want && ((sameSize && selfLowFlux && tgtHighFlux) || tgtSmaller) && (far1 || (far2 && tgtSmaller && armorOk && !low)) && facingTgt && pathOK2 && ahead) { run.why = "M3"; return true }
+    if (sameSize && selfLowFlux && tgtHighFlux && band && lead && pathOK2 && ahead) { run.why = "M4"; return true }
+    if (want && far && carrierOrLong && (faster || opening) && !tgtBigger && facingTgt && far2 && (pathOK || tgtSmaller) && pathOK2 && ahead2) { run.why = "M5"; return true }
     // the dodge (_c78.java:536-550)
-    return pathOK && ahead && burnDodge(a, time)
+    return (pathOK && ahead && burnDodge(a, time)).also { if (it) run.why = "Mdodge" }
 }
 
 /**

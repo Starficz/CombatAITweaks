@@ -10,6 +10,8 @@ import kotlin.math.sin
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
 import org.starficz.combataitweaks.sim.VanillaSim.Fighter
+import org.starficz.combataitweaks.sim.weapons.FlareKind
+import org.starficz.combataitweaks.sim.weapons.launchFlares
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.systems.*
 import org.starficz.combataitweaks.sim.weapons.LiveMissileVisitor
@@ -103,14 +105,24 @@ private const val COLLISION_RANGE = 750f
 
 /**
  * The incoming-ordnance assessor's non-strict danger (C.java:400-410, RC7: armor damage over half the armor rating or a
- * quarter of the hull) for what is within [range] of the ship, scored as C.java:420-684 does: each hostile live missile
- * within the range ([DangerScan]) and each queued hit due within range / 1,000 s (projectiles at ~1,000 su/s; not
- * beams; non-missile hits only when big for the hull, as [projScan]) counts its armor damage x the proximity weight
- * 1 - min(1, max(1, eta) / 5) after the armor toward it. Before this every missile in range counted its full damage,
- * closing or not, and every queued hit its full armor damage: the eval saw danger for most ships under any missile
- * volley (the strafe's missile cover then backed off; capture8 Pegasus).
+ * quarter of the hull) for what is within [range] of the ship (C.o00000(range, C.o): 360 deg, any ETA), scored by the
+ * scan on the field's shots and missiles ([incomingScan]). With [SCAN_DANGER] in [ShotScanMode.legacy]: the older
+ * stand-in, [dangerNearQueued].
  */
 internal fun VanillaSim.dangerNear(a: Agent, time: Float, incoming: PriorityQueue<Hit>?, range: Float): Boolean {
+    if (ShotScanMode.legacy and SCAN_DANGER != 0) return dangerNearQueued(a, time, incoming, range)
+    val st = a.stepper ?: return false
+    val total = incomingScan(a, null, time, 0f, 360f, range, 1e6f)
+    val rating = a.def?.armor?.rating ?: 0f
+    return total > 0.5f * rating || total > 0.25f * st.hull
+}
+
+/**
+ * The older stand-in for [dangerNear]: each hostile live missile within the range ([DangerScan]) and each queued hit
+ * due within range / 1,000 s (projectiles at ~1,000 su/s; not beams; non-missile hits only when big for the hull)
+ * counts its armor damage x the proximity weight 1 - min(1, max(1, eta) / 5) after the armor toward it.
+ */
+private fun VanillaSim.dangerNearQueued(a: Agent, time: Float, incoming: PriorityQueue<Hit>?, range: Float): Boolean {
     val st = a.stepper ?: return false
     val scan = DangerScan(this, a, range)
     forEachHostileMissile(a, scan)
@@ -234,6 +246,7 @@ internal fun VanillaSim.supportAI(a: Agent, s: SupportSystem, time: Float, incom
 
 /** The AI's interval tracker (vanilla's IntervalTracker(min, min + span)). */
 private fun VanillaSim.due(a: Agent, s: SupportSystem, time: Float, min: Float = 0.25f, span: Float = 0.25f): Boolean {
+    if (s.nextEval < 0f) s.nextEval = time + trackerFirstEval(a.sysRoll, min, min + span)
     if (time < s.nextEval) return false
     s.nextEval = time + min + span * roll(a, "sup", time)
     return true
@@ -299,6 +312,12 @@ private fun VanillaSim.startCloud(a: Agent, s: SupportSystem, time: Float, spec:
     s.stamp = (a.index + 1) * 4096 + (s.stamp and 4095) + 1
     s.effectFrom = time
     s.effectUntil = time + spec.life / max(0.01f, a.tm())
+    // the flares themselves, from the launcher slots ([FlareField]: they hover where they were let go)
+    val c = kotlin.math.cos(a.body.facing * DEG_TO_RAD); val sn = kotlin.math.sin(a.body.facing * DEG_TO_RAD)
+    val fwd = s.info.slotForward.firstOrNull() ?: 0f; val side = s.info.slotSide.firstOrNull() ?: 0f
+    launchFlares(FlareKind.of(s.info.id), a.owner, a.body.x + fwd * c - side * sn, a.body.y + fwd * sn + side * c,
+        a.body.vx, a.body.vy, a.body.facing, s.info.slotAngles, spec.flares, time, spec.life, -1, 0f, a.id + "@" + s.stamp,
+        spec.chance, spec.effectRange)
 }
 
 /**
@@ -307,6 +326,8 @@ private fun VanillaSim.startCloud(a: Agent, s: SupportSystem, time: Float, spec:
  * and is decoyed with 1 - (1 - chance)^flares ([MissileSim.decoy]). Simplified: the flares stay around the ship.
  */
 private fun VanillaSim.flareCloud(own: Int, x: Float, y: Float, radius: Float, s: SupportSystem, time: Float) {
+    // with flares on the field, each flare lures missiles itself (FlareAI: [stepFlares], [MissileSim.lure])
+    if (org.starficz.combataitweaks.config.Tuning.pdFlares != 0f) return
     if (s.effectUntil < 0f || time >= s.effectUntil) return
     val spec = s.flare ?: return
     val p = 1f - (1f - spec.chance).pow(spec.flares)
@@ -317,12 +338,12 @@ private fun VanillaSim.flareCloud(own: Int, x: Float, y: Float, radius: Float, s
 /**
  * A fighter's flares (flarelauncher_fighter / _single, AI type FLARE_JAMMER: RC7 ai/system/_c72.java:38-80): ready,
  * with an enemy ship within 1,000 whose shield (or hull) edge + 75 is 50 to 400 away, it launches its flares there;
- * then the cloud ([flareCloud]) follows it.
+ * its flares orbit that ship and lure no missiles (FlareJammerAI).
  */
 internal fun VanillaSim.fighterFlares(f: Fighter, s: SupportSystem, time: Float) {
     if (f.dead) return
     s.regen(DT)
-    flareCloud(f.ship.owner, f.body.x, f.body.y, f.ship.collisionRadius, s, time)
+    // no cloud: FlareJammerAI lures no missiles (FlareJammerAI.java:45-89, RC7; only FlareAI and SeekerFlareAI do)
     if (time < s.nextEval) return
     s.nextEval = time + 0.25f + 0.25f * (rnd(f.ship.id + (time * 8f).toInt()))
     if (!s.ready(time)) return
@@ -339,6 +360,9 @@ internal fun VanillaSim.fighterFlares(f: Fighter, s: SupportSystem, time: Float)
     s.stamp = 1_000_000 + (s.stamp and 4095) + 1
     s.effectFrom = time
     s.effectUntil = time + (s.flare?.life ?: 0f)
+    // the flares themselves (FlareJammerAI: each orbits the nearest hostile ship within 1,000 of the fighter)
+    s.flare?.let { fs -> launchFlares(FlareKind.of(s.info.id), f.ship.owner, f.body.x, f.body.y, f.body.vx, f.body.vy,
+        f.body.facing, s.info.slotAngles, fs.flares, time, fs.life, e.index, r, f.id + "@" + s.stamp) }
 }
 
 /**

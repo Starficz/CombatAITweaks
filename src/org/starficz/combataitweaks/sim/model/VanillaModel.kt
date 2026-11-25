@@ -109,13 +109,79 @@ class VanillaInfo(
     val maneuverDuration: Float = -1f,
     /**
      * BasicShipAI's avoidingCollision at the capture (BasicShipAI.java:359-366, RC7): the flocking AI is steering clear
-     * of a collision, so the maneuver doesn't steer this frame (:364); false also for older snapshots. No sim reader: no
-     * longer captured (trace `avc` only).
+     * of a collision, so the maneuver doesn't steer this frame (:364); false also for older snapshots (none captured it
+     * from the 2026-11-24 dev split to 2026-11-25: trace `avc` only). See [collision] for the state behind it.
      */
     val avoidingCollision: Boolean = false,
     /** Vanilla's strafe maneuver's hidden state while it runs one ([StrafeState]); null: another maneuver, unreadable, or older snapshots. */
     val strafe: StrafeState? = null,
+    /**
+     * Its ship AI runs this frame: it has one, and it isn't the player's ship with the autopilot off (the player flagship
+     * in the tuning harness sits AI-less: decision log 2026-11-24, no BasicShipAI.advance for it). true for older snapshots.
+     */
+    val aiRunning: Boolean = true,
+    /**
+     * Seconds since it last took damage (ShipAPI.getSinceLastDamageTaken; the shield AIs' "damaged in the last 0.5 s"
+     * signal, J.java:91, Q.java:85, and the vent module's, RC7). -1: older snapshots.
+     */
+    val sinceLastDamage: Float = -1f,
+    /** Its selected weapon group's index in ship.weaponGroupsCopy (the attack AI's group-ready vote reads it, AttackAIModule.java:437-553, RC7). -1: none or older snapshots. */
+    val selectedGroup: Int = -1,
+    /**
+     * Its ship statistics' sample buffers ([StatHistoryState]: the rolling windows the strafe, the behaviour module and
+     * the system AIs read); null: older snapshots, a fighter, or the capture is off.
+     */
+    val stats: StatHistoryState? = null,
+    /** Its collision avoidance's carried-over state ([CollisionAvoidState]); null: not vanilla's AI, older snapshots, or the capture is off. */
+    val collision: CollisionAvoidState? = null,
 )
+
+/**
+ * Vanilla's ship statistics (Ship.getStatistics(), obf combat/entities/I.java; each series a history of
+ * combat/entities/A.java, RC7) at the capture: the raw samples, so the sim resumes the rolling windows instead of
+ * prefilling guesses. Every ~1 s (an IntervalTracker of 0.75-1.25 s on the ship's own time, I.java:24, 33-35) it
+ * appends one sample (value, interval) to each series and drops the oldest past 20 (A.java:8-37). A window of w
+ * seconds takes samples back from the newest until their durations pass w, the crossing sample included
+ * (A.java:43-56); its mean is sum(value) / sum(duration), its slope the least-squares slope against the samples'
+ * start times (A.java:58-93), exactly what sim/vanilla/StatHistory computes.
+ *
+ * All series are appended together, so they share [dur] and length (oldest first). Empty arrays: the ship has no
+ * samples yet (the statistics are created on the first read, Ship.java:4269-4274, and sample after their first
+ * interval).
+ */
+class StatHistoryState(
+    /** Each sample's duration, ship seconds (the tracker's interval, 0.75-1.25), oldest first. */
+    val dur: FloatArray = FloatArray(0),
+    /** BACKING_OFF set at the sample, 1 or 0 (I.java:55-63; the strafe's sticky retreat reads its 5 s mean, StrafeTargetManeuverV2.java:935). */
+    val backing: FloatArray = FloatArray(0),
+    /**
+     * Edge distance to the nearest enemy ship of frigate size or more within 3,000 (centre distance less 0.75 x both
+     * collision radii, at least 0; 3,000 without one; I.java:41-50). The strafe's 10 s and 2 s slopes (:936), the
+     * behaviour module's 5 s slope and the stall's full-buffer test (N.java:91, 98-100).
+     */
+    val nearest: FloatArray = FloatArray(0),
+    /** Flux level (I.java:39; the autofire manager's 5 s window, AutofireManagerV2.java:50). */
+    val flux: FloatArray = FloatArray(0),
+    /** Hard-flux level (I.java:40; the behaviour module's 5 s slope, N.java:92, 97; system AIs, system/B.java:204). */
+    val hard: FloatArray = FloatArray(0),
+    /**
+     * Damage taken per sample: shields + armor + hull as dealt after reductions (ApplyDamageResultAPI totals, not raw;
+     * I.java:65-70, Ship.java:4345). The behaviour module's 5 s mean (N.java:93, 101).
+     */
+    val taken: FloatArray = FloatArray(0),
+    /** Damage it dealt per sample, the same totals (I.java:73-80, Ship.java:4347). The behaviour module's 5 s mean (N.java:94, 102). */
+    val dealt: FloatArray = FloatArray(0),
+    /** Engine seconds to the next sample (the tracker's time left by the ship's time mult). -1: unknown. */
+    val nextIn: Float = -1f,
+    /**
+     * Damage taken and dealt since the last sample (the statistics' pending result lists, summed into the next sample,
+     * I.java:65-82), same units as [taken] / [dealt].
+     */
+    val takenPending: Float = 0f,
+    val dealtPending: Float = 0f,
+) {
+    val size: Int get() = dur.size
+}
 
 /**
  * Vanilla's strafe maneuver (obf combat/ai/movement/maneuvers/StrafeTargetManeuverV2.java, RC7) between frames: no API
@@ -150,6 +216,68 @@ class StrafeState(
     /** The orbit update's tracker (`new.new`, 1-2 units at 5x, :375-377: 0.2-0.4 s), in seconds; -1 unknown (the interval: not captured, trace `oi` only). */
     val orbitLeft: Float = -1f,
     val orbitInterval: Float = -1f,
+    /**
+     * The orbit side (`OÒ0000`, the orbit update's pick, :311-366): +1 / -1 by which way the target drifts across its
+     * beam when their relative speed is over 100 (or over 10 once picked), else a coin flip (:352-361); +-1 also from
+     * the sidetracked-destination branch (:333-339). The strafe orbits / circles on it (:1349-1374, :1407, :1529-1532).
+     * 0: none yet, or older snapshots.
+     */
+    val orbitSide: Float = 0f,
+    /**
+     * The orbit side's flip latch (`ÓÓ0000`, :353-355): the first slow re-pick with a picked side flips it once and sets
+     * this; later ones roll the coin. It also flips the circling side at :1350-1354. false also for older snapshots.
+     */
+    val orbitFlipped: Boolean = false,
+    /**
+     * The strafe's offensive coin (`ÔÒ0000 = random > 0.5`, rolled once at construction, :151-152): out of the target's
+     * reach (or with no threat entry for it) the strafe goes offensive on it (:1318-1324). 1 true, 0 false, -1 unknown
+     * (older snapshots).
+     */
+    val offenseCoin: Int = -1,
+)
+
+/**
+ * Vanilla's collision avoidance between frames (BasicShipAI's flocking AI, obf combat/ai/movement/super.java, and its
+ * CollisionAnalysisModule, combat/ai/collisions/CollisionAnalysisModule.java, RC7). The obstacle list is rebuilt at
+ * every collision check and emptied after it (CollisionAnalysisModule.new(float), :507-549), and the avoidance heading
+ * reset there too, so between frames only these carry over: three sticky "avoid" flags, each with its time since
+ * last set, held until that time passes [window] (:521-534), and the escape vectors behind them. A ship is
+ * avoiding (BasicShipAI.avoidingCollision, :359) while any flag is set (:551-553); while it is, the check runs every
+ * frame (BasicShipAI.java:334-339), else every 0.05-0.08 s. Times are engine seconds (the AI's amount divided by the
+ * ship's base time mult, as [StrafeState]).
+ */
+class CollisionAvoidState(
+    /**
+     * The hold: a flag drops once its time since last set passes this (0.25 x the module's `ø00000` = max speed /
+     * mean(acceleration, deceleration), at most 5; :689-697, :521). Engine seconds.
+     */
+    val window: Float,
+    /** A ship / asteroid / missile on a collision course within its stop time (`Òo0000`, :406-411) and the time since it was last set (`super.super`). */
+    val course: Boolean,
+    val courseAge: Float,
+    /** A heavy body (mass, station, drone; :153-164) about to touch it (`private`, :428-441) and the time since set (`Óo0000`). */
+    val body: Boolean,
+    val bodyAge: Float,
+    /** The direction from the ship toward that body (`õ00000`, unit vector, :430-435: the obstacle-to-ship vector negated); NaN none. */
+    val bodyDirX: Float = Float.NaN,
+    val bodyDirY: Float = Float.NaN,
+    /** That body's ship id (`Ó00000`); null none or not a ship (an asteroid). */
+    val bodyId: String? = null,
+    /** A missile about to hit it (`Öo0000`, :414-427) and the time since set (`if.super`). */
+    val missile: Boolean,
+    val missileAge: Float,
+    /**
+     * The direction from the ship toward the most damaging of those missiles (`OO0000`, unit vector, :421-427; the
+     * flocking AI's Õ00000(), BasicShipAI.prevCollisionDir while avoiding); NaN none.
+     */
+    val missileDirX: Float = Float.NaN,
+    val missileDirY: Float = Float.NaN,
+    /**
+     * No missile on a closing course at the last check (`ôo0000`, the previous check's `ôO0000`, :516-517; a missile
+     * clears it at :403-405, a mine only within 1.5 s of going off; read through CollisionAnalysisModule.ö00000()).
+     * true also when unknown.
+     */
+    val missileClear: Boolean = true,
 )
 
 /**

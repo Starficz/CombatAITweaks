@@ -642,7 +642,13 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             maneuver = ManeuverClockCapture.name(ship),
             maneuverElapsed = clock?.get(0) ?: -1f,
             maneuverDuration = clock?.get(1) ?: -1f,
+            avoidingCollision = CollisionCapture.avoiding(ship),
             strafe = StrafeCapture.of(ship, ship.baseTimeMult()),
+            aiRunning = ai != null && !(ship == playerShip && !isUIAutopilotOn),
+            sinceLastDamage = ship.sinceLastDamageTaken,
+            selectedGroup = ship.selectedGroupAPI?.let { g -> ship.weaponGroupsCopy.indexOf(g) } ?: -1,
+            stats = ShipStatsCapture.of(ship, ship.baseTimeMult()),
+            collision = CollisionCapture.of(ship, ship.baseTimeMult()),
         )
     }
     return out

@@ -10,8 +10,8 @@ import org.starficz.combataitweaks.sim.model.*
  * instrumentation: only the runner creates one; the game never does, and every hook is a no-op without it.
  */
 class FireAudit {
-    /** BLOCKED: a missile that ran into another ship on its way (v3.5 4c). */
-    enum class Fate { NONE, LANDED, LEAD_MISS, PD, EXPIRED, BLOCKED }
+    /** BLOCKED: a missile that ran into another ship on its way (v3.5 4c). FLARE: lured by flares, or ran into one. */
+    enum class Fate { NONE, LANDED, LEAD_MISS, PD, EXPIRED, BLOCKED, FLARE }
 
     /** One shot (or one launched missile, MIRV warheads included) at [target]. */
     class Shot(
@@ -56,6 +56,10 @@ class FireAudit {
     internal fun missileChild(parent: InFlightMissile, child: InFlightMissile) { byMissile[parent]?.let { byMissile[child] = it } }
     internal fun missileSubShot(parent: InFlightMissile, shot: InFlightShot) { byMissile[parent]?.let { byShot[shot] = it } }
     internal fun subShotHit(shot: InFlightShot, hit: Hit) { byShot[shot]?.let { byHit[hit] = it } }
+
+    /** Per missile shot down by point defense: the weapon id whose shot or beam tick finished it. */
+    val killer = IdentityHashMap<InFlightMissile, String>()
+    internal fun missileKiller(m: InFlightMissile, weaponId: String) { killer.putIfAbsent(m, weaponId) }
 
     internal fun missileEnd(m: InFlightMissile, fate: Fate) {
         val s = byMissile[m] ?: return

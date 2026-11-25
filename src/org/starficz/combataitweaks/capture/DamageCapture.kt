@@ -28,6 +28,7 @@ import org.lwjgl.util.vector.Vector2f
 import org.starficz.combataitweaks.ReflectionUtils.get
 import org.starficz.combataitweaks.ReflectionUtils.getFieldsMatching
 import org.starficz.combataitweaks.sim.model.ArmorInfo
+import org.starficz.combataitweaks.sim.model.CaptureMath
 import org.starficz.combataitweaks.sim.model.Bonus
 import org.starficz.combataitweaks.sim.model.IN_FLIGHT
 import org.starficz.combataitweaks.sim.model.DamageInputs
@@ -120,11 +121,13 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
     for (id in defenses.keys) shipById[id]?.capturePointDefense()?.let { pointDefense[id] = it }
 
     val missiles = ArrayList<InFlightMissile>()
+    val flares = ArrayList<InFlightFlare>()
     val dev = org.starficz.combataitweaks.CatDevHooks.capture
     for (proj in projectiles) {
         if (proj.isFading || proj.isExpired) continue
         if (proj is MissileAPI) {
             if (!proj.isFlare) proj.toInFlight()?.let { missiles += it }
+            else FlareCapture.of(proj)?.let { flares += it }
             continue
         }
         val speed = proj.velocity.length()
@@ -140,10 +143,10 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
             timeLeft = timeLeft, sourceId = proj.source?.id ?: IN_FLIGHT,
             // dev-only (no sim reader): filled only when a dev mod captures them (CatDevHooks.capture)
             width = dev?.shotWidth(proj) ?: 0f, length = dev?.shotLength(proj) ?: 0f,
-            weaponId = dev?.shotWeaponId(proj) ?: "",
+            weaponId = proj.weapon?.spec?.weaponId ?: dev?.shotWeaponId(proj) ?: "",
         )
     }
-    return DamageInputs(shooters, shots, missiles, defenses, rules, pointDefense)
+    return DamageInputs(shooters, shots, missiles, defenses, rules, pointDefense, flares)
 }
 
 private fun captureRules(): DamageRules {
@@ -275,6 +278,8 @@ private fun ShipAPI.toShooter(): SimShooter? {
         fluxHistory = sampleFluxHistory(),
         idle = allWeapons.mapNotNull { captureIdleWeapon(it) },
         missileGuidance = stats.missileGuidance.modifiedValue,
+        pdIgnoresFlares = stats.dynamic.getValue(Stats.PD_IGNORES_FLARES, 0f),
+        eccmChance = stats.eccmChance.modifiedValue,
     )
 }
 
@@ -502,7 +507,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
             // there; the live beam's is)
             val fading = w.beams?.maxOfOrNull { it.brightness } ?: 0f
             when {
-                w.isFiring && w.burstFireTimeRemaining > 0f -> {
+                w.isFiring && w.burstFireTimeRemaining > 0f && !burstBeamChargingDown(w) -> {
                     phase = WeaponPhase.FIRING; timeLeft = w.burstFireTimeRemaining + rampDown / 3f
                 }
                 fading > 0.01f && rampDown > 0f -> {
@@ -513,7 +518,10 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         }
         w.isInBurst -> {
             phase = WeaponPhase.FIRING
-            shotsLeft = if (burstDelay > 0f) (w.burstFireTimeRemaining / burstDelay).toInt() + 1 else 1
+            // getBurstFireTimeRemaining counts in the spec's burst delay, not the rate-of-fire-scaled one (weapons
+            // lane r13: a ROF-boosted ship read wrong by the factor rof); kept as floor + 1 (the sim decodes one less)
+            val specDelay = projSpec?.burstDelay ?: 0f
+            shotsLeft = if (specDelay > 0f) (w.burstFireTimeRemaining / specDelay).toInt() + 1 else 1
             shotsLeft = shotsLeft.coerceIn(1, burst)
         }
         w.cooldownRemaining > 0f -> { phase = WeaponPhase.COOLDOWN; timeLeft = w.cooldownRemaining / liveRof }
@@ -607,6 +615,10 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         barrelIndex = dev?.barrelIndex(w) ?: -1,
         fuseRange = proximityFuse(w)?.first ?: 0f,
         fuseRadius = proximityFuse(w)?.second ?: 0f,
+        specFluxPerDam = runCatching { w.spec.derivedStats.fluxPerDam }.getOrNull() ?: -1f,
+        // the burst delay now (the live fire rate, as phaseTimeLeft's cooldown): the timer runs on it
+        burstNextShot = if (phase == WeaponPhase.FIRING && !w.isBeam) BurstTimerCapture.of(w, refireDelay(projSpec?.burstDelay ?: 0f, liveRof)) else -1f,
+        spawnType = spawnTypeOf(w),
     )
 }
 
@@ -804,6 +816,11 @@ private fun parseDem(b: JSONObject, script: DEMScript? = null): DemInfo? {
         laserDps = laser?.derivedStats?.dps ?: 0f,
         laserBeams = if (laser == null) 0 else max(1, (b.optJSONArray("targetingLaserFireOffset")?.length() ?: 2) / 2),
         laserRange = if (laser == null) 0f else b.optDouble("targetingLaserRange", 0.0).toFloat(),
+        // the drone's weapons' mount sizes and AI hints (the threat evaluator's weights, _c57.java:610-630, RC7)
+        payloadSize = CaptureMath.sizeCode(payload?.size?.name),
+        payloadHints = payload?.aiHints?.map { it.name }?.sorted() ?: emptyList(),
+        laserSize = CaptureMath.sizeCode(laser?.size?.name),
+        laserHints = laser?.aiHints?.map { it.name }?.sorted() ?: emptyList(),
     )
 }
 
@@ -849,6 +866,9 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
             d.targetingTime, d.firingTime, d.allowedDriftFraction, d.payloadIsBeam, 0f, 0f, d.payloadKind,
             d.payloadSoftFlux, d.payloadStart, d.payloadDuration, d.payloadRange, d.payloadCutWithMissile,
             d.triggerAngle, d.rollHalf,
+            // the laser's dps / beams / range stay dropped here as before (0: the threat evaluator's demEntry then
+            // leaves the drone's idle laser out in FIRE); its size and hints, and the payload's, carry over
+            payloadSize = d.payloadSize, payloadHints = d.payloadHints, laserSize = d.laserSize, laserHints = d.laserHints,
         ))
     }
     // a missile that can't turn (rockets, torpedoes) goes where it points, whatever its AI calls its target
@@ -861,7 +881,7 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
         sourceId = source?.id ?: IN_FLIGHT,
         spawnX = spawnLocation?.x ?: Float.NaN, spawnY = spawnLocation?.y ?: Float.NaN,
         friendlyFire = CollisionRules.hitsAllies(collisionClass?.name),
-        weaponId = org.starficz.combataitweaks.CatDevHooks.capture?.missileWeaponId(this) ?: "",
+        weaponId = weapon?.spec?.weaponId ?: org.starficz.combataitweaks.CatDevHooks.capture?.missileWeaponId(this) ?: "",
     )
 }
 
@@ -923,9 +943,23 @@ private fun ShipAPI.capturePointDefense(): PointDefense? {
             fluxPerSecond = derived.sustainedFluxPerSecond,
             fuseRange = proximityFuse(w)?.first ?: 0f,
             fuseRadius = proximityFuse(w)?.second ?: 0f,
+            spawnType = spawnTypeOf(w),
+            ignoresFlares = if (w.hasAIHint(WeaponAPI.AIHints.IGNORES_FLARES)) 1 else 0,
         )
     }
     return if (list.isEmpty()) null else PointDefense(list, collisionRadius)
+}
+
+/** Weapon spec id -> its projectile spec's spawn type name ([SimWeapon.spawnType]), "" for none. */
+private val spawnTypeCache = HashMap<String, String>()
+
+private fun spawnTypeOf(w: WeaponAPI): String {
+    val id = w.spec?.weaponId ?: return ""
+    return spawnTypeCache.getOrPut(id) {
+        // missiles' specs are MissileSpecAPI (not a ProjectileSpecAPI): "" as for beams
+        val proj = w.spec.projectileSpec as? com.fs.starfarer.api.loading.ProjectileSpecAPI
+        runCatching { proj?.spawnType?.name }.getOrNull() ?: ""
+    }
 }
 
 /** Weapon spec id -> its projectile's proximity fuse (range, explosion radius), null: none ([SimWeapon.fuseRange]). */
@@ -942,6 +976,18 @@ private fun proximityFuse(w: WeaponAPI): Pair<Float, Float>? {
     return fuse
 }
 
+/**
+ * A burst beam in its charge-down: vanilla's burst tracker resets its elapsed-in-burst clock when the burst ends
+ * (trackers/E.java:76-81, RC7), so getBurstFireTimeRemaining() reads the full burst + charge-up again while isFiring()
+ * stays true until the charge is off (ship/A/void.java:867, 1012). Full time left with the beam dimmed below full
+ * brightness is the fade, not a new burst (brightness 0 with full time left: the first frame of firing).
+ */
+private fun burstBeamChargingDown(w: WeaponAPI): Boolean {
+    val spec = w.spec as? BeamWeaponSpecAPI ?: return false
+    val b = w.beams?.maxOfOrNull { it.brightness } ?: 0f
+    return w.burstFireTimeRemaining >= spec.burstDuration + spec.chargeupTime - 1e-4f && b > 0f && b < 1f
+}
+
 /** A DEM drone firing its payload beam: the remaining ticks, along its facing. */
 private fun captureDemDroneBeam(drone: ShipAPI, out: MutableList<InFlightShot>) {
     val payload = drone.allWeapons.find { it.slot.id == "WS 001" } ?: drone.allWeapons.firstOrNull() ?: return
@@ -952,7 +998,8 @@ private fun captureDemDroneBeam(drone: ShipAPI, out: MutableList<InFlightShot>) 
     val fading = payload.beams?.maxOfOrNull { it.brightness } ?: 0f
     val remaining = when {
         !payload.isBurstBeam -> 0.5f
-        payload.isFiring && payload.burstFireTimeRemaining > 0f -> payload.burstFireTimeRemaining + down / 3f
+        payload.isFiring && payload.burstFireTimeRemaining > 0f && !burstBeamChargingDown(payload) ->
+            payload.burstFireTimeRemaining + down / 3f
         else -> fading * fading * fading * down / 3f
     }
     if (remaining < 0.02f) return
