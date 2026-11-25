@@ -93,6 +93,38 @@ stage_devtools() {
     cp -- "$out" "$dstage/jars/CatDevTools.jar"
     DEPS+=("$dstage")
     echo "staged the dev mod $src in $dstage"
+    stage_decisionlog "$(dirname -- "$src")/decisionlog" "$@"
+}
+
+# The local PatchLib decision logger (cat_decisionlog, .devtools/decisionlog next to catdev; never published), built
+# against the CAT and dev mod jars just staged and staged next to them in $STAGE.decisionlog, with PatchLib enabled
+# explicitly (CAT names it too). Inert unless the game gets -Dcat.decisionlog=true (CAT_DECISIONLOG=true, java_args).
+stage_decisionlog() {
+    local src=$1 dstage out key cache
+    shift
+    [ -f "$src/mod_info.json" ] || { echo "no decision logger in $src: not staged"; return 0; }
+    dstage="$STAGE.decisionlog"; out="$STAGE.build/CatDecisionLog.jar"
+    key=$( { printf '%s\n' "$@"; sha1sum "$STAGE.build/CombatAITweaks.jar" "$STAGE.build/CatDevTools.jar" | cut -c1-40
+        find "$src/src" \( -name '*.kt' -o -name '*.java' \) -printf '%p %s %T@\n' | sort; } | sha1sum | cut -c1-16)
+    cache="$(dirname -- "$LIVE")/cat-jar-cache/decisionlog"
+    mkdir -p -- "$cache"
+    if [ -f "$cache/$key.jar" ]; then
+        cp -- "$cache/$key.jar" "$out" || return 1
+        echo "reused the decision logger jar built from these sources ($key)"
+    else
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$src/build-jar.ps1")" -OutJar "$(cygpath -w "$out")" \
+            -CatJar "$(cygpath -w "$STAGE.build/CombatAITweaks.jar")" -DevJar "$(cygpath -w "$STAGE.build/CatDevTools.jar")" \
+            -Project "$(cygpath -w "$PROJECT")" "$@" || return 1
+        rm -f -- "$cache"/*.jar
+        cp -- "$out" "$cache/$key.jar"
+    fi
+    rm -rf -- "$dstage"
+    mkdir -p -- "$dstage/jars"
+    cp -- "$src/mod_info.json" "$dstage/"
+    cp -r -- "$src/data" "$dstage/"
+    cp -- "$out" "$dstage/jars/CatDecisionLog.jar"
+    DEPS+=(patchlib "$dstage")
+    echo "staged the decision logger $src in $dstage (on with CAT_DECISIONLOG=true)"
 }
 
 # extra JVM arguments for the game, one per line. LAUNCH is base while the base save is made, checks for the run
@@ -101,6 +133,8 @@ stage_devtools() {
 #     printf '%s\n' "-Dmymod.switch=${SWITCHES:-on}"
 # }
 
+# CAT_DECISIONLOG=true turns on the PatchLib decision logger (cat_decisionlog, see stage_decisionlog: dlog_*.jsonl.gz in
+# the trace folder); CAT_DECISIONLOG_CATS picks its categories (-Dcat.decisionlog.cats, e.g. "-shot,-feat")
 # CAT_TRACE=false turns off the battle trace (saves/common/cat_trace/ in the work folder; the dev mod's, see stage_devtools)
 # CAT_FLIGHT=false turns off the flight recorder (the dev mod's too) (the battle summary, saves/common/cat_flight/<tag>_00_stats)
 # tunebattle: CAT_TUNE_SEEDS (comma separated), CAT_TUNE_MODES (cat,vanilla), CAT_TUNE_FP (per side),
@@ -117,7 +151,8 @@ java_args() {
         "-Dcat.tune.fp=${CAT_TUNE_FP:-60}" "-Dcat.tune.seconds=${CAT_TUNE_SECONDS:-240}" \
         "-Dcat.tune.slices=${CAT_TUNE_SLICES:-1}" "-Dcat.tune.speed=${CAT_TUNE_SPEED:-3}" \
         "-Dcat.tune.mix=${CAT_TUNE_MIX:-line}" "-Dcat.tune.dp=${CAT_TUNE_DP:-160}" "-Dcat.tune.mirror=${CAT_TUNE_MIRROR:-true}" \
-        ${CAT_TUNE_SPAWN:+"-Dcat.tune.spawn=$CAT_TUNE_SPAWN"}
+        ${CAT_TUNE_SPAWN:+"-Dcat.tune.spawn=$CAT_TUNE_SPAWN"} "-Dcat.decisionlog=${CAT_DECISIONLOG:-false}" \
+        ${CAT_DECISIONLOG_CATS:+"-Dcat.decisionlog.cats=$CAT_DECISIONLOG_CATS"}
     local s
     for s in ${CAT_TUNE_SET:-}; do printf '%s\n' "$s"; done
 }
