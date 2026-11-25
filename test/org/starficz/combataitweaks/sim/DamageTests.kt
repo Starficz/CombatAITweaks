@@ -1164,6 +1164,19 @@ private fun mirvAndDemTests() {
     relSim.launch(InFlightMissile(500f, 0f, -100f, 0f, 180f, 0f, 1, 1000f, 0f, DamageKind.HIGH_EXPLOSIVE, false, stdInfo, 1f, "P"))
     check(relSim.heavyCount(1000f, 0f, 3500f, 0f, 0f) == 0 && relSim.heavyCount(1000f, 0f, 3500f, -200f, 0f) == 1,
         "heavyCount: uses relative closing speed with target velocity")
+    // 7b) the kill volley's heavy count (OO0O.java:2753-2790): a guided missile only toward its AI target; a DEM past
+    // WAIT (DEMScript's AI, not a GuidedMissileAI) toward every ship of the other side; own-side no-FF missiles never
+    val volleySim = MissileSim(defense(id = "P", shieldOn = false), 0, still(10))
+    volleySim.launch(InFlightMissile(500f, 0f, -100f, 0f, 180f, 0f, 1, 4000f, 0f, DamageKind.ENERGY, true, demInfo, 1f, "P", demState = DemState.WAIT))
+    volleySim.launch(InFlightMissile(400f, 0f, -100f, 0f, 180f, 0f, 1, 4000f, 0f, DamageKind.ENERGY, true, demInfo, 2f, "P", demState = DemState.TURN_TO_TARGET))
+    check(volleySim.heavyCountFor("P", 0, 1000f, 0f, 3500f, 0f, 0f) == 2 && volleySim.heavyCountFor("Q", 0, 1000f, 0f, 3500f, 0f, 0f) == 1,
+        "heavyCountFor: a waiting DEM counts toward its target only, a triggered one toward any ship of the other side")
+    check(volleySim.heavyCountFor("R", 1, 1000f, 0f, 3500f, 0f, 0f) == 0, "heavyCountFor: no own-side missile without friendly fire")
+    val ffSim = MissileSim(defense(id = "P", shieldOn = false), 0, still(10))
+    ffSim.launch(InFlightMissile(500f, 0f, 100f, 0f, 0f, 0f, 1, 1000f, 0f, DamageKind.HIGH_EXPLOSIVE, false,
+        missileInfo(turn = 0f), 1f, null, friendlyFire = true))
+    check(ffSim.heavyCountFor("R", 1, 1000f, 0f, 3500f, 0f, 0f) == 1 && ffSim.heavyCountFor("Q", 0, 1000f, 0f, 3500f, 0f, 0f) == 1,
+        "heavyCountFor: an unguided friendly-fire rocket closing on a ship counts for either side")
 
     // 8) CIRCLE_TARGET curves around target instead of flying straight in (Hydra warheads)
     val circleInfo = MissileInfo(maxSpeed = 200f, acceleration = 400f, maxTurnRate = 200f, turnAcceleration = 800f,

@@ -908,7 +908,11 @@ class VanillaSim(
             for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) n += missileSims[mk].heavyCount(a.body.x, a.body.y, range, a.body.vx, a.body.vy)
             n
         }
-        missileHeavyAt = { a, range -> missileOfAgent[a.index]?.heavyCount(a.body.x, a.body.y, range, a.body.vx, a.body.vy) ?: 0 }
+        missileHeavyAt = { a, range ->
+            var n = 0
+            for (mk in missileSims.indices) n += missileSims[mk].heavyCountFor(a.id, a.owner, a.body.x, a.body.y, range, a.body.vx, a.body.vy)
+            n
+        }
         // CAT ships' targets; the oracle's paths (CAT ships on one fly it instead of steering)
         val catTl = Array(agents.size) { k -> if (agents[k].cat) catPaths?.get(agents[k].id) else null }
         val oraclePath = Array(agents.size) { k -> if (agents[k].cat) null else catPaths?.get(agents[k].id) }
@@ -1387,7 +1391,7 @@ class VanillaSim(
     internal var missileEtaAt: (Agent) -> Float = { Float.MAX_VALUE }
     /** Vanilla's heavy-missile count for a ship within a range ([MissileSim.heavyCount] over its side's missiles). */
     internal var missileHeavy: (Agent, Float) -> Int = { _, _ -> 0 }
-    /** Vanilla's heavy-missile count for a ship as a volley's target: only the missiles flying at that ship. */
+    /** Vanilla's heavy-missile count for a ship as a kill volley's target ([MissileSim.heavyCountFor] over every sim). */
     internal var missileHeavyAt: (Agent, Float) -> Int = { _, _ -> 0 }
 
     /**
