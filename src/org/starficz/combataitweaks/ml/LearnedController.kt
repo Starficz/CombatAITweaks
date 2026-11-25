@@ -160,6 +160,8 @@ class LearnedController(val shipId: String, val policy: MlPolicy?, val first: In
     private var last = -1
     /** Microseconds spent in features and policy (cost measurement), and decisions taken. */
     var nanos = 0L
+    /** Of [nanos]: the feature extraction alone. */
+    var featNanos = 0L
     var decisions = 0
 
     init { override.decide = { sim, a, t -> decide(sim, a, t) } }
@@ -169,6 +171,7 @@ class LearnedController(val shipId: String, val policy: MlPolicy?, val first: In
     private fun decide(sim: VanillaSim, a: Agent, time: Float) {
         val t0 = System.nanoTime()
         val x = fx.extract(sim, a, time, mem)
+        featNanos += System.nanoTime() - t0
         val n = MlActions.valid(sim, a, valid)
         var act = when {
             mem.decisions == 0 && first >= 0 -> first
