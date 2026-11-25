@@ -10,6 +10,7 @@ import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.criticalLapseRule
 import org.starficz.combataitweaks.sim.vanilla.dashFacingTolOf
 import org.starficz.combataitweaks.sim.vanilla.dashOrderFacing
+import org.starficz.combataitweaks.sim.vanilla.heavyMissileCounts
 import org.starficz.combataitweaks.sim.vanilla.derivedBurstDamage
 import org.starficz.combataitweaks.sim.vanilla.scanBurstDps
 import org.starficz.combataitweaks.sim.vanilla.volleyDamage
@@ -118,6 +119,14 @@ private fun dashFacingTests() {
     near(dashFacingTolOf(0f, false), 17.5f, 1e-4f, "dash facing: forward guns, 17.5 deg")
     near(dashFacingTolOf(10f, false), 17.5f, 1e-4f, "dash facing: a non-frigate within 11 deg is forward")
     near(dashFacingTolOf(10f, true), 30f, 1e-4f, "dash facing: a frigate past 5 deg is broadside, 30 deg")
+    // the burn drives' missile veto (OO0O.String): ship minus missile (dx, dy), facing 0 (+x); the missile 500 ahead
+    check(heavyMissileCounts(-500f, 0f, -300f, 0f, 750f, false, false, 0f, 900f), "missile veto: a closing 750-damage missile ahead")
+    check(!heavyMissileCounts(-500f, 0f, -300f, 0f, 150f, false, false, 0f, 900f), "missile veto: under 200 damage is ignored")
+    check(!heavyMissileCounts(-500f, 0f, -300f, 0f, 500f, true, false, 0f, 900f), "missile veto: fragmentation counts a third")
+    check(!heavyMissileCounts(-500f, 0f, 300f, 0f, 750f, false, false, 0f, 900f), "missile veto: one flying away is ignored")
+    check(heavyMissileCounts(-500f, 0f, 0f, 0f, 750f, false, true, 0f, 900f), "missile veto: a mine counts")
+    check(!heavyMissileCounts(500f, 0f, 300f, 0f, 750f, false, false, 0f, 900f), "missile veto: behind, outside the 210-deg arc")
+    check(!heavyMissileCounts(-1000f, 0f, -300f, 0f, 750f, false, false, 0f, 900f), "missile veto: beyond the range")
     near(dashFacingTolOf(-90f, false), 30f, 1e-4f, "dash facing: broadside guns, 30 deg")
     // A.java:229-232: the order location within 5 deg; an AVOID task never faces
     check(dashOrderFacing("CAPTURE", 4f), "dash order: within 5 deg faces it")
