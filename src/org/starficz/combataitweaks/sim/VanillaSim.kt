@@ -895,6 +895,10 @@ class VanillaSim(
             if (n > 0) liveAt = -1
             n
         }
+        missileLure = { own, x, y, range, chance, fid, i ->
+            for (mk in missileSims.indices) if (missileOwner[mk] == own)
+                missileSims[mk].lure(x, y, range, chance, fid, own, i) { id -> inputs.shooterById[id] }
+        }
         launchMine = { t, m -> missiles[t.id]?.launch(m); liveAt = -1 }
         incomingOf = { a -> queues[a.id] }
         // vanilla's missile-threat count for a ship: every hostile live missile (those flying at its side's ships)
@@ -1446,6 +1450,8 @@ class VanillaSim(
     internal var missileDamageNear: (Agent, Float) -> Float = { _, _ -> 0f }
     /** A flare cloud at (x, y) for side own ([MissileSim.decoy]); set by [run]. */
     internal var missileDecoy: (own: Int, x: Float, y: Float, reach: Float, p: Float, cloud: Int) -> Int = { _, _, _, _, _, _ -> 0 }
+    /** A flare's lure scan ([stepFlares]): owner, position, range, chance, flare id, step. */
+    internal var missileLure: (own: Int, x: Float, y: Float, range: Float, chance: Float, fid: Int, i: Int) -> Unit = { _, _, _, _, _, _, _ -> }
     /** The run's missile sims and the side each one's missiles fly at (CAT's shield rule, [catShield]); set by [run]. */
     internal var catMissileSims: Array<MissileSim> = emptyArray()
     /** The field's projectiles in flight ([ShotField], wired by [startShots]) and the incoming-damage scan's state. */

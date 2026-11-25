@@ -278,6 +278,8 @@ private fun ShipAPI.toShooter(): SimShooter? {
         fluxHistory = sampleFluxHistory(),
         idle = allWeapons.mapNotNull { captureIdleWeapon(it) },
         missileGuidance = stats.missileGuidance.modifiedValue,
+        pdIgnoresFlares = stats.dynamic.getValue(Stats.PD_IGNORES_FLARES, 0f),
+        eccmChance = stats.eccmChance.modifiedValue,
     )
 }
 
@@ -942,6 +944,7 @@ private fun ShipAPI.capturePointDefense(): PointDefense? {
             fuseRange = proximityFuse(w)?.first ?: 0f,
             fuseRadius = proximityFuse(w)?.second ?: 0f,
             spawnType = spawnTypeOf(w),
+            ignoresFlares = if (w.hasAIHint(WeaponAPI.AIHints.IGNORES_FLARES)) 1 else 0,
         )
     }
     return if (list.isEmpty()) null else PointDefense(list, collisionRadius)

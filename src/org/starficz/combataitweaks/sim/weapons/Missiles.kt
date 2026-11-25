@@ -196,6 +196,16 @@ class MissileSim(
         var radiusOffset = Float.NaN
         /** The last flare cloud it rolled against ([decoy]; 0: none). */
         var cloud = 0
+        /** The flare it chases ([lure]: its [FlareField.id]; -1 none), and the flares whose roll it failed (immune). */
+        var flare = -1
+        var immune: IntArray? = null
+        var nImmune = 0
+        fun immuneTo(fid: Int): Boolean { val im = immune ?: return false; for (q in 0 until nImmune) if (im[q] == fid) return true; return false }
+        fun addImmune(fid: Int) {
+            val im = immune ?: IntArray(4).also { immune = it }
+            if (nImmune == im.size) immune = im.copyOf(nImmune * 2)
+            immune!![nImmune++] = fid
+        }
         fun roll(): Float { rng = rng * 1103515245 + 12345; return ((rng ushr 8) and 0xFFFF) / 65535f }
         /** Per-missile rolls (seeded like [offset]): armed after flameout (Missile.java:242), its MIRV split range. */
         val armedFizzling = m.info.dudChance <= 0f || roll() > m.info.dudChance
@@ -311,12 +321,18 @@ class MissileSim(
         val dist = sqrt(dx * dx + dy * dy)
         val time = (i + 1) * DT
         val powered = f.flight <= info.maxFlightTime
+        // a lured missile flies at its flare (GuidedMissileAI.setTarget, FlareAI.java:63-64, RC7) while it lives; then its
+        // target is invalid and it re-acquires (the sim: its ship again)
+        val fl = shots?.pd?.flares
+        var fq = -1
+        if (f.flare >= 0 && fl != null) { fq = fl.indexOf(f.flare); if (fq < 0 || !fl.live(fq, time)) { f.flare = -1; fq = -1 } }
+        val x0 = f.x; val y0 = f.y
 
         val mirv = info.mirv
         // MirvAI checks the split while fizzling too (MirvAI.java:156-159, RC7; the sim used to need powered flight)
         // its split range rolled per missile (MirvAI.java:130); canSplitEarly: past 1 s and due to arrive within the
         // minimum time to split (:140-157)
-        if (mirv != null && (f.flight >= mirv.minTimeToSplit || (mirv.canSplitEarly && f.flight > 1f &&
+        if (fq < 0 && mirv != null && (f.flight >= mirv.minTimeToSplit || (mirv.canSplitEarly && f.flight > 1f &&
                 splitEta(f, mirv, dist, tx, ty, tvx, tvy) < mirv.minTimeToSplit - f.flight)) &&
             dist < f.splitRange + target.collisionRadius && facingWithinSplit(f, mirv, dx, dy, dist)) {
             split(f, mirv, i, tx, ty, queue, subShots)
@@ -331,10 +347,14 @@ class MissileSim(
                     dist - target.hitRadius < f.demTrigger) {
                     f.dem = DemState.TURN_TO_TARGET
                     false
+                } else if (fq >= 0) {
+                    val fx = fl!!.x[fq] - f.x; val fy = fl.y[fq] - f.y
+                    guided(f, powered, fl.x[fq], fl.y[fq], fl.vx[fq], fl.vy[fq], sqrt(fx * fx + fy * fy), time, i, dist)
                 } else guided(f, powered, tx, ty, tvx, tvy, dist, time, i)
             }
         }
         if (done) return true
+        if (fl != null && fl.n > 0 && !info.isMine && (info.dem == null || f.dem == DemState.WAIT) && hitsFlare(f, fl, x0, y0, time, powered)) return true
         if (pf != null) {
             if (m.hitpoints > 0f) {
                 val ax = (f.vx - f.pvx) / DT; val ay = (f.vy - f.pvy) / DT
@@ -628,7 +648,7 @@ class MissileSim(
                     1103515245 + 12345
                 if (((h ushr 8) and 0xFFFF) / 65535f < p) {
                     intercepted++
-                    audit?.missileEnd(f.m, FireAudit.Fate.PD)
+                    audit?.missileEnd(f.m, FireAudit.Fate.FLARE)
                     live[k] = live[live.size - 1]; live.removeAt(live.size - 1)
                     n++
                     continue
@@ -637,6 +657,56 @@ class MissileSim(
             k++
         }
         return n
+    }
+
+    /**
+     * A flare's lure scan (FlareAI.java:49-70 / SeekerFlareAI.java:77-97, RC7): every hostile guided missile (a
+     * GuidedMissileAI: not a rocket, mine or DEM) within [range] of (x, y) not immune to flare [fid] rolls [chance], and
+     * its source ship's ECCM chance against it; a hit makes the flare its target ([Flight.flare]), a miss immune to it.
+     * [own] is the flare's side, [i] the step (the rolls' seed with the missile's launch state and the roll salt).
+     */
+    fun lure(x: Float, y: Float, range: Float, chance: Float, fid: Int, own: Int, i: Int, shooterOf: (String) -> SimShooter?) {
+        for (k in live.indices) {
+            val f = live[k]
+            val info = f.m.info
+            if (!(f.flight >= 0f) || f.m.owner == own || info.isMine || info.dem != null || info.aiType == "ROCKET" ||
+                info.maxTurnRate <= 0f || f.immuneTo(fid)) continue
+            val dx = f.x - x; val dy = f.y - y
+            if (dx * dx + dy * dy > range * range) continue
+            var h = (java.lang.Float.floatToIntBits(f.m.x) * 31 + java.lang.Float.floatToIntBits(f.m.flightTime)) * 31 + fid
+            h = (h * 31 + i) * 31 + (rollSalt?.let { (it + 1) * 40503 } ?: 0)
+            h = h * 1103515245 + 12345
+            val r1 = ((h ushr 8) and 0xFFFF) / 65535f
+            h = h * 1103515245 + 12345
+            val r2 = ((h ushr 8) and 0xFFFF) / 65535f
+            if (r1 <= chance && !(eccmOf(shooterOf(f.m.sourceId)) > r2)) f.flare = fid else f.addImmune(fid)
+        }
+    }
+
+    /**
+     * Whether [f], moved this step from ([x0], [y0]), ran into a live hostile flare (D.java:63-80, RC7): a missile
+     * whose spec explodes on flares (all but a few; explodesWhenHittingFlares defaults true) is the damager: it ends
+     * there (fate FLARE) and the flare takes its damage. Unarmed missiles bump off (D.java:104-131); after flameout
+     * only one that still collides.
+     */
+    private fun hitsFlare(f: Flight, fl: FlareField, x0: Float, y0: Float, time: Float, powered: Boolean): Boolean {
+        val info = f.m.info
+        if (f.flight < info.armingTime || (!powered && !info.flameoutCollides)) return false
+        val mr = if (f.m.radius > 0f) f.m.radius else MISSILE_RADIUS
+        val sx = f.x - x0; val sy = f.y - y0
+        val s2 = sx * sx + sy * sy
+        for (k in 0 until fl.n) {
+            if (fl.owner[k] == f.m.owner || !fl.live(k, time)) continue
+            val r = mr + fl.radius[k]
+            val px = fl.x[k] - x0; val py = fl.y[k] - y0
+            val u = if (s2 > 1e-6f) ((px * sx + py * sy) / s2).coerceIn(0f, 1f) else 0f
+            val ex = px - sx * u; val ey = py - sy * u
+            if (ex * ex + ey * ey > r * r) continue
+            fl.hit(k, f.m.damage)
+            audit?.missileEnd(f.m, FireAudit.Fate.FLARE)
+            return true
+        }
+        return false
     }
 
     /**
@@ -1023,6 +1093,8 @@ class MissileSim(
 
     private fun guided(
         f: Flight, powered: Boolean, tx: Float, ty: Float, tvx: Float, tvy: Float, dist: Float, time: Float, i: Int,
+        /** Its distance to the target ship ([dist] unless it steers at a flare). */
+        shipDist: Float = dist,
     ): Boolean {
         val m = f.m
         val info = m.info
@@ -1030,7 +1102,7 @@ class MissileSim(
         if (!powered) {
             f.x += f.vx * DT; f.y += f.vy * DT
         } else {
-            val brake = if (m.targetId == null || targetPhased || info.aiType == "ROCKET") {
+            val brake = if (f.flare < 0 && (m.targetId == null || targetPhased) || info.aiType == "ROCKET") {
                 // RocketAI (and any missile without a target, or at a phased one): no steering, full thrust
                 dampTurn(f, info.turnAcceleration)
                 false
@@ -1048,10 +1120,10 @@ class MissileSim(
             audit?.missileEnd(m, FireAudit.Fate.BLOCKED); return true
         }
 
-        if (dist > target.hitRadius + MISSILE_RADIUS) return false
+        if (shipDist > target.hitRadius + MISSILE_RADIUS) return false
         // the collision is with the shield circle on the side it covers, else with the hull (the ellipse toward the
         // missile); the hit radius all round made rockets that cross a frigate's or a shield-down ship's flank hit
-        if (dist > (hitShape?.radius(f.x, f.y, i) ?: target.hitRadius) + (if (m.radius > 0f) m.radius else MISSILE_RADIUS)) return false
+        if (shipDist > (hitShape?.radius(f.x, f.y, i) ?: target.hitRadius) + (if (m.radius > 0f) m.radius else MISSILE_RADIUS)) return false
         if (f.flight < info.armingTime) return false
         var scale = 1f
         var soft = m.softFlux
@@ -1744,4 +1816,14 @@ internal class MissileScreen(
         }
         return pass
     }
+}
+
+/**
+ * A missile source's ECCM chance (Missile.getECCMChance, RC7: the source ship's eccm stat): captured, else 0.5 when its
+ * missile guidance shows ECCM Package (+1), else 0.
+ */
+internal fun eccmOf(sh: SimShooter?): Float {
+    if (sh == null) return 0f
+    if (sh.eccmChance >= 0f) return sh.eccmChance
+    return if (sh.missileGuidance >= 1f) 0.5f else 0f
 }

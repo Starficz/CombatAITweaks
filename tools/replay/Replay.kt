@@ -1208,6 +1208,8 @@ fun main(args: Array<String>) {
     val only = System.getenv("REPLAY_MODELS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
     val models = if (only == null) allModels else allModels.filter { it.name in only }
     // REPLAY_AUDIT=<dir>: the per-shot fire audit of the v-oracle-all model as CSVs there (REPLAY_AUDIT_MODEL to pick another)
+    val replayTune = (System.getenv("REPLAY_TUNE") ?: "").trim().split(Regex("\\s+")).mapNotNull { pr ->
+        pr.substringAfter('=', "").toFloatOrNull()?.let { pr.substringBefore('=') to it } }
     val auditWriter = System.getenv("REPLAY_AUDIT")?.takeIf { it.isNotBlank() }?.let { AuditWriter(File(it)) }
     if (auditWriter != null) {
         val am = System.getenv("REPLAY_AUDIT_MODEL") ?: "v-oracle-all"
@@ -1263,6 +1265,8 @@ fun main(args: Array<String>) {
             // the snapshot's game ran under its own tuning: every model's sims run under it (VanillaSim.run applied it
             // per sim until the dev split; an older snapshot without settings keeps the last one's, as it did)
             if (s.settings.isNotEmpty()) Tuning.apply(s.settings)
+            // REPLAY_TUNE="key=value ...": overrides over the snapshot's own tuning (a knob the capture recorded)
+            for ((k, v) in replayTune) Tuning.set(k, v)
             val forecasts = models.associate { m ->
                 val c0 = cpu.currentThreadCpuTime; val w0 = System.nanoTime()
                 if (m.name.startsWith("vanilla-decide")) decideBegin()

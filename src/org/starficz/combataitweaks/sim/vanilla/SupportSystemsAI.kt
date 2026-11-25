@@ -316,7 +316,8 @@ private fun VanillaSim.startCloud(a: Agent, s: SupportSystem, time: Float, spec:
     val c = kotlin.math.cos(a.body.facing * DEG_TO_RAD); val sn = kotlin.math.sin(a.body.facing * DEG_TO_RAD)
     val fwd = s.info.slotForward.firstOrNull() ?: 0f; val side = s.info.slotSide.firstOrNull() ?: 0f
     launchFlares(FlareKind.of(s.info.id), a.owner, a.body.x + fwd * c - side * sn, a.body.y + fwd * sn + side * c,
-        a.body.vx, a.body.vy, a.body.facing, s.info.slotAngles, spec.flares, time, spec.life, -1, 0f, a.id + "@" + s.stamp)
+        a.body.vx, a.body.vy, a.body.facing, s.info.slotAngles, spec.flares, time, spec.life, -1, 0f, a.id + "@" + s.stamp,
+        spec.chance, spec.effectRange)
 }
 
 /**
@@ -325,6 +326,8 @@ private fun VanillaSim.startCloud(a: Agent, s: SupportSystem, time: Float, spec:
  * and is decoyed with 1 - (1 - chance)^flares ([MissileSim.decoy]). Simplified: the flares stay around the ship.
  */
 private fun VanillaSim.flareCloud(own: Int, x: Float, y: Float, radius: Float, s: SupportSystem, time: Float) {
+    // with flares on the field, each flare lures missiles itself (FlareAI: [stepFlares], [MissileSim.lure])
+    if (org.starficz.combataitweaks.config.Tuning.pdFlares != 0f) return
     if (s.effectUntil < 0f || time >= s.effectUntil) return
     val spec = s.flare ?: return
     val p = 1f - (1f - spec.chance).pow(spec.flares)
@@ -335,12 +338,12 @@ private fun VanillaSim.flareCloud(own: Int, x: Float, y: Float, radius: Float, s
 /**
  * A fighter's flares (flarelauncher_fighter / _single, AI type FLARE_JAMMER: RC7 ai/system/_c72.java:38-80): ready,
  * with an enemy ship within 1,000 whose shield (or hull) edge + 75 is 50 to 400 away, it launches its flares there;
- * then the cloud ([flareCloud]) follows it.
+ * its flares orbit that ship and lure no missiles (FlareJammerAI).
  */
 internal fun VanillaSim.fighterFlares(f: Fighter, s: SupportSystem, time: Float) {
     if (f.dead) return
     s.regen(DT)
-    flareCloud(f.ship.owner, f.body.x, f.body.y, f.ship.collisionRadius, s, time)
+    // no cloud: FlareJammerAI lures no missiles (FlareJammerAI.java:45-89, RC7; only FlareAI and SeekerFlareAI do)
     if (time < s.nextEval) return
     s.nextEval = time + 0.25f + 0.25f * (rnd(f.ship.id + (time * 8f).toInt()))
     if (!s.ready(time)) return

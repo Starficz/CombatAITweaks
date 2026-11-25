@@ -23,14 +23,18 @@ import org.starficz.combataitweaks.sim.vanilla.rnd
  * (it orbits a ship) or FLARE / FLARE_SEEKER (it spins about where it was let go: the sim holds it there).
  */
 internal class FlareKind(val radius: Float, val hp: Float, val maxSpeed: Float, val launchSpeed: Float, val accel: Float,
-                         val burstDelay: Float, val spread: Float, val jammer: Boolean) {
+                         val burstDelay: Float, val spread: Float, val jammer: Boolean, val lureChance: Float = 0f,
+                         val lureRange: Float = 0f) {
     companion object {
-        /** flarelauncher_fighter / _single: flarelauncher2 / 21 -> flare_fighter. */
+        /** flarelauncher_fighter / _single: flarelauncher2 / 21 -> flare_fighter (FlareJammerAI: it lures nothing). */
         val FIGHTER = FlareKind(5f, 500f, 200f, 100f, 750f, 0.4f, 30f, true)
-        /** flarelauncher: flarelauncher1 -> flare_standard. */
-        val STANDARD = FlareKind(7f, 1f, 150f, 300f, 150f, 0.1f, 60f, false)
-        /** flarelauncher_active: flarelauncher3 -> flare_seeker. */
-        val SEEKER = FlareKind(11f, 1f, 400f, 200f, 650f, 0.1f, 90f, false)
+        /** flarelauncher: flarelauncher1 -> flare_standard (FlareAI: effectChance 0.1 within effectRange 300). */
+        val STANDARD = FlareKind(7f, 1f, 150f, 300f, 150f, 0.1f, 60f, false, 0.1f, 300f)
+        /** flarelauncher_active: flarelauncher3 -> flare_seeker (SeekerFlareAI: 0.3 within 300). */
+        val SEEKER = FlareKind(11f, 1f, 400f, 200f, 650f, 0.1f, 90f, false, 0.3f, 300f)
+        /** FlareAI's IntervalTracker(0.05, 0.1): its lure scans' interval (FlareAI.java:20, RC7). */
+        const val SCAN_MIN = 0.05f
+        const val SCAN_MAX = 0.1f
         /** Every flare .proj's flameoutTime: still a PD target through it (capture15: picks up to 6 s of age). */
         const val FLAMEOUT = 1f
         /** FlareJammerAI: its orbit ring, the target's shield (or hull) radius + 75, and the band it turns in (100). */
@@ -69,9 +73,20 @@ class FlareField internal constructor() {
     var ring = FloatArray(0); var side = FloatArray(0)
     var owner = IntArray(0); var target = IntArray(0)
     var jammer = BooleanArray(0)
+    /** A stable id per flare (indices move in [compact]): what a lured missile chases ([MissileSim.lure]). */
+    var id = IntArray(0)
+    /** FlareAI's lure: its chance and range (0: it lures nothing, FlareJammerAI), and its next scan's time. */
+    var lureChance = FloatArray(0); var lureRange = FloatArray(0); var nextScan = FloatArray(0)
+    private var nextId = 0
     internal var tracks = arrayOfNulls<ArrayList<PdFire.Track>>(0)
 
-    fun clear() { n = 0; java.util.Arrays.fill(tracks, null) }
+    fun clear() { n = 0; nextId = 0; java.util.Arrays.fill(tracks, null) }
+
+    /** The index of the flare with id [fid], or -1 (gone). */
+    fun indexOf(fid: Int): Int {
+        for (k in 0 until n) if (id[k] == fid) return k
+        return -1
+    }
 
     private fun grow() {
         val c = max(16, cap * 2)
@@ -79,6 +94,7 @@ class FlareField internal constructor() {
         tEnd = tEnd.copyOf(c); hp = hp.copyOf(c); radius = radius.copyOf(c); maxV = maxV.copyOf(c); acc = acc.copyOf(c)
         ring = ring.copyOf(c); side = side.copyOf(c); owner = owner.copyOf(c); target = target.copyOf(c)
         jammer = jammer.copyOf(c); tracks = tracks.copyOf(c)
+        id = id.copyOf(c); lureChance = lureChance.copyOf(c); lureRange = lureRange.copyOf(c); nextScan = nextScan.copyOf(c)
         cap = c
     }
 
@@ -88,7 +104,8 @@ class FlareField internal constructor() {
      * (-1 none) and [ringR] that target's ring radius; [roll] in [0, 1) its turn side.
      */
     internal fun launch(kind: FlareKind, own: Int, px: Float, py: Float, ux: Float, uy: Float, angle: Float, time: Float,
-                        life: Float, tgt: Int, ringR: Float, roll: Float) {
+                        life: Float, tgt: Int, ringR: Float, roll: Float, chance: Float = kind.lureChance,
+                        range: Float = kind.lureRange) {
         if (life <= 0f) return
         if (n == cap) grow()
         val k = n++
@@ -98,6 +115,11 @@ class FlareField internal constructor() {
         hp[k] = kind.hp; radius[k] = kind.radius; maxV[k] = kind.maxSpeed; acc[k] = kind.accel
         ring[k] = ringR; side[k] = if (roll < 0.5f) -1f else 1f
         owner[k] = own; target[k] = tgt; jammer[k] = kind.jammer; tracks[k] = null
+        lure(k, if (kind.jammer) 0f else chance, range, time + FlareKind.SCAN_MIN + (FlareKind.SCAN_MAX - FlareKind.SCAN_MIN) * roll)
+    }
+
+    private fun lure(k: Int, chance: Float, range: Float, scan: Float) {
+        id[k] = nextId++; lureChance[k] = chance; lureRange[k] = range; nextScan[k] = scan
     }
 
     /**
@@ -119,6 +141,8 @@ class FlareField internal constructor() {
         maxV[k] = if (f.maxSpeed > 0f) f.maxSpeed else kind.maxSpeed; acc[k] = if (f.accel > 0f) f.accel else kind.accel
         ring[k] = ringR; side[k] = if (roll < 0.5f) -1f else 1f
         owner[k] = f.owner; target[k] = tgt; jammer[k] = f.jammer; tracks[k] = null
+        lure(k, if (f.jammer) 0f else kind.lureChance, kind.lureRange,
+            FlareKind.SCAN_MIN + (FlareKind.SCAN_MAX - FlareKind.SCAN_MIN) * roll)
     }
 
     /** Whether flare [k] is out at [time] (launched, not burnt out, not shot down). */
@@ -137,6 +161,7 @@ class FlareField internal constructor() {
                 x[k] = x[l]; y[k] = y[l]; vx[k] = vx[l]; vy[k] = vy[l]; t0[k] = t0[l]; tPow[k] = tPow[l]; tEnd[k] = tEnd[l]
                 hp[k] = hp[l]; radius[k] = radius[l]; maxV[k] = maxV[l]; acc[k] = acc[l]; ring[k] = ring[l]; side[k] = side[l]
                 owner[k] = owner[l]; target[k] = target[l]; jammer[k] = jammer[l]; tracks[k] = tracks[l]
+                id[k] = id[l]; lureChance[k] = lureChance[l]; lureRange[k] = lureRange[l]; nextScan[k] = nextScan[l]
             }
             tracks[l] = null
             n = l
@@ -194,6 +219,11 @@ internal fun VanillaSim.stepFlares(i: Int, fleets: Array<PdFleet?>) {
             fl.x[k] += fl.vx[k] * DT; fl.y[k] += fl.vy[k] * DT
         } else fl.fly(k, 0f, 0f, false)
         if (fl.hp[k] <= 0f || time > fl.tEnd[k]) continue
+        // FlareAI / SeekerFlareAI while powered: every 0.05-0.1 s it lures the hostile guided missiles near it
+        if (fl.lureChance[k] > 0f && time <= fl.tPow[k] && time >= fl.nextScan[k]) {
+            fl.nextScan[k] = time + FlareKind.SCAN_MIN + (FlareKind.SCAN_MAX - FlareKind.SCAN_MIN) * rnd("fs${fl.id[k]}#$i")
+            missileLure(fl.owner[k], fl.x[k], fl.y[k], fl.lureRange[k], fl.lureChance[k], fl.id[k], i)
+        }
         val fleet = fleets.getOrNull(1 - fl.owner[k]) ?: continue
         val ax = (fl.vx[k] - pvx) / DT; val ay = (fl.vy[k] - pvy) / DT
         val act = fleet.engage(fl.tracks[k], i, fl.x[k], fl.y[k], fl.vx[k], fl.vy[k], ax, ay, fl.hp[k], fl.radius[k], flare = true)
@@ -213,7 +243,7 @@ internal fun VanillaSim.stepFlares(i: Int, fleets: Array<PdFleet?>) {
  */
 internal fun VanillaSim.launchFlares(kind: FlareKind, own: Int, px: Float, py: Float, ux: Float, uy: Float, angle: Float,
                                      angles: FloatArray, count: Int, time: Float, life: Float, tgt: Int, ringR: Float,
-                                     seed: String) {
+                                     seed: String, chance: Float = kind.lureChance, range: Float = kind.lureRange) {
     if (org.starficz.combataitweaks.config.Tuning.pdFlares == 0f) return
     val fl = shotField.pd.flares
     for (q in 0 until count) {
@@ -221,7 +251,7 @@ internal fun VanillaSim.launchFlares(kind: FlareKind, own: Int, px: Float, py: F
         val u = rnd("$seed#f$q")
         val base = if (angles.isEmpty()) angle else angle + angles[q % angles.size]
         fl.launch(kind, own, px + ux * dt, py + uy * dt, ux, uy, base + (u - 0.5f) * kind.spread, time + dt, life, tgt,
-            ringR, rnd("$seed#s$q"))
+            ringR, rnd("$seed#s$q"), chance, range)
     }
 }
 
