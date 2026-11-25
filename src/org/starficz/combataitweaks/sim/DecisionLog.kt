@@ -16,6 +16,35 @@ object DecisionLog {
     @JvmField var every = 5
     /** Stop sampling after this many seconds of the run. */
     @JvmField var until = 3f
+    /** Also every threat evaluation's entries (kind "the"; REPLAY_DECIDE_THREATS=1): for the entry-by-entry diff. */
+    @JvmField var threats = System.getenv("REPLAY_DECIDE_THREATS") == "1"
+}
+
+/**
+ * [a]'s threat evaluation just ran: every enemy entry it computed (ship within 10,000: id, weight, in-reach weight,
+ * reach, passive, hit; fighter within 3,000: id, weight, passive), as the real log's `the` records list them.
+ */
+internal fun VanillaSim.decisionThreats(a: Agent, time: Float, vs: org.starficz.combataitweaks.sim.vanilla.VsState) {
+    val sb = DecisionLog.out ?: return
+    if (!DecisionLog.threats || a.cat || !a.aiOn || time > DecisionLog.until) return
+    fun r(v: Float) = Math.round(v * 1000f) / 1000f
+    sb.append("{\"id\":\"").append(a.id).append("\",\"t\":").append(Math.round(time * 100f) / 100f).append(",\"k\":\"the\",\"e\":[")
+    var first = true
+    for (e in agents) {
+        if (!vs.computed[e.index]) continue
+        if (!first) sb.append(','); first = false
+        sb.append("[\"").append(e.id).append("\",").append(r(vs.w[e.index])).append(',').append(r(vs.inReach[e.index]))
+            .append(',').append(r(vs.reach[e.index])).append(',').append(if (vs.passive[e.index]) 1 else 0)
+            .append(',').append(r(vs.hit[e.index])).append(",0,").append(r(dist(a, e))).append(']')
+    }
+    for (fk in fighterList.indices) {
+        if (fk >= vs.fComputed.size || !vs.fComputed[fk]) continue
+        if (!first) sb.append(','); first = false
+        val f = fighterList[fk]
+        sb.append("[\"").append(f.id).append("\",").append(r(vs.fw[fk])).append(",0,").append(r(vs.fReach[fk])).append(',')
+            .append(if (vs.fPassive[fk]) 1 else 0).append(",0,1,").append(r(length(f.body.x - a.body.x, f.body.y - a.body.y))).append(']')
+    }
+    sb.append("]}\n")
 }
 
 /** The decision state of every vanilla ship now, as sample kind "S" (step loop, every [DecisionLog.every] steps). */

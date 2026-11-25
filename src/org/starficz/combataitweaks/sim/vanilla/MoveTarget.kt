@@ -84,7 +84,7 @@ internal fun VanillaSim.hullLevelOf(t: Tgt): Float =
 
 /** [t]'s threat to [a] ([enemyThreat]; a fighter: its entry's aimed weight, [fighterEntry]). */
 internal fun VanillaSim.enemyThreat(a: Agent, t: Tgt, d: Float, time: Float): Float =
-    t.agent?.let { enemyThreat(a, it, d, time) } ?: kotlin.math.abs(fighterEntry(a, t.fighter!!.index))
+    t.agent?.let { enemyThreat(a, it, d, time) } ?: kotlin.math.abs(fighterEntry(a, t.fighter!!.index, time))
 
 /** [bearingRate] to a ship. */
 internal fun VanillaSim.bearingRate(a: Agent, e: Agent): Float = bearingRate(a, tgt(a, e))

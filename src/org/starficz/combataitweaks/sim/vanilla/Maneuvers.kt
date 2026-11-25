@@ -945,16 +945,21 @@ internal fun VanillaSim.inDanger(a: Agent, time: Float): Boolean {
     val over = a.overloadLeft() > 2f || (a.venting() && a.ventLeft() > 2f)
     val vs = vsOf(a)
     threatEval(a, time)
-    val p = vs.primary
+    // the heaviest entry, a fighter's too (_c57.Ò00000)
+    val p = vs.primaryCode
     var d = over || (lowHull && (flux >= 0.8f || !st.shieldUp)) ||
-        (shield && !st.shieldUp && time >= a.safeVentUntil && p >= 0) || (!shield && flux > 0.95f)
-    if (!d || p < 0) return false
+        (shield && !st.shieldUp && time >= a.safeVentUntil && p != -1) || (!shield && flux > 0.95f)
+    if (!d || p == -1) return false
     if (!vs.hasIncoming && !(vs.threatLevel() > 0.05f && !vs.allPassiveA)) return false
     if (def.shield == ShieldKind.FRONT && (def.armor?.rating ?: 0f) <= 50f * a.ord()) return false
     if (a.phased) return false
     // (isReallyPhaseShip: a damper "phase" ship such as the Vanguard is not one; older snapshots: isPhaseShip)
     if ((a.ship.reallyPhaseShip ?: a.ship.isPhaseShip) && flux < 0.85f) return false
     if (!shield && !a.ship.isPhaseShip && !a.strafeRoll) return false
+    if (p < -1) {
+        val f = fighterList[-2 - p]
+        return length(f.body.x - a.body.x, f.body.y - a.body.y) + a.ship.collisionRadius + f.ship.collisionRadius <= vs.fReach[-2 - p]
+    }
     val e = agents[p]
     return dist(a, e) + a.ship.collisionRadius + e.ship.collisionRadius <= vs.reach[p]
 }
@@ -1287,7 +1292,7 @@ internal fun VanillaSim.shieldCovers(a: Agent, t: Tgt, time: Float): Boolean {
         val dx = f.body.x - a.body.x; val dy = f.body.y - a.body.y
         if (length(dx, dy) > 3000f) continue
         if (fighterReach(a, fk) + a.ship.collisionRadius + f.ship.collisionRadius + 500f < dT) continue
-        val w = fighterEntry(a, fk)
+        val w = fighterEntry(a, fk, time)
         // a fighter's entry is active when negative ([fighterEntry]); a passive one is skipped
         if (w >= 0f || -w <= best) continue
         val b = angleOf(dx, dy)
@@ -1889,8 +1894,9 @@ private fun VanillaSim.stalled(a: Agent, time: Float, h: Int, t: Tgt?) {
 /** Seconds from deployment until a ship's statistics hold their 20 samples (one per ~1 s). */
 private const val STAT_HISTORY_FULL = 20f
 
+/** Misc.getSizeNum (Misc.java:1333-1349): capital 5, cruiser 3, destroyer 2, else 1. */
 internal fun VanillaSim.sizeNum(e: Agent) = when (e.ship.hullClass) {
-    HullClass.CAPITAL -> 4f; HullClass.CRUISER -> 3f; HullClass.DESTROYER -> 2f; else -> 1f
+    HullClass.CAPITAL -> 5f; HullClass.CRUISER -> 3f; HullClass.DESTROYER -> 2f; else -> 1f
 }
 
 /** Closing speed of [e] on [a] (positive: approaching). */
