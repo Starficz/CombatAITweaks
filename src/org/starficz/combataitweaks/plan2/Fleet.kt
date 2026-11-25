@@ -268,10 +268,10 @@ class Calibration {
                 val r = v.second - n.second; val f = p.simLost[id] ?: 0f
                 if (!r.isFinite() || !f.isFinite()) continue
                 // a ship can show more points later than before (armor or hull restored): no negative loss
-                val real = max(0f, r)
-                if (f < V4Tuning.v4CalMinLoss && real < V4Tuning.v4CalMinLoss) continue
-                samples += floatArrayOf(p.time, v.first.toFloat(), real, f, p.scale[v.first])
-                logs[v.first] += ln((real + 1.0) / (f + 1.0))
+                val real = max(0f, r); val sim = max(0f, f)
+                if (sim < V4Tuning.v4CalMinLoss && real < V4Tuning.v4CalMinLoss) continue
+                samples += floatArrayOf(p.time, v.first.toFloat(), real, sim, p.scale[v.first])
+                logs[v.first] += ln((real + 1.0) / (sim + 1.0))
             }
             for (side in 0..1) {
                 if (logs[side].isEmpty()) continue
