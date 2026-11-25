@@ -770,7 +770,7 @@ private fun VanillaSim.phaseChoose(a: Agent, vs: VsState, ph: PhaseInfo, st: Def
  * ([evalDrop]), DO_NOT_USE_FLUX, and the omni / front rules. A dropped shield can't come back for 0.35 s (its OUT
  * state; the AI raises only an idle shield).
  */
-internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<Hit>?) {
+internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<Hit>?, stepSpan: Int = 1) {
     val st = a.stepper ?: return
     val def = a.def ?: return
     threatEval(a, time)
@@ -800,7 +800,7 @@ internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<
         if (def.shield == ShieldKind.OMNI) vs.fluxHoldT = 0f else vs.frontFluxT = 0f
         return
     }
-    if (def.shield == ShieldKind.OMNI) omniShieldAi(a, vs, time, on) else frontShieldAi(a, vs, time, on)
+    if (def.shield == ShieldKind.OMNI) omniShieldAi(a, vs, time, on, stepSpan) else frontShieldAi(a, vs, time, on, stepSpan)
 }
 
 /**
@@ -826,7 +826,7 @@ internal class MissileDirScan : LiveMissileVisitor {
     private val out = FloatArray(2)
 
     fun scan(sim: VanillaSim, a: Agent, time: Float, step: Int): Float {
-        if (this.step == step) return dir
+        if (this.step >= 0 && step - this.step < 2) return dir
         this.step = step
         val acc = 0.5f * (a.baseLim.acceleration + a.baseLim.deceleration)
         tLook = if (acc > 0f) min(5f, a.baseLim.maxSpeed / acc) else 5f
@@ -835,7 +835,25 @@ internal class MissileDirScan : LiveMissileVisitor {
         best = 0f; bestDir = Float.NaN
         val wasAny = any
         any = false
-        sim.forEachHostileMissile(a, this)
+        val ams = sim.activeMissiles
+        val aOwn = a.owner
+        if (ams != null && aOwn in 0..1) {
+            val n = ams.bySideN[aOwn]
+            if (n > 0) {
+                val list = ams.bySide[aOwn]
+                val pad = r + 1251f
+                for (k in 0 until n) list[k]!!.forEachLiveNear(x, y, pad, this, includeMines = false)
+            }
+        } else {
+            val sims = sim.catMissileSims
+            if (sims.isNotEmpty()) {
+                val owners = sim.catMissileOwner
+                val pad = r + 1251f
+                for (mk in sims.indices) if (owners[mk] == aOwn) sims[mk].forEachLiveNear(x, y, pad, this, includeMines = false)
+            } else {
+                sim.forEachHostileMissile(a, this)
+            }
+        }
         prevAny = wasAny
         if (best > 0f) { dir = bestDir; setAt = time } else if (time - setAt > tLook * 0.25f) dir = Float.NaN
         return dir
@@ -864,14 +882,16 @@ internal class MissileDirScan : LiveMissileVisitor {
 internal fun missileDirScore(dx: Float, dy: Float, rvx: Float, rvy: Float, shipR: Float, missileR: Float, damage: Float,
                              maxSpeed: Float, etaMod: Float, front: Boolean, tLook: Float, out: FloatArray) {
     out[0] = -1f; out[1] = 0f
+    var contact = shipR + missileR
+    val maxD = contact + 1250f
+    if (abs(dx) > maxD + 1f || abs(dy) > maxD + 1f) return
     val d = kotlin.math.sqrt(dx * dx + dy * dy)
+    if (d > maxD) return
     val sp = max(maxSpeed, 50f)
     var edge = d - shipR
     if (etaMod < 0f) edge += etaMod * sp * 1.5f
     if (front && edge < 2000f) edge *= 0.25f
     if (edge > damage) return
-    var contact = shipR + missileR
-    if (d > contact + 1250f) return
     val closing = if (d > 1e-3f) (rvx * dx + rvy * dy) / d else 0f
     val dem = etaMod < 0f
     var eta = if (closing > 0f) max(0f, d - shipR) / closing else Float.MAX_VALUE
@@ -927,7 +947,7 @@ private fun activeArc(a: Agent): Float = a.stepper?.activeArc ?: 0f
  * missile coming); low hull (< 150 x ord) with a signal keeps it up; a shield more than (arc + 120) / 2 off the aim
  * point drops and comes back snapped to it.
  */
-private fun VanillaSim.omniShieldAi(a: Agent, vs: VsState, time: Float, on: Boolean) {
+private fun VanillaSim.omniShieldAi(a: Agent, vs: VsState, time: Float, on: Boolean, stepSpan: Int) {
     val st = a.stepper ?: return
     val def = a.def ?: return
     // KEEP_SHIELDS_ON: an up shield stays up through these rules (J.java:73-76, :97, :284)
@@ -942,7 +962,7 @@ private fun VanillaSim.omniShieldAi(a: Agent, vs: VsState, time: Float, on: Bool
     var wantUp = signal && !vs.drop
     var conserve = false
     if (a.flux() > 0.5f) {
-        vs.fluxHoldT += DT * a.tm()
+        vs.fluxHoldT += DT * stepSpan * a.tm()
         val lim = if (md.isNaN()) 0.2f else 0.1f
         if (aim >= 0 && st.maxFlux - st.flux < st.maxFlux * lim && vs.fluxHoldT > a.ord()) { wantUp = false; conserve = true }
     } else vs.fluxHoldT = 0f
@@ -1002,10 +1022,10 @@ private fun VanillaSim.aimShipOf(a: Agent, vs: VsState): Int {
  * time + 1 s, damage in the last 0.5 s or a missile coming (seen from 10 x its radius), down 0.5 s after the last;
  * not raised under 20 % free flux unless the hull is under 50 x ord; above 0.5 flux 3 s with nothing active it drops.
  */
-private fun VanillaSim.frontShieldAi(a: Agent, vs: VsState, time: Float, on: Boolean) {
+private fun VanillaSim.frontShieldAi(a: Agent, vs: VsState, time: Float, on: Boolean, stepSpan: Int) {
     val st = a.stepper ?: return
     val def = a.def ?: return
-    val dt = DT * a.tm()
+    val dt = DT * stepSpan * a.tm()
     if (on && time < vs.keepShieldsUntil) return
     if (on) vs.onT += dt else vs.onT = 0f
     if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { dbgWhy(a, "dnuf"); if (on) shieldOff(a, vs, time, "dnuf"); return }
@@ -1135,7 +1155,7 @@ internal fun bleedDecision(safe: Boolean, fluxUp: Boolean, backing: Float, range
 internal fun VanillaSim.evalDrop(a: Agent, time: Float, incoming: PriorityQueue<Hit>?): Boolean {
     val vs = vsOf(a)
     if (time < vs.nextDropEval) return vs.drop
-    vs.nextDropEval = time + 0.05f + 0.05f * roll01(a, time, 12)
+    vs.nextDropEval = time + 0.25f + 0.10f * roll01(a, time, 12)
     vs.drop = false
     val st = a.stepper ?: return false
     val def = a.def ?: return false
@@ -1160,7 +1180,9 @@ internal fun VanillaSim.evalDrop(a: Agent, time: Float, incoming: PriorityQueue<
     val rating = def.armor?.rating ?: 0f
     val armor = armorToward(a, facing, arc)
     vs.clearScan()
-    val big = projScan(a, vs, incoming, time, facing, arc, 1e5f, SCAN_SHIELD)
+    // Exact fast path: ownEval just ran a 360-deg scan at this exact timestamp and found zero incoming ordnance
+    val big = if (vs.evalTime == time && !vs.hasIncoming) { vs.scanAny = false; 0f }
+        else projScan(a, vs, incoming, time, facing, arc, 1e5f, SCAN_SHIELD)
     vs.hasIncomingShield = vs.scanAny
     if ((big > rating * 0.5f && big > st.hull * 0.25f) || big > rating * 4f) { vs.bigInArc = true; return false }
     vs.bigInArc = false
@@ -1363,9 +1385,15 @@ private fun VanillaSim.catSeenFire(a: Agent, time: Float, window: Float, incomin
     if (head != null && head.time < time + window) return true
     val r = a.ship.collisionRadius + Tuning.threatPad
     if (org.starficz.combataitweaks.sim.SimDebug.strayShots && strayShot(a, time, window, r)) return true
-    val ms = catMissileSims
-    val mo = catMissileOwner
-    for (k in ms.indices) if (mo[k] == a.owner && ms[k].anyNear(a.body.x, a.body.y, window, r)) return true
+    val ams = activeMissiles
+    if (ams != null && a.owner in 0..1) {
+        val list = ams.bySide[a.owner]; val n = ams.bySideN[a.owner]
+        for (k in 0 until n) if (list[k]!!.anyNear(a.body.x, a.body.y, window, r)) return true
+    } else {
+        val ms = catMissileSims
+        val mo = catMissileOwner
+        for (k in ms.indices) if (mo[k] == a.owner && ms[k].anyNear(a.body.x, a.body.y, window, r)) return true
+    }
     val b = a.body
     for (k in shots.indices) {
         val info = shotInfo[k]
@@ -1409,18 +1437,25 @@ internal fun VanillaSim.omniAim(a: Agent, time: Float, step: Int): Float {
     val def = a.def!!
     val st = a.stepper
     val vs = vsOf(a)
-    threatEval(a, time)
     if (vs.rel.isNaN()) vs.rel = if (a.omniNow.isNaN()) def.shieldOffset else shortestRotation(a.body.facing, a.omniNow)
     val on = st?.shieldUp == true
-    val md = omniMissileDir(a, vs, time)
-    val aim = aimShipOf(a, vs)
-    var desired = Float.NaN
-    if (md.isNaN() || (!vs.bigInArc && vs.underThreat())) {
-        if (aim >= 0) desired = leanedAim(a, vs, aim, activeArc(a))
-        else if (!md.isNaN()) desired = md
-        else if (on) desired = nearestWithin(a, 1000f)
-    } else desired = md
-    vs.desired = desired
+    val desired: Float
+    if (step > 0 && vs.omniAimed && ((step + a.index) and 1) != 0) {
+        desired = vs.desired
+    } else {
+        threatEval(a, time)
+        val md = omniMissileDir(a, vs, time)
+        val aim = aimShipOf(a, vs)
+        var d = Float.NaN
+        if (md.isNaN() || (!vs.bigInArc && vs.underThreat())) {
+            if (aim >= 0) d = leanedAim(a, vs, aim, activeArc(a))
+            else if (!md.isNaN()) d = md
+            else if (on) d = nearestWithin(a, 1000f)
+        } else d = md
+        vs.desired = d
+        vs.omniAimed = true
+        desired = d
+    }
     val facing = a.body.facing
     if (desired.isNaN()) {
         vs.noAimFor += DT * a.tm()

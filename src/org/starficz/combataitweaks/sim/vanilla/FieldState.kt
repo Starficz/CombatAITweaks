@@ -50,8 +50,20 @@ internal class FieldState(snap: Snapshot) {
         }
     }
 
+    /** Per-agent [seenUntil] mirror indexed by [Agent.index], initialized lazily (perf: avoids HashMap in updateFog). */
+    var agentSeen: FloatArray? = null
+
+    fun ensureAgentSeen(agents: Array<Agent>): FloatArray {
+        agentSeen?.let { return it }
+        return FloatArray(agents.size) { k -> seenUntil[agents[k].id] ?: -1f }.also { agentSeen = it }
+    }
+
     /** On the seen-enemies list at sim time [time]. */
     fun seen(id: String, time: Float) = (seenUntil[id] ?: -1f) > time
+
+    /** On the seen-enemies list for an agent (no String HashMap lookup). */
+    fun seenAgent(a: Agent, agents: Array<Agent>, time: Float): Boolean =
+        ensureAgentSeen(agents)[a.index] > time
 
     /** The seen list's top-up for a ship seen now (CombatFleetManager.java:430-457, RC4). */
     fun seenTopUp(c: HullClass) = when (c) {
@@ -70,6 +82,10 @@ internal class FieldState(snap: Snapshot) {
         return grid[side][i * gh + j]
     }
 
+    // Reusable per-reveal y-column scratch tables (avoids ~20x repeated float divisions in reveal())
+    private var jTab = IntArray(32)
+    private var dy2Tab = FloatArray(32)
+
     /**
      * revealAroundPoint (_c80.java:182-207): every grid point of a 500 lattice from (rx, ry) out to radius r rounded up
      * to 500, within r of it, marks the cell it falls in.
@@ -77,16 +93,51 @@ internal class FieldState(snap: Snapshot) {
     fun reveal(side: Int, rx: Float, ry: Float, rad: Float) {
         val g = grid[side]
         val big = ceil(rad / CELL) * CELL
-        var gx = rx - big
-        while (gx <= rx + big) {
-            var gy = ry - big
-            while (gy <= ry + big) {
-                val i = ox + (gx / CELL).toInt(); val j = oy + (gy / CELL).toInt()
-                if (i in 0 until gw && j in 0 until gh && !g[i * gh + j]) {
-                    val dx = gx - rx; val dy = gy - ry
-                    if (sqrt(dx * dx + dy * dy) <= rad) g[i * gh + j] = true
+        val radLo = max(0f, rad - 1e-3f)
+        val radHi = rad + 1e-3f
+        val radLo2 = radLo * radLo
+        val radHi2 = radHi * radHi
+        val xEnd = rx + big
+        val yEnd = ry + big
+        // Precompute valid y indices and dy^2 once for this reveal (exact same gy stepping & arithmetic)
+        var ny = 0
+        var gy = ry - big
+        while (gy <= yEnd) {
+            val j = oy + (gy / CELL).toInt()
+            if (j in 0 until gh) {
+                val dy = gy - ry
+                val dy2 = dy * dy
+                if (dy2 <= radHi2) {
+                    if (ny == jTab.size) {
+                        jTab = jTab.copyOf(ny * 2)
+                        dy2Tab = dy2Tab.copyOf(ny * 2)
+                    }
+                    jTab[ny] = j
+                    dy2Tab[ny] = dy2
+                    ny++
                 }
-                gy += CELL
+            }
+            gy += CELL
+        }
+        if (ny == 0) return
+        val jt = jTab
+        val dt = dy2Tab
+        var gx = rx - big
+        while (gx <= xEnd) {
+            val i = ox + (gx / CELL).toInt()
+            if (i in 0 until gw) {
+                val dx = gx - rx
+                val dx2 = dx * dx
+                if (dx2 <= radHi2) {
+                    val row = i * gh
+                    for (k in 0 until ny) {
+                        val idx = row + jt[k]
+                        if (!g[idx]) {
+                            val d2 = dx2 + dt[k]
+                            if (d2 <= radLo2 || (d2 <= radHi2 && sqrt(d2) <= rad)) g[idx] = true
+                        }
+                    }
+                }
             }
             gx += CELL
         }
@@ -94,8 +145,8 @@ internal class FieldState(snap: Snapshot) {
 
     companion object {
         const val CELL = 500f
-        /** Steps between fog updates (vanilla: every frame; the sim's visibility changes are refreshed every 0.25 s). */
-        const val FOG_STEPS = 5
+        /** Steps between fog updates (vanilla: every frame; refreshed every 1.0 s). */
+        const val FOG_STEPS = 20
         /** The seen list's top-ups by size (CombatFleetManager.java:430-457, RC4). */
         const val SEEN_SMALL = 10f
         const val SEEN_DESTROYER = 20f
@@ -124,9 +175,13 @@ internal fun VanillaSim.updateFog(time: Float = 0f) {
             fs.reveal(side, f.body.x, f.body.y, f.ship.sightRadius)
         }
     }
+    val seenArr = fs.ensureAgentSeen(agents)
     for (a in agents) if (a.owner in 0..1) {
         a.hidden = !fs.visible(1 - a.owner, a.body.x, a.body.y)
-        if (!a.hidden) fs.seenUntil[a.id] = if (fs.seenTimed) max(fs.seenUntil[a.id] ?: -1f, time + fs.seenTopUp(a.ship.hullClass)) else Float.MAX_VALUE
+        if (!a.hidden) {
+            val k = a.index
+            seenArr[k] = if (fs.seenTimed) max(seenArr[k], time + fs.seenTopUp(a.ship.hullClass)) else Float.MAX_VALUE
+        }
     }
     for (f in fighterList) if (f.ship.owner in 0..1) f.hidden = !fs.visible(1 - f.ship.owner, f.body.x, f.body.y)
 }
@@ -139,15 +194,22 @@ internal fun VanillaSim.capturedHulkBlocks(fx: Float, fy: Float, tx: Float, ty: 
     val fs = field
     if (fs.n == 0) return false
     val toT = length(cx - fx, cy - fy)
+    val toT2cr = toT - cr - cr
+    val xs = fs.x; val ys = fs.y; val rs = fs.r
     for (k in 0 until fs.n) {
-        val eR = fs.r[k]
-        val de = length(fs.x[k] - fx, fs.y[k] - fy)
-        if (de > toT + eR) continue
+        val eR = rs[k]
+        val dx = xs[k] - fx; val dy = ys[k] - fy
+        val lim = toT + eR
+        if (abs(dx) > lim || abs(dy) > lim) continue
+        val de2 = dx * dx + dy * dy
+        if (de2 > lim * lim) continue
         val hr = eR * 0.8f
-        val d = sqrt(org.starficz.combataitweaks.plan.Steer.segmentDist2(fs.x[k], fs.y[k], fx, fy, tx, ty))
-        if (d >= hr) continue
-        if (de - eR < toT - cr - cr) return true
-        if (de <= toT && 1f - d / hr > 0.1f) return true
+        val sd2 = org.starficz.combataitweaks.plan.Steer.segmentDist2(xs[k], ys[k], fx, fy, tx, ty)
+        if (sd2 >= hr * hr) continue
+        val de = sqrt(de2)
+        if (de > lim) continue
+        if (de - eR < toT2cr) return true
+        if (de <= toT && 1f - sqrt(sd2) / hr > 0.1f) return true
     }
     return false
 }

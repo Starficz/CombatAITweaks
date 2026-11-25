@@ -17,11 +17,13 @@ import org.starficz.combataitweaks.sim.model.*
  *    and 1/30 to each of the outer 12. What a cell can't absorb (and anything landing off the grid) goes to hull
  *    x type hull mult / m x hullDamageTakenMult.
  */
-class ArmorGrid(val info: ArmorInfo, private val rules: DamageRules, scratch: Scratch? = null) {
+class ArmorGrid(val info: ArmorInfo, private val rules: DamageRules, private val scratch: Scratch? = null) {
     val width = info.width
     val height = info.height
-    /** A copy of the captured cells (from [scratch] when given: valid for that run only). */
-    val cells: FloatArray = scratch?.floats(info.cells.size)?.also { info.cells.copyInto(it) } ?: info.cells.copyOf()
+    /** Copy-on-write view of the captured cells: shares [ArmorInfo.cells] until the first armor hit. */
+    var cells: FloatArray = info.cells
+        private set
+    private var copied = false
 
     /** Changes so far: [hit] (the only writer of [cells]) adds one each call. */
     var version = 0
@@ -62,6 +64,10 @@ class ArmorGrid(val info: ArmorInfo, private val rules: DamageRules, scratch: Sc
         version++
         lastArmorDamage = 0f
         if (damage <= 0f) return 0f
+        if (!copied) {
+            cells = scratch?.floats(info.cells.size)?.also { info.cells.copyInto(it) } ?: info.cells.copyOf()
+            copied = true
+        }
         var m = rules.armorMult[kind.ordinal] * armorTaken
         if (kind == DamageKind.KINETIC) m *= info.kineticArmorDamageTakenMult
         val dmg = damage * m

@@ -34,7 +34,7 @@ import org.starficz.combataitweaks.sim.weapons.*
 internal const val SHIELD_RATE_STEPS = 20
 
 /** Steps between friendly-fire hold refreshes (vanilla: every 0.25-0.5 s). */
-internal const val LOF_STEPS = 8
+internal const val LOF_STEPS = 16
 
 /**
  * Options of one vanilla-sim run. Until v3.5 about 60 A/B fidelity switches lived here; they are plain code now (each
@@ -124,6 +124,10 @@ class VanillaSim(
     internal val inputs = snap.fullInputs()
     /** Shooters whose stats or listeners act on their hits at the target ([SourceMods]); null: none. */
     internal val sourceMods = SourceMods.map(inputs.shooters)
+    internal val aitActiveSetting = snap.aitSettings["aitweaks_use_vanilla_ai"] != "true"
+    internal val aitBeamsThroughShieldsSetting = snap.aitSettings["aitweaks_allow_beams_through_shields"] != "false"
+    internal val diag = SimDebug.diagnostics || audit != null
+    private val hasModules = snap.ships.any { it.isModule }
 
     internal inner class Agent(val ship: SimShip, val index: Int) {
         val id = ship.id
@@ -172,27 +176,21 @@ class VanillaSim(
         var baseLim = if (boostOnAtCapture) boostedLim else cruiseLim
         var lim = baseLim
         val tl = Timeline(steps)
-        /** Where an omni shield points per step (vanilla's aim, [omniAim]). */
-        val omni = FloatArray(steps) { Float.NaN }
+        /** Where an omni shield points per step (vanilla's aim, [omniAim]); empty for non-omni ships. */
+        val omni = if (def?.shield == ShieldKind.OMNI) FloatArray(steps) { Float.NaN } else EMPTY_FLOATS
         /** Its omni shield's facing now (vanilla's aim, turned at the shield's rate); NaN: not set yet. */
         var omniNow = Float.NaN
-        /** Its weapons as vanilla's threat evaluator weighs them: (range, size weight S1 M2 L4) pairs. */
-        val threatWeapons: FloatArray = (shooter?.weapons ?: emptyList()).filter { !it.pd }.let { ws ->
-            FloatArray(ws.size * 2) { k -> if (k % 2 == 0) ws[k / 2].range else when (ws[k / 2].size) { 3 -> 4f; 2 -> 2f; else -> 1f } }
-        }
+        /** Reusable maneuver target view for [tgtOf] (zero per-call allocation). */
+        internal val tgtView = Tgt(null, null, this, this@VanillaSim)
+        /** Its weapons as vanilla's threat evaluator weighs them (cached per snapshot). */
+        private val threatTable = snap.threatWeaponCache[id] ?: ThreatWeaponTable.EMPTY
+        val threatWeapons: FloatArray = threatTable.weapons
         /** [threatWeapons]' ranges x 1.05 (omniAim's reach test), longest first, and the running sums of their weights. */
-        val threatReach: FloatArray
-        val threatCum: FloatArray
-        init {
-            val order = (0 until threatWeapons.size / 2).sortedByDescending { threatWeapons[2 * it] * 1.05f }
-            threatReach = FloatArray(order.size) { threatWeapons[2 * order[it]] * 1.05f }
-            threatCum = FloatArray(order.size)
-            var sum = 0f
-            for (q in order.indices) { sum += threatWeapons[2 * order[q] + 1]; threatCum[q] = sum }
-        }
+        val threatReach: FloatArray = threatTable.reach
+        val threatCum: FloatArray = threatTable.cum
         /** Its modules' paths, filled each step from its own ([SimShip.moduleOffsetDist] etc.). */
-        val modules = snap.ships.filter { it.isModule && it.parentId == id }.toTypedArray()
-        val moduleTls = modules.associate { it.id to Timeline(steps) }
+        val modules = if (hasModules) snap.ships.filter { it.isModule && it.parentId == id }.toTypedArray() else EMPTY_SHIPS
+        val moduleTls = if (modules.isEmpty()) emptyMap() else modules.associate { it.id to Timeline(steps) }
         val stepper = def?.let {
             DefenseResolver(it, inputs.rules, tl, omni, moduleTls, spreadHits = true, sources = sourceMods)
                 // the detail arrays and the shield audit are diagnostics: the replay and the tests only, not the game
@@ -213,6 +211,9 @@ class VanillaSim(
         val reckless = info?.recklessMode == true
         val aggressive = reckless || personality == "aggressive" || personality == "reckless"
         val defensive = personality == "steady" || personality == "cautious" || personality == "timid"
+        /** Precomputed once per ship for [threatWeapons]. */
+        val bigShield = def?.let { it.shield != ShieldKind.NONE && Math.toRadians(it.shieldArc.toDouble()) * it.hitRadius > 250.0 } == true
+        val ownSmall = ship.hullClass == HullClass.FRIGATE || ship.hullClass == HullClass.FIGHTER
         /**
          * How long a captured AI flag stays set (sim time it lasts until): the snapshot's time left ([VanillaInfo.flagLeft],
          * ShipwideAIFlags' elapsed against its duration), else [dflt]; -1: not set. (The sim took 0.5 s for all, so a
@@ -226,6 +227,7 @@ class VanillaSim(
         }
         /** DO_NOT_BACK_OFF: captured (all horizon), or set for 5 s by its burn drive's long dash (A.java:570). */
         val doNotBackOffFlag = info?.flags?.contains("DO_NOT_BACK_OFF") == true
+        val doNotAvoidBorder = info?.flags?.contains("DO_NOT_AVOID_BORDER") == true
         var doNotBackOffUntil = -1f
         /** (with the side's strengths captured, [battleLost] re-evaluates the flag: the captured one holds 1 s) */
         fun doNotBackOff(time: Float) = (doNotBackOffFlag && (time < 1f || (info?.strength ?: -1f) < 0f)) || time < doNotBackOffUntil
@@ -284,6 +286,11 @@ class VanillaSim(
         var orbitSide = if (phase < 0.5f) 1 else -1
         /** Its last frame's thrust commands as the decision log's `c` mask (bits 2 strafe left, 3 right, 4 forward, 5 back, 6 decelerate); diagnostics only. */
         var cmdMask = 0
+        /** Cached steering from last full [decide] for 6.7 Hz decision / 20 Hz physics stepping. */
+        var decideSkipCount = 0
+        var decideReady = false
+        var decideFacing = Float.NaN
+        var decideRate = 0f
         /** The escape heading (movement.md §4.7): its direction (NaN: none), when it's next due, the back-off it was for. */
         var escapeCentre = Float.NaN
         var escapeWidth = 0f
@@ -505,9 +512,9 @@ class VanillaSim(
         val rawByAcc = HashMap<String, FloatArray>()
         val rawBy = HashMap<String, Float>()
         /** [rawBy] split by delivery (projectile, missile, beam): the replay's dealt audit. */
-        val rawByDel = HashMap<String, FloatArray>()
+        val rawByDel = if (diag) HashMap<String, FloatArray>() else null
         val targets = arrayOfNulls<String>(steps)
-        val raw = FloatArray(steps)
+        val raw = if (diag) FloatArray(steps) else null
         var rawSum = 0f
         val rawAll = FloatArray(steps)
         var rawAllSum = 0f
@@ -527,12 +534,12 @@ class VanillaSim(
         val vents = ArrayList<Float>()
         var wasVenting = def?.isVenting == true
 
-        fun flux() = stepper?.let { it.flux / max(1f, it.maxFlux) } ?: 0f
-        fun hard() = stepper?.let { it.hardFlux / max(1f, it.maxFlux) } ?: ship.hardFluxLevel
-        fun fluxAvailable() = stepper?.let { it.maxFlux - it.flux } ?: 0f
-        fun overloadLeft() = stepper?.overloadLeft ?: 0f
-        fun venting() = stepper?.venting == true
-        fun ventLeft() = stepper?.ventLeft ?: 0f
+        fun flux(): Float { val st = stepper ?: return 0f; return st.flux / max(1f, st.maxFlux) }
+        fun hard(): Float { val st = stepper ?: return ship.hardFluxLevel; return st.hardFlux / max(1f, st.maxFlux) }
+        fun fluxAvailable(): Float { val st = stepper ?: return 0f; return st.maxFlux - st.flux }
+        fun overloadLeft(): Float { val st = stepper ?: return 0f; return st.overloadLeft }
+        fun venting(): Boolean { val st = stepper ?: return false; return st.venting }
+        fun ventLeft(): Float { val st = stepper ?: return 0f; return st.ventLeft }
         fun down() = overloadLeft() > 0f || venting()
         fun disabled(ovl: Float, vent: Float) = overloadLeft() > ovl || (venting() && ventLeft() > vent)
         fun threatRange() = info?.threatRange ?: max(300f, ship.weaponReach)
@@ -557,7 +564,10 @@ class VanillaSim(
     internal val agents: Array<Agent> = snap.ships.filter { !it.isFighter && !it.isModule }
         .mapIndexed { k, s -> Agent(s, k) }.toTypedArray()
 
-    internal fun hash(s: String) = ((if (p.rollSalt == 0) s.hashCode() else (s + "#" + p.rollSalt).hashCode()).toLong() and 0x7fffffffL)
+    internal fun hash(s: String): Long {
+        val h = if (p.rollSalt == 0) s.hashCode() else hashDigits(31 * s.hashCode() + '#'.code, p.rollSalt)
+        return h.toLong() and 0x7fffffffL
+    }
 
     /**
      * [hash] of `a.id + t.id + x + i` (the attack module's missile roll) without building the string: String.hashCode
@@ -640,6 +650,10 @@ class VanillaSim(
         var docked = false
         /** Hidden from the other side by the fog of war now (captured; refreshed by [updateFog]). */
         var hidden = ship.fogHidden
+        /** Previous-step position for 10 Hz fighter stepping midpoint interpolation. */
+        var prevX = body.x
+        var prevY = body.y
+        var prevFacing = body.facing
     }
 
     /** One shooter's guns: its volley, the hostile sinks it fires at, its flux gate and its damage system's uses. */
@@ -655,10 +669,11 @@ class VanillaSim(
         var indexByAgent: IntArray? = null
         var indexByFighterShip: IntArray? = null
         /** Its PD weapons' indices, and which are held this step. */
-        val pd = shooter.weapons.indices.filter { shooter.weapons[it].pd }.toIntArray()
+        val pd: IntArray
         /** The least of its PD weapons' hold reaches (range + 50): a live missile within it holds every one. */
-        val pdReach = pd.minOfOrNull { shooter.weapons[it].range + 50f } ?: 0f
+        val pdReach: Float
         val hold = BooleanArray(shooter.weapons.size)
+        var pdHeldAny = false
         /** Its point defense against missiles, and per weapon its twin there (-1: none): a PD gun busy with a missile. */
         var pdFire: PdFire? = null
         var pdTwin: IntArray? = null
@@ -667,13 +682,11 @@ class VanillaSim(
          * (DO_NOT_AIM / GUIDED_POOR, missile-fire.md §1 eligible(): n46 seed 6, an Executor's Locusts autofired 12k in
          * 10 s in the sim).
          */
-        var manual = shooter.weapons.indices.filter { k -> shooter.weapons[k].let { w ->
-            w.missile != null && (w.strike || w.ammo in 0..20 ||
-                w.aimHint == 1 || (w.aimHint == 2 && w.mode == FireMode.GUIDED_MISSILE && w.ammo > 20)) } }.toIntArray()
+        var manual: IntArray
         val force = BooleanArray(shooter.weapons.size)
         /** The attack module's plan target's agent index (-1: none yet), and its state ([attackModule], [AttackState]). */
         var planAgent = -1
-        val atk = AttackState(shooter.weapons, shooter.attackLocks)
+        val atk = AttackState(shooter)
         var sysUses = shooter.systemThreat?.uses ?: 0
         /** The drone strike's drones (fractional: the next one rebuilding), at most, its AI's next evaluation. */
         val dsMax = shooter.systemThreat?.takeIf { it.isDroneStrike() }?.let { if (it.maxDrones > 0) it.maxDrones else 2 } ?: 0
@@ -686,18 +699,61 @@ class VanillaSim(
         var empArcFrom = -1f
         var empArcUntil = -1f
         var empNextArc = 0f
-        /** Per target: its agent index (-1: none). */
+        /** Per target: its agent index (-1: none); lazily populated from [sharedTargetAgent] to preserve init order. */
         var targetAgent: IntArray? = null
+        var sharedTargetAgent: IntArray? = null
         /**
          * Autofire's ammo latches (private.java:134-181, RC7): USE_LESS_VS_SHIELDS weapons, and regenerating-ammo
          * weapons that aren't PD or DO_NOT_CONSERVE (missiles too); their latches (true: may start firing).
          */
-        val regen = shooter.weapons.indices.filter { k -> shooter.weapons[k].let { w ->
-            // missiles too; not DO_NOT_CONSERVE ones outside the shield rule (private.java:135-181); a USE_LESS_VS_SHIELDS
-            // weapon without regen also latches (it never fires on a covering shield)
-            w.lessVsShields || (w.ammo >= 0 && w.maxAmmo in 1..100000 && w.ammoPerSecond > 0f && !w.pd && !w.doNotConserve &&
-                !w.hint(WeaponHint.DO_NOT_CONSERVE)) } }.toIntArray()
+        val regen: IntArray
         val regenOk = BooleanArray(shooter.weapons.size) { true }
+        /** Precomputed static reach bounds for [weaponScan] and [threatWeapons] early exits. */
+        val maxScanReach: Float
+        val threatMaxR: Float
+        val threatMinNonBeamRange: Float
+        val threatBaseReach: Float
+        val threatHasReach: Boolean
+        init {
+            val ws = shooter.weapons
+            var nPd = 0; var minPdR = Float.MAX_VALUE
+            var nMan = 0; var nReg = 0
+            var scanR = 0f; var tMaxR = 0f; var tMinNb = 1e9f; var tBaseR = 0f; var tHas = false
+            for (k in ws.indices) {
+                val wp = ws[k]
+                if (wp.pd) { nPd++; val pr = wp.range + 50f; if (pr < minPdR) minPdR = pr }
+                if (wp.missile != null && (wp.strike || wp.ammo in 0..20 ||
+                    wp.aimHint == 1 || (wp.aimHint == 2 && wp.mode == FireMode.GUIDED_MISSILE && wp.ammo > 20))) nMan++
+                if (wp.lessVsShields || (wp.ammo >= 0 && wp.maxAmmo in 1..100000 && wp.ammoPerSecond > 0f && !wp.pd && !wp.doNotConserve &&
+                    !wp.hint(WeaponHint.DO_NOT_CONSERVE))) nReg++
+                val beam = wp.mode == FireMode.BEAM || wp.mode == FireMode.BURST_BEAM
+                val sr = wp.range + if (beam) 0f else 150f
+                if (sr > scanR) scanR = sr
+                val poor = wp.missile != null && (wp.noAim || wp.aimHint == 1)
+                val r = wp.range + if (!beam && !poor && wp.fadeRange > 0f) wp.fadeRange else 0f
+                if (r > tMaxR) tMaxR = r
+                if (!beam) { val mr = max(1f, wp.range); if (mr < tMinNb) tMinNb = mr }
+                if (!poor && !wp.bomb) { tHas = true; if (r > tBaseR) tBaseR = r }
+            }
+            val pdArr = if (nPd == 0) EMPTY_INTS else IntArray(nPd)
+            val manArr = if (nMan == 0) EMPTY_INTS else IntArray(nMan)
+            val regArr = if (nReg == 0) EMPTY_INTS else IntArray(nReg)
+            if (nPd > 0 || nMan > 0 || nReg > 0) {
+                var pi = 0; var mi = 0; var ri = 0
+                for (k in ws.indices) {
+                    val wp = ws[k]
+                    if (wp.pd) pdArr[pi++] = k
+                    if (wp.missile != null && (wp.strike || wp.ammo in 0..20 ||
+                        wp.aimHint == 1 || (wp.aimHint == 2 && wp.mode == FireMode.GUIDED_MISSILE && wp.ammo > 20))) manArr[mi++] = k
+                    if (wp.lessVsShields || (wp.ammo >= 0 && wp.maxAmmo in 1..100000 && wp.ammoPerSecond > 0f && !wp.pd && !wp.doNotConserve &&
+                        !wp.hint(WeaponHint.DO_NOT_CONSERVE))) regArr[ri++] = k
+                }
+            }
+            pd = pdArr; pdReach = if (nPd == 0) 0f else minPdR
+            manual = manArr; regen = regArr
+            maxScanReach = scanR; threatMaxR = tMaxR; threatMinNonBeamRange = tMinNb
+            threatBaseReach = tBaseR; threatHasReach = tHas
+        }
     }
 
     fun run(): Map<String, Result> {
@@ -707,30 +763,25 @@ class VanillaSim(
             snap.cat.joinToString(" ") { "${it.take(4)}@${catPolicy.retreatAt(it).let { r -> if (r >= NEVER) "-" else "%.1f".format(r) }}" })
         val fighters = buildFighters()
         val agentById = agents.associateBy { it.id }
-        val fighterById = fighters.associateBy { it.id }
 
         // fire: a sink per ship with defences, each shooter's volley over the hostile ones
         val sinkOf = LinkedHashMap<String, FireControl>()
         for (a in agents) if (a.def != null) sinkOf[a.id] = FireControl(a.def, a.owner, a.tl).also { s ->
             shieldViewFor(a)?.let { s.shield = it }
             s.targetGate = a.stepper?.gate
+            s.shieldCacheOn = true
         }
-        // the fire audit: what each shooter fired (projectiles, missiles) and what of it landed, per step
-        val firedBy = HashMap<String, FloatArray>()
-        val landedBy = HashMap<String, FloatArray>()
+        // the fire audit: what each shooter fired (projectiles, missiles) and what of it landed, per step (diagnostics only)
+        val firedBy = if (diag) HashMap<String, FloatArray>() else null
+        val landedBy = if (diag) HashMap<String, FloatArray>() else null
         // every delivery, beams included (v3's trade rule and vent gaps)
         val dealtAllBy = HashMap<String, FloatArray>()
-        for (sink in sinkOf.values) { sink.firedBy = firedBy; sink.audit = audit }
-        val hostile = HashMap<Int, List<FireControl>>()
-        // fighters are targets too: vanilla's autofire takes them by least turn
-        // when the ship target is out of a weapon's range or arc (gunnery.md §5)
-        for (f in fighters) { f.sink.firedBy = firedBy; f.sink.audit = audit }
-        // one target pass per targets list (identity: hostileTo's cached lists)
-        val targetPass = java.util.IdentityHashMap<List<FireControl>, TargetPass>()
-        fun hostileTo(owner: Int) = hostile.getOrPut(owner) {
-            sinkOf.values.filter { it.target.owner != owner } +
-                fighters.filter { it.ship.owner != owner && it.ship.owner in 0..1 }.map { it.sink }
+        if (diag) {
+            for (sink in sinkOf.values) { sink.firedBy = firedBy; sink.audit = audit }
+            for (f in fighters) { f.sink.firedBy = firedBy; f.sink.audit = audit }
         }
+        // per-side shared hostile target lists, TargetPass, id->idx map, agentIdx & targetAgent arrays (built once per side)
+        val sideCache = SideTargetsCache(sinkOf, fighters, agents, agentById)
         // ship-aimed shots blocked by the target side's fighters on the line of fire (n57: one fighter within 70 of the
         // line took 10-16 %, two or three ~40 %, four or more ~60 %; agents/fighters57)
         if (fighters.isNotEmpty()) for (sink in sinkOf.values) sink.blocking = { owner, fx, fy, i ->
@@ -744,49 +795,17 @@ class VanillaSim(
             }
             when { n == 0 -> 1f; n == 1 -> 0.88f; n <= 3 -> 0.6f; else -> 0.4f }
         }
-        val guns = ArrayList<Gun>()
         // hulks and phased ships, refilled each step (autofire's hulk-in-line hold)
         val hulkSet = HulkSet(agents.size)
         hulkSet.extX = field.x; hulkSet.extY = field.y; hulkSet.extR = field.r; hulkSet.extN = field.n
-        // key: whose captured weapons (a fighter slot rebuilt by its bay: a wingmate's)
-        fun gun(id: String, owner: Int, tl: Timeline, def: SimDefense?, gate: FluxGate?, key: String = id) {
-            val sh = inputs.shooterById[key] ?: return
-            if (sh.weapons.isEmpty() && sh.systemThreat == null) return
-            val targets = hostileTo(owner)
-            if (targets.isEmpty()) return
-            val pass = targetPass.getOrPut(targets) { TargetPass(targets) }
-            val aitActive = snap.aitSettings["aitweaks_use_vanilla_ai"] != "true"
-            val aitShip = aitActive && snap.vanilla[id]?.aitShipAi == "ext"
-            val finisher = snap.vanilla[id]?.aitHullmods?.contains("aitweaks_finisher_beam_protocol") == true
-            val v = Volley(sh, tl, targets, -1,
-                def?.let {
-                    FireDiscipline(it.hullClass, it.dissipation, it.upkeep,
-                        shieldless = it.shield == ShieldKind.NONE && snap.vanilla[id]?.phase == null,
-                        aitGroups = Tuning.aitGroups != 0f && aitShip,
-                        initialHistory = sh.fluxHistory,
-                        knownAutofire = sh.autofireOn >= 0)
-                } ?: FireDiscipline(HullClass.FIGHTER, sh.dissipation, 0f, fighter = true), autoUseSystem = true,
-                shipRadius = snap.ships.firstOrNull { it.id == id }?.collisionRadius ?: 0f, aimFallback = aimFallback(id),
-                pass = pass, aitTargets = Tuning.aitTargets != 0f && aitActive,
-                aitLead = Tuning.aitLead != 0f && aitActive,
-                hasShield = def != null && def.shield != ShieldKind.NONE,
-                aitDamageRules = Tuning.aitDamageRules != 0f && aitActive,
-                aitNeedlerFix = snap.aitSettings["aitweaks_enable_needler_fix"] != "false",
-                aitStrictLessVsShields = snap.aitSettings["aitweaks_strict_use_less_vs_shields"] != "false",
-                aitFinisherBeams = finisher,
-                aitHef = Tuning.aitHef != 0f && aitActive && snap.vanilla[id]?.aitHef == true,
-                aitStagger = Tuning.aitStagger != 0f && aitActive && snap.vanilla[id]?.phase == null,
-                staggerThreshold = snap.aitSettings["aitweaks_staggered_fire_threshold"]?.toFloatOrNull() ?: 4.5f)
-            val own = if (gate == null) ShooterFlux(sh, spent = FloatArray(steps)) else null
-            v.hulks = hulkSet
-            guns += Gun(id, sh, tl, v, targets.withIndex().associate { (k, f) -> f.target.shipId to k }, targets,
-                gate ?: own!!, own)
-        }
-        for (a in agents) gun(a.id, a.owner, a.tl, a.def, a.stepper?.gate)
-        for (f in fighters) gun(f.id, f.ship.owner, f.tl, null, null, f.ship.id)
-        gunOf = guns.associateBy { it.id }
+        val built = buildGuns(fighters, sideCache, hulkSet)
+        val guns = built.guns
+        val gunAgent = built.gunAgent
+        val gunFighter = built.gunFighter
+        val gunIndex = built.gunIndex
+        gunOf = built.gunOf
         fighterList = fighters
-        gunByAgent = Array(agents.size) { gunOf[agents[it].id] }
+        gunByAgent = built.gunByAgent
         gunByFighterShip = Array(fighters.size) { gunOf[fighters[it].ship.id] }
         fighterSupport = Array(fighters.size) { k -> fighters[k].ship.system?.let { s -> supportKind(s)?.let { SupportSystem(s, it, 0.5f) } } }
 
@@ -811,13 +830,27 @@ class VanillaSim(
                 seed = if (p.realRolls) hash(f.id).toInt() else 0, rollSalt = if (p.realRolls) p.rollSalt else null)
         }
         val pdFleetBySide = arrayOf(pdOfSide[0]?.let { PdFleet(it) }, pdOfSide[1]?.let { PdFleet(it) })
+        val sinkAt = arrayOfNulls<FireControl>(agents.size)
+        val missileOfAgent = arrayOfNulls<MissileSim>(agents.size)
+        val queueOf = arrayOfNulls<PriorityQueue<Hit>>(agents.size)
+        val sinkAgentList = ArrayList<Agent>(agents.size)
+        val sinkCtrlList = ArrayList<FireControl>(agents.size)
+        val sinkMsList = ArrayList<MissileSim>(agents.size)
+        val sinkQList = ArrayList<PriorityQueue<Hit>>(agents.size)
         for (a in agents) if (a.def != null) {
             val fleet = if (a.owner in 0..1) pdFleetBySide[a.owner] else null
-            missiles[a.id] = MissileSim(a.def, a.owner, a.tl, pd = inputs.pointDefense[a.id],
+            val sk = sinkOf[a.id]!!
+            val ms = MissileSim(a.def, a.owner, a.tl, pd = inputs.pointDefense[a.id],
                 fleetPd = if (fleet == null) pdOfSide[a.owner] ?: emptyList() else null)
                 .also { it.pdFleet = fleet; it.audit = audit; it.firedBy = firedBy
-                    sinkOf[a.id]?.let { sk -> it.hitShape = HitShape { x, y, i -> sk.collisionRadius(x, y, i) }
-                        it.aimShape = HitShape { x, y, i -> sk.effRadius(x, y, i, withShield = false) } } }
+                    it.hitShape = HitShape { x, y, i -> sk.collisionRadius(x, y, i) }
+                    it.aimShape = HitShape { x, y, i -> sk.effRadius(x, y, i, withShield = false) } }
+            val q = PriorityQueue(compareBy<Hit> { it.time })
+            missiles[a.id] = ms
+            sinkAt[a.index] = sk
+            missileOfAgent[a.index] = ms
+            queueOf[a.index] = q
+            sinkAgentList += a; sinkCtrlList += sk; sinkMsList += ms; sinkQList += q
         }
         // missiles without a target (rockets, unguided second stages) and two-stage missiles past their aiming fly on
         // straight: see unguidedSink
@@ -826,109 +859,154 @@ class VanillaSim(
         val shots = shotField.capXY
         val shotInfo = shotField.capInfo
 
-        val queues = HashMap<String, PriorityQueue<Hit>>()
         // projectiles' aim points (where they miss a moving target), by hit
         val aim = java.util.IdentityHashMap<Hit, FloatArray>()
-        fun queue(id: String) = queues.getOrPut(id) { PriorityQueue(compareBy<Hit> { it.time }) }
         // looked up once per run (perf): each sink's ship, missiles, queue and how far its lists have been taken
-        val sinkIds = sinkOf.keys.toTypedArray()
-        val sinkList = sinkOf.values.toTypedArray()
-        val sinkAgent = Array(sinkIds.size) { agentById[sinkIds[it]]!! }
-        val sinkMissiles = Array(sinkIds.size) { missiles[sinkIds[it]]!! }
-        val sinkQueue = Array(sinkIds.size) { queue(sinkIds[it]) }
-        val consumed = IntArray(sinkIds.size)
-        val launchedConsumed = IntArray(sinkIds.size)
-        val missileConsumed = IntArray(sinkIds.size)
-        val queueOf = Array(agents.size) { queues[agents[it].id] }
-        val sinkAt = Array(agents.size) { sinkOf[agents[it].id] }
+        val sinkList = sinkCtrlList.toTypedArray()
+        val sinkAgent = sinkAgentList.toTypedArray()
+        val sinkMissiles = sinkMsList.toTypedArray()
+        val sinkQueue = sinkQList.toTypedArray()
+        val consumed = IntArray(sinkList.size)
+        val launchedConsumed = IntArray(sinkList.size)
+        val missileConsumed = IntArray(sinkList.size)
         val shipBlockerGrid = SpatialGrid(512f, agents.size)
         val fighterBlockerGrid = SpatialGrid(512f, fighters.size.coerceAtLeast(8))
         // missiles run into other hostile ships on the way (engine collisions; v3.5 4c): those ships take the hit
         missileBlockers(sinkAt, shipBlockerGrid, fighterBlockerGrid) { k, h -> queueOf[k]?.add(h) }.let { blk ->
-            for (ms in missiles.values) ms.blockers = blk
+            for (ms in sinkMissiles) ms.blockers = blk
         }
         // missiles whose target died re-acquire the nearest hostile ship (MissileAI.acquireAndPrepare)
         val missileRepick = nearestMissileSim(missiles)
-        // each gun's ship; the missile sims in the map's order with their target's owner (the PD hold)
-        val gunAgent = Array(guns.size) { agentById[guns[it].id] }
-        val gunFighter = Array(guns.size) { fighterById[guns[it].id] }
-        // per gun, per agent index: that agent's index in the gun's targets, or -1
-        val gunIndex = Array(guns.size) { gk -> IntArray(agents.size) { k -> guns[gk].index[agents[k].id] ?: -1 } }
-        val missileEntries = missiles.entries.toList()
-        val missileSims = Array(missileEntries.size) { missileEntries[it].value }
-        val missileOwner = Array(missileEntries.size) { agentById[missileEntries[it].key]?.owner }
+        val missileSims = sinkMissiles
+        val missileOwner = Array<Int?>(sinkAgent.size) { sinkAgent[it].owner }
+        catMissileSims = missileSims
+        catMissileOwner = IntArray(missileSims.size) { missileOwner[it] ?: -1 }
+        val activeMs = ActiveMissileSims(missileSims, catMissileOwner).also { it.refresh() }
+        activeMissiles = activeMs
         // gunfire meets the hostile missiles on its line of fire; real rolls under the roll salt
         wireMissileFire(missileSims, sinkOf.values + fighters.map { it.sink }, if (p.realRolls) p.rollSalt else null,
             { id -> inputs.shooterById[id]?.missileGuidance ?: -1f })
         // every projectile in flight on the field, for vanilla's incoming-damage scan (IncomingScan.kt)
         startShots(missileSims, sinkOf.values, fighters)
-        // per step, per side: the live missiles flying at its ships (launches and flights only move after the guns)
-        val liveByOwner = HashMap<Int, FloatList>()
-        val guidedByOwner = HashMap<Int, FloatList>()
-        var liveAt = -1
-        fun liveFor(own: Int, i: Int): FloatList {
-            if (liveAt != i) { liveByOwner.clear(); guidedByOwner.clear(); liveAt = i }
-            return liveByOwner.getOrPut(own) {
-                val g = FloatList().also { guidedByOwner[own] = it }
-                FloatList().also { l -> for (mk in missileSims.indices) if (missileOwner[mk] == own) missileSims[mk].liveTo(l, g) }
-            }
-        }
+        // per step, per side: the live missiles flying at its ships (reused buffers: zero per-step allocation)
+        val liveCache = LiveMissileCache(activeMs)
         var stepNow = 0
-        missileXY = { own -> liveFor(own, stepNow) }
-        missileGuided = { own -> liveFor(own, stepNow); guidedByOwner[own]!! }
+        missileXY = { own -> liveCache.xy(own, stepNow) }
+        missileGuided = { own -> liveCache.guided(own, stepNow) }
         missileZap = { own, x, y, reach ->
-            var best = -1; var bestD = reach
-            for (mk in missileSims.indices) if (missileOwner[mk] == own) {
-                val d = missileSims[mk].nearestLive(x, y)
-                if (d <= bestD) { bestD = d; best = mk }
+            var best: MissileSim? = null; var bestD = reach
+            if (own in 0..1) {
+                val list = activeMs.bySide[own]; val n = activeMs.bySideN[own]
+                for (mk in 0 until n) {
+                    val ms = list[mk]!!
+                    val d = ms.nearestLive(x, y)
+                    if (d <= bestD) { bestD = d; best = ms }
+                }
+            } else {
+                for (mk in missileSims.indices) if (missileOwner[mk] == own) {
+                    val d = missileSims[mk].nearestLive(x, y)
+                    if (d <= bestD) { bestD = d; best = missileSims[mk] }
+                }
             }
-            best >= 0 && missileSims[best].zapNearest(x, y, reach).also { if (it) liveAt = -1 }
+            best != null && best.zapNearest(x, y, reach).also { if (it) { activeMs.refresh(); liveCache.invalidate() } }
         }
-        forEachHostileMissile = { a, v -> for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) missileSims[mk].forEachLive(v) }
-        forEachHostileDem = { a, v -> for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) missileSims[mk].demFlights(v) }
+        forEachHostileMissile = { a, v ->
+            val own = a.owner
+            if (own in 0..1) {
+                val list = activeMs.bySide[own]; val n = activeMs.bySideN[own]
+                for (mk in 0 until n) list[mk]!!.forEachLive(v)
+            } else {
+                for (mk in missileSims.indices) if (missileOwner[mk] == own) missileSims[mk].forEachLive(v)
+            }
+        }
+        forEachHostileDem = { a, v ->
+            val own = a.owner
+            if (own in 0..1) {
+                val list = activeMs.bySide[own]; val n = activeMs.bySideN[own]
+                for (mk in 0 until n) list[mk]!!.demFlights(v)
+            } else {
+                for (mk in missileSims.indices) if (missileOwner[mk] == own) missileSims[mk].demFlights(v)
+            }
+        }
         missileImminent = { a, tLook, out ->
             out[0] = Float.NaN; out[1] = 0f
             val front = a.def?.shield == ShieldKind.FRONT
-            for (mk in missileSims.indices) if (missileOwner[mk] == a.owner)
-                missileSims[mk].imminent(a.body.x, a.body.y, a.body.vx, a.body.vy, a.ship.collisionRadius, tLook, front, out)
+            val own = a.owner
+            if (own in 0..1) {
+                val list = activeMs.bySide[own]; val n = activeMs.bySideN[own]
+                for (mk in 0 until n)
+                    list[mk]!!.imminent(a.body.x, a.body.y, a.body.vx, a.body.vy, a.ship.collisionRadius, tLook, front, out)
+            } else {
+                for (mk in missileSims.indices) if (missileOwner[mk] == own)
+                    missileSims[mk].imminent(a.body.x, a.body.y, a.body.vx, a.body.vy, a.ship.collisionRadius, tLook, front, out)
+            }
         }
         missileDamageNear = { a, range ->
             var sum = 0f
-            for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) sum += missileSims[mk].damageWithin(a.body.x, a.body.y, range)
+            val own = a.owner
+            if (own in 0..1) {
+                val list = activeMs.bySide[own]; val n = activeMs.bySideN[own]
+                for (mk in 0 until n) sum += list[mk]!!.damageWithin(a.body.x, a.body.y, range)
+            } else {
+                for (mk in missileSims.indices) if (missileOwner[mk] == own) sum += missileSims[mk].damageWithin(a.body.x, a.body.y, range)
+            }
             sum
         }
         missileDecoy = { own, x, y, reach, p, cloud ->
             var n = 0
-            for (mk in missileSims.indices) if (missileOwner[mk] == own) n += missileSims[mk].decoy(x, y, reach, p, cloud)
-            if (n > 0) liveAt = -1
+            if (own in 0..1) {
+                val list = activeMs.bySide[own]; val an = activeMs.bySideN[own]
+                for (mk in 0 until an) n += list[mk]!!.decoy(x, y, reach, p, cloud)
+            } else {
+                for (mk in missileSims.indices) if (missileOwner[mk] == own) n += missileSims[mk].decoy(x, y, reach, p, cloud)
+            }
+            if (n > 0) { activeMs.refresh(); liveCache.invalidate() }
             n
         }
         missileLure = { own, x, y, range, chance, fid, i ->
-            for (mk in missileSims.indices) if (missileOwner[mk] == own)
-                missileSims[mk].lure(x, y, range, chance, fid, own, i) { id -> inputs.shooterById[id] }
+            if (own in 0..1) {
+                val list = activeMs.bySide[own]; val an = activeMs.bySideN[own]
+                for (mk in 0 until an) list[mk]!!.lure(x, y, range, chance, fid, own, i) { id -> inputs.shooterById[id] }
+            } else {
+                for (mk in missileSims.indices) if (missileOwner[mk] == own)
+                    missileSims[mk].lure(x, y, range, chance, fid, own, i) { id -> inputs.shooterById[id] }
+            }
         }
-        launchMine = { t, m -> missiles[t.id]?.launch(m); liveAt = -1 }
-        incomingOf = { a -> queues[a.id] }
+        launchMine = { t, m -> missileOfAgent[t.index]?.launch(m); activeMs.refresh(); liveCache.invalidate() }
+        incomingOf = { a -> queueOf[a.index] }
         // vanilla's missile-threat count for a ship: every hostile live missile (those flying at its side's ships)
         missileThreats = { a, within ->
             var n = 0
             val armor = a.def?.armor?.rating ?: 0f
             val hull = a.stepper?.hull ?: 0f
-            for (mk in missileSims.indices) if (missileOwner[mk] == a.owner)
-                n += missileSims[mk].threatCount(a.body.x, a.body.y, a.body.vx, a.body.vy, armor, hull, within)
+            val own = a.owner
+            if (own in 0..1) {
+                val list = activeMs.bySide[own]; val an = activeMs.bySideN[own]
+                for (mk in 0 until an)
+                    n += list[mk]!!.threatCount(a.body.x, a.body.y, a.body.vx, a.body.vy, armor, hull, within)
+            } else {
+                for (mk in missileSims.indices) if (missileOwner[mk] == own)
+                    n += missileSims[mk].threatCount(a.body.x, a.body.y, a.body.vx, a.body.vy, armor, hull, within)
+            }
             n
         }
-        val missileOfAgent = Array(agents.size) { missiles[agents[it].id] }
         missileEtaAt = { a -> missileOfAgent[a.index]?.minEta(a.body.x, a.body.y, a.body.vx, a.body.vy) ?: Float.MAX_VALUE }
         missilesInbound = { a, within, buf -> missileOfAgent[a.index]?.inbound(a.body.x, a.body.y, a.body.vx, a.body.vy, within, buf) ?: 0 }
         missileHeavy = { a, range ->
             var n = 0
-            for (mk in missileSims.indices) if (missileOwner[mk] == a.owner) n += missileSims[mk].heavyCount(a.body.x, a.body.y, range, a.body.vx, a.body.vy)
+            val own = a.owner
+            if (own in 0..1) {
+                val list = activeMs.bySide[own]; val an = activeMs.bySideN[own]
+                for (mk in 0 until an) n += list[mk]!!.heavyCount(a.body.x, a.body.y, range, a.body.vx, a.body.vy)
+            } else {
+                for (mk in missileSims.indices) if (missileOwner[mk] == own) n += missileSims[mk].heavyCount(a.body.x, a.body.y, range, a.body.vx, a.body.vy)
+            }
             n
         }
         missileHeavyAt = { a, range ->
             var n = 0
-            for (mk in missileSims.indices) n += missileSims[mk].heavyCountFor(a.id, a.owner, a.body.x, a.body.y, range, a.body.vx, a.body.vy)
+            val list = activeMs.all; val an = activeMs.allN
+            for (mk in 0 until an) n += list[mk]!!.heavyCountFor(a.id, a.owner, a.body.x, a.body.y, range, a.body.vx, a.body.vy)
             n
         }
         // CAT ships' targets; the oracle's paths (CAT ships on one fly it instead of steering)
@@ -942,8 +1020,6 @@ class VanillaSim(
         val catBleed = FloatArray(agents.size) { if (agents[it].cat) catPolicy.bleed(agents[it].id) else 0f }
         // steps between re-plan checks (0: none; ReplanDrops)
         val checkEvery = if (snap.cat.isNotEmpty()) ReplanDrops.every() else 0
-        catMissileSims = missileSims
-        catMissileOwner = IntArray(missileSims.size) { missileOwner[it] ?: -1 }
 
         // each defended ship's landing callback for its stepper, built once (perf, 2026-11-19: a capturing lambda per
         // ship per step was ~7 % of the planner's allocation); landEnd / landStep are this step's end and index
@@ -955,16 +1031,26 @@ class VanillaSim(
             if (st == null) null else {
                 val q = queueOf[k]
                 val hr = a.def?.hitRadius ?: a.ship.collisionRadius
-                val sk = sinkOf[a.id]
+                val sk = sinkAt[k]
                 // the last hit handed to the stepper, and the ship's damage after reductions before it: the stepper
                 // applies each hit before asking for the next, so the next call measures it (the statistics' units)
                 var applied: Hit? = null
+                var appliedAgent: Agent? = null
                 var takenBefore = 0f
+                // 1-entry cache by sourceId (most hits arrive in bursts from the same shooter: skips 6-7 HashMap lookups/hit)
+                var cSrcId: String? = null
+                var cAgent: Agent? = null
+                var cShooter: SimShooter? = null
+                var cMod: SourceMods? = null
+                var cRawAcc: FloatArray? = null
+                var cRawDel: FloatArray? = null
+                var cDealt: FloatArray? = null
+                var cLanded: FloatArray? = null
                 val f: () -> Hit? = {
-                    applied?.let { p ->
+                    applied?.let {
                         val d = st.damageTaken - takenBefore
                         a.takenSum += d
-                        agentById[p.sourceId]?.let { it.dealtAllSum += d }
+                        appliedAgent?.let { it.dealtAllSum += d }
                         applied = null
                     }
                     var next: Hit? = null
@@ -978,23 +1064,37 @@ class VanillaSim(
                         if (st.phased) continue
                         // the per-battle calibration's scale on what lands on this side (null in every default run)
                         p.takenScale?.let { sc -> if (a.owner in sc.indices) h.damage *= sc[a.owner] }
-                        a.rawByAcc.getOrPut(h.sourceId) { FloatArray(1) }[0] += h.damage
-                        a.rawByDel.getOrPut(h.sourceId) { FloatArray(3) }[when (h.delivery) { Delivery.MISSILE -> 1; Delivery.BEAM -> 2; else -> 0 }] += h.damage
+                        val sid = h.sourceId
+                        if (sid != cSrcId) {
+                            cSrcId = sid
+                            cAgent = agentById[sid]
+                            cShooter = inputs.shooterById[sid]
+                            cMod = sourceMods?.get(sid)
+                            cRawAcc = a.rawByAcc.getOrPut(sid) { FloatArray(1) }
+                            cRawDel = a.rawByDel?.getOrPut(sid) { FloatArray(3) }
+                            cDealt = dealtAllBy.getOrPut(sid) { FloatArray(steps) }
+                            cLanded = null
+                        }
+                        cRawAcc!![0] += h.damage
+                        cRawDel?.let { it[when (h.delivery) { Delivery.MISSILE -> 1; Delivery.BEAM -> 2; else -> 0 }] += h.damage }
                         a.shieldInNow += st.shieldFluxOf(h)
                         a.rawAllSum += h.damage
                         if (h.delivery == Delivery.BEAM) a.beamAt = landEnd
-                        dealtAllBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += h.damage
-                        if (h.delivery != Delivery.BEAM) {
+                        cDealt!![landStep] += h.damage
+                        if (diag && h.delivery != Delivery.BEAM) {
                             // the audit's raw / landed (Result.raw / landed: the replay alone reads them) as the trace counts it
-                            val tr = SourceMods.traceRaw(h, inputs.shooterById[h.sourceId], a.def?.hullClass,
-                                sourceMods?.get(h.sourceId), a.body.x, a.body.y, hr, st.shieldUp)
+                            val tr = SourceMods.traceRaw(h, cShooter, a.def?.hullClass,
+                                cMod, a.body.x, a.body.y, hr, st.shieldUp)
                             a.rawSum += tr
                             // the trace credits no shooter for EMP arcs ([FireControl.untraced]): no one's landed
-                            if (sk?.untraced(h) != true) landedBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += tr
+                            if (sk?.untraced(h) != true) {
+                                val lr = cLanded ?: landedBy!!.getOrPut(sid) { FloatArray(steps) }.also { cLanded = it }
+                                lr[landStep] += tr
+                            }
                             audit?.landed(h, landStep, steps, st.shieldUp, a.id)
                         }
                         next = h
-                        applied = h; takenBefore = st.damageTaken
+                        applied = h; appliedAgent = cAgent; takenBefore = st.damageTaken
                         break
                     }
                     next
@@ -1002,6 +1102,9 @@ class VanillaSim(
                 f
             }
         }
+        val fireStride = if (DecisionLog.out != null || SimDebug.attackLog != null || SimDebug.ship != null) 1 else 2
+        val lofStride = max(1, LOF_STEPS / fireStride)
+        val fighterStride = fireStride
         // the step loop's phases as local functions (perf, 2026-11-19): written inline, run() was 11.3k bytes of
         // bytecode, over HotSpot's 8,000-byte HugeMethodLimit, so the JIT never compiled it and the whole step loop
         // ran in the interpreter (57 % of the planner's CPU was "self time" in run()). Pure code motion: same order.
@@ -1025,7 +1128,7 @@ class VanillaSim(
                     a.body.x = ctl.x[i]; a.body.y = ctl.y[i]; a.body.facing = ctl.facing[i]
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
                 } else if (a.aiOn) {
-                    decide(a, time)
+                    if (alive(a)) decide(a, time) else Motion.step(a.body, a.lim, 0f, 0f, true, DT)
                 } else {
                     // (no AI: no DECELERATE either, so an AI-less vanilla ship coasts; a ship without info brakes as before)
                     Motion.step(a.body, a.lim, 0f, 0f, a.info == null, DT)
@@ -1044,7 +1147,14 @@ class VanillaSim(
             for (a in agents) if (catTl[a.index] == null && (oraclePath[a.index] == null || i >= SimDebug.oracleSteps) && !a.travel && alive(a))
                 Motion.mapPush(a.body, a.lim, snap.mapHalfW, snap.mapHalfH, DT, (a.stepper?.engineMult ?: 1f) <= 0f)
             steer.ctlLog?.after(i, time, steer)
-            if (fighters.isNotEmpty()) flyFighters(fighters, time)
+            if (fighters.isNotEmpty()) {
+                if (fighterStride == 1) flyFighters(fighters, time, DT)
+                else if ((i and 1) == 0) {
+                    val fSpan = min(2, steps - i)
+                    if (fSpan == 2) for (f in fighters) { f.prevX = f.body.x; f.prevY = f.body.y; f.prevFacing = f.body.facing }
+                    flyFighters(fighters, time, DT * fSpan)
+                }
+            }
             if (field.fogOn && i % FieldState.FOG_STEPS == 0) updateFog(time)
             for (a in agents) {
                 a.targets[i] = if (a.cat) catTargets[a.index]?.get(i) else a.target.takeIf { it >= 0 }?.let { agents[it].id }
@@ -1059,31 +1169,41 @@ class VanillaSim(
                     mt.facing[i] = normalizeAngle(a.body.facing + m.moduleFacingOffset)
                 }
             }
+            val interpFighters = fighterStride == 2 && (i and 1) == 0 && i + 1 < steps
             for (f in fighters) {
-                f.tl.x[i] = f.body.x; f.tl.y[i] = f.body.y; f.tl.facing[i] = f.body.facing
-                if (i == 0 && steps > 1) { f.tl.x[1] = f.body.x + f.body.vx * DT; f.tl.y[1] = f.body.y + f.body.vy * DT }
+                if (interpFighters && !f.dead) {
+                    f.tl.x[i] = 0.5f * (f.prevX + f.body.x); f.tl.y[i] = 0.5f * (f.prevY + f.body.y); f.tl.facing[i] = f.body.facing
+                    if (i == 0) { f.tl.x[1] = f.body.x; f.tl.y[1] = f.body.y }
+                } else {
+                    f.tl.x[i] = f.body.x; f.tl.y[i] = f.body.y; f.tl.facing[i] = f.body.facing
+                    if (i == 0 && steps > 1) { f.tl.x[1] = f.body.x + f.body.vx * DT; f.tl.y[1] = f.body.y + f.body.vy * DT }
+                }
             }
         }
         /** Every gun fires on live flux; damage systems. */
-        fun fireStep(i: Int, time: Float) {
+        fun fireStep(i: Int, time: Float, stepSpan: Int) {
             // fire on live flux; a damage system on the ship's target when it is in its range and arc
             for (sk in sinkList.indices) sinkList[sk].phasedNow = sinkAgent[sk].phased
             fillHulks(hulkSet, sinkList, sinkAgent)
+            val fireDt = DT * stepSpan
+            val fireTick = i / fireStride
             for (gk in guns.indices) {
                 val g = guns[gk]
                 val a = gunAgent[gk]
+                if (a != null && !alive(a)) continue
                 val gf = gunFighter[gk]
                 if (gf != null && gf.holdFire) continue
-                // the ship's target as an index into the gun's targets (by agent index: no id lookup per step)
-                g.volley.shipTarget = when {
-                    // a fighter's target: a ship (agent index) or a fighter (-2 - its index)
-                    a == null -> gf?.target?.let { t -> if (t >= 0) gunIndex[gk][t] else if (t <= -2) g.index[fighterList[-2 - t].id] ?: -1 else -1 } ?: -1
-                    // a steered ship's target by index (what catTargets holds as its id this step; no map lookup)
-                    a.cat && steer != null && steer.steers(a) -> steer.gunTarget(a, time).let { if (it >= 0) gunIndex[gk][it] else -1 }
-                    a.cat -> catTargets[a.index]?.get(i)?.let { g.index[it] } ?: -1
-                    // (a fighter or drone it fights: that fighter, as for a ship target)
-                    else -> a.target.takeIf { it >= 0 }?.let { gunIndex[gk][it] }
-                        ?: a.ftgt.takeIf { it >= 0 }?.let { g.index[fighterList[it].id] } ?: -1
+                // the ship's target as an index into the gun's targets (by agent index: no id lookup or boxing per step)
+                g.volley.shipTarget = if (a == null) {
+                    val t = gf?.target ?: -1
+                    if (t >= 0) gunIndex[gk][t] else if (t <= -2) g.index[fighterList[-2 - t].id] ?: -1 else -1
+                } else if (a.cat) {
+                    if (steer.steers(a)) { val stgt = steer.gunTarget(a, time); if (stgt >= 0) gunIndex[gk][stgt] else -1 }
+                    else { val cid = catTargets[a.index]?.get(i); if (cid != null) g.index[cid] ?: -1 else -1 }
+                } else {
+                    val at = a.target
+                    if (at >= 0) gunIndex[gk][at]
+                    else { val ft = a.ftgt; if (ft >= 0) g.index[fighterList[ft].id] ?: -1 else -1 }
                 }
                 // a phase ship's time mult follows its cloak (a temporal shell's, its shell): its guns, flux and
                 // defence run at it this step
@@ -1091,37 +1211,55 @@ class VanillaSim(
                     val tm = a.tm()
                     g.volley.timeMult = tm; g.ownFlux?.timeMult = tm; a.stepper?.tm = tm
                 }
-                g.ownFlux?.tick(i)
+                g.ownFlux?.tick(i, stepSpan)
                 if (g.pd.isNotEmpty()) {
                     val me = a?.body ?: gf?.body
                     val own = a?.owner ?: gf?.ship?.owner
                     if (me != null && own != null) {
-                        // the nearest live hostile missile: flying at this side's ships (as MissileSim.nearestLive
-                        // over each of them: the min squared distance, one sqrt)
-                        val xy = liveFor(own, i)
-                        var best2 = Float.POSITIVE_INFINITY
-                        var xk = 0
-                        // a missile already within every PD weapon's hold reach settles all of them (the nearest can
-                        // only be nearer): stop there (exact: the same holds as the full scan; perf, a full scan per
-                        // PD ship per step over every live missile was ~7 % of the planner's CPU, n66)
-                        val allIn = g.pdReach
-                        val allIn2 = allIn * allIn
-                        val mx = me.x; val my = me.y
-                        while (xk < xy.size) {
-                            val dx = xy[xk] - mx; val dy = xy[xk + 1] - my
-                            best2 = min(best2, dx * dx + dy * dy)
-                            xk += 2
-                            if (best2 <= allIn2 && sqrt(best2) <= allIn) break
+                        if (own in 0..1 && activeMs.bySideN[own] == 0) {
+                            if (g.pdHeldAny) {
+                                val hold = g.hold
+                                for (k in g.pd) hold[k] = false
+                                g.pdHeldAny = false
+                                g.volley.missileNear = false
+                            }
+                        } else {
+                            // the nearest live hostile missile: flying at this side's ships (as MissileSim.nearestLive
+                            // over each of them: the min squared distance, one sqrt)
+                            val xy = liveCache.xy(own, i)
+                            val xn = xy.size
+                            var best2 = Float.POSITIVE_INFINITY
+                            val allIn = g.pdReach
+                            if (xn > 0) {
+                                val allIn2 = allIn * allIn
+                                val mx = me.x; val my = me.y
+                                var xk = 0
+                                while (xk < xn) {
+                                    val dx = xy[xk] - mx; val dy = xy[xk + 1] - my
+                                    val d2 = dx * dx + dy * dy
+                                    if (d2 < best2) {
+                                        best2 = d2
+                                        if (best2 <= allIn2 && sqrt(best2) <= allIn) break
+                                    }
+                                    xk += 2
+                                }
+                            }
+                            val near = if (best2 == Float.POSITIVE_INFINITY) Float.MAX_VALUE else sqrt(best2)
+                            val hold = g.hold
+                            // a PD gun with a twin in the ship's PD holds off ships while that twin has a missile target
+                            // (private.java:235-247: missiles first); others by the nearest missile's distance
+                            val tw = g.pdTwin; val pf = g.pdFire
+                            var anyHeld = false
+                            for (k in g.pd) {
+                                val h = if (tw != null && pf != null && tw[k] >= 0) pf.engaged(tw[k], i)
+                                    else near <= g.shooter.weapons[k].range + 50f
+                                hold[k] = h
+                                if (h) anyHeld = true
+                            }
+                            g.pdHeldAny = anyHeld
+                            g.volley.hold = hold
+                            g.volley.missileNear = near <= g.pdReach
                         }
-                        val near = if (best2 == Float.POSITIVE_INFINITY) Float.MAX_VALUE else sqrt(best2)
-                        val hold = g.hold
-                        // a PD gun with a twin in the ship's PD holds off ships while that twin has a missile target
-                        // (private.java:235-247: missiles first); others by the nearest missile's distance
-                        val tw = g.pdTwin; val pf = g.pdFire
-                        for (k in g.pd) hold[k] = if (tw != null && pf != null && tw[k] >= 0) pf.engaged(tw[k], i)
-                            else near <= g.shooter.weapons[k].range + 50f
-                        g.volley.hold = hold
-                        g.volley.missileNear = near <= g.pdReach
                     }
                 }
                 // the attack module (one plan: a missile volley or switched-off guns), forced on for the plan it
@@ -1131,21 +1269,21 @@ class VanillaSim(
                 val msl = a != null && g.manual.isNotEmpty()
                 val gunsOn = a != null && a.aiOn
                 if (a != null && (msl || gunsOn)) {
-                    attackModule(g, a, time, i, msl, gunsOn)
+                    attackModule(g, a, time, i, msl, gunsOn, fireDt)
                     if (msl) { for (k in g.manual) { g.hold[k] = !g.force[k] }; g.volley.hold = g.hold }
-                    g.volley.force = g.force
+                    g.volley.force = if (g.atk.forceDirty) g.force else null
                 }
-                if (g.regen.isNotEmpty()) regenHolds(g, gf?.body ?: a?.body, i, agentById)
+                if (g.regen.isNotEmpty() && (fireStride > 1 || i == 0 || ((i + gk) and 1) == 0)) regenHolds(g, gf?.body ?: a?.body, i, agentById)
                 if (a != null) {
                     // per weapon: allies and hulks in its line of fire hold it (AttackState.lof)
-                    if ((i + gk) % LOF_STEPS == 0) lineOfFire(g, a, agentById, i)
+                    if ((fireTick + gk) % lofStride == 0) lineOfFire(g, a, agentById, i)
                     ffHolds(g)
                 }
                 // vanilla's DO_NOT_USE_FLUX reaches autofire too (vanilla ships; CAT ships fly their own AI)
                 if (a != null && !a.cat) g.volley.noFlux = doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)
                 a?.stepper?.let { st -> if (st.weaponsHit) weaponDamage(g, st) }
                 if (a != null) autofireState(g, a, time)
-                g.volley.step(i, g.gate)
+                g.volley.step(i, g.gate, stepSpan)
                 if (a != null && g.volley.hasBoostSystem) {
                     boostFlags(g, a, time, i)
                     // a weapon-boost system's uses (ammo feeder, high energy focus, lidar) for the replay's system
@@ -1157,8 +1295,8 @@ class VanillaSim(
                 val threat = g.shooter.systemThreat
                 if (threat != null && a != null && threat.isDroneStrike()) {
                     // vanilla's drone strike: one drone per use, rebuilt at the bay's rate; its AI picks the target
-                    if (g.dsDrones < g.dsMax) g.dsDrones = min(g.dsMax.toFloat(), g.dsDrones + DT * a.tm() * threat.replacementRate / max(0.1f, threat.droneRefit))
-                    if (!g.gate.silenced() && time + DT >= g.sysNext) {
+                    if (g.dsDrones < g.dsMax) g.dsDrones = min(g.dsMax.toFloat(), g.dsDrones + fireDt * a.tm() * threat.replacementRate / max(0.1f, threat.droneRefit))
+                    if (!g.gate.silenced() && time + fireDt >= g.sysNext) {
                         val tgt = droneStrikeAI(g, a, time, i, fighters, threat)
                         val ti = if (tgt >= 0) gunIndex[gk][tgt] else -1
                         if (ti >= 0 && g.targets[ti].systemHit(g.shooter, g.tl, i)) {
@@ -1166,7 +1304,7 @@ class VanillaSim(
                             if (threat.fluxPerUse > 0f) a.stepper?.addFlux(threat.fluxPerUse)
                             // the next use after the system's own cycle (in + active + out + cooldown; drone_strike
                             // 0 + 0.05 + 0.2 + 0); older snapshots: drone_strike's 0.25 s
-                            g.sysNext = time + DT + if (threat.inTime >= 0f) (threat.inTime + threat.activeDur +
+                            g.sysNext = time + fireDt + if (threat.inTime >= 0f) (threat.inTime + threat.activeDur +
                                 threat.outTime + max(0f, threat.cooldownDur)) / max(0.01f, a.tm()) else 0.25f
                             a.sysStarts += time
                         }
@@ -1174,23 +1312,31 @@ class VanillaSim(
                 } else if (threat != null && a != null && threat.aiType == "EMP") {
                     // vanilla's EMP AI (L.java) and its arcs (systems.D)
                     empSystem(g, a, gunIndex[gk], i, time, fighters, threat)
-                } else if (threat != null && g.sysUses > 0 && time + DT >= g.sysNext &&
+                } else if (threat != null && g.sysUses > 0 && time + fireDt >= g.sysNext &&
                     // systems with their own model (the quantum disruptor) don't also fire as a generic damage system
                     threat.aiType != "ACAUSAL_DISRUPTOR" && a?.support?.kind != SupportKind.MINE_STRIKE &&
                     !g.gate.silenced() && g.volley.shipTarget >= 0 &&
                     g.targets[g.volley.shipTarget].systemHit(g.shooter, g.tl, i)) {
                     g.sysUses--
-                    g.sysNext = time + DT + threat.cycle
+                    g.sysNext = time + fireDt + threat.cycle
                     a?.sysStarts?.add(time)
                 }
             }
         }
+        var pdMayHavePending = activeMs.allN > 0 || shotField.pd.flares.n > 0
         /** Shots in flight, each sink's new hits and missiles, fighters' damage. */
         fun hitStep(i: Int, time: Float, stepEnd: Float) {
-            pdFleetBySide[0]?.prepare(i)
-            pdFleetBySide[1]?.prepare(i)
+            var anyMissile = activeMs.allN > 0
+            if (!anyMissile) {
+                for (sk in sinkList.indices) if (launchedConsumed[sk] < sinkList[sk].launched.size) { anyMissile = true; break }
+            }
+            val anyFlare = shotField.pd.flares.n > 0
+            if (anyMissile || anyFlare) {
+                pdFleetBySide[0]?.prepare(i)
+                pdFleetBySide[1]?.prepare(i)
+            }
             shotField.compact(time)
-            fillBlockerGrids(sinkAt, shipBlockerGrid, fighterBlockerGrid)
+            if (anyMissile) fillBlockerGrids(sinkAt, shipBlockerGrid, fighterBlockerGrid)
             // shots in flight: one step along their path, onto the first hostile ship whose hit circle they cross
             var si = 0
             // the ships a shot can hit this step (defences, alive), packed once per step: nothing in the shot loop
@@ -1229,8 +1375,8 @@ class VanillaSim(
                 }
                 st[2] -= DT
                 if (hitBy != null) {
-                    queue(hitBy.id) += Hit(max(time, info.delay) + best * DT, info.damage, info.hitStrength, info.emp, info.kind,
-                        info.delivery, info.softFlux, false, x0, y0, info.sourceId)
+                    queueOf[hitBy.index]?.add(Hit(max(time, info.delay) + best * DT, info.damage, info.hitStrength, info.emp, info.kind,
+                        info.delivery, info.softFlux, false, x0, y0, info.sourceId))
                 }
                 if (hitBy != null || st[2] <= 0f) {
                     shots[si] = shots[shots.size - 1]; shots.removeAt(shots.size - 1)
@@ -1253,67 +1399,84 @@ class VanillaSim(
                 consumed[sk] = sink.hits.size
                 val ms = sinkMissiles[sk]
                 val lf = launchedConsumed[sk]
-                for (k in lf until sink.launched.size) ms.launch(sink.launched[k])
-                launchedConsumed[sk] = sink.launched.size
-                ms.targetPhased = tgt.phased
-                if (!alive(tgt)) ms.retargetLive(missileRepick)
-                ms.advanceTo(i)
-                val mf = missileConsumed[sk]
-                for (k in mf until ms.hits.size) q += ms.hits[k]
-                missileConsumed[sk] = ms.hits.size
+                val hasNew = lf < sink.launched.size
+                if (ms.hasLive || hasNew) {
+                    if (hasNew) {
+                        for (k in lf until sink.launched.size) ms.launch(sink.launched[k])
+                        launchedConsumed[sk] = sink.launched.size
+                    }
+                    ms.targetPhased = tgt.phased
+                    if (!alive(tgt)) ms.retargetLive(missileRepick)
+                    ms.advanceTo(i)
+                    val mf = missileConsumed[sk]
+                    for (k in mf until ms.hits.size) q += ms.hits[k]
+                    missileConsumed[sk] = ms.hits.size
+                }
             }
             // flares fly and offer themselves to the hostile PD ([stepFlares])
-            stepFlares(i, pdFleetBySide)
+            if (anyFlare) stepFlares(i, pdFleetBySide)
             // point defense's shots and beam ticks meet the missiles (lost from their next step)
-            pdSweep?.step(i)
+            if (pdSweep != null && (anyMissile || anyFlare || pdMayHavePending || shotField.pd.n > 0 || shotField.pd.nb > 0)) {
+                pdSweep!!.step(i)
+            }
+            pdMayHavePending = anyMissile || anyFlare
+            activeMs.refresh()
             // hostile missiles that meet destroy each other (lost from their next step)
-            missileClash(missileSims)
+            if (activeMs.bySideN[0] > 0 && activeMs.bySideN[1] > 0) {
+                missileClash(missileSims)
+                activeMs.refresh()
+            }
             if (fighters.isNotEmpty()) fighterDamage(fighters, time, stepEnd)
         }
+        val shieldStride = if (DecisionLog.out != null || SimDebug.downRaw != null || SimDebug.realShieldVanilla != null) 1 else 2
+        val active = ActiveAgents(agents, steer)
         /** Shield aims, the phase, shield, disruptor and damper AIs, burn-drive shields, CAT's shield rule. */
         fun defenceStep(i: Int, time: Float) {
             // omni shields: vanilla's aim (both sides: CAT ships keep vanilla's shield facing)
-            for (a in agents) if (a.def?.shield == ShieldKind.OMNI && alive(a)) a.omni[i] = omniAim(a, time, i)
+            for (a in active.omni) if (alive(a)) a.omni[i] = omniAim(a, time, i)
             // phase cloaks (both sides: vanilla's phase AI runs CAT's too)
-            for (a in agents) if (a.info?.phase != null && a.stepper != null) phaseAi(a, time, queues[a.id])
-            SimDebug.phaseLog?.let { log -> for (a in agents) if (a.info?.phase != null) log.getOrPut(a.id) { BooleanArray(steps) }.let { if (i < it.size) it[i] = a.phased } }
-            // vanilla ships' shield AI (shields.md), on this step's threats
-            for (a in agents) if (!a.cat && a.aiOn) shieldAi(a, time, queueOf[a.index])
+            for (a in active.phase) if (alive(a)) phaseAi(a, time, queueOf[a.index])
+            SimDebug.phaseLog?.let { log -> for (a in active.phaseAll) log.getOrPut(a.id) { BooleanArray(steps) }.let { if (i < it.size) it[i] = a.phased } }
+            // vanilla ships' shield AI (shields.md), on this step's threats (10 Hz cadence; CAT ships remain 20 Hz)
+            if (shieldStride == 1 || (i and 1) == 0) {
+                val shSpan = if (shieldStride == 1) 1 else min(2, steps - i)
+                for (a in active.vanillaAi) if (alive(a)) shieldAi(a, time, queueOf[a.index], shSpan)
+            }
             steer.mimicShields(time)
             // the quantum disruptor's AI and hit (CAT ships' too)
-            for (a in agents) a.disruptor?.let { dz -> disruptorAI(a, dz, time) }
+            for (a in active.disruptor) if (alive(a)) disruptorAI(a, a.disruptor!!, time)
             // the entropy amplifier's AI and its effect on its target (CAT ships' too)
-            for (a in agents) a.entropy?.let { en -> entropyAI(a, en, time) }
+            for (a in active.entropy) if (alive(a)) entropyAI(a, a.entropy!!, time)
             // the temporal shell's AI and its time mult (CAT ships' too)
-            for (a in agents) a.temporal?.let { ts -> temporalShellAI(a, ts, time, queueOf[a.index]) }
+            for (a in active.temporal) if (alive(a)) temporalShellAI(a, a.temporal!!, time, queueOf[a.index])
             // support systems (flares, flak, reloads, mine strike, interdictor, carrier systems) and fighters' flares
-            for (a in agents) a.support?.let { s -> supportAI(a, s, time, queueOf[a.index]) }
+            for (a in active.support) if (alive(a)) supportAI(a, a.support!!, time, queueOf[a.index])
             for (k in fighterSupport.indices) fighterSupport[k]?.let { s -> fighterFlares(fighters[k], s, time) }
             // the damper field's AI (CAT ships' too: vanilla's system AI runs under V3ShipAI)
-            for (a in agents) a.damper?.let { dm -> damperAI(a, dm, time, queueOf[a.index]) }
+            for (a in active.damper) if (alive(a)) damperAI(a, a.damper!!, time, queueOf[a.index])
             // the fortress shield's AI and stages (CAT ships' too)
-            for (a in agents) a.fortress?.let { fs -> fortressAI(a, fs, time, queueOf[a.index]) }
+            for (a in active.fortress) if (alive(a)) fortressAI(a, a.fortress!!, time, queueOf[a.index])
             // a burning burn drive has no shield (its spec's noShield); a CAT ship's comes back by its shield rule after
-            for (a in agents) {
-                val st = a.stepper ?: continue
+            for (a in active.dispMob) {
+                val st = a.stepper!!
                 val ds = a.disp
                 if (ds != null) {
                     if (time < ds.shieldOffUntil) { st.shieldDown = true; a.mobShieldHeld = true }
                     else if (a.mobShieldHeld) a.mobShieldHeld = false
                     continue
                 }
-                val run = a.mob ?: continue
+                val run = a.mob!!
                 if (run.noShield) { st.shieldDown = true; a.mobShieldHeld = true }
                 else if (a.mobShieldHeld) a.mobShieldHeld = false
             }
             // CAT ships: a later plan's vent or renewed bleed at a re-plan point (ReplanDrops), a safe further vent
             // when a ship already vented or is retreating out of reach, then the frame AI's shield rule and bleed
             if (checkEvery > 0 && ReplanDrops.isReplan(i, checkEvery)) {
-                if (catPolicy.replan) for (a in agents) if (a.cat) catReplan(a, time, catBleed, queueOf[a.index], shots, shotInfo)
-                for (a in agents) if (steer.steers(a)) catFurtherVent(a, time, steer.mode(a, time) == SteerMode.RETREAT,
+                if (catPolicy.replan) for (a in active.cat) if (alive(a)) catReplan(a, time, catBleed, queueOf[a.index], shots, shotInfo)
+                for (a in active.steered) if (alive(a)) catFurtherVent(a, time, steer.mode(a, time) == SteerMode.RETREAT,
                     queueOf[a.index], shots, shotInfo)
             }
-            for (a in agents) if (a.cat) catShield(a, time, queueOf[a.index], max(catBleed[a.index], steer.rolloutBleed[a.index]), shots, shotInfo)
+            for (a in active.cat) if (alive(a)) catShield(a, time, queueOf[a.index], max(catBleed[a.index], steer.rolloutBleed[a.index]), shots, shotInfo)
         }
         /** Hits land, defences advance. */
         fun landHits(i: Int, time: Float, stepEnd: Float) {
@@ -1327,7 +1490,7 @@ class VanillaSim(
                     audit.flux.getOrPut(a.id) { FloatArray(steps) }[i] = a.flux()
                     audit.down.getOrPut(a.id) { BooleanArray(steps) }[i] = a.down()
                 }
-                a.raw[i] = a.rawSum
+                a.raw?.set(i, a.rawSum)
                 a.rawAll[i] = a.rawAllSum
                 // the debug ship's state each second
                 SimDebug.ship?.let { pre -> if (a.id.startsWith(pre) && i % 60 == 59) SimDebug.out(
@@ -1345,7 +1508,7 @@ class VanillaSim(
             steer?.beginStep(i, time)
             objectivesStep(time)
             moveStep(i, time)
-            fireStep(i, time)
+            if (fireStride == 1 || (i and 1) == 0) fireStep(i, time, if (fireStride == 1) 1 else min(2, steps - i))
             val stepEnd = (i + 1) * DT
             hitStep(i, time, stepEnd)
             defenceStep(i, time)
@@ -1358,9 +1521,9 @@ class VanillaSim(
                 "${w.mode.name.take(6)} ${w.kind.name.take(4)} r%.0f d%.0f: %.0f shots %.0f dmg".format(w.range, w.damage, v[0], v[1]) })
         val out = HashMap<String, Result>()
         for (a in agents) for ((src, acc) in a.rawByAcc) a.rawBy[src] = acc[0]
-        val shieldFluxBy = shieldFluxBy()
+        val shieldFluxBy = shieldFluxBy(agentById)
         for (a in agents) out[a.id] = Result(a.owner, a.tl, a.stepper?.finish(), a.def?.maxFlux ?: 1f, a.vents, a.raw,
-            firedBy[a.id], landedBy[a.id], a.rawBy, a.targets, a.def, a.rawAll, dealtAllBy[a.id], a.sysStarts, a.rawByDel,
+            firedBy?.get(a.id), landedBy?.get(a.id), a.rawBy, a.targets, a.def, a.rawAll, dealtAllBy[a.id], a.sysStarts, a.rawByDel ?: emptyMap(),
             shieldFluxBy[a.id] ?: 0f)
         for (f in fighters) if (!f.phantom) out[f.id] = Result(f.ship.owner, f.tl, null, 1f, emptyList())
         return out
@@ -1473,7 +1636,9 @@ class VanillaSim(
     internal var pdSweep: org.starficz.combataitweaks.sim.weapons.PdSweep? = null
     internal val pdShotSalt: Int get() = p.rollSalt
     internal var incomingScanner: org.starficz.combataitweaks.sim.vanilla.IncomingScanner? = null
+    internal var missileAvoidScanner: org.starficz.combataitweaks.sim.vanilla.MissileAvoidScanner? = null
     internal var catMissileOwner: IntArray = IntArray(0)
+    internal var activeMissiles: ActiveMissileSims? = null
 
     /** The hits queued for a ship (its landing queue); set by [run]. */
     internal var incomingOf: (Agent) -> PriorityQueue<Hit>? = { null }
@@ -1489,14 +1654,12 @@ class VanillaSim(
      * thrusting toward the last desired velocity.
      */
     /** Per shooter, the flux its hits put on enemy shields over the run ([DefenseOutcome.shieldBy], hostile targets only). */
-    private fun shieldFluxBy(): Map<String, Float> {
+    private fun shieldFluxBy(agentById: Map<String, Agent>): Map<String, Float> {
         val out = HashMap<String, Float>()
-        val owner = HashMap<String, Int>()
-        for (a in agents) owner[a.id] = a.owner
         for (a in agents) {
             val o = a.stepper?.out ?: continue
             for ((src, acc) in o.shieldBy) {
-                if (owner[src] == a.owner) continue
+                if (agentById[src]?.owner == a.owner) continue
                 out[src] = (out[src] ?: 0f) + acc[0]
             }
         }
@@ -1906,7 +2069,7 @@ class VanillaSim(
             l.turnAcceleration * m, l.maxTurnRate * m)
     }
 
-    internal fun alive(e: Agent) = e.stepper?.let { it.hull > 0f } ?: true
+    internal fun alive(e: Agent): Boolean { val st = e.stepper ?: return true; return st.hull > 0f }
     internal fun dist(a: Agent, b: Agent) = length(b.body.x - a.body.x, b.body.y - a.body.y)
 
     /** radii(a, t) = a's radius + t's targeting radius as seen from a (decisions.md conventions). */
@@ -1926,4 +2089,173 @@ class VanillaSim(
      */
     internal val radiiCache = FloatArray(agents.size * agents.size) { Float.NaN }
 
+    /** Per-side shared hostile target list, [TargetPass], id->target index map, agentIndex->target index & target->agentIndex. */
+    private class SideTargets(
+        val targets: List<FireControl>,
+        val pass: TargetPass,
+        val index: Map<String, Int>,
+        val agentIdx: IntArray,
+        val targetAgent: IntArray,
+    )
+
+    private class SideTargetsCache(
+        private val sinkOf: Map<String, FireControl>,
+        private val fighters: Array<Fighter>,
+        private val agents: Array<Agent>,
+        private val agentById: Map<String, Agent>,
+    ) {
+        private val byOwner = HashMap<Int, SideTargets>(4)
+
+        fun forOwner(owner: Int): SideTargets = byOwner.getOrPut(owner) {
+            val list = ArrayList<FireControl>(sinkOf.size + fighters.size)
+            for (s in sinkOf.values) if (s.target.owner != owner) list += s
+            for (f in fighters) if (f.ship.owner != owner && f.ship.owner in 0..1) list += f.sink
+            val idxMap = HashMap<String, Int>(list.size * 2 + 1)
+            val tAgent = IntArray(list.size) { k ->
+                val sid = list[k].target.shipId
+                idxMap[sid] = k
+                agentById[sid]?.index ?: -1
+            }
+            val aIdx = IntArray(agents.size) { k -> idxMap[agents[k].id] ?: -1 }
+            SideTargets(list, TargetPass(list), idxMap, aIdx, tAgent)
+        }
+    }
+
+    private class BuiltGuns(
+        val guns: ArrayList<Gun>,
+        val gunAgent: Array<Agent?>,
+        val gunFighter: Array<Fighter?>,
+        val gunIndex: Array<IntArray>,
+        val gunOf: HashMap<String, Gun>,
+        val gunByAgent: Array<Gun?>,
+    )
+
+    private fun buildGuns(fighters: Array<Fighter>, sideCache: SideTargetsCache, hulkSet: HulkSet): BuiltGuns {
+        val cap = agents.size + fighters.size
+        val guns = ArrayList<Gun>(cap)
+        val gAgent = ArrayList<Agent?>(cap)
+        val gFighter = ArrayList<Fighter?>(cap)
+        val gIdx = ArrayList<IntArray>(cap)
+        val gMap = HashMap<String, Gun>(cap * 2 + 1)
+        val gByAgent = arrayOfNulls<Gun>(agents.size)
+        val aitActive = aitActiveSetting
+        val aitNeedlerFix = snap.aitSettings["aitweaks_enable_needler_fix"] != "false"
+        val aitStrictLessVsShields = snap.aitSettings["aitweaks_strict_use_less_vs_shields"] != "false"
+        val staggerThreshold = snap.aitSettings["aitweaks_staggered_fire_threshold"]?.toFloatOrNull() ?: 4.5f
+
+        fun addGun(id: String, owner: Int, tl: Timeline, def: SimDefense?, gate: FluxGate?, radius: Float,
+                   key: String, a: Agent?, f: Fighter?) {
+            val sh = inputs.shooterById[key] ?: return
+            if (sh.weapons.isEmpty() && sh.systemThreat == null) return
+            val st = sideCache.forOwner(owner)
+            if (st.targets.isEmpty()) return
+            val vi = if (a != null) a.info else snap.vanilla[id]
+            val aitShip = aitActive && vi?.aitShipAi == "ext"
+            val finisher = vi?.aitHullmods?.contains("aitweaks_finisher_beam_protocol") == true
+            val v = Volley(sh, tl, st.targets, -1,
+                def?.let {
+                    FireDiscipline(it.hullClass, it.dissipation, it.upkeep,
+                        shieldless = it.shield == ShieldKind.NONE && vi?.phase == null,
+                        aitGroups = Tuning.aitGroups != 0f && aitShip,
+                        initialHistory = sh.fluxHistory,
+                        knownAutofire = sh.autofireOn >= 0)
+                } ?: FireDiscipline(HullClass.FIGHTER, sh.dissipation, 0f, fighter = true), autoUseSystem = true,
+                shipRadius = radius, aimFallback = aimFallback(id),
+                pass = st.pass, aitTargets = Tuning.aitTargets != 0f && aitActive,
+                aitLead = Tuning.aitLead != 0f && aitActive,
+                hasShield = def != null && def.shield != ShieldKind.NONE,
+                aitDamageRules = Tuning.aitDamageRules != 0f && aitActive,
+                aitNeedlerFix = aitNeedlerFix,
+                aitStrictLessVsShields = aitStrictLessVsShields,
+                aitFinisherBeams = finisher,
+                aitHef = Tuning.aitHef != 0f && aitActive && vi?.aitHef == true,
+                aitStagger = Tuning.aitStagger != 0f && aitActive && vi?.phase == null,
+                staggerThreshold = staggerThreshold)
+            val own = if (gate == null) ShooterFlux(sh, spent = FloatArray(steps)) else null
+            v.hulks = hulkSet
+            val g = Gun(id, sh, tl, v, st.index, st.targets, gate ?: own!!, own)
+            g.sharedTargetAgent = st.targetAgent
+            guns += g
+            gAgent += a
+            gFighter += f
+            gIdx += st.agentIdx
+            gMap[id] = g
+            if (a != null) gByAgent[a.index] = g
+        }
+        for (a in agents) addGun(a.id, a.owner, a.tl, a.def, a.stepper?.gate, a.ship.collisionRadius, a.id, a, null)
+        for (f in fighters) addGun(f.id, f.ship.owner, f.tl, null, null, if (f.phantom) 0f else f.ship.collisionRadius, f.ship.id, null, f)
+        return BuiltGuns(guns, gAgent.toTypedArray(), gFighter.toTypedArray(), gIdx.toTypedArray(), gMap, gByAgent)
+    }
+
+    private class ActiveAgents(agents: Array<Agent>, steer: CatSteering) {
+        val omni = agents.filter { it.def?.shield == ShieldKind.OMNI }.toTypedArray()
+        val phase = agents.filter { it.info?.phase != null && it.stepper != null }.toTypedArray()
+        val phaseAll = agents.filter { it.info?.phase != null }.toTypedArray()
+        val vanillaAi = agents.filter { !it.cat && it.aiOn }.toTypedArray()
+        val disruptor = agents.filter { it.disruptor != null }.toTypedArray()
+        val entropy = agents.filter { it.entropy != null }.toTypedArray()
+        val temporal = agents.filter { it.temporal != null }.toTypedArray()
+        val support = agents.filter { it.support != null }.toTypedArray()
+        val damper = agents.filter { it.damper != null }.toTypedArray()
+        val fortress = agents.filter { it.fortress != null }.toTypedArray()
+        val dispMob = agents.filter { it.stepper != null && (it.disp != null || it.mob != null) }.toTypedArray()
+        val cat = agents.filter { it.cat }.toTypedArray()
+        val steered = agents.filter { steer.steers(it) }.toTypedArray()
+    }
+
 }
+internal class ActiveMissileSims(private val sims: Array<MissileSim>, private val owners: IntArray) {
+    val all = arrayOfNulls<MissileSim>(sims.size)
+    var allN = 0
+    val bySide = Array(2) { arrayOfNulls<MissileSim>(sims.size) }
+    val bySideN = IntArray(2)
+
+    fun refresh() {
+        var an = 0; var n0 = 0; var n1 = 0
+        val b0 = bySide[0]; val b1 = bySide[1]
+        for (k in sims.indices) {
+            val ms = sims[k]
+            if (!ms.hasLive) continue
+            all[an++] = ms
+            when (owners[k]) {
+                0 -> b0[n0++] = ms
+                1 -> b1[n1++] = ms
+            }
+        }
+        allN = an; bySideN[0] = n0; bySideN[1] = n1
+    }
+}
+
+private class LiveMissileCache(private val active: ActiveMissileSims) {
+    private val xyBuf = Array(2) { FloatList(64) }
+    private val gBuf = Array(2) { FloatList(32) }
+    private val stepAt = IntArray(2) { -1 }
+    private val empty = FloatList(0)
+
+    fun invalidate() { stepAt[0] = -1; stepAt[1] = -1 }
+
+    private fun ensure(own: Int, step: Int) {
+        if (stepAt[own] == step) return
+        val l = xyBuf[own]; val g = gBuf[own]
+        l.clear(); g.clear()
+        val list = active.bySide[own]; val n = active.bySideN[own]
+        for (mk in 0 until n) list[mk]!!.liveTo(l, g)
+        stepAt[own] = step
+    }
+
+    fun xy(own: Int, step: Int): FloatList {
+        if (own !in 0..1) return empty
+        ensure(own, step)
+        return xyBuf[own]
+    }
+
+    fun guided(own: Int, step: Int): FloatList {
+        if (own !in 0..1) return empty
+        ensure(own, step)
+        return gBuf[own]
+    }
+}
+
+private val EMPTY_INTS = IntArray(0)
+private val EMPTY_FLOATS = FloatArray(0)
+private val EMPTY_SHIPS = emptyArray<SimShip>()
