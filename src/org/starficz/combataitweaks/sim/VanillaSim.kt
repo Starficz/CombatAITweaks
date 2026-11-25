@@ -203,6 +203,17 @@ class VanillaSim(
         val reckless = info?.recklessMode == true
         val aggressive = reckless || personality == "aggressive" || personality == "reckless"
         val defensive = personality == "steady" || personality == "cautious" || personality == "timid"
+        /**
+         * How long a captured AI flag stays set (sim time it lasts until): the snapshot's time left ([VanillaInfo.flagLeft],
+         * ShipwideAIFlags' elapsed against its duration), else [dflt]; -1: not set. (The sim took 0.5 s for all, so a
+         * multi-second BACK_OFF from the behaviour module lapsed early.)
+         */
+        fun capturedFlagLeft(name: String, dflt: Float): Float {
+            val k = info?.flags?.indexOf(name) ?: -1
+            if (k < 0) return -1f
+            val left = info!!.flagLeft.getOrNull(k) ?: -1f
+            return if (left >= 0f) left else dflt
+        }
         /** DO_NOT_BACK_OFF: captured (all horizon), or set for 5 s by its burn drive's long dash (A.java:570). */
         val doNotBackOffFlag = info?.flags?.contains("DO_NOT_BACK_OFF") == true
         var doNotBackOffUntil = -1f
@@ -266,13 +277,13 @@ class VanillaSim(
          * DO_NOT_VENT set by its displacer AI's highThreat (sim time it lasts until); a captured flag lasts its default
          * 0.5 s (ShipwideAIFlags.FLAG_DURATION) unless something sets it again (the phase AI while cloaked).
          */
-        var doNotVentUntil = if (info?.flags?.contains("DO_NOT_VENT") == true) 0.5f else -1f
-        var backOffFlagUntil = if (info?.flags?.contains("BACK_OFF") == true) 0.5f else -1f
+        var doNotVentUntil = capturedFlagLeft("DO_NOT_VENT", 0.5f)
+        var backOffFlagUntil = capturedFlagLeft("BACK_OFF", 0.5f)
         /**
          * DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS until (sim time): the vent module's B back-off sets it with BACK_OFF
          * (new.java:446-448, RC7; the flag's default 0.5 s); autofire reads it ([Volley.nonEssential]).
          */
-        var nonEssentialUntil = if (info?.flags?.contains("DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS") == true) 0.5f else -1f
+        var nonEssentialUntil = capturedFlagLeft("DO_NOT_AUTOFIRE_NON_ESSENTIAL_GROUPS", 0.5f)
         /** BACK_OFF_MIN_RANGE (its value, until): a lidar array's AI sets it for 1 s each interval with a target ([lidarFlags]). */
         var backOffMinRange = 0f
         var backOffMinUntil = -1f
@@ -307,7 +318,7 @@ class VanillaSim(
         /** The behaviour module's stalled-outside-range check: its next evaluation (N.java:227-235, every 0.25-0.75 s). */
         var nextStall = 0f
         var noShieldAtSnapshot = info?.flags?.contains("DO_NOT_USE_SHIELDS") == true
-        var noShieldUntil = if (noShieldAtSnapshot) 1f else -1f
+        var noShieldUntil = capturedFlagLeft("DO_NOT_USE_SHIELDS", 1f)
         var nextBehave = 0f
         /** Its maneuver is the pursuit (the PURSUING flag): set by the maneuver pick. */
         var pursuing = info?.flags?.contains("PURSUING") == true
@@ -360,7 +371,7 @@ class VanillaSim(
         var retreatOrder = info?.retreating == true
         var travel = false
         /** AVOIDING_BORDER until; collision avoidance active until, its heading (NaN none), its next check. */
-        var borderUntil = if (info?.flags?.contains("AVOIDING_BORDER") == true) 1f else -1f
+        var borderUntil = capturedFlagLeft("AVOIDING_BORDER", 1f)
         var avoidUntil = -1f
         var avoidHeading = Float.NaN
         var avoidNext = 0f

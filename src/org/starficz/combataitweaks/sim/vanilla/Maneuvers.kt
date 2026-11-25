@@ -57,7 +57,11 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
         MV_MOVE, MV_RETREAT -> false
         else -> { val c = tgtCode(a); c == -1 || !codeAlive(c) }
     }
-    if (a.maneuverLeft <= 0f || tgtGone) { pickManeuver(a, time); DecisionLog.out?.let { decisionEvent(a, time, "pick") } }
+    if (a.maneuverLeft <= 0f || tgtGone) {
+        pickManeuver(a, time)
+        if (time < 1e-3f) resumeManeuver(a)
+        DecisionLog.out?.let { decisionEvent(a, time, "pick") }
+    }
     SimDebug.ship?.let { pre -> if (a.id.startsWith(pre) && ((time / DT).toInt() % 10 == 0)) debugManeuver(a, time) }
     SimDebug.mvLog?.let { log -> mvLogStep(log, a, time) }
     when (a.mv) {
@@ -460,6 +464,53 @@ private fun VanillaSim.pickManeuverRest(a: Agent, t: Tgt, time: Float, range: Fl
     // B8: the target is disabled
     if (keepDist || !aligned) setStrafe(a, max(200f, 0.5f * range), 2f, 0, d, time)
     else setPursuit(a, t, 1f, 2f, d, time)
+}
+
+/** The captured maneuver's class as the sim's kind: 's' strafe, 'P' pursuit, 'e' escort, 'm' move-to / explore; null other. */
+internal fun capturedManeuverKind(name: String): Char? = when {
+    name == "StrafeTargetManeuverV2" -> 's'
+    // (RC7's obfuscated pursuit, maneuvers/super.java, and move-to, ooOo...)
+    name == "super" -> 'P'
+    name == "EscortTargetManeuverV3" -> 'e'
+    name == "ExploreManeuver" || name.startsWith("ooOo") -> 'm'
+    else -> null
+}
+
+/** The sim's current maneuver as [capturedManeuverKind]'s kind. */
+internal fun simManeuverKind(a: Agent): Char? = when (a.mv) {
+    0 -> if (a.inPursuit) 'P' else 's'
+    MV_ESCORT -> 'e'
+    MV_MOVE -> 'm'
+    else -> null
+}
+
+/**
+ * The run's first pick continues the maneuver vanilla's AI was running at the capture: the queue entry ends it once
+ * its time run passes its duration (maneuvers/I.java:104-108, RC7; [org.starficz.combataitweaks.sim.model.VanillaInfo.maneuverElapsed]),
+ * and only then does BasicShipAI pick again. When the sim's pick is the same kind, it lasts the captured time left
+ * (ship seconds: the AI's clock runs on the ship's time) instead of a fresh duration; every sim ship re-picked at 0
+ * with a full 2-8 s (capture12: real strafes had 1.3 s left at the median).
+ */
+internal fun VanillaSim.resumeManeuver(a: Agent) {
+    val inf = a.info ?: return
+    if (inf.maneuverDuration <= 0f || inf.maneuverElapsed < 0f) return
+    val kind = capturedManeuverKind(inf.maneuver) ?: return
+    val simKind = simManeuverKind(a)
+    if (simKind != kind) {
+        // the strafe and the pursuit on the same target swap: the captured one goes on (the strafe at the range its
+        // MANEUVER_RANGE_FROM_TARGET flag held, less the radii; the pursuit at full speed)
+        val t = tgtOf(a) ?: return
+        val d = dist(a, t)
+        when {
+            kind == 's' && simKind == 'P' -> {
+                val mr = a.ship.maneuverRange?.takeIf { inf.strafe?.targetId == t.id } ?: return
+                setStrafe(a, max(0f, mr - radii(a, t)), 1f, 0, d, 0f)
+            }
+            kind == 'P' && simKind == 's' && liveCode(a) == tgtCode(a) -> setPursuit(a, t, 1f, 1f, d, 0f)
+            else -> return
+        }
+    }
+    a.maneuverLeft = max(0f, inf.maneuverDuration - inf.maneuverElapsed) * a.tm()
 }
 
 /** Starts the strafe at [arg] for [dur] (+-0.5 s), with an explicit strafe side ([side] != 0) until its slow update. */
@@ -918,9 +969,9 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     val helplessT = t.disabled(3f, 4f)
     val cr = a.ship.backOff?.crOffset ?: 0f
     val thr = backOffThreshold(a, t)
-    val corner = a.owner == 1 && t.agent?.let { cornerCheese(it, time) } == true
     missileCover(a, t, time)
-    var backOff = time < a.backOffFlagUntil || corner
+    // (the corner stand-off comes through BACK_OFF and BACK_OFF_MIN_RANGE from the behaviour module: [cornerBackOff])
+    var backOff = time < a.backOffFlagUntil
     if ((a.flux() > 0.9f + 0.2f * cr || a.hard() > thr) && !helplessT) backOff = true
     if (a.badTarget) backOff = true
     var fluxDisadv = false
@@ -997,7 +1048,6 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     }
     // BACK_OFF_MIN_RANGE clamps the hold (movement.md:265): the corner stand-off, a lidar array's ([lidarFlags])
     // (plus the target's longest wing range over 1,500: N.java:315-323)
-    if (corner) hold = max(hold, CORNER_STANDOFF + max(0f, t.ship.wingRange - 1500f))
     if (time < a.backOffMinUntil) hold = max(hold, a.backOffMinRange)
     val big = a.ship.hullClass == HullClass.CRUISER || a.ship.hullClass == HullClass.CAPITAL
     val engage = ventHold || (!backOff && !a.down()) || (d >= hold && big)
@@ -1790,6 +1840,7 @@ internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
     val h = ((a.index * 40503) xor ((time * 1000f).toInt() * 2654435)) and 0xFFFF
     a.nextStall = time + 0.25f + 0.5f * h / 65535f
     battleLost(a, time)
+    cornerBackOff(a, time)
     // neither check runs while the enemy fleet escapes or is in full retreat (var81, N.java:220-224, 226, 267, RC7)
     if (a.info?.enemyEscaping == true) return
     // both checks run vs the target as vanilla reads it (var77: the ship target first, N.java:213, 760-767, RC7)
@@ -1797,6 +1848,26 @@ internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
     stalled(a, time, h, tgtOfCode(a, vt))
     // then the ahead-of-friends check on the same tick (N.java:236-306): never vs a fighter (N.java:262)
     if (vt >= 0 && aheadOfFriends(a, agents[vt])) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f)
+}
+
+/**
+ * The behaviour module's corner stand-off (N.java:311-327, RC7), on its tick, whatever the enemy fleet does: its target
+ * as the module reads it ([friendTarget]; a fighter's carrier) among the engine's corner-cheese targets ([cornerCheese])
+ * sets BACK_OFF and BACK_OFF_MIN_RANGE 3,700 (+ its longest wing range over 1,500) for 1 s. The sim had it inside the
+ * strafe only, against the maneuver target, for owner 1: no flag, so pickManeuver never saw it (capture12: the
+ * Auroras, Condors and Shrikes standing off a ship by the map edge had BACK_OFF in reality, none in the sim).
+ */
+private fun VanillaSim.cornerBackOff(a: Agent, time: Float) {
+    val vt = friendTarget(a)
+    val t = when {
+        vt >= 0 -> agents[vt]
+        vt <= -2 -> fighterList[-2 - vt].wing?.carrier
+        else -> null
+    } ?: return
+    if (!cornerCheese(t, time)) return
+    a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f)
+    a.backOffMinRange = CORNER_STANDOFF + max(0f, t.ship.wingRange - 1500f)
+    a.backOffMinUntil = time + 1f
 }
 
 /** [stalledBackOff]'s stall check vs [t]. */
