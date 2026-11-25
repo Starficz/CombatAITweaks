@@ -35,6 +35,7 @@ import org.starficz.combataitweaks.sim.vanilla.weaponScan
 import org.starficz.combataitweaks.sim.vanilla.vsOf
 import org.starficz.combataitweaks.sim.vanilla.shieldCovers
 import org.starficz.combataitweaks.sim.vanilla.fighterHit
+import org.starficz.combataitweaks.sim.vanilla.sizeNum
 
 internal fun vanillaMotionTests() {
     fallbackAnySizeTests()
@@ -587,6 +588,29 @@ private fun fighterTargetTests() {
     val t = with(sim) { tgtOf(d) }
     check(t != null && t.isFighter && t.ord() == 1 && !t.down() && with(sim) { closing(t, d) } == 0f, "a fighter target view")
     shieldCoverFighterTests()
+    fighterEntryTests()
+}
+
+private fun fighterEntryTests() {
+    // fighters are ordinary entries of the threat evaluator (_c57.java:449-488, RC7): a gun fighter 400 east aiming at
+    // the destroyer is a listed active entry, so not every entry is passive, and it is the heaviest (the primary)
+    val sim = fighterScene(400f)
+    val d = sim.agents.first { it.id == "D" }
+    val fk = sim.fighterList.indexOfFirst { it.id == "W" }
+    with(sim) { vsOf(d).nextThreat = 0f; threatEval(d, 50f) }
+    val vs = with(sim) { vsOf(d) }
+    check(vs.fComputed[fk] && vs.fw[fk] > 0f && !vs.fPassive[fk], "threat entry: an aiming gun fighter is an active entry")
+    check(!vs.allPassiveA && vs.primaryCode == -2 - fk, "threat entry: the fighter is the primary, not all passive")
+    check(vs.total >= vs.fw[fk], "threat entry: its weight is in the total")
+    // beyond 3,000 it has no entry
+    val far = fighterScene(3600f)
+    val df = far.agents.first { it.id == "D" }
+    with(far) { vsOf(df).nextThreat = 0f; threatEval(df, 50f) }
+    check(with(far) { vsOf(df) }.let { v -> v.fComputed.none { it } && v.primaryCode == -1 }, "threat entry: no fighter entry beyond 3,000")
+    // Misc.getSizeNum: capital 5 (Misc.java:1333-1349)
+    check(with(sim) { sizeNum(d) } == 2f, "sizeNum: destroyer 2")
+    val cap = fighterScene(400f, hull = HullClass.CAPITAL)
+    check(with(cap) { sizeNum(cap.agents.first { it.id == "D" }) } == 5f, "sizeNum: capital 5")
 }
 
 private fun shieldCoverFighterTests() {

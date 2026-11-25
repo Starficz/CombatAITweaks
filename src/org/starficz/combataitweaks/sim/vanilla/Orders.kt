@@ -411,7 +411,10 @@ internal fun VanillaSim.escortMove(a: Agent, time: Float) {
     val px = e.body.x + a.slotX; val py = e.body.y + a.slotY
     val dp = length(px - a.body.x, py - a.body.y)
     val cmd = strafeCmd
-    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
+    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    // the heading the flocking AI holds for the jets AI (BasicShipAI.java:373, EscortTargetManeuverV3.String(), :118-172,
+    // RC7): the way to its slot, every frame, near the slot too
+    cmd.jetHeading = escortRoute(a, e, angleOf(px - a.body.x, py - a.body.y))
     val ef = escortFacing(a, e)
     if (dp > 200f) moveInDirection(a, escortRoute(a, e, angleOf(px - a.body.x, py - a.body.y)), cmd)
     else if (dp < 100f) {

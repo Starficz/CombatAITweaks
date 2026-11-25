@@ -629,7 +629,10 @@ internal fun VanillaSim.pursue(a: Agent, time: Float) {
     a.pursuing = true
     mobility(a, time, d > a.pursueHold0 + 500f)
     val cmd = strafeCmd
-    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
+    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    // the heading the flocking AI holds for the jets AI (BasicShipAI.java:373, maneuvers/super.String(), RC7): the lead
+    // bearing, reversed while its retreat flag is up or it is overloaded / venting
+    cmd.jetHeading = if (a.pursueRetreat || a.down()) normalizeAngle(heading + 180f) else heading
     val muchBigger = t.ord() - a.ord() >= 2 && !a.reckless && enemyThreat(a, t, d, time) > 0f
     if (a.pursueRetreat || a.down()) cmd.back = true
     else if (a.pursueFrac != 1f && a.body.speed / max(1f, a.baseLim.maxSpeed) > a.pursueFrac) cmd.decel = true
