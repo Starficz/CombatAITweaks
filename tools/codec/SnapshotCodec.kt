@@ -334,6 +334,7 @@ object SnapshotCodec {
         w.key("defenses"); run { w.beginObj(); for ((k, e) in x.defenses) { w.key(k); encSimDefense(w, e) }; w.endObj() }
         w.key("rules"); encDamageRules(w, x.rules)
         w.key("pointDefense"); run { w.beginObj(); for ((k, e) in x.pointDefense) { w.key(k); encPointDefense(w, e) }; w.endObj() }
+        w.key("flares"); run { w.beginArr(); for (e in x.flares) { encInFlightFlare(w, e) }; w.endArr() }
         w.endObj()
     }
 
@@ -344,6 +345,7 @@ object SnapshotCodec {
         defenses = o.obj("defenses").map.mapValues { (_, e) -> decSimDefense(JObj(@Suppress("UNCHECKED_CAST") (e as Map<String, Any?>))) },
         rules = decDamageRules(o.obj("rules")),
         pointDefense = if (o.has("pointDefense")) o.obj("pointDefense").map.mapValues { (_, e) -> decPointDefense(JObj(@Suppress("UNCHECKED_CAST") (e as Map<String, Any?>))) } else emptyMap(),
+        flares = if (o.has("flares")) o.objs("flares").map { decInFlightFlare(it) } else emptyList(),
     )
 
     fun encSimShooter(w: JsonW, x: SimShooter) {
@@ -501,6 +503,7 @@ object SnapshotCodec {
         w.key("fuseRadius"); w.num(x.fuseRadius)
         w.key("specFluxPerDam"); w.num(x.specFluxPerDam)
         w.key("burstNextShot"); w.num(x.burstNextShot)
+        w.key("spawnType"); w.str(x.spawnType)
         w.endObj()
     }
 
@@ -585,6 +588,7 @@ object SnapshotCodec {
         fuseRadius = if (o.has("fuseRadius")) o.f("fuseRadius") else 0f,
         specFluxPerDam = if (o.has("specFluxPerDam")) o.f("specFluxPerDam") else -1f,
         burstNextShot = if (o.has("burstNextShot")) o.f("burstNextShot") else -1f,
+        spawnType = if (o.has("spawnType")) o.s("spawnType") else "",
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -999,6 +1003,54 @@ object SnapshotCodec {
         weaponId = if (o.has("weaponId")) o.s("weaponId") else "",
     )
 
+    fun encInFlightFlare(w: JsonW, x: InFlightFlare) {
+        w.beginObj()
+        w.key("x"); w.num(x.x)
+        w.key("y"); w.num(x.y)
+        w.key("vx"); w.num(x.vx)
+        w.key("vy"); w.num(x.vy)
+        w.key("owner"); w.int(x.owner)
+        w.key("specId"); w.str(x.specId)
+        w.key("weaponId"); w.str(x.weaponId)
+        w.key("hitpoints"); w.num(x.hitpoints)
+        w.key("maxHitpoints"); w.num(x.maxHitpoints)
+        w.key("radius"); w.num(x.radius)
+        w.key("flightTime"); w.num(x.flightTime)
+        w.key("maxFlightTime"); w.num(x.maxFlightTime)
+        w.key("sinceFizzle"); w.num(x.sinceFizzle)
+        w.key("flameout"); w.num(x.flameout)
+        w.key("maxSpeed"); w.num(x.maxSpeed)
+        w.key("accel"); w.num(x.accel)
+        w.key("sourceId"); w.str(x.sourceId)
+        w.key("jammer"); w.bool(x.jammer)
+        w.key("targetId"); x.targetId.let { n -> if (n == null) w.nul() else { w.str(n) } }
+        w.key("roll"); w.num(x.roll)
+        w.endObj()
+    }
+
+    fun decInFlightFlare(o: JObj): InFlightFlare = InFlightFlare(
+        x = o.f("x"),
+        y = o.f("y"),
+        vx = o.f("vx"),
+        vy = o.f("vy"),
+        owner = o.i("owner"),
+        specId = o.s("specId"),
+        weaponId = o.s("weaponId"),
+        hitpoints = o.f("hitpoints"),
+        maxHitpoints = o.f("maxHitpoints"),
+        radius = o.f("radius"),
+        flightTime = o.f("flightTime"),
+        maxFlightTime = o.f("maxFlightTime"),
+        sinceFizzle = o.f("sinceFizzle"),
+        flameout = o.f("flameout"),
+        maxSpeed = o.f("maxSpeed"),
+        accel = o.f("accel"),
+        sourceId = o.s("sourceId"),
+        jammer = o.b("jammer"),
+        targetId = if (o.has("targetId")) (if (o.isNull("targetId")) null else o.s("targetId")) else null,
+        roll = if (o.has("roll")) o.f("roll") else -1f,
+    )
+
     fun encArmorInfo(w: JsonW, x: ArmorInfo) {
         w.beginObj()
         w.key("width"); w.int(x.width)
@@ -1291,6 +1343,7 @@ object SnapshotCodec {
         w.key("idleTurnRate"); w.num(x.idleTurnRate)
         w.key("fuseRange"); w.num(x.fuseRange)
         w.key("fuseRadius"); w.num(x.fuseRadius)
+        w.key("spawnType"); w.str(x.spawnType)
         w.endObj()
     }
 
@@ -1309,6 +1362,7 @@ object SnapshotCodec {
         idleTurnRate = if (o.has("idleTurnRate")) o.f("idleTurnRate") else 0f,
         fuseRange = if (o.has("fuseRange")) o.f("fuseRange") else 0f,
         fuseRadius = if (o.has("fuseRadius")) o.f("fuseRadius") else 0f,
+        spawnType = if (o.has("spawnType")) o.s("spawnType") else "",
     )
 
     fun encVanillaInfo(w: JsonW, x: VanillaInfo) {

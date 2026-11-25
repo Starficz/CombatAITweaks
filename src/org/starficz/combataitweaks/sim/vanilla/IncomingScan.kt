@@ -226,6 +226,8 @@ internal fun VanillaSim.startShots(missileSims: Array<MissileSim>, sinks: Collec
     val f = shotField
     f.armorMult = inputs.rules.armorMult
     f.capture(inputs.shots)
+    // the snapshot's flares in flight (off with pdFlares = 0)
+    seedFlares(inputs.flares)
     for (a in agents) f.srcIndex[a.id] = a.index
     for (fg in fighters) { f.srcIndex[fg.id] = ShotField.FIGHTER_SRC; f.srcIndex.putIfAbsent(fg.ship.id, ShotField.FIGHTER_SRC) }
     for (s in sinks) s.shots = f

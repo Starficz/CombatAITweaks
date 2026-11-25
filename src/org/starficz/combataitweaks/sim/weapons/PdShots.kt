@@ -163,7 +163,9 @@ internal class PdTargets {
  * MovingRay; the .wpn projectileSpecId -> its .proj spawnType, RC7) collide from the ray's tail to its
  * head: maxPulseLength = max(length, 1.5 frames of flight at 60 fps) (MovingRay's constructor); every other
  * projectile as its bounds segment, max(min(0.75 length, 2.5 width), speed x 3 / 30) behind its point
- * (BallisticProjectile.java:95-106). The snapshot has the projectile's length and width but not its spawn type.
+ * (BallisticProjectile.java:95-106). The captured spawn type ([SimWeapon.spawnType]) decides: BEAM / BALLISTIC_AS_BEAM a
+ * ray, any other plain projectile type (BALLISTIC, PLASMA) its bounds (loading/specs/_c130.java:36-49, RC7); unknown
+ * (older snapshots, ""): by [RAY_WEAPONS], vanilla's ray weapons by id.
  */
 object ShotTail {
     val RAY_WEAPONS = setOf("amblaster", "autopulse", "cryoblaster", "cryoflux", "disintegrator", "gauss", "gigacannon",
@@ -172,10 +174,20 @@ object ShotTail {
         "minipulser", "mjolnir", "neoferric_quadcoil", "pseudoparticle_jet", "pulselaser", "railgun", "rift_lightning",
         "shredder", "tpc", "voidblaster", "vpdriver", "vulcan")
 
-    /** The segment length of weapon [weaponId]'s shots at [speed] with its projectile [length] and [width] (0: unknown). */
-    fun of(weaponId: String?, speed: Float, length: Float, width: Float): Float {
+    /** Whether a shot of [spawnType] (else, unknown, of weapon [weaponId]) is a MovingRay. */
+    fun isRay(weaponId: String?, spawnType: String?): Boolean = when (spawnType) {
+        "BEAM", "BALLISTIC_AS_BEAM" -> true
+        "BALLISTIC", "PLASMA" -> false
+        else -> weaponId != null && weaponId in RAY_WEAPONS
+    }
+
+    /**
+     * The segment length of weapon [weaponId]'s shots at [speed] with its projectile [length] and [width] (0: unknown);
+     * [spawnType] its captured spawn type ("": unknown).
+     */
+    fun of(weaponId: String?, speed: Float, length: Float, width: Float, spawnType: String? = null): Float {
         if (speed <= 0f) return 0f
-        return if (weaponId != null && weaponId in RAY_WEAPONS) max(length, 1.5f * speed / 60f)
+        return if (isRay(weaponId, spawnType)) max(length, 1.5f * speed / 60f)
         else max(min(0.75f * length, 2.5f * width), speed * 3f / 30f)
     }
 }

@@ -515,6 +515,12 @@ class SimWeapon(
      * so it comes from the fire tracker's timer. -1: not in a burst, a beam, older snapshots, or the capture is off.
      */
     val burstNextShot: Float = -1f,
+    /**
+     * Its projectile spec's spawn type (ProjectileSpecAPI.getSpawnType: BALLISTIC_AS_BEAM / BEAM spawn a MovingRay,
+     * BALLISTIC a BallisticProjectile, PLASMA a plasma shot; loading/specs/_c130.java:36-49, RC7); "": not a plain
+     * projectile (beam weapons, missiles), or older snapshots ([org.starficz.combataitweaks.sim.weapons.ShotTail]).
+     */
+    val spawnType: String = "",
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else
@@ -813,6 +819,47 @@ class InFlightMissile(
     val spreadAim: Boolean = false,
     /** Its launcher's weapon spec id (MissileAPI.getWeapon().getId()); "": unknown (older snapshots, or no weapon). */
     val weaponId: String = "",
+)
+
+/**
+ * A flare in flight at the snapshot (MissileAPI.isFlare; [DamageInputs.flares]). Its own list, not [InFlightMissile]s:
+ * a flare carries no damage or [MissileInfo], and every missile reader (the missile sims, the threat and incoming
+ * scans, the fire audit) would have to skip it. Vanilla's PD takes it as a target like any missile (private.java:412-433,
+ * RC7); the sim flies it in [org.starficz.combataitweaks.sim.weapons.FlareField].
+ */
+class InFlightFlare(
+    val x: Float, val y: Float,
+    val vx: Float, val vy: Float,
+    val owner: Int,
+    /** Its projectile spec id (flare_fighter, flare_standard, flare_seeker...) and launcher's weapon spec id ("": none). */
+    val specId: String,
+    val weaponId: String,
+    /** Hitpoints left and at launch (CombatEntityAPI), collision radius. */
+    val hitpoints: Float,
+    val maxHitpoints: Float,
+    val radius: Float,
+    /** Seconds flown and its powered flight time (MissileAPI.getFlightTime / getMaxFlightTime). */
+    val flightTime: Float,
+    val maxFlightTime: Float,
+    /**
+     * Seconds since it flamed out (MissileAPI.getTimeSinceFizzling; 0: still powered) and the spec's flameoutTime: it
+     * expires that long after it flames out (Missile.java:685, RC7).
+     */
+    val sinceFizzle: Float,
+    val flameout: Float,
+    /** Its engine's max speed and acceleration (MissileAPI.getMaxSpeed / getAcceleration). */
+    val maxSpeed: Float,
+    val accel: Float,
+    /** The ship (or fighter) that let it go; "": unknown. */
+    val sourceId: String,
+    /**
+     * Its AI is FlareJammerAI (FLARE_JAMMER: it orbits [targetId]'s shield, FlareJammerAI.java:54-91, RC7); false: a
+     * FLARE / FLARE_SEEKER, or a script's own AI. [targetId]: the jammer's target ship (picked once at launch), null
+     * none or unread; [roll]: its `r`, 0 to 1 (under 0.5 turns the other way), -1 unread.
+     */
+    val jammer: Boolean,
+    val targetId: String? = null,
+    val roll: Float = -1f,
 )
 
 const val IN_FLIGHT = "in flight"

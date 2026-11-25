@@ -121,11 +121,13 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
     for (id in defenses.keys) shipById[id]?.capturePointDefense()?.let { pointDefense[id] = it }
 
     val missiles = ArrayList<InFlightMissile>()
+    val flares = ArrayList<InFlightFlare>()
     val dev = org.starficz.combataitweaks.CatDevHooks.capture
     for (proj in projectiles) {
         if (proj.isFading || proj.isExpired) continue
         if (proj is MissileAPI) {
             if (!proj.isFlare) proj.toInFlight()?.let { missiles += it }
+            else FlareCapture.of(proj)?.let { flares += it }
             continue
         }
         val speed = proj.velocity.length()
@@ -144,7 +146,7 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
             weaponId = proj.weapon?.spec?.weaponId ?: dev?.shotWeaponId(proj) ?: "",
         )
     }
-    return DamageInputs(shooters, shots, missiles, defenses, rules, pointDefense)
+    return DamageInputs(shooters, shots, missiles, defenses, rules, pointDefense, flares)
 }
 
 private fun captureRules(): DamageRules {
@@ -614,6 +616,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         specFluxPerDam = runCatching { w.spec.derivedStats.fluxPerDam }.getOrNull() ?: -1f,
         // the burst delay now (the live fire rate, as phaseTimeLeft's cooldown): the timer runs on it
         burstNextShot = if (phase == WeaponPhase.FIRING && !w.isBeam) BurstTimerCapture.of(w, refireDelay(projSpec?.burstDelay ?: 0f, liveRof)) else -1f,
+        spawnType = spawnTypeOf(w),
     )
 }
 
@@ -938,9 +941,22 @@ private fun ShipAPI.capturePointDefense(): PointDefense? {
             fluxPerSecond = derived.sustainedFluxPerSecond,
             fuseRange = proximityFuse(w)?.first ?: 0f,
             fuseRadius = proximityFuse(w)?.second ?: 0f,
+            spawnType = spawnTypeOf(w),
         )
     }
     return if (list.isEmpty()) null else PointDefense(list, collisionRadius)
+}
+
+/** Weapon spec id -> its projectile spec's spawn type name ([SimWeapon.spawnType]), "" for none. */
+private val spawnTypeCache = HashMap<String, String>()
+
+private fun spawnTypeOf(w: WeaponAPI): String {
+    val id = w.spec?.weaponId ?: return ""
+    return spawnTypeCache.getOrPut(id) {
+        // missiles' specs are MissileSpecAPI (not a ProjectileSpecAPI): "" as for beams
+        val proj = w.spec.projectileSpec as? com.fs.starfarer.api.loading.ProjectileSpecAPI
+        runCatching { proj?.spawnType?.name }.getOrNull() ?: ""
+    }
 }
 
 /** Weapon spec id -> its projectile's proximity fuse (range, explosion radius), null: none ([SimWeapon.fuseRange]). */

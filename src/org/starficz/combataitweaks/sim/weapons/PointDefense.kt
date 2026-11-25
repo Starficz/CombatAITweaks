@@ -44,6 +44,8 @@ class PdWeapon(
      */
     val fuseRange: Float = 0f,
     val fuseRadius: Float = 0f,
+    /** Its projectile spec's spawn type ([SimWeapon.spawnType]); "": none, or older snapshots. */
+    val spawnType: String = "",
 ) {
     companion object {
         const val BEAM_SPEED = 1e6f
@@ -661,7 +663,8 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy
     fire.ignoresFlares = a.shooter?.pdBestLeading == true
     if (Tuning.pdTail != 0f) fire.tailOf = FloatArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k ->
         if (k >= 0 && ws[k].mode == FireMode.PROJECTILE && ws[k].missile == null)
-            ShotTail.of(ws[k].weaponId, pd.weapons[q].speed, ws[k].projLength, ws[k].projWidth) else 0f } }
+            ShotTail.of(ws[k].weaponId, pd.weapons[q].speed, ws[k].projLength, ws[k].projWidth,
+                pd.weapons[q].spawnType.ifEmpty { ws[k].spawnType }) else 0f } }
     fire.wid = Array(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) ws[k].weaponId else null } }
     fire.kindOf = IntArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) ws[k].kind.ordinal else DamageKind.FRAGMENTATION.ordinal } }
     fire.fadeRangeOf = FloatArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) max(0f, ws[k].fadeRange) else 0f } }

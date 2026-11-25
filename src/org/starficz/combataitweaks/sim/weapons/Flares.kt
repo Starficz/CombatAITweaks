@@ -37,6 +37,13 @@ internal class FlareKind(val radius: Float, val hp: Float, val maxSpeed: Float, 
         const val RING_PAD = 75f
         const val RING_BAND = 100f
 
+        /** By projectile spec id (flare_fighter, flare_seeker, flare_standard / others). */
+        fun ofSpec(specId: String): FlareKind = when (specId) {
+            "flare_fighter" -> FIGHTER
+            "flare_seeker" -> SEEKER
+            else -> STANDARD
+        }
+
         fun of(systemId: String): FlareKind = when (systemId) {
             "flarelauncher_fighter", "flarelauncher_single" -> FIGHTER
             "flarelauncher_active" -> SEEKER
@@ -91,6 +98,27 @@ class FlareField internal constructor() {
         hp[k] = kind.hp; radius[k] = kind.radius; maxV[k] = kind.maxSpeed; acc[k] = kind.accel
         ring[k] = ringR; side[k] = if (roll < 0.5f) -1f else 1f
         owner[k] = own; target[k] = tgt; jammer[k] = kind.jammer; tracks[k] = null
+    }
+
+    /**
+     * A flare already in flight at the snapshot ([InFlightFlare]): out from t = 0, powered for the rest of its flight
+     * time and a target until its flameout ends (Missile.java:685, RC7: timeSinceFizzling >= fizzleTime), with its
+     * captured hitpoints, radius and engine (the [FlareKind] of its spec where a value is missing); [tgt] its
+     * FLARE_JAMMER target's agent index (-1 none), [ringR] that target's ring radius, [roll] its turn side in [0, 1).
+     */
+    internal fun seed(f: InFlightFlare, tgt: Int, ringR: Float, roll: Float) {
+        val powered = if (f.sinceFizzle > 0f) 0f else max(0f, f.maxFlightTime - f.flightTime)
+        val life = powered + max(0f, f.flameout - f.sinceFizzle)
+        if (life <= 0f || f.hitpoints <= 0f) return
+        val kind = FlareKind.ofSpec(f.specId)
+        if (n == cap) grow()
+        val k = n++
+        x[k] = f.x; y[k] = f.y; vx[k] = f.vx; vy[k] = f.vy
+        t0[k] = min(-1e-4f, -f.flightTime); tPow[k] = powered; tEnd[k] = life
+        hp[k] = f.hitpoints; radius[k] = if (f.radius > 0f) f.radius else kind.radius
+        maxV[k] = if (f.maxSpeed > 0f) f.maxSpeed else kind.maxSpeed; acc[k] = if (f.accel > 0f) f.accel else kind.accel
+        ring[k] = ringR; side[k] = if (roll < 0.5f) -1f else 1f
+        owner[k] = f.owner; target[k] = tgt; jammer[k] = f.jammer; tracks[k] = null
     }
 
     /** Whether flare [k] is out at [time] (launched, not burnt out, not shot down). */
@@ -194,5 +222,23 @@ internal fun VanillaSim.launchFlares(kind: FlareKind, own: Int, px: Float, py: F
         val base = if (angles.isEmpty()) angle else angle + angles[q % angles.size]
         fl.launch(kind, own, px + ux * dt, py + uy * dt, ux, uy, base + (u - 0.5f) * kind.spread, time + dt, life, tgt,
             ringR, rnd("$seed#s$q"))
+    }
+}
+
+/**
+ * The snapshot's flares in flight ([DamageInputs.flares]) into the run's [FlareField] (after [ShotField.capture]
+ * cleared it): a FLARE_JAMMER flare keeps orbiting its captured target (the ring as [fighterFlares] sets it at launch)
+ * and turns to its captured side (its `r`; unread: a roll). Off with [Tuning.pdFlares] = 0, as sim-launched flares.
+ */
+internal fun VanillaSim.seedFlares(captured: List<InFlightFlare>) {
+    if (org.starficz.combataitweaks.config.Tuning.pdFlares == 0f || captured.isEmpty()) return
+    val fl = shotField.pd.flares
+    val byId = HashMap<String, VanillaSim.Agent>()
+    for (a in agents) byId[a.id] = a
+    for ((q, c) in captured.withIndex()) {
+        val e = c.targetId?.let { byId[it] }
+        val ringR = if (e != null) (e.def?.hitRadius ?: e.ship.collisionRadius) + FlareKind.RING_PAD else 0f
+        val roll = if (c.roll in 0f..1f) c.roll else rnd("${c.sourceId}#flare$q")
+        fl.seed(c, e?.index ?: -1, ringR, roll)
     }
 }

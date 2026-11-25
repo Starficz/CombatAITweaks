@@ -103,6 +103,7 @@ fun main() {
     captureClockTests()
     captureStatsTests()
     captureAvoidTests()
+    captureFlareTests()
     motionResumeTests()
     shotFieldTests()
     pdShotTests()
