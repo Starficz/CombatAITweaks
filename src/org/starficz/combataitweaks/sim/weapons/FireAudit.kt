@@ -57,6 +57,10 @@ class FireAudit {
     internal fun missileSubShot(parent: InFlightMissile, shot: InFlightShot) { byMissile[parent]?.let { byShot[shot] = it } }
     internal fun subShotHit(shot: InFlightShot, hit: Hit) { byShot[shot]?.let { byHit[hit] = it } }
 
+    /** Per missile shot down by point defense: the weapon id whose shot or beam tick finished it. */
+    val killer = IdentityHashMap<InFlightMissile, String>()
+    internal fun missileKiller(m: InFlightMissile, weaponId: String) { killer.putIfAbsent(m, weaponId) }
+
     internal fun missileEnd(m: InFlightMissile, fate: Fate) {
         val s = byMissile[m] ?: return
         s.lost += m.damage

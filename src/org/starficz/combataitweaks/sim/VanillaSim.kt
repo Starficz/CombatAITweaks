@@ -1246,6 +1246,8 @@ class VanillaSim(
                 for (k in mf until ms.hits.size) q += ms.hits[k]
                 missileConsumed[sk] = ms.hits.size
             }
+            // point defense's shots and beam ticks meet the missiles (lost from their next step)
+            pdSweep?.step(i)
             // hostile missiles that meet destroy each other (lost from their next step)
             missileClash(missileSims)
             if (fighters.isNotEmpty()) fighterDamage(fighters, time, stepEnd)
@@ -1446,6 +1448,9 @@ class VanillaSim(
     internal var catMissileSims: Array<MissileSim> = emptyArray()
     /** The field's projectiles in flight ([ShotField], wired by [startShots]) and the incoming-damage scan's state. */
     internal val shotField = ShotField()
+    /** Per-shot point defense's sweep ([PdSweep], made by [startShots]) and its spread rolls' salt. */
+    internal var pdSweep: org.starficz.combataitweaks.sim.weapons.PdSweep? = null
+    internal val pdShotSalt: Int get() = p.rollSalt
     internal var incomingScanner: org.starficz.combataitweaks.sim.vanilla.IncomingScanner? = null
     internal var catMissileOwner: IntArray = IntArray(0)
 

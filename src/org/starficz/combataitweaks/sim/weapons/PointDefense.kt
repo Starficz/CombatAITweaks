@@ -103,6 +103,16 @@ class PdFire(
     private val fadeOf: FloatArray? = null,
     /** [VanillaSimParams.realRolls]: each shot hits or misses on a roll of its chance under this salt; null: expected damage. */
     private val rollSalt: Int? = null,
+    /**
+     * Per-shot point defense (the vanilla sim): its shots and beam ticks go here, fired along the turret with their
+     * spread, and the missiles they meet take them ([PdSweep]); null: the expected-damage model ([hitChance]).
+     */
+    private val field: PdShots? = null,
+    /** The ship's side (its shots hit the other side's missiles) and its source index on the field ([ShotField.srcOf]). */
+    private val owner: Int = -1,
+    private val src: Int = ShotField.UNKNOWN_SRC,
+    /** The run's roll salt for the shots' spread ([VanillaSimParams.rollSalt]). */
+    private val shotSalt: Int = 0,
 ) {
     private var rollSeq = 0L
     private val steps = timeline.steps
@@ -119,7 +129,11 @@ class PdFire(
 
     /** Farthest any PD weapon reaches from the ship's centre (range + mount offset): missiles beyond it are skipped. */
     private val reach = pd.weapons.maxOfOrNull { it.range + sqrt(it.mountX * it.mountX + it.mountY * it.mountY) } ?: 0f
-    internal val maxReach: Float = reach + maxFade
+    /**
+     * How far from the ship a missile can be and still be a candidate. Per shot ([field]) vanilla's PD looks for missiles
+     * within 2 x range + 100 of the mount (private.java:395-397) and keeps those whose lead point is in range.
+     */
+    internal val maxReach: Float = if (field != null) 2f * reach + 100f + maxFade else reach + maxFade
     internal val isStepwise: Boolean get() = stepwise
     internal fun timelineX(i: Int): Float = timeline.x[i]
     internal fun timelineY(i: Int): Float = timeline.y[i]
@@ -231,6 +245,9 @@ class PdFire(
      */
     fun engaged(k: Int, i: Int): Boolean = heldAt[k] >= i - 2
 
+    /** Weapon [k]'s turret starts at [angle] (ship-local: its captured aim, [SimWeapon.angle]) instead of its slot's centre. */
+    fun startTurret(k: Int, angle: Float) { turret[k] = normalizeAngle(angle) }
+
     /**
      * The ship's gun model ([Volley]) and per PD weapon its twin there (-1: none, PD_ONLY): a twin fires on its own
      * cycle and ammo ([Volley.pdShot]) and is skipped while disabled; others fire continuously at their sustained DPS.
@@ -252,6 +269,21 @@ class PdFire(
      * landed 0.3 of its damage, and Hydra warheads (313 hp) took twice the bursts (capture12: PD shares 0.06 vs 0.33).
      */
     var perAmmo: FloatArray? = null
+    /** Per PD weapon: its gun twin's weapon id (the audit's killer), null: unknown. */
+    var wid: Array<String?>? = null
+    /** Per PD weapon: its gun twin's damage type (the field's armor damage), and a burst beam's firing window (s; 0: none). */
+    var kindOf: IntArray? = null
+    var burstWindow: FloatArray? = null
+    /** Per PD weapon: its gun twin's projectile fade range ([SimWeapon.fadeRange]; 0 none or unknown): its shots fly on through it. */
+    var fadeRangeOf: FloatArray? = null
+    /** Per PD weapon: its gun twin's max spread ([SimWeapon.spread]; 0: none known): its shots' spread scales by the twin's recoil. */
+    var maxSpread: FloatArray? = null
+    // per-shot: a burst beam's ticks left and damage per tick, and the step it last ticked
+    private val burstLeft = IntArray(n)
+    private val burstPer = FloatArray(n)
+    private val tickedAt = IntArray(n) { -1 }
+    private var shotSeq = 0L
+    private val aim = FloatArray(2)
 
     private var regStep = -1
     private var regCos = 1f
@@ -266,7 +298,7 @@ class PdFire(
         resolveBefore(i)
         if (i >= offFrom && i < offUntil) return
         val sx = timeline.x[i]; val sy = timeline.y[i]
-        val r = reach + maxFade + t.missileRadius
+        val r = maxReach + t.missileRadius
         val cdx = x - sx; val cdy = y - sy
         // (perf) out of reach before the silence callback (both only return)
         if (cdx * cdx + cdy * cdy > r * r) return
@@ -284,24 +316,49 @@ class PdFire(
         if (regStep != i) { regCos = kotlin.math.cos(facing * DEG_TO_RAD); regSin = kotlin.math.sin(facing * DEG_TO_RAD); regStep = i }
         val c = regCos; val s = regSin
         val mr = t.missileRadius
+        if (field != null) {
+            if (regVelStep != i) { regUx = FireControl.velocityX(timeline, i); regUy = FireControl.velocityY(timeline, i); regVelStep = i }
+        }
         for (k in 0 until n) {
             val w = pd.weapons[k]
             val mx = sx + w.mountX * c - w.mountY * s
             val my = sy + w.mountX * s + w.mountY * c
+            if (field != null) {
+                // vanilla's candidates (private.java:412-433): the lead point within range + the missile's radius of the
+                // mount, and within the slot's arc + 15 deg seen from the ship's centre
+                val kNow = max(1f, w.inaccuracy - onTarget[k] / 15f)
+                if (w.speed >= PdWeapon.BEAM_SPEED) { aim[0] = x; aim[1] = y }
+                else lead(w, kNow, sx, sy, regUx, regUy, pd.shipRadius, x, y, vx, vy, mr, aim)
+                val lx = aim[0] - mx; val ly = aim[1] - my
+                val wr = w.range + mr
+                if (lx * lx + ly * ly > wr * wr) continue
+                if (w.arc < 360f && abs(shortestRotation(facing + w.slotAngle, angleOf(aim[0] - sx, aim[1] - sy))) > w.arc / 2f + 7.5f) continue
+                addCandidate(t, k, x, y, vx, vy, ax, ay, mx, my, facing)
+                continue
+            }
             val dx = x - mx; val dy = y - my
             val extra = if (aitPd && fadeOf != null) max(0f, fadeOf[k]) * 0.75f else 0f
             val wr = w.range + extra + mr
             if (dx * dx + dy * dy > wr * wr) continue
             if (w.arc < 360f && abs(shortestRotation(facing + w.slotAngle, angleOf(dx, dy))) > w.arc / 2f + 7.5f) continue
-            if (cCount == cK.size) {
-                cTrack = cTrack.copyOf(cCount * 2); cK = cK.copyOf(cCount * 2); cData = cData.copyOf(cCount * 2 * STRIDE)
-            }
-            cTrack[cCount] = t; cK[cCount] = k
-            val o = cCount * STRIDE
-            cData[o] = x; cData[o + 1] = y; cData[o + 2] = vx; cData[o + 3] = vy; cData[o + 4] = ax; cData[o + 5] = ay
-            cData[o + 6] = mx; cData[o + 7] = my; cData[o + 8] = facing
-            cCount++
+            addCandidate(t, k, x, y, vx, vy, ax, ay, mx, my, facing)
         }
+    }
+
+    private var regVelStep = -1
+    private var regUx = 0f
+    private var regUy = 0f
+
+    private fun addCandidate(t: Track, k: Int, x: Float, y: Float, vx: Float, vy: Float, ax: Float, ay: Float, mx: Float,
+                             my: Float, facing: Float) {
+        if (cCount == cK.size) {
+            cTrack = cTrack.copyOf(cCount * 2); cK = cK.copyOf(cCount * 2); cData = cData.copyOf(cCount * 2 * STRIDE)
+        }
+        cTrack[cCount] = t; cK[cCount] = k
+        val o = cCount * STRIDE
+        cData[o] = x; cData[o + 1] = y; cData[o + 2] = vx; cData[o + 3] = vy; cData[o + 4] = ax; cData[o + 5] = ay
+        cData[o + 6] = mx; cData[o + 7] = my; cData[o + 8] = facing
+        cCount++
     }
 
     /**
@@ -348,8 +405,97 @@ class PdFire(
             val t = cTrack[at]!!
             if (t !== cur[k]) { cur[k] = t; onTarget[k] = 0f }
             heldAt[k] = s
-            fireAt(k, t, at * STRIDE, s, sx, sy, ux, uy, free)
+            if (field != null) fireShot(k, t, at * STRIDE, s, sx, sy, ux, uy, free)
+            else fireAt(k, t, at * STRIDE, s, sx, sy, ux, uy, free)
         }
+        // a burst beam fires its whole burst: the ticks it has left go along its turret wherever that points
+        if (field != null) for (k in 0 until n) if (burstLeft[k] > 0 && tickedAt[k] != s) beamTick(k, s, burstPer[k])
+    }
+
+    /**
+     * Weapon [k]'s fire at its missile in step [s], per shot ([field]): its turret slews toward vanilla's lead point
+     * (private.java:612-637: the aim check is against the lead point, within 0.75 x the missile's radius / its distance
+     * rad), and once aimed and ready it fires one shot along the turret's angle within its spread (a uniform roll) at
+     * its speed plus the ship's velocity; a beam casts a ray each step (a burst beam's burst over its window).
+     */
+    private fun fireShot(k: Int, t: Track, o: Int, s: Int, sx: Float, sy: Float, ux: Float, uy: Float, free: Boolean) {
+        val w = pd.weapons[k]
+        val x = cData[o]; val y = cData[o + 1]
+        val mx = cData[o + 6]; val my = cData[o + 7]; val facing = cData[o + 8]
+        val kNow = max(1f, w.inaccuracy - onTarget[k] / 15f)
+        if (w.speed >= PdWeapon.BEAM_SPEED) { aim[0] = x; aim[1] = y }
+        else lead(w, kNow, sx, sy, ux, uy, pd.shipRadius, x, y, cData[o + 2], cData[o + 3], t.missileRadius, aim)
+        val dx = aim[0] - mx; val dy = aim[1] - my
+        val d = max(1f, sqrt(dx * dx + dy * dy))
+        val bearing = shortestRotation(facing, angleOf(dx, dy))
+        val turn = shortestRotation(turret[k], bearing)
+        val tw0 = gunTwin?.get(k) ?: -1
+        val g0 = gun
+        val cycling = if (g0 != null && tw0 >= 0) g0.cycling(tw0) else onTarget[k] > 0f
+        val maxTurn = TurretRate.now(w.turnRate, w.idleTurnRate, cycling) * DT
+        turret[k] = normalizeAngle(turret[k] + turn.coerceIn(-maxTurn, maxTurn))
+        val aimed = abs(shortestRotation(turret[k], bearing)) <= max(0.75f * t.missileRadius / d * RAD_TO_DEG, 0.5f)
+        wasAimed[k] = aimed
+        if (!aimed || burstLeft[k] > 0) return
+        // in range to fire (private.java:624-637): the lead point within range + its radius (vanilla takes 0.4 x the
+        // radius off a no-fade weapon's range past 300 su: a few su, left out)
+        if (d > w.range + t.missileRadius) return
+        val perSec = fluxOf?.get(k) ?: w.fluxPerSecond
+        val g = gate
+        if (perSec > 0f && g != null && (!free || !g.affords(perSec * DT))) return
+        val v = gun; val tw = gunTwin?.get(k) ?: -1
+        var secs = DT
+        // the twin's recoil spread as a share of its max (PdWeapon.spread is the max, hardpoints halved)
+        var spread = w.spread
+        if (v != null && tw >= 0) {
+            val dis = v.disabled
+            if (dis != null && tw < dis.size && dis[tw]) return
+            secs = v.pdShot(tw)
+            if (secs <= 0f) return
+            val ms = maxSpread?.get(k) ?: 0f
+            if (ms > 0f) spread = w.spread * (v.pdSpread / ms).coerceIn(0f, 1f)
+        }
+        val pa = perAmmo?.get(k) ?: 0f
+        if (pa > 0f) secs = pa
+        val flux = perSec * secs
+        if (flux > 0f && g != null) { if (!g.affords(flux)) return; g.spend(flux) }
+        val fd = shotDamage?.get(k) ?: 0f
+        if (fd > 0f) firedRow?.invoke()?.let { row -> if (s < row.size) row[s] += fd }
+        onTarget[k] += DT
+        val dmg = w.dps * secs
+        if (w.speed >= PdWeapon.BEAM_SPEED) {
+            val win = burstWindow?.get(k) ?: 0f
+            if (win > 0f) {
+                val ticks = max(1, kotlin.math.round(win / DT).toInt())
+                burstLeft[k] = ticks; burstPer[k] = dmg / ticks
+                beamTick(k, s, burstPer[k])
+            } else beamTick(k, s, dmg)
+            return
+        }
+        val f = field!!
+        val u = org.starficz.combataitweaks.sim.vanilla.roll01((seed.toLong() shl 24) + (k.toLong() shl 16) + s * 7919L +
+            shotSeq++ * 104729L, shotSalt)
+        val ang = (facing + turret[k] + (u - 0.5f) * spread) * DEG_TO_RAD
+        val c = kotlin.math.cos(ang); val sn = kotlin.math.sin(ang)
+        val t0 = (s + 1) * DT
+        // a flak shell bursts at its range's end (ProximityFuseAI: isFading); a plain shot flies on through its fade
+        val fade = if (w.fuseRange > 0f) 0f else fadeRangeOf?.get(k) ?: 0f
+        f.add(mx, my, ux + c * w.speed, uy + sn * w.speed, t0, t0 + (w.range + fade) / w.speed, dmg,
+            kindOf?.get(k) ?: DamageKind.FRAGMENTATION.ordinal, owner, src, w.fuseRange, w.fuseRadius, wid?.get(k),
+            t0 + w.range / w.speed)
+    }
+
+    /** A beam tick of [dmg] from weapon [k] along its turret at step [s] ([PdShots.addBeam]). */
+    private fun beamTick(k: Int, s: Int, dmg: Float) {
+        val w = pd.weapons[k]
+        tickedAt[k] = s
+        if (burstLeft[k] > 0) burstLeft[k]--
+        val facing = timeline.facing[s]
+        val c = kotlin.math.cos(facing * DEG_TO_RAD); val sn = kotlin.math.sin(facing * DEG_TO_RAD)
+        val mx = timeline.x[s] + w.mountX * c - w.mountY * sn
+        val my = timeline.y[s] + w.mountX * sn + w.mountY * c
+        val a = (facing + turret[k]) * DEG_TO_RAD
+        field!!.addBeam(mx, my, kotlin.math.cos(a), kotlin.math.sin(a), w.range, dmg, owner, wid?.get(k), (s + 1) * DT)
     }
 
     private val out = FloatArray(1)
@@ -411,6 +557,24 @@ class PdFire(
         private val EMPTY = FloatArray(0)
 
         /**
+         * Vanilla's lead point for [w] at a missile at (x, y) moving (vx, vy), from a ship at (sx, sy) moving (ux, uy)
+         * (translation of obfuscated code, see the class comment): out = the aim point.
+         */
+        fun lead(w: PdWeapon, k: Float, sx: Float, sy: Float, ux: Float, uy: Float, shipRadius: Float, x: Float, y: Float,
+                 vx: Float, vy: Float, radius: Float, out: FloatArray) {
+            val rvx = vx - ux; val rvy = vy - uy
+            val cx = x - sx; val cy = y - sy
+            val cd = max(1e-3f, sqrt(cx * cx + cy * cy))
+            val d = max(0f, cd - (shipRadius + radius) * 0.75f)
+            val closing = -(cx * rvx + cy * rvy) / cd
+            var denom = k * (closing + w.speed)
+            if (denom <= 10f) denom = 20f
+            var t = d / denom
+            t = ((d - k * closing * t) / denom).coerceIn(0f, 10f)
+            out[0] = x + rvx * t; out[1] = y + rvy * t
+        }
+
+        /**
          * The chance one shot from [w] (fired from its mount (mx, my) on a ship at (sx, sy) moving at (ux, uy)) hits a
          * missile at (x, y) with velocity (vx, vy), acceleration (ax, ay) and [radius], aimed with lead inaccuracy
          * [k]. out[0] = seconds until it gets there.
@@ -428,15 +592,9 @@ class PdFire(
             if (w.speed >= PdWeapon.BEAM_SPEED) { out[0] = 0f; return track }
 
             // vanilla's lead point, from the ship's centre (translation of obfuscated code, see the class comment)
-            val cx = x - sx; val cy = y - sy
-            val cd = max(1e-3f, sqrt(cx * cx + cy * cy))
-            val d = max(0f, cd - (shipRadius + radius) * 0.75f)
-            val closing = -(cx * rvx + cy * rvy) / cd
-            var denom = k * (closing + w.speed)
-            if (denom <= 10f) denom = 20f
-            var t = d / denom
-            t = ((d - k * closing * t) / denom).coerceIn(0f, 10f)
-            val aimX = x + rvx * t; val aimY = y + rvy * t
+            val aim = FloatArray(2)
+            lead(w, k, sx, sy, ux, uy, shipRadius, x, y, vx, vy, radius, aim)
+            val aimX = aim[0]; val aimY = aim[1]
 
             // the shot: the ship's velocity plus its speed toward the aim point, from the mount
             val ddx = aimX - mx; val ddy = aimY - my
@@ -487,7 +645,20 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy
     val fire = PdFire(pd, a.tl, null, silent = { !alive(a) || a.down() || a.phased }, stepwise = true,
         gate = a.stepper?.gate, fluxOf = fluxOf, noFlux = g?.let { gg -> { gg.volley.noFlux } },
         seed = if (rollSalt == null) a.id.hashCode() else hash(a.id).toInt(),
-        aitPd = aitActive, fadeOf = fadeOf, rollSalt = rollSalt)
+        aitPd = aitActive, fadeOf = fadeOf, rollSalt = rollSalt,
+        field = if (Tuning.pdPerShot != 0f) shotField.pd else null, owner = a.owner, src = a.index, shotSalt = pdShotSalt)
+    if (Tuning.pdPerShot != 0f) {
+        shotField.pd.fires += fire
+        // the turret where the capture found it (vanilla's one turret: the gun twin's aim)
+        for (q in pd.weapons.indices) twinOf(pd.weapons[q]).let { k -> if (k >= 0) fire.startTurret(q, ws[k].angle) }
+    }
+    fire.wid = Array(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) ws[k].weaponId else null } }
+    fire.kindOf = IntArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) ws[k].kind.ordinal else DamageKind.FRAGMENTATION.ordinal } }
+    fire.fadeRangeOf = FloatArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) max(0f, ws[k].fadeRange) else 0f } }
+    fire.maxSpread = FloatArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) max(0f, ws[k].spread) else 0f } }
+    fire.burstWindow = FloatArray(pd.weapons.size) { q ->
+        twinOf(pd.weapons[q]).let { k -> if (k >= 0 && ws[k].mode == FireMode.BURST_BEAM) burstBeamWindow(ws[k]) else 0f }
+    }
     if (g != null) {
         val twin = IntArray(ws.size) { -1 }
         for (q in pd.weapons.indices) { val k = twinOf(pd.weapons[q]); if (k >= 0) twin[k] = q }
@@ -507,6 +678,13 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy
     }
     return fire
 }
+/**
+ * A burst beam's firing window (s): its raw ramp-up + burst when captured (trackers/E.java:62-99 burst mode, RC7),
+ * else the spec's burst duration; per-shot PD spreads the burst's damage over it, a tick per step.
+ */
+internal fun burstBeamWindow(w: SimWeapon): Float =
+    max(DT, if (w.beamBurst > 0f) w.rampUp + w.beamBurst else w.burstDuration)
+
 /** [PdFire.perAmmo] of a PD weapon's gun twin [w]: 1 / ammo per second for a non-beam with regenerating ammo, else 0. */
 internal fun pdPerAmmo(w: SimWeapon): Float =
     if (w.mode != FireMode.BEAM && w.ammo >= 0 && w.ammoPerSecond > 0f) 1f / w.ammoPerSecond else 0f
