@@ -611,6 +611,8 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         fuseRange = proximityFuse(w)?.first ?: 0f,
         fuseRadius = proximityFuse(w)?.second ?: 0f,
         specFluxPerDam = runCatching { w.spec.derivedStats.fluxPerDam }.getOrNull() ?: -1f,
+        // the burst delay now (the live fire rate, as phaseTimeLeft's cooldown): the timer runs on it
+        burstNextShot = if (phase == WeaponPhase.FIRING && !w.isBeam) BurstTimerCapture.of(w, refireDelay(projSpec?.burstDelay ?: 0f, liveRof)) else -1f,
     )
 }
 

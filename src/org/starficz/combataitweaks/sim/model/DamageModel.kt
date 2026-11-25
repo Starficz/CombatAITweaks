@@ -499,6 +499,12 @@ class SimWeapon(
      * the attack AI's flux vote reads this, AttackAIModule.java:2294, RC7). -1: older snapshots.
      */
     val specFluxPerDam: Float = -1f,
+    /**
+     * Seconds (this ship's time, as [phaseTimeLeft]) to the next shot of the projectile burst under way at the snapshot
+     * ([burstNextShot]): getCooldownRemaining reads 0 mid-burst (projectile weapon, ship/A/O0oO.java:1005-1014, RC7),
+     * so it comes from the fire tracker's timer. -1: not in a burst, a beam, older snapshots, or the capture is off.
+     */
+    val burstNextShot: Float = -1f,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else

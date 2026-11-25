@@ -14,7 +14,8 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codec", "Snapsho
 CLASSES = ["SimShip", "SystemInfo", "AttackPlan", "BackOffTraits", "SimParams", "DamageInputs", "SimShooter", "SimWeapon", "WeaponBoost",
            "ShooterSystem", "MissileInfo", "MirvInfo", "SubmunitionInfo", "DemInfo", "SystemThreat", "IdleWeapon", "InFlightShot",
            "InFlightMissile", "ArmorInfo", "Bonus", "DefenseSystem", "ShipFit", "SimDefense", "DamageRules", "PointDefense", "PdWeapon",
-           "VanillaInfo", "WeaponInfo", "PhaseInfo", "BayInfo", "Obstacle", "TravelDriveInfo", "BurnAiState", "ObjectiveInfo", "StrafeState"]
+           "VanillaInfo", "WeaponInfo", "PhaseInfo", "BayInfo", "Obstacle", "TravelDriveInfo", "BurnAiState", "ObjectiveInfo", "StrafeState",
+           "StatHistoryState"]
 # Older snapshots that lack a field: a computed fallback (comment lines, Kotlin expression over `o`) instead of the
 # constructor's literal default.
 FALLBACKS = {

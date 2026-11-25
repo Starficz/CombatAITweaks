@@ -127,7 +127,59 @@ class VanillaInfo(
     val sinceLastDamage: Float = -1f,
     /** Its selected weapon group's index in ship.weaponGroupsCopy (the attack AI's group-ready vote reads it, AttackAIModule.java:437-553, RC7). -1: none or older snapshots. */
     val selectedGroup: Int = -1,
+    /**
+     * Its ship statistics' sample buffers ([StatHistoryState]: the rolling windows the strafe, the behaviour module and
+     * the system AIs read); null: older snapshots, a fighter, or the capture is off.
+     */
+    val stats: StatHistoryState? = null,
 )
+
+/**
+ * Vanilla's ship statistics (Ship.getStatistics(), obf combat/entities/I.java; each series a history of
+ * combat/entities/A.java, RC7) at the capture: the raw samples, so the sim resumes the rolling windows instead of
+ * prefilling guesses. Every ~1 s (an IntervalTracker of 0.75-1.25 s on the ship's own time, I.java:24, 33-35) it
+ * appends one sample (value, interval) to each series and drops the oldest past 20 (A.java:8-37). A window of w
+ * seconds takes samples back from the newest until their durations pass w, the crossing sample included
+ * (A.java:43-56); its mean is sum(value) / sum(duration), its slope the least-squares slope against the samples'
+ * start times (A.java:58-93), exactly what sim/vanilla/StatHistory computes.
+ *
+ * All series are appended together, so they share [dur] and length (oldest first). Empty arrays: the ship has no
+ * samples yet (the statistics are created on the first read, Ship.java:4269-4274, and sample after their first
+ * interval).
+ */
+class StatHistoryState(
+    /** Each sample's duration, ship seconds (the tracker's interval, 0.75-1.25), oldest first. */
+    val dur: FloatArray = FloatArray(0),
+    /** BACKING_OFF set at the sample, 1 or 0 (I.java:55-63; the strafe's sticky retreat reads its 5 s mean, StrafeTargetManeuverV2.java:935). */
+    val backing: FloatArray = FloatArray(0),
+    /**
+     * Edge distance to the nearest enemy ship of frigate size or more within 3,000 (centre distance less 0.75 x both
+     * collision radii, at least 0; 3,000 without one; I.java:41-50). The strafe's 10 s and 2 s slopes (:936), the
+     * behaviour module's 5 s slope and the stall's full-buffer test (N.java:91, 98-100).
+     */
+    val nearest: FloatArray = FloatArray(0),
+    /** Flux level (I.java:39; the autofire manager's 5 s window, AutofireManagerV2.java:50). */
+    val flux: FloatArray = FloatArray(0),
+    /** Hard-flux level (I.java:40; the behaviour module's 5 s slope, N.java:92, 97; system AIs, system/B.java:204). */
+    val hard: FloatArray = FloatArray(0),
+    /**
+     * Damage taken per sample: shields + armor + hull as dealt after reductions (ApplyDamageResultAPI totals, not raw;
+     * I.java:65-70, Ship.java:4345). The behaviour module's 5 s mean (N.java:93, 101).
+     */
+    val taken: FloatArray = FloatArray(0),
+    /** Damage it dealt per sample, the same totals (I.java:73-80, Ship.java:4347). The behaviour module's 5 s mean (N.java:94, 102). */
+    val dealt: FloatArray = FloatArray(0),
+    /** Engine seconds to the next sample (the tracker's time left by the ship's time mult). -1: unknown. */
+    val nextIn: Float = -1f,
+    /**
+     * Damage taken and dealt since the last sample (the statistics' pending result lists, summed into the next sample,
+     * I.java:65-82), same units as [taken] / [dealt].
+     */
+    val takenPending: Float = 0f,
+    val dealtPending: Float = 0f,
+) {
+    val size: Int get() = dur.size
+}
 
 /**
  * Vanilla's strafe maneuver (obf combat/ai/movement/maneuvers/StrafeTargetManeuverV2.java, RC7) between frames: no API

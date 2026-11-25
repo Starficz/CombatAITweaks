@@ -500,6 +500,7 @@ object SnapshotCodec {
         w.key("fuseRange"); w.num(x.fuseRange)
         w.key("fuseRadius"); w.num(x.fuseRadius)
         w.key("specFluxPerDam"); w.num(x.specFluxPerDam)
+        w.key("burstNextShot"); w.num(x.burstNextShot)
         w.endObj()
     }
 
@@ -583,6 +584,7 @@ object SnapshotCodec {
         fuseRange = if (o.has("fuseRange")) o.f("fuseRange") else 0f,
         fuseRadius = if (o.has("fuseRadius")) o.f("fuseRadius") else 0f,
         specFluxPerDam = if (o.has("specFluxPerDam")) o.f("specFluxPerDam") else -1f,
+        burstNextShot = if (o.has("burstNextShot")) o.f("burstNextShot") else -1f,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
@@ -1354,6 +1356,7 @@ object SnapshotCodec {
         w.key("aiRunning"); w.bool(x.aiRunning)
         w.key("sinceLastDamage"); w.num(x.sinceLastDamage)
         w.key("selectedGroup"); w.int(x.selectedGroup)
+        w.key("stats"); x.stats.let { n -> if (n == null) w.nul() else { encStatHistoryState(w, n) } }
         w.endObj()
     }
 
@@ -1409,6 +1412,7 @@ object SnapshotCodec {
         aiRunning = if (o.has("aiRunning")) o.b("aiRunning") else true,
         sinceLastDamage = if (o.has("sinceLastDamage")) o.f("sinceLastDamage") else -1f,
         selectedGroup = if (o.has("selectedGroup")) o.i("selectedGroup") else -1,
+        stats = if (o.has("stats")) (if (o.isNull("stats")) null else decStatHistoryState(o.obj("stats"))) else null,
     )
 
     fun encWeaponInfo(w: JsonW, x: WeaponInfo) {
@@ -1653,6 +1657,34 @@ object SnapshotCodec {
         slowInterval = if (o.has("slowInterval")) o.f("slowInterval") else -1f,
         orbitLeft = if (o.has("orbitLeft")) o.f("orbitLeft") else -1f,
         orbitInterval = if (o.has("orbitInterval")) o.f("orbitInterval") else -1f,
+    )
+
+    fun encStatHistoryState(w: JsonW, x: StatHistoryState) {
+        w.beginObj()
+        w.key("dur"); w.floats(x.dur)
+        w.key("backing"); w.floats(x.backing)
+        w.key("nearest"); w.floats(x.nearest)
+        w.key("flux"); w.floats(x.flux)
+        w.key("hard"); w.floats(x.hard)
+        w.key("taken"); w.floats(x.taken)
+        w.key("dealt"); w.floats(x.dealt)
+        w.key("nextIn"); w.num(x.nextIn)
+        w.key("takenPending"); w.num(x.takenPending)
+        w.key("dealtPending"); w.num(x.dealtPending)
+        w.endObj()
+    }
+
+    fun decStatHistoryState(o: JObj): StatHistoryState = StatHistoryState(
+        dur = if (o.has("dur")) o.floats("dur") else FloatArray(0),
+        backing = if (o.has("backing")) o.floats("backing") else FloatArray(0),
+        nearest = if (o.has("nearest")) o.floats("nearest") else FloatArray(0),
+        flux = if (o.has("flux")) o.floats("flux") else FloatArray(0),
+        hard = if (o.has("hard")) o.floats("hard") else FloatArray(0),
+        taken = if (o.has("taken")) o.floats("taken") else FloatArray(0),
+        dealt = if (o.has("dealt")) o.floats("dealt") else FloatArray(0),
+        nextIn = if (o.has("nextIn")) o.f("nextIn") else -1f,
+        takenPending = if (o.has("takenPending")) o.f("takenPending") else 0f,
+        dealtPending = if (o.has("dealtPending")) o.f("dealtPending") else 0f,
     )
 
 }
