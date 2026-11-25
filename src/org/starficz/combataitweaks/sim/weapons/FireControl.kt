@@ -974,6 +974,16 @@ class Gunnery(
     /** The turret's current aim of weapon [k], ship-local. */
     fun angle(k: Int): Float = states[k].angle
 
+    /** Sets weapon [k]'s turret angle (ship-local): the ship's PD slewing it onto a missile ([PdFire]). */
+    fun setAngle(k: Int, a: Float) { states[k].angle = a }
+
+    /**
+     * Whether weapon [k] is the PD twin of a weapon whose PD holds a missile at step i ([PdFire.engaged]); null: none.
+     * Vanilla's weapon has one turret and one autofire target (private.java:235-247: missiles first), so while its PD
+     * holds a missile the gun model leaves the turret to the PD ([PdFire] slews it and writes it back here).
+     */
+    @JvmField var pdEngaged: ((Int, Int) -> Boolean)? = null
+
     /** Whether weapon [k] is in its firing cycle (charging, firing or cooling down: vanilla's isFiring, roughly). */
     fun cycling(k: Int): Boolean = states[k].phase != WeaponPhase.READY
 
@@ -1105,7 +1115,7 @@ class Gunnery(
             var aimed = false
             var inArc = false
             val forcedMissile = forced != null && forced[k] && w.missile != null && sink != null
-            if (!far && sink != null) {
+            if (!far && sink != null && pdEngaged?.invoke(k, i) != true) {
                 if (!trig) { cosF = cos(sf * DEG_TO_RAD); sinF = sin(sf * DEG_TO_RAD); trig = true }
                 aimWeapon(k, w, st, sink, i, sf, cosF, sinF, on)
                 mx = aMx; my = aMy; dist = aDist; inRange = aInRange; inArc = aInArc; aimed = aAimed
