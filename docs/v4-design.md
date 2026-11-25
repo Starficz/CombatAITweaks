@@ -441,6 +441,21 @@ queues before v4 relies on them.
 
 The v3.5 planner stays the default until v4 beats it.
 
+**v4 in the game (2026-11-25, behind `v4Live`, default 0).** With `v4Live=1` the battle's planner runs plan2's tactical
+search (plan2 `Live.kt`, `V4Live`) on its own thread (`CAT-v4-search`, the sims on the planner's pool: `workers` 4
+threads in all) with the r1T configuration: the rollout stand-in `rollout-r1.json` and the terminal value `terminal.json`,
+shipped in `data/config/combataitweaks/v4/` and read by the game's loader (planner `V4Game`, plan2 `ModelJson`:
+bit-identical to the offline reader). A search starts on the first snapshot at least `v4Every` (0.5 s) after the last
+search's snapshot, once the last one has finished; every snapshot (0.1 s) re-publishes the held intents as the frame AI's
+orders: back off as a retreat, the intent's target (else the nearest now), the approach range plus the hold stance's
+stand-off, the bleed left, the vent within `maxVentAge` of the decision's first publication, the system order once, the
+decision's first draw as the incoming forecast moved to the snapshot. v3.5 keeps the CR retreats, the captures and the
+dev hooks; the fleet layer and the calibration stay off. Offline check (replay model `v4-live`, p6, 1,077 snapshots):
+the in-game path publishes the same intents, sims and planning draws as V4Measure's v4 on every snapshot, and its orders
+agree with the sim's reading of the intents on all 11,285 ship-snapshots. Cost of one search (45 sims, 4 threads, three
+replays at once on 16 cores): mean 258 ms wall, p50 198, p90 493, p99 1,209; 101 / 255 / 354 ms with up to 6 / 7-12 /
+13+ CAT ships. At the tuning games' x3 that is a decision every ~0.8 s of game time (p90 1.5 s); at x1 `v4Every` binds.
+
 ## 13. Open questions (with my recommendation)
 
 1. **How strictly do CAT ships obey orders?** Recommendation: soft with a high bar (§5.2): break only when every
