@@ -701,6 +701,7 @@ class VanillaSim(
             snap.cat.joinToString(" ") { "${it.take(4)}@${catPolicy.retreatAt(it).let { r -> if (r >= NEVER) "-" else "%.1f".format(r) }}" })
         val fighters = buildFighters()
         val agentById = agents.associateBy { it.id }
+        shipOverride?.let { ov -> ov.index = agents.indexOfFirst { it.id == ov.shipId }; ov.nextAt = 0f }
         val fighterById = fighters.associateBy { it.id }
 
         // fire: a sink per ship with defences, each shooter's volley over the hostile ones
@@ -1017,6 +1018,7 @@ class VanillaSim(
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
                 } else if (a.aiOn) {
                     decide(a, time)
+                    if (shipOverride != null) overrideDecide(a, time)
                 } else {
                     // (no AI: no DECELERATE either, so an AI-less vanilla ship coasts; a ship without info brakes as before)
                     Motion.step(a.body, a.lim, 0f, 0f, a.info == null, DT)
@@ -1269,6 +1271,7 @@ class VanillaSim(
             SimDebug.phaseLog?.let { log -> for (a in agents) if (a.info?.phase != null) log.getOrPut(a.id) { BooleanArray(steps) }.let { if (i < it.size) it[i] = a.phased } }
             // vanilla ships' shield AI (shields.md), on this step's threats
             for (a in agents) if (!a.cat && a.aiOn) shieldAi(a, time, queueOf[a.index])
+            shipOverride?.let { ov -> if (ov.index >= 0) overrideShield(agents[ov.index]) }
             // the quantum disruptor's AI and hit (CAT ships' too)
             for (a in agents) a.disruptor?.let { dz -> disruptorAI(a, dz, time) }
             // the entropy amplifier's AI and its effect on its target (CAT ships' too)
@@ -1462,6 +1465,8 @@ class VanillaSim(
     internal var pdSweep: org.starficz.combataitweaks.sim.weapons.PdSweep? = null
     internal val pdShotSalt: Int get() = p.rollSalt
     internal var incomingScanner: org.starficz.combataitweaks.sim.vanilla.IncomingScanner? = null
+    /** The learned controller's ship ([ShipOverride], ml/): set before [run]; null: every ship is the mimic's. */
+    var shipOverride: ShipOverride? = null
     internal var catMissileOwner: IntArray = IntArray(0)
 
     /** The hits queued for a ship (its landing queue); set by [run]. */

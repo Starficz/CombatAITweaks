@@ -45,6 +45,7 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
     // the cadence: 0.5-1 s (new.java:25; decide() schedules 0.75 s, this overrides it); T re-rolled under 0.7 flux
     a.nextVentCheck = time + 0.5f + 0.5f * roll01(a, time, 3)
     if (vs.highLimit < 0f || a.highT <= 0f) vs.highLimit = 4f + 6f * roll01(a, time, 4)
+    if (shipOverride != null && overrideOwnsVent(a)) return
     if (a.down() || time < a.doNotVentUntil) return
     threatEval(a, time)
     capturedFlags(a, vs)

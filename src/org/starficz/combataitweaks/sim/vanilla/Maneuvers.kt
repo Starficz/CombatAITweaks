@@ -1690,6 +1690,7 @@ internal fun VanillaSim.moveInDirection(a: Agent, heading: Float, cmd: Cmd) {
  * bearing rate: vanilla's turn helper brakes on the turn rate relative to it, OO0O.java:1275-1306, RC7).
  */
 internal fun VanillaSim.applyAndTurn(a: Agent, cmd: Cmd, wantFacing: Float, dt: Float, time: Float, rate: Float = 0f) {
+    if (shipOverride != null) overrideMove(a, cmd, time)
     val b = a.body
     var desiredFacing = wantFacing
     if (time < a.avoidUntil) {

@@ -57,6 +57,7 @@ fun main() {
     systemTargetTests()
     burnAllyTests()
     backDirTests()
+    shipOverrideTests()
     ventThreatTests()
     emptyVentTests()
     netValueTests()

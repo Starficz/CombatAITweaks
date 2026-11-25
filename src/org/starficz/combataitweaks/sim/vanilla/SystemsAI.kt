@@ -200,6 +200,7 @@ internal fun travelLeft(tr: TravelDriveInfo): Float = when (tr.state) {
 internal fun VanillaSim.mobilityAI(a: Agent, time: Float, shipTarget: Int, desiredFacing: Float, dvx: Float, dvy: Float,
                        engaged: Boolean, backOff: Boolean) {
     val run = a.mob ?: return
+    if (shipOverride != null && overrideMobility(a, run, time)) return
     // the burn drive keeps a ship target only: with vanilla's fighter target (A.java:376-560) its R3 long dash fired at far
     // fighters ~3x as often as reality's (vv-systems4: enforcer / enforcer_xiv / vanguard uses up, real flat); open
     val target = systemTarget(a, shipTarget, time).let { if (run.kind == MobilityKind.BURN && it <= -2) -1 else it }
