@@ -362,9 +362,12 @@ private fun VanillaSim.threatWeapons(a: Agent, g: VanillaSim.Gun, eb: Body, eR: 
  * Older snapshots (amount unknown): a captured damage system counts 1 in its range and arc.
  */
 private fun VanillaSim.sysThreat(a: Agent, e: Agent, d: Float, front: Boolean, time: Float): Float? {
-    if (e.ship.system == null || (e.sysReadyAt - time >= 3f && time >= e.sysActiveUntil)) return null
+    val g = gunFor(e)
+    val sth = g?.shooter?.systemThreat
+    // a damage system captured only as the shooter's systemThreat (drone strike: no ship.system) is ready by its gun's clock
+    if (e.ship.system == null) { if (sth == null || g.sysNext - time >= 3f) return null }
+    else if (e.sysReadyAt - time >= 3f && time >= e.sysActiveUntil) return null
     val info = e.info
-    val sth = gunFor(e)?.shooter?.systemThreat
     val amount: Float; val arc: Float; val angle: Float
     if (info != null && info.sysThreatAmount >= 0f) {
         amount = info.sysThreatAmount; arc = info.sysThreatArc; angle = info.sysThreatAngle
