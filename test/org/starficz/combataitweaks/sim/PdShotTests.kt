@@ -74,6 +74,35 @@ internal fun pdShotTests() {
     s.addBeam(0f, 0f, 1f, 0f, 600f, 5f, 0, "pdlaser", 0.05f)
     s.addBeam(0f, 0f, 1f, 0f, 600f, 0f, 0, "none", 0.05f)
     check(s.nb == 1, "pd beams: a tick with no damage isn't added")
+
+    // a shot's collision segment (ShotTail): a ray 30 su long flying +y, sliding sideways (+x, 400 su/s) relative to a
+    // missile facing +x; its point 15 su ahead of the missile misses, the segment behind it sweeps across the apex
+    check(PdGeom.contact(-20f, 15f, 400f, 0f, 0.1f, 1f, 0f, 12f, 9f, 5f) < 0f, "pd tail: the point alone passes ahead")
+    near(PdGeom.sweptContact(-20f, 15f, 400f, 0f, 0.1f, 0f, 1f, 30f, 1f, 0f, 12f, 9f, 5f), 11f / 400f, 0.1f / 64f + 1e-4f,
+        "pd tail: the segment meets the apex when it reaches x = -9")
+    near(PdGeom.sweptContact(-20f, 15f, 400f, 0f, 0.1f, 0f, 1f, 30f, 1f, 0f, 12f, 0f, 0f), 8f / 400f, 0.1f / 64f + 1e-4f,
+        "pd tail: a circle missile is met at its radius")
+    check(PdGeom.sweptContact(-20f, 50f, 400f, 0f, 0.1f, 0f, 1f, 30f, 1f, 0f, 12f, 9f, 5f) < 0f, "pd tail: a segment wholly ahead misses")
+    near(PdGeom.sweptContact(-100f, 0f, 1000f, 0f, 0.2f, 1f, 0f, 0f, 1f, 0f, 12f, 9f, 5f),
+        PdGeom.contact(-100f, 0f, 1000f, 0f, 0.2f, 1f, 0f, 12f, 9f, 5f), 1e-6f, "pd tail: no segment is the point's contact")
+    near(org.starficz.combataitweaks.sim.weapons.ShotTail.of("vulcan", 800f, 30f, 3.5f), 30f, 1e-4f, "pd tail: a vulcan ray is its length")
+    near(org.starficz.combataitweaks.sim.weapons.ShotTail.of("vulcan", 2400f, 30f, 3.5f), 60f, 1e-4f, "pd tail: or 1.5 frames of flight")
+    near(org.starficz.combataitweaks.sim.weapons.ShotTail.of("flak", 800f, 20f, 10f), 80f, 1e-4f, "pd tail: a ballistic shot's bounds: 3 frames at 30 fps")
+
+    // flares (Flares.kt): a fighter's flare flies from its launch, is a target through its flameout, and hovers
+    val fk = org.starficz.combataitweaks.sim.weapons.FlareKind
+    check(fk.of("flarelauncher_fighter") === fk.FIGHTER && fk.of("flarelauncher_active") === fk.SEEKER &&
+        fk.of("flarelauncher") === fk.STANDARD, "flares: kinds by system id")
+    val fl = org.starficz.combataitweaks.sim.weapons.FlareField()
+    fl.launch(fk.FIGHTER, 1, 0f, 0f, 0f, 0f, 0f, 1f, 6f, -1, 0f, 0.2f)
+    check(!fl.live(0, 1f) && fl.live(0, 1.05f) && fl.live(0, 7f) && !fl.live(0, 7.05f), "flares: out from launch to flameout's end")
+    near(fl.vx[0], 100f, 1e-3f, "flares: launch speed along its angle")
+    near(fl.tPow[0], 6f, 1e-4f, "flares: powered until its flameout")
+    fl.fly(0, 0f, 0f, false)
+    near(fl.vx[0], 100f - 750f * DT, 1e-3f, "flares: an unsteered flare slows by its acceleration")
+    fl.hit(0, 600f)
+    fl.compact(1.1f)
+    check(fl.n == 0, "flares: shot down, it is dropped")
 }
 
 private fun sqrt2(a: Float, b: Float) = kotlin.math.sqrt(a * a + b * b)

@@ -10,6 +10,8 @@ import kotlin.math.sin
 import org.starficz.combataitweaks.sim.*
 import org.starficz.combataitweaks.sim.VanillaSim.Agent
 import org.starficz.combataitweaks.sim.VanillaSim.Fighter
+import org.starficz.combataitweaks.sim.weapons.FlareKind
+import org.starficz.combataitweaks.sim.weapons.launchFlares
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.systems.*
 import org.starficz.combataitweaks.sim.weapons.LiveMissileVisitor
@@ -310,6 +312,11 @@ private fun VanillaSim.startCloud(a: Agent, s: SupportSystem, time: Float, spec:
     s.stamp = (a.index + 1) * 4096 + (s.stamp and 4095) + 1
     s.effectFrom = time
     s.effectUntil = time + spec.life / max(0.01f, a.tm())
+    // the flares themselves, from the launcher slots ([FlareField]: they hover where they were let go)
+    val c = kotlin.math.cos(a.body.facing * DEG_TO_RAD); val sn = kotlin.math.sin(a.body.facing * DEG_TO_RAD)
+    val fwd = s.info.slotForward.firstOrNull() ?: 0f; val side = s.info.slotSide.firstOrNull() ?: 0f
+    launchFlares(FlareKind.of(s.info.id), a.owner, a.body.x + fwd * c - side * sn, a.body.y + fwd * sn + side * c,
+        a.body.vx, a.body.vy, a.body.facing, s.info.slotAngles, spec.flares, time, spec.life, -1, 0f, a.id + "@" + s.stamp)
 }
 
 /**
@@ -350,6 +357,9 @@ internal fun VanillaSim.fighterFlares(f: Fighter, s: SupportSystem, time: Float)
     s.stamp = 1_000_000 + (s.stamp and 4095) + 1
     s.effectFrom = time
     s.effectUntil = time + (s.flare?.life ?: 0f)
+    // the flares themselves (FlareJammerAI: each orbits the nearest hostile ship within 1,000 of the fighter)
+    s.flare?.let { fs -> launchFlares(FlareKind.of(s.info.id), f.ship.owner, f.body.x, f.body.y, f.body.vx, f.body.vy,
+        f.body.facing, s.info.slotAngles, fs.flares, time, fs.life, e.index, r, f.id + "@" + s.stamp) }
 }
 
 /**

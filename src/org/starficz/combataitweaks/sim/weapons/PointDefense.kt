@@ -148,6 +148,8 @@ class PdFire(
         private var near = false
         @JvmField internal var defIndex: Int = -1
         @JvmField internal var lastStep: Int = -1
+        /** A flare's tracker ([FlareField]). */
+        @JvmField internal var flare: Boolean = false
 
         /** The damage this ship's PD lands on the missile in step [i] (fleet-wide PD sums it over the defenders). */
         fun landingAt(i: Int): Float {
@@ -254,6 +256,10 @@ class PdFire(
      */
     var gun: Volley? = null
     var gunTwin: IntArray? = null
+    /** Per PD weapon: its shots' collision segment behind their point ([ShotTail]; 0: a point). */
+    var tailOf: FloatArray? = null
+    /** pd_ignores_flares (Integrated Point Defense AI, private.java:415-421): flares aren't its candidates. */
+    var ignoresFlares = false
     /**
      * Damage fired at missiles per step (the detached runner's fire audit, as [FireControl.firedBy]: the trace counts
      * every projectile spawned, PD shots at missiles included), and each PD weapon's projectile damage (0: a beam, or no
@@ -482,7 +488,7 @@ class PdFire(
         val fade = if (w.fuseRange > 0f) 0f else fadeRangeOf?.get(k) ?: 0f
         f.add(mx, my, ux + c * w.speed, uy + sn * w.speed, t0, t0 + (w.range + fade) / w.speed, dmg,
             kindOf?.get(k) ?: DamageKind.FRAGMENTATION.ordinal, owner, src, w.fuseRange, w.fuseRadius, wid?.get(k),
-            t0 + w.range / w.speed)
+            t0 + w.range / w.speed, tailOf?.get(k) ?: 0f)
     }
 
     /** A beam tick of [dmg] from weapon [k] along its turret at step [s] ([PdShots.addBeam]). */
@@ -652,6 +658,10 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy
         // the turret where the capture found it (vanilla's one turret: the gun twin's aim)
         for (q in pd.weapons.indices) twinOf(pd.weapons[q]).let { k -> if (k >= 0) fire.startTurret(q, ws[k].angle) }
     }
+    fire.ignoresFlares = a.shooter?.pdBestLeading == true
+    if (Tuning.pdTail != 0f) fire.tailOf = FloatArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k ->
+        if (k >= 0 && ws[k].mode == FireMode.PROJECTILE && ws[k].missile == null)
+            ShotTail.of(ws[k].weaponId, pd.weapons[q].speed, ws[k].projLength, ws[k].projWidth) else 0f } }
     fire.wid = Array(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) ws[k].weaponId else null } }
     fire.kindOf = IntArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) ws[k].kind.ordinal else DamageKind.FRAGMENTATION.ordinal } }
     fire.fadeRangeOf = FloatArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) max(0f, ws[k].fadeRange) else 0f } }
