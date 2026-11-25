@@ -988,7 +988,10 @@ class VanillaSim(
                 }
                 // the runner's oracle for vanilla ships too: it still decides (targets, vents), but flies its real path
                 oraclePath[a.index]?.takeIf { i < SimDebug.oracleSteps }?.let { ctl ->
-                    val px = a.body.x; val py = a.body.y
+                    // its velocity from the path alone: differenced against where its own decision moved it, a phased
+                    // ship's (moving at its time flow) grew geometrically, x(-mult) a step (2026-11-25: 1e7 su/s on
+                    // Harbingers and Shades by 1 s, read by aim and guidance, and a runaway after REPLAY_ORACLE_UNTIL)
+                    val px = if (i > 0) ctl.x[i - 1] else a.ship.x; val py = if (i > 0) ctl.y[i - 1] else a.ship.y
                     a.body.x = ctl.x[i]; a.body.y = ctl.y[i]; a.body.facing = ctl.facing[i]
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
                 }
