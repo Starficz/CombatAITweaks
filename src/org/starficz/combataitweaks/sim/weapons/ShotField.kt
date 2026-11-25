@@ -67,6 +67,9 @@ internal class ShotField {
     /** Bands 0..[TOP] by log2 of the armor damage ([band]), and [ALWAYS]: shots from missiles (no size test). */
     val bands = Array(ALWAYS + 1) { Band() }
 
+    /** Point defense's projectiles in flight and beam ticks ([PdShots]; per-shot PD). */
+    val pd = PdShots()
+
     /** The snapshot's projectiles in flight: (x, y, time left) and their capture, moved and removed by the step loop. */
     val capXY = ArrayList<FloatArray>()
     val capInfo = ArrayList<InFlightShot>()
@@ -81,6 +84,8 @@ internal class ShotField {
     /** A new run: no shots; the snapshot's projectiles go into [capXY] / [capInfo]. */
     fun capture(shots: List<InFlightShot>) {
         for (b in bands) b.n = 0
+        pd.clear()
+        pd.armorMult = armorMult
         srcIndex.clear()
         capXY.clear(); capInfo.clear()
         for (s in shots) { capXY += floatArrayOf(s.x, s.y, s.timeLeft); capInfo += s }
@@ -102,9 +107,9 @@ internal class ShotField {
     }
 
     /** Drops the shots ended by [now] (each step). */
-    fun compact(now: Float) { for (b in bands) if (b.n > 0) b.compact(now) }
+    fun compact(now: Float) { for (b in bands) if (b.n > 0) b.compact(now); if (pd.n > 0) pd.compact(now) }
 
-    fun size(): Int { var s = 0; for (b in bands) s += b.n; return s }
+    fun size(): Int { var s = pd.n; for (b in bands) s += b.n; return s }
 
     companion object {
         const val FROM_MISSILE = 1

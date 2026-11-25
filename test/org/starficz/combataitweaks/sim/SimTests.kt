@@ -105,6 +105,7 @@ fun main() {
     captureAvoidTests()
     motionResumeTests()
     shotFieldTests()
+    pdShotTests()
     println()
     println("UNIT TESTS: $passed ok, $failed failed")
     if (failed > 0) kotlin.system.exitProcess(1)

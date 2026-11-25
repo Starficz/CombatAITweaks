@@ -321,6 +321,11 @@ object Tuning {
      * instead of random selection, and `+0.75 * fadeRange` missile engagement fringe).
      */
     val aitPd by knob("aitPd", 1f, 0f, 1f, Group.CALIBRATION)
+    /**
+     * Point defense per shot in the vanilla sim (PdShots.kt): PD weapons fire real projectiles (spread, travel, flak
+     * fuses) and beam ticks that kill the missiles they meet; 0: the older expected-damage model (PdFire.hitChance).
+     */
+    val pdPerShot by knob("pdPerShot", 1f, 0f, 1f, Group.CALIBRATION)
 
     // ---------------------------------------------------------------- Target rules
 

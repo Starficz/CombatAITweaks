@@ -215,9 +215,16 @@ class MissileSim(
         /** A proximity mine primed at this flight time (NaN: not yet); hit by a hostile missile (destroyed). */
         var primedAt = Float.NaN
         var clashed = false
-        /** Gunfire it took on a line of fire ([MissileScreen]): damage landing per step (null: none), and its sum. */
+        /** Gunfire it took on a line of fire ([MissileScreen]) and PD fire ([pdHit]): damage landing per step (null: none). */
         var shot: FloatArray? = null
-        var shotSum = 0f
+        /**
+         * Gunfire and PD damage queued on it ([shot]) and not yet taken off [hp]: it is dead to later fire once this
+         * reaches [hp] (the screen used to compare the sum of all it ever took, damage already off [hp] included, so a
+         * Locust at half hitpoints turned immune to every further shot).
+         */
+        var due = 0f
+        /** Whose damage it took last ([pdHit]: the PD weapon's id; "gun": fire aimed at a ship): the audit's killer. */
+        var lastBy: String? = null
         /** MissileTwoStageSecondUnguidedAI: seconds spent aiming, and the heading it locked (NaN: still aiming). */
         var seekElapsed = 0f
         /** MISSILE_SPREAD's offset multiplier in [-1, 1], rolled at its first aim (NaN: not yet). */
@@ -292,7 +299,8 @@ class MissileSim(
         // gunfire aimed at ships it crossed ([MissileScreen])
         val sh = f.shot
         if (sh != null && i < sh.size && sh[i] > 0f) {
-            f.hp -= sh[i]
+            f.hp -= sh[i]; f.due -= sh[i]
+            if (f.hp <= 0f) f.lastBy?.let { audit?.missileKiller(m, it) }
             if (f.hp <= 0f) { intercepted++; audit?.missileEnd(m, FireAudit.Fate.PD); return true }
         }
         f.pvx = f.vx; f.pvy = f.vy
@@ -711,7 +719,7 @@ class MissileSim(
         val sp = sqrt(wx * wx + wy * wy)
         for (k in live.indices) {
             val f = live[k]
-            if (f.flight < 0f || f.clashed || f.shotSum >= f.hp) continue
+            if (f.flight < 0f || f.clashed || f.due >= f.hp) continue
             val px = f.x - mx; val py = f.y - my
             val qx = f.vx - wx; val qy = f.vy - wy
             val q2 = qx * qx + qy * qy
@@ -732,7 +740,7 @@ class MissileSim(
     internal fun screenBeam(buf: MissileScreen.Buf, mx: Float, my: Float, ux: Float, uy: Float, len: Float) {
         for (k in live.indices) {
             val f = live[k]
-            if (f.flight < 0f || f.clashed || f.shotSum >= f.hp) continue
+            if (f.flight < 0f || f.clashed || f.due >= f.hp) continue
             val px = f.x - mx; val py = f.y - my
             val along = px * ux + py * uy
             if (along <= 0f || along > len) continue
@@ -742,11 +750,30 @@ class MissileSim(
     }
 
     /** [MissileScreen]: [d] of gunfire lands on live missile [k] at step [at]. */
-    internal fun shotLands(k: Int, at: Int, d: Float) {
+    internal fun shotLands(k: Int, at: Int, d: Float) = pdHit(k, at, d, "gun")
+
+    /** [d] of point-defense fire from [who] (a weapon id) lands on live missile [k] at step [at] ([PdSweep]). */
+    internal fun pdHit(k: Int, at: Int, d: Float, who: String?) {
         if (at >= steps) return
         val f = live[k]
         val a = f.shot ?: FloatArray(steps).also { f.shot = it }
-        a[at] += d; f.shotSum += d
+        a[at] += d; f.due += d
+        f.lastBy = who
+    }
+
+    /**
+     * Adds this sim's live missiles PD can meet to [out] (flying, not dead, not flown out collision-less after flameout:
+     * vanilla's PD and projectiles skip CollisionClass.NONE, private.java:412), at their positions after this step.
+     */
+    internal fun pdTargets(out: PdTargets, bounds: FloatArray) {
+        for (k in live.indices) {
+            val f = live[k]
+            if (f.flight < 0f || f.clashed || f.due >= f.hp) continue
+            val info = f.m.info
+            if (f.flight > info.maxFlightTime && !info.flameoutCollides) continue
+            PdGeom.bounds(f.m.radius, info.spriteW, info.spriteH, info.hullId == "minelayer_mine_heavy", bounds)
+            out.add(f.x, f.y, f.vx, f.vy, f.facing, f.m.radius, bounds[0], bounds[1], f.m.owner, f.hp - f.due, this, k)
+        }
     }
 
     internal fun hasLive(): Boolean = live.isNotEmpty()
@@ -817,7 +844,7 @@ class MissileSim(
             val m = f.m
             val moved = InFlightMissile(f.x, f.y, f.vx, f.vy, f.facing, f.angVel, m.owner, m.damage, m.emp, m.kind, m.softFlux,
                 info, f.flight, to.target.shipId, m.conservative, f.dem, f.demElapsed, m.sourceId, f.hp, m.radius,
-                m.spawnX, m.spawnY, m.friendlyFire, m.spreadAim)
+                m.spawnX, m.spawnY, m.friendlyFire, m.spreadAim, m.weaponId)
             to.live += Flight(moved).also { nf -> nf.tracks = to.tracksFor(moved); nf.next = f.next; nf.seeking = false }
             live[k] = live[live.size - 1]; live.removeAt(live.size - 1)
         }
@@ -936,7 +963,7 @@ class MissileSim(
                     owner = f.m.owner, damage = sub.damage, emp = sub.emp, kind = sub.kind, softFlux = false,
                     info = subMissile, flightTime = start, targetId = target.shipId,
                     conservative = f.m.conservative, sourceId = f.m.sourceId, spawnX = f.x, spawnY = f.y,
-                    friendlyFire = f.m.friendlyFire, hitpoints = subHp,
+                    friendlyFire = f.m.friendlyFire, hitpoints = subHp, weaponId = f.m.weaponId,
                 )
                 audit?.missileChild(f.m, queue.last())
             } else {

@@ -139,6 +139,18 @@ internal class IncomingScanner(private val sim: VanillaSim) : IncomingMissileVis
                     band.emp[k], kind, am[kind], 0f, false, -1f, 0f)
             }
         }
+        // point defense's projectiles (shots at missiles: the scan reads every projectile on the grid)
+        val pd = field.pd
+        for (k in 0 until pd.n) {
+            if (pd.armorDmg[k] <= threshold) continue
+            val own = pd.owner[k]
+            if (own == a.owner && !incomingCounts(a.owner, own, true, pd.src[k] == a.index, false, false)) continue
+            val dt = time - pd.t0[k]
+            if (dt < 0f) continue
+            val kind = pd.kind[k]
+            one(pd.x[k] + pd.vx[k] * dt, pd.y[k] + pd.vy[k] * dt, pd.vx[k], pd.vy[k], pd.damage[k], 0f, kind, am[kind], 0f,
+                false, -1f, 0f)
+        }
         // the snapshot's projectiles (DEM beam ticks are beams: vanilla's scan has no beams)
         val cap = field.capInfo
         for (j in cap.indices) {
@@ -219,4 +231,7 @@ internal fun VanillaSim.startShots(missileSims: Array<MissileSim>, sinks: Collec
     for (s in sinks) s.shots = f
     for (fg in fighters) fg.sink.shots = f
     for (ms in missileSims) ms.shots = f
+    // the PD weapons registered for this run (pdFireFor) resolve before each sweep; the list is the run's alone
+    pdSweep = if (f.pd.fires.isEmpty()) null else org.starficz.combataitweaks.sim.weapons.PdSweep(missileSims, f.pd, f.pd.fires.toTypedArray())
+    f.pd.fires.clear()
 }

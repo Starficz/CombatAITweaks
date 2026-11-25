@@ -319,7 +319,7 @@ class FireControl(
                 damage = w.damage * vsSize, emp = w.emp * vsSize, kind = w.kind, softFlux = w.softFlux,
                 info = info, flightTime = -time, targetId = target.shipId, conservative = w.conservative,
                 sourceId = shooter.shipId, spawnX = mx, spawnY = my, friendlyFire = w.missileFf,
-                spreadAim = w.hint(WeaponHint.MISSILE_SPREAD),
+                spreadAim = w.hint(WeaponHint.MISSILE_SPREAD), weaponId = w.weaponId,
             )
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, onTarget, 1f, null, launched[launched.size - 1])
             return
@@ -468,7 +468,7 @@ class FireControl(
                 reduceDamageWhileFading = m.reduceDamageWhileFading, isMine = m.isMine, mineRange = m.mineRange,
                 mirv = m.mirv, dem = m.dem, hitpoints = m.hitpoints, radius = m.radius, aiType = m.aiType,
                 flameoutCollides = m.flameoutCollides, dudChance = m.dudChance, mineTrigger = m.mineTrigger, mineDelay = m.mineDelay,
-                shieldBonus = m.shieldBonus, spriteW = m.spriteW, spriteH = m.spriteH)
+                shieldBonus = m.shieldBonus, spriteW = m.spriteW, spriteH = m.spriteH, hullId = m.hullId)
         }
 
         /** Velocity at frame [i] from the timeline's positions. */
@@ -1361,12 +1361,19 @@ class Gunnery(
         if (w.mode == FireMode.BEAM) return DT
         if (st.phase != WeaponPhase.READY || st.ammo == 0) return 0f
         if (st.ammo > 0) st.ammo--
+        // the shot's spread, and the recoil it builds (trackers/J.java:59-75, as the gun's own shots)
+        pdSpread = if (w.minSpread >= 0f) st.spread else w.spread
+        if (w.minSpread >= 0f) st.spread = min(w.spread, st.spread + w.spreadBuildup)
         val cycle = if (w.mode == FireMode.BURST_BEAM) w.chargeUp + w.burstDuration + w.cooldown
             else (w.chargeUp + w.burstDelay * (w.burstSize - 1) + w.cooldown) / w.burstSize.coerceAtLeast(1)
         val per = max(DT, cycle)
         st.phase = WeaponPhase.COOLDOWN; st.timeLeft = per
         return per
     }
+
+    /** The spread (deg) the last [pdShot] left at: its weapon's spread tracker before that shot's recoil. */
+    var pdSpread = 0f
+        private set
 
     /** Every weapon back to a full magazine and ready (a relaunched fighter). */
     fun rearm() {
