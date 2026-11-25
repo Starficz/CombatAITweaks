@@ -17,25 +17,70 @@ import org.starficz.combataitweaks.sim.model.ShieldKind
  */
 object MlActions {
     const val MOVES = 9
-    const val COUNT = MOVES * 3 * 2 * 2
+    /** The joint actions, then [LEAVE]. */
+    const val JOINT = MOVES * 3 * 2 * 2
+    /** Every channel left to the mimic's own rules (the seam's LEAVE on all channels); offered only with [allowLeave]. */
+    const val LEAVE = JOINT
+    const val COUNT = JOINT + 1
+    /** Offer [LEAVE] among the valid actions (off: the controller always flies a joint action of its own). */
+    @JvmField var allowLeave = false
     fun id(move: Int, shield: Int, sys: Int, vent: Int) = ((move * 3 + shield) * 2 + sys) * 2 + vent
-    fun move(id: Int) = id / 12
-    fun shield(id: Int) = (id / 4) % 3
-    fun sys(id: Int) = (id / 2) % 2
-    fun vent(id: Int) = id % 2
+    fun move(id: Int) = if (id == LEAVE) -1 else id / 12
+    fun shield(id: Int) = if (id == LEAVE) -1 else (id / 4) % 3
+    fun sys(id: Int) = if (id == LEAVE) -1 else (id / 2) % 2
+    fun vent(id: Int) = if (id == LEAVE) -1 else id % 2
 
-    /** The action's columns appended to the state's (the Q model's input). */
-    val NAMES = listOf("act.move", "act.moveCos", "act.moveSin", "act.hold", "act.shield", "act.sys", "act.vent")
+    private val PEERS = listOf("tgt", "e0", "e1", "e2", "a0", "a1")
+    /**
+     * The action's columns appended to the state's (the Q model's input): the action itself, then action x state
+     * crosses trees can't build from products (the move direction against each neighbour's bearing, the current
+     * velocity and the incoming fire by sector). .devtools/ml/fqi.py computes the same from the state columns.
+     */
+    val NAMES = listOf("act.move", "act.moveCos", "act.moveSin", "act.hold", "act.shield", "act.sys", "act.vent",
+        "mv.relCos", "mv.relSin", "mv.vAlong") + PEERS.map { "mv.$it" } +
+        listOf("mv.inc1Toward", "mv.inc3Toward", "mv.inc3Away", "sh.inc1", "sh.inc3", "vent.inc3", "vent.enemies1000")
 
-    fun encode(id: Int, out: FloatArray, off: Int) {
+    private fun col(n: String) = MlFeatures.NAMES.indexOf(n).also { require(it >= 0) { "no feature $n" } }
+    private val cTgtCos = col("tgt.cos"); private val cTgtSin = col("tgt.sin"); private val cTgtExists = col("tgt.exists")
+    private val cVF = col("own.vFwd"); private val cVS = col("own.vSide")
+    private val cPeer = PEERS.map { intArrayOf(col("$it.exists"), col("$it.cos"), col("$it.sin")) }
+    private val cInc1 = listOf("F", "L", "B", "R").map { col("inc.dmg1$it") }
+    private val cInc3 = listOf("F", "L", "B", "R").map { col("inc.dmg3$it") }
+    private val cAll1 = col("inc.dmgAll1"); private val cAll3 = col("inc.dmgAll3"); private val cE1000 = col("inc.enemies1000")
+
+    /** Writes [id]'s columns at [off]; the state is [row]'s first [off] values. */
+    fun encode(id: Int, row: FloatArray, off: Int) {
         val m = move(id)
-        out[off] = m.toFloat()
-        if (m == ShipOverride.HOLD) { out[off + 1] = 0f; out[off + 2] = 0f; out[off + 3] = 1f }
+        row[off] = m.toFloat()
+        val hold = m == ShipOverride.HOLD || id == LEAVE
+        if (id == LEAVE) { row[off + 1] = 0f; row[off + 2] = 0f; row[off + 3] = 0f }
+        else if (hold) { row[off + 1] = 0f; row[off + 2] = 0f; row[off + 3] = 1f }
         else {
             val r = Math.toRadians(45.0 * m)
-            out[off + 1] = cos(r).toFloat(); out[off + 2] = sin(r).toFloat(); out[off + 3] = 0f
+            row[off + 1] = cos(r).toFloat(); row[off + 2] = sin(r).toFloat(); row[off + 3] = 0f
         }
-        out[off + 4] = shield(id).toFloat(); out[off + 5] = sys(id).toFloat(); out[off + 6] = vent(id).toFloat()
+        row[off + 4] = shield(id).toFloat(); row[off + 5] = sys(id).toFloat(); row[off + 6] = vent(id).toFloat()
+        // the move direction in the ship's frame: the target's bearing turned by k x 45° (the facing without a target)
+        var dc = 0f; var ds = 0f
+        if (!hold) {
+            val tc = if (row[cTgtExists] > 0.5f) row[cTgtCos] else 1f; val ts = if (row[cTgtExists] > 0.5f) row[cTgtSin] else 0f
+            dc = tc * row[off + 1] - ts * row[off + 2]; ds = ts * row[off + 1] + tc * row[off + 2]
+        }
+        var p = off + 7
+        row[p++] = dc; row[p++] = ds
+        row[p++] = if (hold) 0f else row[cVF] * dc + row[cVS] * ds
+        for (c in cPeer) row[p++] = if (row[c[0]] > 0.5f) dc * row[c[1]] + ds * row[c[2]] else Float.NaN
+        var t1 = 0f; var t3 = 0f; var a3 = 0f
+        if (!hold) for (q in 0 until 4) {
+            // the sectors' centres: front 0°, left 90°, back 180°, right 270° in the ship's frame
+            val qc = when (q) { 0 -> 1f; 2 -> -1f; else -> 0f }; val qs = when (q) { 1 -> 1f; 3 -> -1f; else -> 0f }
+            val along = dc * qc + ds * qs
+            if (along > 0f) { t1 += along * row[cInc1[q]]; t3 += along * row[cInc3[q]] } else a3 -= along * row[cInc3[q]]
+        }
+        row[p++] = t1; row[p++] = t3; row[p++] = a3
+        val sh = shield(id).toFloat(); val v = vent(id).toFloat()
+        row[p++] = sh * 10f + row[cAll1]; row[p++] = sh * 10f + row[cAll3]
+        row[p++] = v * 10f + row[cAll3]; row[p++] = v * 10f + row[cE1000]
     }
 
     /**
@@ -54,11 +99,13 @@ object MlActions {
             out[n++] = id(m, s, y, 0)
             if (canVent && s == 0) out[n++] = id(m, s, y, 1)
         }
+        if (allowLeave) out[n++] = LEAVE
         return n
     }
 
     /** Sets [ov]'s channels for [id] (system: LEAVE for ships without a mobility system). */
     internal fun apply(id: Int, a: Agent, ov: ShipOverride) {
+        if (id == LEAVE) { ov.move = ShipOverride.LEAVE; ov.shield = ShipOverride.LEAVE; ov.system = ShipOverride.LEAVE; ov.vent = ShipOverride.LEAVE; return }
         ov.move = move(id)
         ov.shield = when (shield(id)) { 0 -> ShipOverride.LEAVE; 1 -> 0; else -> 1 }
         ov.system = if (a.mob == null) ShipOverride.LEAVE else sys(id)
@@ -71,8 +118,12 @@ fun interface MlPolicy {
     fun pick(sim: VanillaSim, a: Any, time: Float, x: FloatArray, valid: IntArray, n: Int, mem: ControlMemory): Int
 }
 
-/** Greedy on a Q model: the valid action with the highest predicted value (the model's input: state then action). */
-class GreedyQ(val model: Gbm) : MlPolicy {
+/**
+ * Greedy on a Q model: the valid action with the highest predicted value (the model's input: state then action). With
+ * [MlActions.LEAVE] valid, a joint action must beat LEAVE's prediction by [margin] (model units) to be flown: the max
+ * over ~40 noisy predictions is biased up (the model's own winner's curse).
+ */
+class GreedyQ(val model: Gbm, val margin: Double = 0.0) : MlPolicy {
     private val row = FloatArray(MlFeatures.SIZE + MlActions.NAMES.size)
     /** The last decision's predicted values per valid action (diagnostics). */
     val lastQ = DoubleArray(MlActions.COUNT)
@@ -84,6 +135,10 @@ class GreedyQ(val model: Gbm) : MlPolicy {
             val q = model.predict(row)
             lastQ[k] = q
             if (q > bv) { bv = q; best = valid[k] }
+        }
+        if (margin > 0.0 && best != MlActions.LEAVE) {
+            val k = (0 until n).firstOrNull { valid[it] == MlActions.LEAVE }
+            if (k != null && bv - lastQ[k] <= margin) return MlActions.LEAVE
         }
         return best
     }
