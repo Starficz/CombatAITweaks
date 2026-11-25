@@ -77,6 +77,7 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
     // V0: nothing it can fire within the vent, not a civilian (new.java:345-366)
     if ((own and (W_PD or W_CAN_FIRE or W_BURST or W_LOW_USE)) == 0 && (!shield || !known || safe > ventT) &&
         (!shield || !missileDir) && !avoid && flux > 0.1f && a.info?.nonCombatOrders != true && ventSystemOk(a, time, ventT)) {
+        DecisionLog.out?.let { decisionEvent(a, time, "vstart-V0|safe=" + safe + "|ventT=" + ventT + "|own=" + own) }
         ventNow(a, st, time, ventT, noDanger); return
     }
     val kill = ventKillChance(a, t, own)
@@ -85,10 +86,12 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
     // V1, the main vent (new.java:408-426)
     if (known && safe > ventT && !lowHull && (own and W_BURST) == 0 && (a.ship.hullClass != HullClass.FRIGATE || safe > 5f) &&
         !kill && !close && !sysOn && !avoid && ((own and W_FIRING) == 0 || a.highT > vs.highLimit) && flux > 0.1f) {
+        DecisionLog.out?.let { decisionEvent(a, time, "vstart-V1|safe=" + safe + "|ventT=" + ventT + "|own=" + own + "|known=" + known + "|noD=" + noDanger + "|t=" + t) }
         ventNow(a, st, time, ventT, noDanger); return
     }
     if (ventQuick(a, vs, time, ventT, t, own, kill, missileDir, avoid, sysOn)) {
         a.safeVentUntil = time + ventT
+        DecisionLog.out?.let { decisionEvent(a, time, "vstart-V2|ventT=" + ventT + "|own=" + own) }
         st.vent(); return
     }
     // B: above 0.7 flux longer than T with hard flux over 0.5, not under heavy threat -> BACK_OFF (0.5 s)
@@ -302,7 +305,7 @@ private fun VanillaSim.ventMirror(a: Agent, vs: VsState, time: Float, t: Int, ow
     if (!e.venting() || a.flux() <= 0.65f || !(a.hard() > 0.5f || a.flux() > 0.8f)) return
     val mine = st.flux / max(1f, a.def?.ventRate ?: 1f)
     val theirs = e.ventLeft()
-    if (mine < theirs + 3f && mine > theirs - 1f && roll01(a, time, 5) > 0.75f) st.vent()
+    if (mine < theirs + 3f && mine > theirs - 1f && roll01(a, time, 5) > 0.75f) { DecisionLog.out?.let { decisionEvent(a, time, "vstart-V3") }; st.vent() }
 }
 
 /**
