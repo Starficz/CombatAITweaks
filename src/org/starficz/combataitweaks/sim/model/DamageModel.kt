@@ -312,6 +312,16 @@ class DemInfo(
     val laserDps: Float = 0f,
     val laserBeams: Int = 0,
     val laserRange: Float = 0f,
+    /**
+     * The drone's weapons' specs (behaviorSpec `payloadWeaponId` / `targetingLaserId`, WeaponSpecAPI; DEMScript mounts
+     * them on the `dem_drone`): mount size 1 small, 2 medium, 3 large (0 unknown: older snapshots, or no such weapon)
+     * and AI hints by name (WeaponAPI.AIHints: DANGEROUS, STRIKE, PD, ANTI_FTR...). The threat evaluator weighs each
+     * drone weapon by its size (1 / 2 / 4) and adds 4 x (hull size - 1) for STRIKE or DANGEROUS (_c57.java:610-630, RC7).
+     */
+    val payloadSize: Int = 0,
+    val payloadHints: List<String> = emptyList(),
+    val laserSize: Int = 0,
+    val laserHints: List<String> = emptyList(),
 )
 
 enum class DemState { WAIT, TURN_TO_TARGET, SIGNAL, FIRE, DONE }
