@@ -376,6 +376,38 @@ class MissileSim(
     }
 
     /**
+     * This sim's share of vanilla's heavy-missile count for ship [shipId] of side [owner] at (x, y) moving (vx, vy),
+     * as a kill volley's target (OO0O.java:2753-2790, RC7; AttackAIModule.java:923 asks it with range 3,500): every
+     * missile of the other side, or of any side when its collision class hits its own side's ships too, with damage
+     * >= 200 (fragmentation x 0.33) within [range]; a guided one (its AI a GuidedMissileAI: not a DEM past its WAIT,
+     * whose DEMScript takes over the AI, DEMScript.java:257) only when that AI's target is the ship; and closing on
+     * the ship or carrying a negative etaModifier. A mine counts toward the ship whose sim holds it, as [heavyCount].
+     * So a rocket, or a DEM warhead firing at a neighbour, counts toward every ship it closes on.
+     */
+    fun heavyCountFor(shipId: String, owner: Int, x: Float, y: Float, range: Float, vx: Float, vy: Float): Int {
+        var n = 0
+        val ownSim = shipId == target.shipId
+        for (k in live.indices) {
+            val f = live[k]
+            if (!(f.flight >= 0f)) continue
+            val m = f.m; val info = m.info
+            if (m.owner == owner && !m.friendlyFire) continue
+            val dmg = m.damage * (if (m.kind == DamageKind.FRAGMENTATION) 0.33f else 1f)
+            if (dmg < 200f) continue
+            val dx = x - f.x; val dy = y - f.y
+            val d2 = dx * dx + dy * dy
+            if (d2 > range * range) continue
+            if (info.isMine) { if (ownSim) n++; continue }
+            val guided = info.isGuidedMissile() && (info.dem == null || f.dem == DemState.WAIT)
+            if (guided && m.targetId != shipId) continue
+            val d = sqrt(d2)
+            val closing = if (d > 1e-3f) ((f.vx - vx) * dx + (f.vy - vy) * dy) / d else 0f
+            if (closing >= 0f || etaMod(f) < 0f) n++
+        }
+        return n
+    }
+
+    /**
      * The guided missiles in flight at this sim's target, for the incoming-ordnance scan (C.java:420-684, RC7): each one
      * (not a mine) due within [within] s (vanilla's ETA, as [threatCount]) as (damage, DamageKind ordinal, eta, x, y)
      * into [out], at most out.size / 5; returns how many.
