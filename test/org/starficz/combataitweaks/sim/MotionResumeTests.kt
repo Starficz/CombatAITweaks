@@ -9,6 +9,9 @@ import org.starficz.combataitweaks.sim.vanilla.cornerCheese
 import org.starficz.combataitweaks.sim.vanilla.pickManeuver
 import org.starficz.combataitweaks.sim.vanilla.resumeManeuver
 import org.starficz.combataitweaks.sim.vanilla.sampleStats
+import org.starficz.combataitweaks.sim.vanilla.demEntry
+import org.starficz.combataitweaks.sim.vanilla.vsOf
+import org.starficz.combataitweaks.sim.weapons.MissileSim
 import org.starficz.combataitweaks.sim.vanilla.simManeuverKind
 import org.starficz.combataitweaks.sim.vanilla.stalledBackOff
 
@@ -20,6 +23,7 @@ internal fun motionResumeTests() {
     stallWarmupTests()
     cornerSeedTests()
     statsResumeTests()
+    demEntryTests()
 }
 
 private fun resumeDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -224,4 +228,22 @@ private fun statsResumeTests() {
     val v = sv.agents.first { it.id == "D" }
     near(v.safeVentUntil, 3f, 1e-4f, "flag left: SAFE_VENT's captured time left")
     near(v.harassMoveInUntil, 2f, 1e-4f, "flag left: HARASS_MOVE_IN's captured time left")
+}
+
+private fun demEntryTests() {
+    // a hostile DEM's drone in the threat evaluator (DEMScript.java:262-289, _c57.java:462-464, 600-830, RC7)
+    fun weight(state: DemState, dx: Float, facing: Float = 180f): Float {
+        val sim = duel(info())
+        val a = sim.agents.first { it.id == "D" }
+        val v = MissileSim.DemView().apply {
+            x = dx; y = 0f; this.facing = facing; owner = 0; this.state = state
+            laserRange = 0f; payloadRange = 700f; payloadDamage = 500f; payloadIsBeam = true
+        }
+        return with(sim) { val vs = vsOf(a); vs.demW = 0f; demEntry(a, vs, v); vs.demW }
+    }
+    near(weight(DemState.FIRE, 500f), 2f, 1e-4f, "dem entry: its payload firing at the ship weighs its medium mount")
+    near(weight(DemState.SIGNAL, 500f), 0.5f, 1e-4f, "dem entry: the payload not firing yet x 0.25 (the laser out of reach)")
+    near(weight(DemState.FIRE, 500f, facing = 90f), 0.25f, 1e-4f, "dem entry: firing off the ship x 0.5, then as not firing")
+    near(weight(DemState.FIRE, 1200f), 0f, 1e-4f, "dem entry: beyond its reach (700 + 150 + radii)")
+    near(weight(DemState.SIGNAL, 100f), 1.5f, 1e-4f, "dem entry: within 150 the targeting laser fires (1) besides the payload (0.5)")
 }
