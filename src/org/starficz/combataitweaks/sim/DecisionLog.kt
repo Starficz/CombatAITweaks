@@ -41,7 +41,8 @@ private fun VanillaSim.decisionLine(sb: StringBuilder, a: Agent, time: Float, ki
         MV_RETREAT -> "r"; MV_ESCORT -> "e"; MV_MOVE -> "m"
         else -> if (a.target < 0 && a.ftgt < 0) "-" else if (a.inPursuit) "P" else "s"
     }
-    val tg = if (a.target >= 0) agents[a.target].id else if (a.ftgt >= 0) "ftr" else ""
+    // (a fighter by its id, as the real log names it: "ftr" never matched, so every kept fighter target read as a switch)
+    val tg = if (a.target >= 0) agents[a.target].id else if (a.ftgt >= 0) fighterList[a.ftgt].id else ""
     sb.append("{\"id\":\"").append(a.id).append("\",\"t\":").append(Math.round(time * 100f) / 100f)
         .append(",\"k\":\"").append(kind).append("\",\"mv\":\"").append(mv).append("\",\"tg\":\"").append(tg).append('"')
     fun b(k: String, v: Boolean) { sb.append(",\"").append(k).append("\":").append(if (v) 1 else 0) }
