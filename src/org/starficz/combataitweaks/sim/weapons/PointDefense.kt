@@ -244,6 +244,14 @@ class PdFire(
      */
     var firedRow: (() -> FloatArray)? = null
     var shotDamage: FloatArray? = null
+    /**
+     * Per PD weapon: the share of a second of its [PdWeapon.dps] and [PdWeapon.fluxPerSecond] one shot of its gun twin
+     * carries when that twin's ammo regenerates (0: the shot's own cycle). Both are sustained rates, the ammo's
+     * (WeaponSpreadsheetLoader.java:350, :406, RC7: burst damage x ammo per second), so one shot (one round of ammo) is
+     * dps / ammoPerSecond. The sim multiplied them by the shot's cycle: a Burst PD Laser burst (0.6 s cycle, 0.5 ammo/s)
+     * landed 0.3 of its damage, and Hydra warheads (313 hp) took twice the bursts (capture12: PD shares 0.06 vs 0.33).
+     */
+    var perAmmo: FloatArray? = null
 
     private var regStep = -1
     private var regCos = 1f
@@ -376,6 +384,8 @@ class PdFire(
             secs = v.pdShot(tw)
             if (secs <= 0f) return
         }
+        val pa = perAmmo?.get(k) ?: 0f
+        if (pa > 0f) secs = pa
         val flux = perSec * secs
         if (flux > 0f && g != null) { if (!g.affords(flux)) return; g.spend(flux) }
         val fd = shotDamage?.get(k) ?: 0f
@@ -483,6 +493,9 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy
         for (q in pd.weapons.indices) { val k = twinOf(pd.weapons[q]); if (k >= 0) twin[k] = q }
         g.pdTwin = twin; g.pdFire = fire
         fire.gun = g.volley; fire.gunTwin = IntArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]) }
+        fire.perAmmo = FloatArray(pd.weapons.size) { q ->
+            twinOf(pd.weapons[q]).let { k -> if (k >= 0 && ws[k].mode != FireMode.BEAM && ws[k].ammo >= 0 && ws[k].ammoPerSecond > 0f) 1f / ws[k].ammoPerSecond else 0f }
+        }
         // the fire audit: a twin's PD shot is one projectile of its damage, as the trace's fire records count it
         if (firedBy != null) {
             // made on its first shot: a ship that never fires has no row, as in [FireControl.shoot]
