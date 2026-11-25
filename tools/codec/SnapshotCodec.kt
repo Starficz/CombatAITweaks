@@ -1352,6 +1352,7 @@ object SnapshotCodec {
         w.key("avoidingCollision"); w.bool(x.avoidingCollision)
         w.key("strafe"); x.strafe.let { n -> if (n == null) w.nul() else { encStrafeState(w, n) } }
         w.key("aiRunning"); w.bool(x.aiRunning)
+        w.key("sinceLastDamage"); w.num(x.sinceLastDamage)
         w.endObj()
     }
 
@@ -1405,6 +1406,7 @@ object SnapshotCodec {
         avoidingCollision = if (o.has("avoidingCollision")) o.b("avoidingCollision") else false,
         strafe = if (o.has("strafe")) (if (o.isNull("strafe")) null else decStrafeState(o.obj("strafe"))) else null,
         aiRunning = if (o.has("aiRunning")) o.b("aiRunning") else true,
+        sinceLastDamage = if (o.has("sinceLastDamage")) o.f("sinceLastDamage") else -1f,
     )
 
     fun encWeaponInfo(w: JsonW, x: WeaponInfo) {

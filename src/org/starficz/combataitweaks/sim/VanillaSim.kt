@@ -303,7 +303,8 @@ class VanillaSim(
          * target (the sim dropped BACK_OFF after 0.5 s and closed: n49 seed 1, 153 of 296 snapshots).
          */
         val cornerTarget = if (info?.flags?.contains("STANDING_OFF_VS_SHIP_ON_MAP_BORDER") == true) ship.maneuverTargetId else null
-        var lastDamage = -99f
+        // the captured time since its last damage (the shield and vent AIs' 0.5 s signal); -99: none captured
+        var lastDamage = info?.sinceLastDamage?.takeIf { it >= 0f }?.let { -it } ?: -99f
         /** Backing off this step (no ship-AI missile volleys then: DO_NOT_USE_FLUX). */
         /**
          * Backing off: the strafe's result each step; at the start, the captured BACKING_OFF flag (the "backing off

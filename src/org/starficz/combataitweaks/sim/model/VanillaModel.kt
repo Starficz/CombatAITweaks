@@ -120,6 +120,11 @@ class VanillaInfo(
      * in the tuning harness sits AI-less: decision log 2026-11-24, no BasicShipAI.advance for it). true for older snapshots.
      */
     val aiRunning: Boolean = true,
+    /**
+     * Seconds since it last took damage (ShipAPI.getSinceLastDamageTaken; the shield AIs' "damaged in the last 0.5 s"
+     * signal, J.java:91, Q.java:85, and the vent module's, RC7). -1: older snapshots.
+     */
+    val sinceLastDamage: Float = -1f,
 )
 
 /**

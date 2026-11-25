@@ -502,7 +502,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
             // there; the live beam's is)
             val fading = w.beams?.maxOfOrNull { it.brightness } ?: 0f
             when {
-                w.isFiring && w.burstFireTimeRemaining > 0f -> {
+                w.isFiring && w.burstFireTimeRemaining > 0f && !burstBeamChargingDown(w) -> {
                     phase = WeaponPhase.FIRING; timeLeft = w.burstFireTimeRemaining + rampDown / 3f
                 }
                 fading > 0.01f && rampDown > 0f -> {
@@ -943,6 +943,18 @@ private fun proximityFuse(w: WeaponAPI): Pair<Float, Float>? {
     return fuse
 }
 
+/**
+ * A burst beam in its charge-down: vanilla's burst tracker resets its elapsed-in-burst clock when the burst ends
+ * (trackers/E.java:76-81, RC7), so getBurstFireTimeRemaining() reads the full burst + charge-up again while isFiring()
+ * stays true until the charge is off (ship/A/void.java:867, 1012). Full time left with the beam dimmed below full
+ * brightness is the fade, not a new burst (brightness 0 with full time left: the first frame of firing).
+ */
+private fun burstBeamChargingDown(w: WeaponAPI): Boolean {
+    val spec = w.spec as? BeamWeaponSpecAPI ?: return false
+    val b = w.beams?.maxOfOrNull { it.brightness } ?: 0f
+    return w.burstFireTimeRemaining >= spec.burstDuration + spec.chargeupTime - 1e-4f && b > 0f && b < 1f
+}
+
 /** A DEM drone firing its payload beam: the remaining ticks, along its facing. */
 private fun captureDemDroneBeam(drone: ShipAPI, out: MutableList<InFlightShot>) {
     val payload = drone.allWeapons.find { it.slot.id == "WS 001" } ?: drone.allWeapons.firstOrNull() ?: return
@@ -953,7 +965,8 @@ private fun captureDemDroneBeam(drone: ShipAPI, out: MutableList<InFlightShot>) 
     val fading = payload.beams?.maxOfOrNull { it.brightness } ?: 0f
     val remaining = when {
         !payload.isBurstBeam -> 0.5f
-        payload.isFiring && payload.burstFireTimeRemaining > 0f -> payload.burstFireTimeRemaining + down / 3f
+        payload.isFiring && payload.burstFireTimeRemaining > 0f && !burstBeamChargingDown(payload) ->
+            payload.burstFireTimeRemaining + down / 3f
         else -> fading * fading * fading * down / 3f
     }
     if (remaining < 0.02f) return
