@@ -42,4 +42,18 @@ object CaptureMath {
      */
     fun statsPlausible(dur: FloatArray, backing: FloatArray): Boolean =
         dur.all { it in 0.749f..1.251f } && backing.all { it == 0f || it == 1f }
+
+    /**
+     * The collision module's hold base (`ø00000` = max speed / mean(acceleration, deceleration), capped at 5;
+     * CollisionAnalysisModule.java:689-697, RC7) is in 0..5, or NaN for a ship with neither acceleration nor
+     * deceleration. Anything else: the floats are read in another order than expected.
+     */
+    fun collisionHoldPlausible(hold: Float): Boolean = hold.isNaN() || hold in 0f..5.0001f
+
+    /** A sticky avoid flag's hold in engine seconds: a quarter of the base (:520-534), on the ship's clock ([timeMult]); 0 for NaN. */
+    fun collisionWindow(hold: Float, timeMult: Float): Float =
+        if (hold.isNaN()) 0f else 0.25f * hold / (if (timeMult > 0f) timeMult else 1f)
+
+    /** A weapon size's name (WeaponAPI.WeaponSize) as SimWeapon.size counts it: 1 small, 2 medium, 3 large, 0 other or none. */
+    fun sizeCode(name: String?): Int = when (name) { "SMALL" -> 1; "MEDIUM" -> 2; "LARGE" -> 3; else -> 0 }
 }

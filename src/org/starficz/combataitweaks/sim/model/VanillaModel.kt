@@ -109,8 +109,8 @@ class VanillaInfo(
     val maneuverDuration: Float = -1f,
     /**
      * BasicShipAI's avoidingCollision at the capture (BasicShipAI.java:359-366, RC7): the flocking AI is steering clear
-     * of a collision, so the maneuver doesn't steer this frame (:364); false also for older snapshots. No sim reader: no
-     * longer captured (trace `avc` only).
+     * of a collision, so the maneuver doesn't steer this frame (:364); false also for older snapshots (none captured it
+     * from the 2026-11-24 dev split to 2026-11-25: trace `avc` only). See [collision] for the state behind it.
      */
     val avoidingCollision: Boolean = false,
     /** Vanilla's strafe maneuver's hidden state while it runs one ([StrafeState]); null: another maneuver, unreadable, or older snapshots. */
@@ -132,6 +132,8 @@ class VanillaInfo(
      * the system AIs read); null: older snapshots, a fighter, or the capture is off.
      */
     val stats: StatHistoryState? = null,
+    /** Its collision avoidance's carried-over state ([CollisionAvoidState]); null: not vanilla's AI, older snapshots, or the capture is off. */
+    val collision: CollisionAvoidState? = null,
 )
 
 /**
@@ -214,6 +216,68 @@ class StrafeState(
     /** The orbit update's tracker (`new.new`, 1-2 units at 5x, :375-377: 0.2-0.4 s), in seconds; -1 unknown (the interval: not captured, trace `oi` only). */
     val orbitLeft: Float = -1f,
     val orbitInterval: Float = -1f,
+    /**
+     * The orbit side (`OÒ0000`, the orbit update's pick, :311-366): +1 / -1 by which way the target drifts across its
+     * beam when their relative speed is over 100 (or over 10 once picked), else a coin flip (:352-361); +-1 also from
+     * the sidetracked-destination branch (:333-339). The strafe orbits / circles on it (:1349-1374, :1407, :1529-1532).
+     * 0: none yet, or older snapshots.
+     */
+    val orbitSide: Float = 0f,
+    /**
+     * The orbit side's flip latch (`ÓÓ0000`, :353-355): the first slow re-pick with a picked side flips it once and sets
+     * this; later ones roll the coin. It also flips the circling side at :1350-1354. false also for older snapshots.
+     */
+    val orbitFlipped: Boolean = false,
+    /**
+     * The strafe's offensive coin (`ÔÒ0000 = random > 0.5`, rolled once at construction, :151-152): out of the target's
+     * reach (or with no threat entry for it) the strafe goes offensive on it (:1318-1324). 1 true, 0 false, -1 unknown
+     * (older snapshots).
+     */
+    val offenseCoin: Int = -1,
+)
+
+/**
+ * Vanilla's collision avoidance between frames (BasicShipAI's flocking AI, obf combat/ai/movement/super.java, and its
+ * CollisionAnalysisModule, combat/ai/collisions/CollisionAnalysisModule.java, RC7). The obstacle list is rebuilt at
+ * every collision check and emptied after it (CollisionAnalysisModule.new(float), :507-549), and the avoidance heading
+ * reset there too, so between frames only these carry over: three sticky "avoid" flags, each with its time since
+ * last set, held until that time passes [window] (:521-534), and the escape vectors behind them. A ship is
+ * avoiding (BasicShipAI.avoidingCollision, :359) while any flag is set (:551-553); while it is, the check runs every
+ * frame (BasicShipAI.java:334-339), else every 0.05-0.08 s. Times are engine seconds (the AI's amount divided by the
+ * ship's base time mult, as [StrafeState]).
+ */
+class CollisionAvoidState(
+    /**
+     * The hold: a flag drops once its time since last set passes this (0.25 x the module's `ø00000` = max speed /
+     * mean(acceleration, deceleration), at most 5; :689-697, :521). Engine seconds.
+     */
+    val window: Float,
+    /** A ship / asteroid / missile on a collision course within its stop time (`Òo0000`, :406-411) and the time since it was last set (`super.super`). */
+    val course: Boolean,
+    val courseAge: Float,
+    /** A heavy body (mass, station, drone; :153-164) about to touch it (`private`, :428-441) and the time since set (`Óo0000`). */
+    val body: Boolean,
+    val bodyAge: Float,
+    /** The direction from the ship toward that body (`õ00000`, unit vector, :430-435: the obstacle-to-ship vector negated); NaN none. */
+    val bodyDirX: Float = Float.NaN,
+    val bodyDirY: Float = Float.NaN,
+    /** That body's ship id (`Ó00000`); null none or not a ship (an asteroid). */
+    val bodyId: String? = null,
+    /** A missile about to hit it (`Öo0000`, :414-427) and the time since set (`if.super`). */
+    val missile: Boolean,
+    val missileAge: Float,
+    /**
+     * The direction from the ship toward the most damaging of those missiles (`OO0000`, unit vector, :421-427; the
+     * flocking AI's Õ00000(), BasicShipAI.prevCollisionDir while avoiding); NaN none.
+     */
+    val missileDirX: Float = Float.NaN,
+    val missileDirY: Float = Float.NaN,
+    /**
+     * No missile on a closing course at the last check (`ôo0000`, the previous check's `ôO0000`, :516-517; a missile
+     * clears it at :403-405, a mine only within 1.5 s of going off; read through CollisionAnalysisModule.ö00000()).
+     * true also when unknown.
+     */
+    val missileClear: Boolean = true,
 )
 
 /**

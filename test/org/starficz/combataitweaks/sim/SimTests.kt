@@ -102,6 +102,7 @@ fun main() {
     captureFieldsTests()
     captureClockTests()
     captureStatsTests()
+    captureAvoidTests()
     motionResumeTests()
     println()
     println("UNIT TESTS: $passed ok, $failed failed")

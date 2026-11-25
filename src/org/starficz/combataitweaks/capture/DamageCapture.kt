@@ -28,6 +28,7 @@ import org.lwjgl.util.vector.Vector2f
 import org.starficz.combataitweaks.ReflectionUtils.get
 import org.starficz.combataitweaks.ReflectionUtils.getFieldsMatching
 import org.starficz.combataitweaks.sim.model.ArmorInfo
+import org.starficz.combataitweaks.sim.model.CaptureMath
 import org.starficz.combataitweaks.sim.model.Bonus
 import org.starficz.combataitweaks.sim.model.IN_FLIGHT
 import org.starficz.combataitweaks.sim.model.DamageInputs
@@ -810,6 +811,11 @@ private fun parseDem(b: JSONObject, script: DEMScript? = null): DemInfo? {
         laserDps = laser?.derivedStats?.dps ?: 0f,
         laserBeams = if (laser == null) 0 else max(1, (b.optJSONArray("targetingLaserFireOffset")?.length() ?: 2) / 2),
         laserRange = if (laser == null) 0f else b.optDouble("targetingLaserRange", 0.0).toFloat(),
+        // the drone's weapons' mount sizes and AI hints (the threat evaluator's weights, _c57.java:610-630, RC7)
+        payloadSize = CaptureMath.sizeCode(payload?.size?.name),
+        payloadHints = payload?.aiHints?.map { it.name }?.sorted() ?: emptyList(),
+        laserSize = CaptureMath.sizeCode(laser?.size?.name),
+        laserHints = laser?.aiHints?.map { it.name }?.sorted() ?: emptyList(),
     )
 }
 
@@ -855,6 +861,9 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
             d.targetingTime, d.firingTime, d.allowedDriftFraction, d.payloadIsBeam, 0f, 0f, d.payloadKind,
             d.payloadSoftFlux, d.payloadStart, d.payloadDuration, d.payloadRange, d.payloadCutWithMissile,
             d.triggerAngle, d.rollHalf,
+            // the laser's dps / beams / range stay dropped here as before (0: the threat evaluator's demEntry then
+            // leaves the drone's idle laser out in FIRE); its size and hints, and the payload's, carry over
+            payloadSize = d.payloadSize, payloadHints = d.payloadHints, laserSize = d.laserSize, laserHints = d.laserHints,
         ))
     }
     // a missile that can't turn (rockets, torpedoes) goes where it points, whatever its AI calls its target
@@ -867,7 +876,7 @@ private fun MissileAPI.toInFlight(): InFlightMissile? {
         sourceId = source?.id ?: IN_FLIGHT,
         spawnX = spawnLocation?.x ?: Float.NaN, spawnY = spawnLocation?.y ?: Float.NaN,
         friendlyFire = CollisionRules.hitsAllies(collisionClass?.name),
-        weaponId = org.starficz.combataitweaks.CatDevHooks.capture?.missileWeaponId(this) ?: "",
+        weaponId = weapon?.spec?.weaponId ?: org.starficz.combataitweaks.CatDevHooks.capture?.missileWeaponId(this) ?: "",
     )
 }
 
