@@ -42,6 +42,9 @@ internal class VsState(n: Int) {
     var fPassive = BooleanArray(0)
     /** Per fighter: its entry's reach (the entry's class(), as [reach]). */
     var fReach = FloatArray(0)
+    /** The hostile DEM drones' entries this evaluation ([demEntry]): their summed weight, and whether one is active. */
+    var demW = 0f
+    var demActive = false
     /**
      * The heaviest listed entry, fighters included (_c57.Ò00000(), _c57.java:277-288, RC7): a target code (agent index,
      * -2 - fighter index), -1 none. [primary] stays the heaviest ship entry for the readers that take a ship.
@@ -190,6 +193,10 @@ internal fun VanillaSim.threatEval(a: Agent, time: Float) {
         if (!vs.fPassive[fk]) allPassive = false
         if (code == -1 || vs.fw[fk] > best) { code = -2 - fk; best = vs.fw[fk] }
     }
+    // DEM drones within 3,000: fighter-class ships in the same map (no target code: never the primary)
+    vs.demW = 0f; vs.demActive = false
+    forEachHostileDem(a) { v -> demEntry(a, vs, v) }
+    if (vs.demW > 0f) { any = true; total += vs.demW; if (vs.demActive) allPassive = false }
     vs.total = total; vs.primary = primary; vs.primaryCode = code
     vs.allPassiveA = allPassive; vs.allPassiveB = any && allPassive
     vs.norm = threatNorm(a, vs)
@@ -424,6 +431,44 @@ private fun VanillaSim.fighterEntries(a: Agent, vs: VsState, time: Float) {
         vs.fComputed[fk] = true; vs.fw[fk] = abs(w); vs.fPassive[fk] = w >= 0f; vs.fReach[fk] = max(vs.acc.reach, 300f)
     }
 }
+
+/**
+ * A hostile DEM's drone ([v]) in [a]'s threat evaluator, added to [VsState.demW] / [VsState.demActive]. From its
+ * TURN_TO_TARGET on, a DEM flies a `dem_drone` (DEMScript.java:262-289, RC7): a fighter-class ship (_c57.java:462-464:
+ * listed within 3,000) with two 360-degree turrets, its targeting laser and its payload, the payload beam's range
+ * raised by the laser's range bonus. Each weapon whose reach (range + 150, + 250 vs a front shield; beams x 1) covers
+ * [a] weighs its size; its turrets' aim (360 deg arcs, a fighter's turn rates over twice the 20 deg + slack it needs)
+ * points at [a]; not firing x 0.25, firing off [a] (beyond 2 x its angular radius + 10 of the drone's facing) x 0.5 then
+ * as not firing (_c57.java:600-830); an energy weapon makes the entry active. A free shield's dissipation over its beam
+ * damage takes 80 % off (as [threatWeapons]). The laser fires in SIGNAL, the payload in FIRE.
+ * Sizes as the vanilla DEMs mount them (targeting lasers small, payloads medium; DemView carries neither size nor the
+ * payload's DANGEROUS hint, so the Gorgon's and Dragonfire's 4 x (size - 1) and the Dragonfire's large mount are left out).
+ */
+internal fun VanillaSim.demEntry(a: Agent, vs: VsState, v: org.starficz.combataitweaks.sim.weapons.MissileSim.DemView) {
+    val dx = a.body.x - v.x; val dy = a.body.y - v.y
+    val d = length(dx, dy)
+    if (d > 3000f) return
+    val extra = 150f + if (a.def?.shield == ShieldKind.FRONT) 250f else 0f
+    val radii = a.ship.collisionRadius + DEM_DRONE_RADIUS
+    val angR = Math.toDegrees((a.ship.collisionRadius / max(1f, d)).toDouble()).toFloat()
+    val onA = abs(shortestRotation(v.facing, angleOf(dx, dy))) <= (angR * 2f + 10f) / 2f
+    var w = 0f; var beamShield = 0f
+    fun weapon(range: Float, size: Float, firing: Boolean, damage: Float) {
+        if (d > range + extra + radii) return
+        w += size * (if (!firing) 0.25f else if (onA) 1f else 0.125f)
+        beamShield += damage * inputs.rules.shieldMult[DamageKind.ENERGY.ordinal]
+    }
+    weapon(v.laserRange, 1f, v.state == DemState.SIGNAL, 0f)
+    if (v.payloadRange < Float.MAX_VALUE) weapon(v.payloadRange, 2f, v.state == DemState.FIRE, v.payloadDamage)
+    if (w <= 0f) return
+    val ad = a.def
+    if (ad != null && a.stepper != null && ad.shield != ShieldKind.NONE && !a.down() && a.flux() < 0.5f &&
+        (ad.dissipation - ad.upkeep) * ad.fluxPerDamage > beamShield) w *= 0.2f
+    vs.demW += w; vs.demActive = true
+}
+
+/** The `dem_drone` hull's collision radius (data/hulls/dem_drone.ship). */
+private const val DEM_DRONE_RADIUS = 2f
 
 /**
  * Fighter [fk]'s entry in [a]'s threat evaluator, by the ships' rule ([threatWeapons] with a fighter's reach and a

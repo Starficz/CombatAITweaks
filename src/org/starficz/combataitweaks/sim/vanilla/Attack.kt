@@ -64,6 +64,12 @@ private fun burstTime(w: SimWeapon): Float =
 private fun isBeam(w: SimWeapon) = w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM
 
 /**
+ * getProjectileFadeRange() <= 0 (O0oO.java:281-297, RC7: fade time x speed; 0 for beams and hitscan): the group-ready
+ * vote's range cut (AAM.java:527). Older snapshots without [SimWeapon.fadeRange]: beams only.
+ */
+internal fun noFade(w: SimWeapon) = if (w.fadeRange >= 0f) w.fadeRange <= 0f else isBeam(w)
+
+/**
  * One (group, target) evaluation of the attack module (AAM.java:727-1710), and the per-weapon temporaries of its
  * weapon loop: scratch, reused ([AttackState.cur], [AttackState.best]).
  */
@@ -140,6 +146,12 @@ internal class AttackState(weapons: List<SimWeapon>, locks: FloatArray = FloatAr
      * candidate (:731).
      */
     var selected = -1
+    /**
+     * The module's firing clock on its plan target (AAM.java:170-194, RC7): seconds the fire command went out (each
+     * frame after one that gave it), zeroed on a new plan target or after 3 s without firing. It sharpens the plan's
+     * lead (OO0O.java:3104-3115: accuracy less it / 15). Not captured: 0 at the snapshot.
+     */
+    var fireTime = 0f; var idleTime = 0f; var fireTarget = -1; var firedNow = false
     /**
      * The ship target (an index in the gun's targets; -1 none; -2 not set yet): vanilla's AI sets it only here, to the
      * plan's target while it fires, and clears it on an abort; autofire prefers it (AAM.java:294, :308).
@@ -245,6 +257,7 @@ internal fun VanillaSim.attackModule(g: Gun, a: Agent, time: Float, i: Int, miss
     if (st.primaryRange < 0f) atkRanges(st, g.shooter.weapons, a.ship.collisionRadius)
     // the ship target: the snapshot's at first; cleared once it's gone (BasicShipAI.java:272-274)
     if (!st.resumed) { st.resumed = true; atkResume(g, a, time) }
+    atkFireClock(st)
     if (st.shipTarget == -2) atkShipTarget(g, a, a.ship.shipTargetId?.let { g.index[it] } ?: -1)
     else if (st.shipTarget >= 0 && g.targets[st.shipTarget].gone) atkShipTarget(g, a, -1)
     if (st.group >= 0) {
@@ -299,8 +312,13 @@ private fun VanillaSim.atkLog(log: HashMap<String, Array<String?>>, g: Gun, a: A
  * budget: a Pegasus fired a second Dragonfire volley there that the real plan's timeout cut off (vv-capture2 seed 2).
  */
 private fun VanillaSim.atkResume(g: Gun, a: Agent, time: Float) {
-    val p = inputs.shooterById[a.id]?.attackPlan ?: return
     val st = g.atk
+    val sel = atkCapturedSelection(g, a)
+    if (sel >= -1) st.selected = sel
+    val p = inputs.shooterById[a.id]?.attackPlan
+    if (SimDebug.ship?.let { a.id.startsWith(it) } == true) SimDebug.out("    atk resume %s selected %d (captured %d) plan %s group %d".format(
+        a.id.take(8), st.selected, a.info?.selectedGroup ?: -9, p?.state, p?.group ?: -9))
+    if (p == null) return
     val left = max(0f, p.limit - p.timer)
     st.pull = p.pullTimer
     when (p.state) {
@@ -315,8 +333,8 @@ private fun VanillaSim.atkResume(g: Gun, a: Agent, time: Float) {
             val fighter = if (agent >= 0) -1 else fighterList.indexOfFirst { it.ship.id == id }
             if (agent < 0 && fighter < 0) return
             st.group = gi; st.ti = ti; g.planAgent = agent; st.fighter = fighter
-            // the plan's start selected its group (AAM.java:658); the selection isn't captured
-            st.selected = gi
+            // the plan's start selected its group (AAM.java:658); older snapshots don't capture the selection
+            if (sel < -1) st.selected = gi
             st.dur = p.duration; st.maxShots = p.maxShots; st.aim = p.aimTime; st.aimed = p.aimClock; st.elapsed = p.elapsed
             st.until = time + left
             st.strike = p.strike; st.ff = p.friendlyFire; st.noAim = p.allDoNotAim; st.alt = p.altIndex
@@ -327,6 +345,18 @@ private fun VanillaSim.atkResume(g: Gun, a: Agent, time: Float) {
             g.volley.aimAt = st.aimArr; g.volley.aimPending = true
         }
     }
+}
+
+/**
+ * The captured selected weapon group ([org.starficz.combataitweaks.sim.model.VanillaInfo.selectedGroup]) as an index in
+ * [AttackState.groups]: -1 none (or a group the sim doesn't have), -2 not captured (older snapshots).
+ */
+private fun VanillaSim.atkCapturedSelection(g: Gun, a: Agent): Int {
+    val info = a.info ?: return -2
+    if (info.selectedGroup < 0) return if (info.stats != null || info.sinceLastDamage >= 0f) -1 else -2
+    val st = g.atk
+    for (k in st.groups.indices) if (g.shooter.weapons[st.groups[k][0]].group == info.selectedGroup) return k
+    return -1
 }
 
 /** Sets [g]'s ship target ([AttackState.shipTarget]) and, for a ship the vanilla AI flies, autofire's priority target. */
@@ -378,7 +408,14 @@ private fun VanillaSim.atkFire(g: Gun, a: Agent, time: Float, i: Int): Int {
     if (!atkFluxOk(g, a, t, st.group, time)) return 2
     if (st.aimed < st.aim) { st.aimed += DT; return 0 }
     val r = if (t != null) t.ship.collisionRadius else fighterList[st.fighter].ship.collisionRadius
-    val lead = if (st.speed >= 100000f) 0f else min(3f, length(tb.x - a.body.x, tb.y - a.body.y) / max(1f, st.speed))
+    // the plan's lead point (AAM.java:318-321, OO0O.java:3103-3183): none while the shot can't gain on the target
+    // ((closing + speed) x accuracy under 100, only in this step: OO0O.null), the fire step skipped
+    val sx = a.body.x - tb.x; val sy = a.body.y - tb.y
+    val cd = max(1e-3f, length(sx, sy))
+    val closing = (sx * (tb.vx - a.body.vx) + sy * (tb.vy - a.body.vy)) / cd
+    val acc = atkAccuracy(a, st)
+    if (atkNoLead(closing, st.speed, acc)) return 0
+    val lead = if (st.speed >= 100000f) 0f else leadTime(max(0f, cd - 0.75f * (a.ship.collisionRadius + r)), closing, st.speed, acc)
     val px = tb.x + (tb.vx - a.body.vx) * lead; val py = tb.y + (tb.vy - a.body.vy) * lead
     val skip = t?.index ?: -1
     if (hulkBlocks(a, skip, a.body.x, a.body.y, px, py, tb.x, tb.y, r)) return 0
@@ -415,10 +452,32 @@ private fun VanillaSim.atkFire(g: Gun, a: Agent, time: Float, i: Int): Int {
             }
             else -> for (k in ks) if (!ws[k].hint(WeaponHint.NO_MANUAL_FIRE)) g.force[k] = true
         }
+        st.firedNow = true
     }
     st.elapsed += dt
     return if (st.elapsed >= st.dur || st.ammo0 - atkAmmo(g, st.group) >= st.maxShots) 1 else 0
 }
+
+/** [AttackState.fireTime]'s step (AAM.java:170-194): the last step's fire command counts; a new plan target restarts it. */
+private fun atkFireClock(st: AttackState) {
+    val tgt = if (st.group >= 0) st.ti else -1
+    if (tgt >= 0 && tgt != st.fireTarget) { st.fireTarget = tgt; st.fireTime = 0f; st.idleTime = 0f }
+    if (st.firedNow) { st.fireTime += DT; st.idleTime = 0f } else st.idleTime += DT
+    if (st.idleTime > 3f) { st.fireTime = 0f; st.idleTime = 0f; st.fireTarget = -1 }
+    st.firedNow = false
+}
+
+/** The plan lead's accuracy (OO0O.java:3086-3121): the ship's aim accuracy (1.5 unknown) less the firing clock / 15, at least 1. */
+private fun VanillaSim.atkAccuracy(a: Agent, st: AttackState): Float {
+    val raw = inputs.shooterById[a.id]?.aimAccuracy ?: 0f
+    return max(1f, (if (raw > 0f) raw else 1.5f) - st.fireTime / 15f)
+}
+
+/**
+ * No plan lead point (OO0O.java:3160-3162 under OO0O.null, set by the fire step alone, AAM.java:319-321): the shot's
+ * speed plus the target's closing speed, times the accuracy, under 100 (a slow missile at a target running away).
+ */
+internal fun atkNoLead(closing: Float, speed: Float, acc: Float): Boolean = speed < 100000f && (closing + speed) * acc < 100f
 
 /** Ammo left in group [gi]'s ammo-using weapons (oOOO.java:53-77): a volley's maxShots counts what it spent. */
 private fun atkAmmo(g: Gun, gi: Int): Int {
@@ -478,12 +537,14 @@ private fun VanillaSim.atkReady(g: Gun, a: Agent, px: Float, py: Float, r: Float
     val ws = g.shooter.weapons
     val cf = cos(Math.toRadians(a.body.facing.toDouble())).toFloat(); val sf = sin(Math.toRadians(a.body.facing.toDouble())).toFloat()
     var ready = 0f; var not = 0f
-    val ks = st.groups[st.group]
+    if (st.selected < 0) return false
+    val ks = st.groups[st.selected]
+    val act = if (st.selected == st.group) active else -1
     for (j in ks.indices) {
         val k = ks[j]
         val w = ws[k]
         if (g.volley.ammoLeft(k) == 0 || w.hint(WeaponHint.NO_MANUAL_FIRE) || g.volley.isDisabled(k, time)) continue
-        if (active >= 0 && j != active) continue
+        if (act >= 0 && j != act) continue
         val fromShip = w.hint(WeaponHint.RANGE_FROM_SHIP)
         val mx = if (fromShip) a.body.x else a.body.x + w.mountX * cf - w.mountY * sf
         val my = if (fromShip) a.body.y else a.body.y + w.mountX * sf + w.mountY * cf
@@ -496,7 +557,7 @@ private fun VanillaSim.atkReady(g: Gun, a: Agent, px: Float, py: Float, r: Float
         val margin = (k15 * r + side) / (2f * Math.PI.toFloat() * max(1f, d)) * 360f
         var inA = inArc(a.body.facing + w.slotAngle, w.arc + margin * k17, mx, my, px, py)
         var range = w.range
-        if (isBeam(w) && range > 300f) range -= r * 0.4f
+        if (noFade(w) && range > 300f) range -= r * 0.4f
         if (!inA && st.noAim) { range *= 0.9f; inA = true }
         if (!inA || d > range + r * 0.75f) continue
         // the barrel's live angle against the bearing to the lead point, less the margin (AAM.java:536-541)
@@ -1146,9 +1207,11 @@ internal fun VanillaSim.atkFluxOk(g: Gun, a: Agent, t: Agent?, gi: Int, time: Fl
  * beams), so a projectile weapon's is the burst's flux over burstSize shots, a burst beam's over its burst's damage.
  * Before 2026-11-24 the sim divided a burst's flux by one shot's damage: a Heavy Autocannon (burst 3) voted at 2.7
  * flux per damage instead of 0.9, against every Kinetic-vs-shield plan (capture12: most of the step-0 flux aborts).
- * Live values (ship modifiers applied), where vanilla reads the base spec.
+ * The capture's [SimWeapon.specFluxPerDam] when it has one: vanilla reads the base spec (getSpec().getDerivedStats()
+ * .getFluxPerDam(), AAM.java:1522, :2294), where the fallback's live values carry the ship's modifiers (capture13: 3
+ * Wolf tactical laser plans aborted on the flux vote at step 0 that the game kept).
  */
-internal fun fluxPerDam(w: SimWeapon): Float = when (w.mode) {
+internal fun fluxPerDam(w: SimWeapon): Float = if (w.specFluxPerDam >= 0f) w.specFluxPerDam else when (w.mode) {
     FireMode.BEAM -> w.fluxCost / max(1f, w.damage)
     FireMode.BURST_BEAM -> w.fluxCost / max(1f, w.damage * max(0.1f, w.burstDuration))
     else -> w.fluxCost / max(1f, w.damage * max(1, w.burstSize))
