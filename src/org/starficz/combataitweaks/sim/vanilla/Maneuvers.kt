@@ -683,10 +683,13 @@ internal fun VanillaSim.pursue(a: Agent, time: Float) {
     val inRange = d <= r.maxGun + 100f + t.ship.collisionRadius
     val proj = when {
         d <= r.maxGun + t.ship.collisionRadius || d < 1500f -> a.info?.projectileSpeed ?: 10000f
-        d > 3000f -> max(50f, a.baseLim.maxSpeed * (1f - 0.5f * min(1f, (d - 3000f) / 3000f)))
+        d > 3000f -> max(50f, a.lim.maxSpeed * (1f - 0.5f * min(1f, (d - 3000f) / 3000f)))
         else -> Float.MAX_VALUE
     }
     val heading = leadBearing(a, t, proj)
+    // the maneuvers read Ship.getMaxSpeed(): the top speed now, a mobility system's and the travel drive's included
+    // ([Agent.lim]; maneuvers/super.java:116, 233, 258, StrafeTargetManeuverV2.java:254, 1232, RC7). The sim read the
+    // top speed without them: a jets ship (+50) stopped thrusting along its heading short of its jets speed
     a.backingOff = time < a.backingOffUntil
     a.pursuing = true
     a.pursuingUntil = time + 0.5f
@@ -698,7 +701,7 @@ internal fun VanillaSim.pursue(a: Agent, time: Float) {
     cmd.jetHeading = if (a.pursueRetreat || a.down()) normalizeAngle(heading + 180f) else heading
     val muchBigger = t.ord() - a.ord() >= 2 && !a.reckless && enemyThreat(a, t, d, time) > 0f
     if (a.pursueRetreat || a.down()) cmd.back = true
-    else if (a.pursueFrac != 1f && a.body.speed / max(1f, a.baseLim.maxSpeed) > a.pursueFrac) cmd.decel = true
+    else if (a.pursueFrac != 1f && a.body.speed / max(1f, a.lim.maxSpeed) > a.pursueFrac) cmd.decel = true
     else {
         val hold = min(max(0.75f * r.gun + rr, a.pursueHold0), 1000f + rr)
         if (d < hold) {
@@ -707,7 +710,7 @@ internal fun VanillaSim.pursue(a: Agent, time: Float) {
             if (d < blast || muchBigger || closing(t, a) > 30f) cmd.back = true
         } else if ((d > 1.5f * a.pursueHold0 && !muchBigger) || (d > r.gun + rr && d > a.pursueHold0)) {
             val hr = Math.toRadians(heading.toDouble())
-            if (cos(hr).toFloat() * a.body.vx + sin(hr).toFloat() * a.body.vy < 1.05f * a.baseLim.maxSpeed) cmd.fwd = true
+            if (cos(hr).toFloat() * a.body.vx + sin(hr).toFloat() * a.body.vy < 1.05f * a.lim.maxSpeed) cmd.fwd = true
         }
     }
     if (a.pursueSide != 0) { if (a.pursueSide > 0) cmd.right = true else cmd.left = true }
@@ -974,7 +977,7 @@ internal fun VanillaSim.allySide(a: Agent, t: Tgt): Int {
         if (s < 0f) { left = false; s = segHit(ax, ay, -lx, -ly, px, py, qx, qy) }
         if (s < 0f) continue
         val dMe = s * 10000f
-        if (dMe > e.ship.collisionRadius + a.ship.collisionRadius + min(150f, a.baseLim.maxSpeed * 0.33f)) continue
+        if (dMe > e.ship.collisionRadius + a.ship.collisionRadius + min(150f, a.lim.maxSpeed * 0.33f)) continue
         val ix = ax + (if (left) lx else -lx) * s; val iy = ay + (if (left) ly else -ly) * s
         val dAlly = length(ix - e.body.x, iy - e.body.y)
         if (dAlly > (e.shooter?.maxRange ?: e.ship.weaponReach) + a.ship.collisionRadius + e.ship.collisionRadius) continue
@@ -1231,7 +1234,7 @@ private fun VanillaSim.strafeMove(a: Agent, t: Tgt, time: Float, d: Float, hold:
             } else if (d > hold + 20f) {
                 approaching = true
                 val hr = Math.toRadians(lead.toDouble())
-                if (cos(hr).toFloat() * a.body.vx + sin(hr).toFloat() * a.body.vy < 1.05f * a.baseLim.maxSpeed) {
+                if (cos(hr).toFloat() * a.body.vx + sin(hr).toFloat() * a.body.vy < 1.05f * a.lim.maxSpeed) {
                     if (off > 60f) { if (turnLeft) cmd.left = true else cmd.right = true; strafedToTurn = true }
                     if (off < 85f) cmd.fwd = true
                 }

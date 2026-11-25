@@ -77,6 +77,7 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
     // V0: nothing it can fire within the vent, not a civilian (new.java:345-366)
     if ((own and (W_PD or W_CAN_FIRE or W_BURST or W_LOW_USE)) == 0 && (!shield || !known || safe > ventT) &&
         (!shield || !missileDir) && !avoid && flux > 0.1f && a.info?.nonCombatOrders != true && ventSystemOk(a, time, ventT)) {
+        DecisionLog.out?.let { decisionEvent(a, time, "vstart-V0|safe=" + safe + "|ventT=" + ventT + "|own=" + own) }
         ventNow(a, st, time, ventT, noDanger); return
     }
     val kill = ventKillChance(a, t, own)
@@ -85,10 +86,12 @@ internal fun VanillaSim.ventModule(a: Agent, time: Float) {
     // V1, the main vent (new.java:408-426)
     if (known && safe > ventT && !lowHull && (own and W_BURST) == 0 && (a.ship.hullClass != HullClass.FRIGATE || safe > 5f) &&
         !kill && !close && !sysOn && !avoid && ((own and W_FIRING) == 0 || a.highT > vs.highLimit) && flux > 0.1f) {
+        DecisionLog.out?.let { decisionEvent(a, time, "vstart-V1|safe=" + safe + "|ventT=" + ventT + "|own=" + own + "|known=" + known + "|noD=" + noDanger + "|t=" + t) }
         ventNow(a, st, time, ventT, noDanger); return
     }
     if (ventQuick(a, vs, time, ventT, t, own, kill, missileDir, avoid, sysOn)) {
         a.safeVentUntil = time + ventT
+        DecisionLog.out?.let { decisionEvent(a, time, "vstart-V2|ventT=" + ventT + "|own=" + own) }
         st.vent(); return
     }
     // B: above 0.7 flux longer than T with hard flux over 0.5, not under heavy threat -> BACK_OFF (0.5 s)
@@ -302,7 +305,7 @@ private fun VanillaSim.ventMirror(a: Agent, vs: VsState, time: Float, t: Int, ow
     if (!e.venting() || a.flux() <= 0.65f || !(a.hard() > 0.5f || a.flux() > 0.8f)) return
     val mine = st.flux / max(1f, a.def?.ventRate ?: 1f)
     val theirs = e.ventLeft()
-    if (mine < theirs + 3f && mine > theirs - 1f && roll01(a, time, 5) > 0.75f) st.vent()
+    if (mine < theirs + 3f && mine > theirs - 1f && roll01(a, time, 5) > 0.75f) { DecisionLog.out?.let { decisionEvent(a, time, "vstart-V3") }; st.vent() }
 }
 
 /**
@@ -790,10 +793,10 @@ internal fun VanillaSim.shieldAi(a: Agent, time: Float, incoming: PriorityQueue<
     val on = !st.shieldDown
     capturedFlags(a, vs)
     dbgWhy(a, "ai")
-    if (time < a.noShieldUntil) { dbgWhy(a, "bleed"); if (on) shieldOff(a, vs, time); return }
+    if (time < a.noShieldUntil) { dbgWhy(a, "bleed"); if (on) shieldOff(a, vs, time, "bleed"); return }
     if (evalDrop(a, time, incoming) && on) {
         dbgWhy(a, "evalDrop")
-        shieldOff(a, vs, time)
+        shieldOff(a, vs, time, "evalDrop")
         if (def.shield == ShieldKind.OMNI) vs.fluxHoldT = 0f else vs.frontFluxT = 0f
         return
     }
@@ -897,7 +900,15 @@ internal fun VanillaSim.shieldMissileDir(a: Agent, time: Float): Float {
 /** REPLAY_SHIPDUMP's tally ([SimDebug.downRaw]): the shield AI's reason the shield is down this step. */
 private fun dbgWhy(a: Agent, why: String) { if (SimDebug.downRaw != null) SimDebug.downWhy[a.id] = why }
 
-private fun VanillaSim.shieldOff(a: Agent, vs: VsState, time: Float) {
+private fun VanillaSim.shieldOff(a: Agent, vs: VsState, time: Float, why: String = "?") {
+    if (a.stepper?.shieldDown == false) DecisionLog.out?.let {
+        decisionEvent(a, time, "shoff-" + why + "|tot=" + Math.round(vs.total * 100f) / 100f + "|pa=" + (if (vs.allPassiveA) 1 else 0) +
+            "|pb=" + (if (vs.allPassiveB) 1 else 0) + "|dmg=" + Math.round((time - a.lastDamage) * 100f) / 100f + "|eta=" + vs.minEta +
+            "|inc=" + (if (vs.hasIncomingShield) 1 else 0) + "|onT=" + vs.onT +
+            "|des=" + (if (vs.desired.isNaN()) "nan" else Math.round(shortestRotation(a.body.facing, vs.desired)).toString()) +
+            "|rel=" + (if (vs.rel.isNaN()) "nan" else Math.round(vs.rel).toString()) + "|arc=" + Math.round(activeArc(a)) +
+            "|pr=" + (if (vs.primary >= 0) agents[vs.primary].id.take(8) else "-"))
+    }
     a.stepper?.shieldDown = true
     vs.offAt = time
 }
@@ -921,12 +932,12 @@ private fun VanillaSim.omniShieldAi(a: Agent, vs: VsState, time: Float, on: Bool
     val def = a.def ?: return
     // KEEP_SHIELDS_ON: an up shield stays up through these rules (J.java:73-76, :97, :284)
     val keep = on && time < vs.keepShieldsUntil
-    if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { dbgWhy(a, "dnuf"); if (on && !keep) shieldOff(a, vs, time); return }
+    if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { dbgWhy(a, "dnuf"); if (on && !keep) shieldOff(a, vs, time, "dnuf"); return }
     val md = omniMissileDir(a, vs, time)
     val signal = (vs.total > 0f && !vs.allPassiveA) || !md.isNaN() || time - a.lastDamage <= 0.5f ||
         (vs.hasIncomingShield && vs.minEta < def.unfoldTime + 1f)
     if (!signal) dbgWhy(a, "nosignal")
-    if (!signal && on && !keep) { shieldOff(a, vs, time); vs.fluxHoldT = 0f; return }
+    if (!signal && on && !keep) { shieldOff(a, vs, time, "Onosig"); vs.fluxHoldT = 0f; return }
     val aim = aimShipOf(a, vs)
     var wantUp = signal && !vs.drop
     var conserve = false
@@ -939,8 +950,8 @@ private fun VanillaSim.omniShieldAi(a: Agent, vs: VsState, time: Float, on: Bool
     if (conserve) dbgWhy(a, "conserve") else if (signal && vs.drop) dbgWhy(a, "drop")
     else if (signal && !on && !idle(a, vs, time)) dbgWhy(a, "out")
     if (on && !(lowHull && signal) && !keep) {
-        if (wantUp) { if (omniMisaligned(a, vs, aim)) { dbgWhy(a, "misaligned"); shieldOff(a, vs, time) } }
-        else if (conserve) shieldOff(a, vs, time)
+        if (wantUp) { if (omniMisaligned(a, vs, aim)) { dbgWhy(a, "misaligned"); shieldOff(a, vs, time, "Omis") } }
+        else if (conserve) shieldOff(a, vs, time, "Ocons")
     } else if (!on && idle(a, vs, time) && (wantUp || (lowHull && signal))) {
         st.shieldDown = false
         vs.fluxHoldT = 0f
@@ -997,12 +1008,12 @@ private fun VanillaSim.frontShieldAi(a: Agent, vs: VsState, time: Float, on: Boo
     val dt = DT * a.tm()
     if (on && time < vs.keepShieldsUntil) return
     if (on) vs.onT += dt else vs.onT = 0f
-    if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { dbgWhy(a, "dnuf"); if (on) shieldOff(a, vs, time); return }
+    if (doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)) { dbgWhy(a, "dnuf"); if (on) shieldOff(a, vs, time, "dnuf"); return }
     val imminent = (vs.hasIncomingShield && vs.minEta < def.unfoldTime + 1f) || time - a.lastDamage <= 0.5f
     val active = vs.total > 0f && !vs.allPassiveB
     val missile = !shieldMissileDir(a, time).isNaN()
     if (!active && !imminent && !missile) dbgWhy(a, "nosignal")
-    if (on && !active && !imminent && !missile && vs.onT > 0.5f) { shieldOff(a, vs, time); return }
+    if (on && !active && !imminent && !missile && vs.onT > 0.5f) { shieldOff(a, vs, time, "Fnosig"); return }
     if (!on || active || missile || imminent) vs.onT = 0f
     val lowHull = st.hull < 50f * a.ord()
     val free = st.maxFlux - st.flux
@@ -1012,9 +1023,9 @@ private fun VanillaSim.frontShieldAi(a: Agent, vs: VsState, time: Float, on: Boo
     } else if (free / max(1f, st.maxFlux) < 0.5f) {
         vs.frontFluxT += dt
         if ((free < 0.2f * st.maxFlux || lowHull) && vs.frontFluxT > 3f && !active && !missile && !imminent && on) {
-            shieldOff(a, vs, time); vs.frontFluxT = 0f
+            shieldOff(a, vs, time, "Fflux"); vs.frontFluxT = 0f
         }
-    } else if (on && vs.allPassiveB && !missile && !imminent) shieldOff(a, vs, time)
+    } else if (on && vs.allPassiveB && !missile && !imminent) shieldOff(a, vs, time, "Fpass")
 }
 
 /**

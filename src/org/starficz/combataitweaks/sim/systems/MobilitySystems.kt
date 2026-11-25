@@ -122,6 +122,8 @@ class MobilityView {
  */
 class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phase: Float) {
     enum class State { IDLE, IN, ACTIVE, OUT, COOLDOWN }
+    /** Debug (decision diff): the rule that fired the last use. */
+    @JvmField var why = ""
 
     var state = State.entries.getOrElse(info.state) { State.IDLE }
         private set
@@ -370,7 +372,7 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
         val run = gain > 50f || (v.flux <= 0f && info.fluxPerSecond <= 0f && info.fluxPerUse <= 0f)
         // quiet (W.java:98-112, RC7): no target, not engaged, over half speed, no threat (no orders in the sim: the
         // order-distance branch and isRetreating() never apply)
-        if (run && !v.engaged && v.targetDist.isNaN() && v.speed > 0.5f * v.maxSpeed && !v.threatened) return true
+        if (run && !v.engaged && v.targetDist.isNaN() && v.speed > 0.5f * v.maxSpeed && !v.threatened) { why = "J1"; return true }
         if (info.fluxPerUse > 0f && v.flux + v.useLevel > 0.75f) return false
         val limit = min(2f, info.cooldownDur * 0.5f).takeIf { it > 0f } ?: 2f
         if (!v.desiredFacing.isNaN() && v.maxTurnRate > 0f) {
@@ -380,7 +382,7 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
             if (Math.signum(diff) != Math.signum(v.angularVelocity) && v.turnAcceleration > 0f) {
                 t += (abs(v.angularVelocity) + v.maxTurnRate * 0.5f) / v.turnAcceleration
             }
-            if (abs(diff) > 90f || t > limit) return true
+            if (abs(diff) > 90f || t > limit) { why = "J2"; return true }
         }
         // the velocity change (W.java:136-152): whenever the maneuver has a heading (with no orders: always; the sim
         // gated it on the target being over 500 away); the angle to the velocity (the facing under 5 su/s)
@@ -390,10 +392,10 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
             val dv = sqrt(dvx * dvx + dvy * dvy)
             val acc = 0.5f * (v.acceleration + v.deceleration)
             val ref = if (v.speed > 5f) bearing(0f, 0f, v.vx, v.vy) else v.facing
-            if (abs(shortest(ref, bearing(0f, 0f, v.desiredVx, v.desiredVy))) > 90f) return true
-            if (acc > 0f && dv / acc > limit) return true
+            if (abs(shortest(ref, bearing(0f, 0f, v.desiredVx, v.desiredVy))) > 90f) { why = "J3"; return true }
+            if (acc > 0f && dv / acc > limit) { why = "J4"; return true }
         }
-        return v.backingOffAvg > 0.8f && v.hardSlope > -0.02f && v.hardFlux > 0.03f && !v.enemyReceding
+        return (v.backingOffAvg > 0.8f && v.hardSlope > -0.02f && v.hardFlux > 0.03f && !v.enemyReceding).also { if (it) why = "Jstuck" }
     }
 
     /**
