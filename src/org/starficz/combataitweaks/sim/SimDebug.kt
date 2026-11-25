@@ -54,6 +54,23 @@ object SimDebug {
      * venting or phased). Null in the game and in every other run.
      */
     @Volatile @JvmField var realShieldVanilla: Map<String, BooleanArray>? = null
+    /**
+     * The runner's chaos test REPLAY_PERTURB=<su> (+ REPLAY_PERTURB_SEED=<k>): every ship but modules starts that far
+     * from its captured position, in a direction drawn from its id and the seed; 0: off (the game, every other run).
+     */
+    @Volatile @JvmField var perturbSu = 0f
+    @Volatile @JvmField var perturbSeed = 0
+    /**
+     * The runner's REPLAY_ORACLE_UNTIL=<s>: vanilla ships' oracle paths (v-oracle-all) hold only for the steps before
+     * this one, then they fly their own rules from where the path left them.
+     */
+    @Volatile @JvmField var oracleSteps = Int.MAX_VALUE
+
+    /** [perturbSu]'s nudge of [body] (the ship [id]'s). */
+    fun perturb(id: String, body: org.starficz.combataitweaks.sim.motion.Body) {
+        val a = java.util.Random(id.hashCode().toLong() xor perturbSeed.toLong()).nextDouble() * Math.PI * 2.0
+        body.x += perturbSu * kotlin.math.cos(a).toFloat(); body.y += perturbSu * kotlin.math.sin(a).toFloat()
+    }
     /** The runner's ablation REPLAY_NOFORECAST=1: the sim's CAT shield rule ignores the planner's forecast (seen fire only). */
     @Volatile @JvmField var noForecast = false
     /** The runner's REPLAY_SHIELDWHY=1: the sim's CAT shield rule tallies its reason per step ([DefenseOutcome.upWhy]). */

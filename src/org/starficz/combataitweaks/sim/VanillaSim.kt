@@ -136,7 +136,7 @@ class VanillaSim(
         val def = inputs.defenses[id]
         val shooter = inputs.shooterById[id]
         val ranges = snap.vanillaRangesCache[id] ?: info?.let { VanillaRanges(it, ship.collisionRadius) }
-        val body = Body(ship)
+        val body = Body(ship).also { if (SimDebug.perturbSu != 0f && ship.parentId == null) SimDebug.perturb(id, it) }
         /**
          * Engine limits without a system, this step: with or without the zero-flux boost ([boostTick]); [lim] is this
          * step's with its mobility system's effect.
@@ -987,14 +987,14 @@ class VanillaSim(
                     Motion.step(a.body, a.lim, 0f, 0f, a.info == null, DT)
                 }
                 // the runner's oracle for vanilla ships too: it still decides (targets, vents), but flies its real path
-                oraclePath[a.index]?.let { ctl ->
+                oraclePath[a.index]?.takeIf { i < SimDebug.oracleSteps }?.let { ctl ->
                     val px = a.body.x; val py = a.body.y
                     a.body.x = ctl.x[i]; a.body.y = ctl.y[i]; a.body.facing = ctl.facing[i]
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
                 }
             }
             // the map's push-back at its edges (Motion.mapPush; not on given paths, not leaving on the travel drive)
-            for (a in agents) if (catTl[a.index] == null && oraclePath[a.index] == null && !a.travel && alive(a))
+            for (a in agents) if (catTl[a.index] == null && (oraclePath[a.index] == null || i >= SimDebug.oracleSteps) && !a.travel && alive(a))
                 Motion.mapPush(a.body, a.lim, snap.mapHalfW, snap.mapHalfH, DT, (a.stepper?.engineMult ?: 1f) <= 0f)
             if (fighters.isNotEmpty()) flyFighters(fighters, time)
             if (field.fogOn && i % FieldState.FOG_STEPS == 0) updateFog(time)
