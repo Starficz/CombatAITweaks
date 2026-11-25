@@ -463,13 +463,14 @@ class FireControl(
 internal fun burstShotsLeft(w: SimWeapon): Int = (w.shotsLeftInBurst - 1).coerceAtLeast(1)
 
 /**
- * Seconds to the next shot of a projectile burst under way at the snapshot: the tracker's burst-delay timer
- * (trackers/_c87, set to the burst delay after each shot) isn't captured (getCooldownRemaining reads 0 mid-burst,
- * ship/A/J.java:1003-1011), so its expected value, half the delay; the sim used 0, the next shot at once. capture13:
- * guided launchers firing at the snapshot 383 -> 328 first-second launches (game 329).
+ * Seconds to the next shot of a projectile burst under way at the snapshot: the capture's [SimWeapon.burstNextShot]
+ * (from the fire tracker's burst-delay timer, trackers/B.java:148-151 + D.java, RC7; ship time, live rate of fire
+ * included). Older snapshots: its expected value, half the delay (getCooldownRemaining reads 0 mid-burst,
+ * ship/A/J.java:1003-1011). capture13: guided launchers firing at the snapshot 383 -> 328 first-second launches (game 329).
  */
 internal fun burstStartTimer(w: SimWeapon): Float =
-    if (w.phase == WeaponPhase.FIRING && w.mode != FireMode.BEAM && w.mode != FireMode.BURST_BEAM) w.burstDelay * 0.5f
+    if (w.phase == WeaponPhase.FIRING && w.mode != FireMode.BEAM && w.mode != FireMode.BURST_BEAM)
+        (if (w.burstNextShot >= 0f) w.burstNextShot else w.burstDelay * 0.5f)
     else w.phaseTimeLeft
 
 /**
