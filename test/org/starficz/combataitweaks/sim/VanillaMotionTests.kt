@@ -35,6 +35,7 @@ import org.starficz.combataitweaks.sim.vanilla.weaponScan
 import org.starficz.combataitweaks.sim.vanilla.vsOf
 import org.starficz.combataitweaks.sim.vanilla.shieldCovers
 import org.starficz.combataitweaks.sim.vanilla.fighterHit
+import org.starficz.combataitweaks.sim.vanilla.sizeNum
 
 internal fun vanillaMotionTests() {
     fallbackAnySizeTests()
@@ -146,8 +147,9 @@ private fun stalledReachTests() {
         val sim = destroyerVsFrigate(listOf(gun(700f), gun(2400f, WeaponKind.MISSILE, missileUsable)))
         val d = sim.agents.first { it.id == "D" }
         d.target = sim.agents.indexOfFirst { it.id == "F" }
-        with(sim) { sampleStats(d, 0f); stalledBackOff(d, 0f) }
-        check((d.backOffFlagUntil > 0f) == expectBackOff, "stalled back-off at 1300 with a 700 gun and $name: " +
+        // (past the first 5 s, when the stall check reads only the prefill: [stalled]'s warmup)
+        with(sim) { sampleStats(d, 0f); stalledBackOff(d, 6f) }
+        check((d.backOffFlagUntil > 6f) == expectBackOff, "stalled back-off at 1300 with a 700 gun and $name: " +
             if (expectBackOff) "backs off" else "holds") { "backOffFlagUntil ${d.backOffFlagUntil}" }
     }
     // its statistics need ~20 s from deployment (20 samples, ship/I.java, entities/A.java): a ship deployed 5 s ago
@@ -155,14 +157,14 @@ private fun stalledReachTests() {
     val fresh = destroyerVsFrigate(listOf(gun(700f)), deployedFor = 5f)
     val d2 = fresh.agents.first { it.id == "D" }
     d2.target = fresh.agents.indexOfFirst { it.id == "F" }
-    with(fresh) { sampleStats(d2, 0f); stalledBackOff(d2, 0f) }
-    check(d2.backOffFlagUntil <= 0f, "stalled back-off: not before its statistics fill, 20 s after deployment") { "backOffFlagUntil ${d2.backOffFlagUntil}" }
+    with(fresh) { sampleStats(d2, 0f); stalledBackOff(d2, 6f) }
+    check(d2.backOffFlagUntil <= 6f, "stalled back-off: not before its statistics fill, 20 s after deployment") { "backOffFlagUntil ${d2.backOffFlagUntil}" }
     // neither check runs while the enemy fleet escapes or is in full retreat (var81, N.java:220-224, RC7)
     val esc = destroyerVsFrigate(listOf(gun(700f)), escaping = true)
     val d3 = esc.agents.first { it.id == "D" }
     d3.target = esc.agents.indexOfFirst { it.id == "F" }
-    with(esc) { sampleStats(d3, 0f); stalledBackOff(d3, 0f) }
-    check(d3.backOffFlagUntil <= 0f, "stalled back-off: none while the enemy fleet escapes") { "backOffFlagUntil ${d3.backOffFlagUntil}" }
+    with(esc) { sampleStats(d3, 0f); stalledBackOff(d3, 6f) }
+    check(d3.backOffFlagUntil <= 6f, "stalled back-off: none while the enemy fleet escapes") { "backOffFlagUntil ${d3.backOffFlagUntil}" }
 }
 
 private fun borderFirstPickTests() {
@@ -587,6 +589,29 @@ private fun fighterTargetTests() {
     val t = with(sim) { tgtOf(d) }
     check(t != null && t.isFighter && t.ord() == 1 && !t.down() && with(sim) { closing(t, d) } == 0f, "a fighter target view")
     shieldCoverFighterTests()
+    fighterEntryTests()
+}
+
+private fun fighterEntryTests() {
+    // fighters are ordinary entries of the threat evaluator (_c57.java:449-488, RC7): a gun fighter 400 east aiming at
+    // the destroyer is a listed active entry, so not every entry is passive, and it is the heaviest (the primary)
+    val sim = fighterScene(400f)
+    val d = sim.agents.first { it.id == "D" }
+    val fk = sim.fighterList.indexOfFirst { it.id == "W" }
+    with(sim) { vsOf(d).nextThreat = 0f; threatEval(d, 50f) }
+    val vs = with(sim) { vsOf(d) }
+    check(vs.fComputed[fk] && vs.fw[fk] > 0f && !vs.fPassive[fk], "threat entry: an aiming gun fighter is an active entry")
+    check(!vs.allPassiveA && vs.primaryCode == -2 - fk, "threat entry: the fighter is the primary, not all passive")
+    check(vs.total >= vs.fw[fk], "threat entry: its weight is in the total")
+    // beyond 3,000 it has no entry
+    val far = fighterScene(3600f)
+    val df = far.agents.first { it.id == "D" }
+    with(far) { vsOf(df).nextThreat = 0f; threatEval(df, 50f) }
+    check(with(far) { vsOf(df) }.let { v -> v.fComputed.none { it } && v.primaryCode == -1 }, "threat entry: no fighter entry beyond 3,000")
+    // Misc.getSizeNum: capital 5 (Misc.java:1333-1349)
+    check(with(sim) { sizeNum(d) } == 2f, "sizeNum: destroyer 2")
+    val cap = fighterScene(400f, hull = HullClass.CAPITAL)
+    check(with(cap) { sizeNum(cap.agents.first { it.id == "D" }) } == 5f, "sizeNum: capital 5")
 }
 
 private fun shieldCoverFighterTests() {

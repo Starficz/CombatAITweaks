@@ -1028,6 +1028,77 @@ private fun phaseField(id: String): String {
     return ",\"ph\":%.2f,\"p5\":%d".format(n.toFloat() / maxOf(1, to - from), if (p5) 1 else 0)
 }
 
+/**
+ * [id]'s real position at [t], linear between the records around it (records are 0.25 s apart: the nearest one
+ * alone is up to 0.125 s off, ~7 su on a moving ship), or null without a record within 0.3 s.
+ */
+private fun Reality.xyAt(id: String, t: Float): FloatArray? {
+    val l = ships[id] ?: return null
+    var lo = 0; var hi = l.size - 1
+    if (hi < 0) return null
+    while (lo < hi) { val mid = (lo + hi) / 2; if (l[mid].t < t) lo = mid + 1 else hi = mid }
+    val b = l[lo]; val a = l.getOrNull(lo - 1)
+    if (a == null || b.t < t) return if (abs(b.t - t) <= 0.3f) floatArrayOf(b.x, b.y) else null
+    if (t - a.t > 0.3f && b.t - t > 0.3f) return null
+    val f = if (b.t > a.t) ((t - a.t) / (b.t - a.t)).coerceIn(0f, 1f) else 0f
+    return floatArrayOf(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+}
+
+/** REPLAY_SHIPDUMP's horizons for the error-vs-horizon study ([horizonField]). */
+private val DUMP_H = floatArrayOf(1f, 2.5f, 5f, 7.5f, 10f)
+
+/**
+ * REPLAY_SHIPDUMP's per-horizon fields at [DUMP_H], each cumulative over (t, t + h] (fired and landed from t, not
+ * t + 1 as the +10 s fields): "H" + fired f, landed l, raw r, hull h, armor HP a (sim F / real R), flux level x, sim
+ * and real position (px, py / qx, qy), nearest-enemy distance n; -1 (position: null) where the trace has no record.
+ */
+private fun horizonField(id: String, f: ShipForecast, s: Snapshot, real: Reality, fc: Map<String, ShipForecast>): String {
+    val n = DUMP_H.size
+    val a = Array(18) { FloatArray(n) { -1f } }
+    for ((k, h) in DUMP_H.withIndex()) {
+        val i = (h / DT).roundToInt() - 1
+        if (i >= f.x.size) continue
+        val t1 = s.time + h
+        var ff = 0f; var lf = 0f
+        if (f.fired != null) for (q in 0..i) { ff += f.fired[q]; lf += f.landed?.get(q) ?: 0f }
+        var fr = 0f; var lr = 0f; var rr = 0f
+        for (e in real.fireRec[id] ?: emptyList<FloatArray>()) if (e[0] > s.time && e[0] <= t1) fr += e[1]
+        for (e in real.landRec[id] ?: emptyList<FloatArray>()) if (e[0] > s.time && e[0] <= t1) lr += e[1]
+        for (e in real.hitRaw[id] ?: emptyList<FloatArray>()) if (e[0] > s.time && e[0] <= t1) rr += e[1]
+        val (hl, al) = real.lost(id, s.time, t1)
+        val r1 = real.at(id, t1)
+        a[0][k] = ff; a[1][k] = fr; a[2][k] = lf; a[3][k] = lr
+        a[4][k] = f.raw?.get(i) ?: -1f; a[5][k] = rr
+        a[6][k] = f.hullLost?.get(i) ?: -1f; a[7][k] = hl
+        a[8][k] = f.outcome?.armorHpLost?.getOrNull(i) ?: -1f; a[9][k] = al
+        a[10][k] = f.flux?.let { it[i] / f.maxFlux } ?: -1f; a[11][k] = r1?.let { it.flux / maxOf(1f, it.maxFlux) } ?: -1f
+        a[12][k] = f.x[i]; a[13][k] = f.y[i]
+        val q1 = if (r1 != null) real.xyAt(id, t1) else null
+        if (q1 != null) { a[14][k] = q1[0]; a[15][k] = q1[1] }
+        var nf = Float.MAX_VALUE; var nr = Float.MAX_VALUE
+        if (q1 != null) for ((oid, o) in fc) {
+            if (o.owner == f.owner || o.owner !in 0..1) continue
+            val ro = real.at(oid, t1) ?: continue
+            if (ro.fighter || (abs(ro.x) > PARKED && abs(ro.y) > PARKED)) continue
+            val qo = real.xyAt(oid, t1) ?: continue
+            nf = minOf(nf, hypot(o.x[i] - f.x[i], o.y[i] - f.y[i])); nr = minOf(nr, hypot(qo[0] - q1[0], qo[1] - q1[1]))
+        }
+        a[16][k] = if (nf == Float.MAX_VALUE) -1f else nf; a[17][k] = if (nr == Float.MAX_VALUE) -1f else nr
+    }
+    val names = arrayOf("HfF", "HfR", "HlF", "HlR", "HrF", "HrR", "HhF", "HhR", "HaF", "HaR", "HxF", "HxR", "Hpx", "Hpy", "Hqx", "Hqy", "HnF", "HnR")
+    val sb = StringBuilder()
+    for ((j, nm) in names.withIndex()) {
+        sb.append(",\"").append(nm).append("\":[")
+        for (k in 0 until n) {
+            if (k > 0) sb.append(',')
+            val v = a[j][k]
+            sb.append(if (j == 10 || j == 11) "%.3f".format(v) else if (j in 14..15 && a[14][k] == -1f && a[15][k] == -1f) "null" else "%.0f".format(v))
+        }
+        sb.append(']')
+    }
+    return sb.toString()
+}
+
 fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot, id: String, f: ShipForecast, r0: Reality.Rec, real: Reality,
              fc: Map<String, ShipForecast>) {
     if (dumpIds != null && dumpIds.none { id.startsWith(it) }) return
@@ -1072,7 +1143,7 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
         ",\"tF\":%.0f,\"tR\":%.0f,\"bF\":%.0f,\"bR\":%.0f,\"mF\":%.0f,\"mR\":%.0f".format(f.rawAll?.getOrNull(i) ?: -1f, tR,
             o?.let { it.rawShieldUp - it.rawArcMiss } ?: -1f, bR, o?.rawArcMiss ?: -1f, mR) +
         ",\"vRr\":%.0f,\"oRr\":%.0f,\"phR\":%.2f,\"why\":{$why}".format(vR, oR, if (phN > 0) phR.toFloat() / phN else -1f) +
-        rawByField(id, f, s, real, h)
+        rawByField(id, f, s, real, h) + horizonField(id, f, s, real, fc)
     w.println("{\"m\":\"$model\",\"f\":\"$folder\",\"s\":%.2f,\"id\":\"$id\",\"own\":${f.owner},\"fF\":%.0f,\"fR\":%.0f,\"lF\":%.0f,\"lR\":%.0f,\"xF\":%.3f,\"xR\":%.3f,\"hF\":%.0f,\"hR\":%.0f,\"aF\":%.0f,\"aR\":%.0f,\"rF\":%.0f,\"rR\":%.0f,\"pos\":%.0f,\"x0\":%.3f,\"su\":[${f.sysStarts.filter { it >= 0f && it <= h }.joinToString(",") { "%.2f".format(it) }}]${phaseField(id)}${attackField(id)}${nearField(s, id, f, real, fc)}}".format(
         s.time, ff, fr, lf, lr, f.flux?.let { it[i] / f.maxFlux } ?: -1f, r1.flux / maxOf(1f, r1.maxFlux),
         f.hullLost?.get(i) ?: -1f, hl, f.armorLost?.get(i) ?: -1f, al, f.raw?.get(i) ?: -1f, rr,
@@ -1102,6 +1173,11 @@ private fun decideEnd(folder: String, time: Float) {
 fun main(args: Array<String>) {
     // the diagnostics the replay's dumps read (detail arrays, shield audit): off in the game
     org.starficz.combataitweaks.sim.SimDebug.diagnostics = true
+    // REPLAY_PERTURB=<su> (+ REPLAY_PERTURB_SEED=<k>): the chaos test, every ship nudged that far at the start (SimDebug.perturb)
+    org.starficz.combataitweaks.sim.SimDebug.perturbSu = System.getenv("REPLAY_PERTURB")?.toFloatOrNull() ?: 0f
+    org.starficz.combataitweaks.sim.SimDebug.perturbSeed = System.getenv("REPLAY_PERTURB_SEED")?.toIntOrNull() ?: 0
+    // REPLAY_ORACLE_UNTIL=<s>: v-oracle-all's vanilla ships fly their real paths that long, then their own rules
+    System.getenv("REPLAY_ORACLE_UNTIL")?.toFloatOrNull()?.let { org.starficz.combataitweaks.sim.SimDebug.oracleSteps = (it / DT).roundToInt() }
     // the sim-budget study (BudgetStudy): the cluster search at 12 / 24 / 48 / 96 sims, the last the reference
     val budget = BudgetStudy("v3plan96s")
     // v3.5: the arms of retired switches went with them (docs/vanilla-ai/retired-switches.md, docs/v3-design.md §14);
@@ -1119,6 +1195,8 @@ fun main(args: Array<String>) {
         // the decision diff (DecisionLog, .devtools/decide): the vanilla sim with every vanilla ship's decisions in the
         // first seconds logged to REPLAY_DECIDE=<file> (REPLAY_DECIDE_UNTIL=<s>, default 3)
         Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "vanilla-decide"),
+        // the same with every ship on its real path (v-oracle-all's): decisions on real positions all along
+        Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "vanilla-decide-oracle", oracleAll = true),
         // the planner (v3plan12: the golden replays' model, tools/golden), and without the safety margin
         V3Plan(), V3Plan("v3plan12", maxSims = 12), V3Plan("v3plan-nomargin", useMargin = false),
         // re-sims of the published plan under other roll salts: the winner's-curse check
@@ -1187,9 +1265,9 @@ fun main(args: Array<String>) {
             if (s.settings.isNotEmpty()) Tuning.apply(s.settings)
             val forecasts = models.associate { m ->
                 val c0 = cpu.currentThreadCpuTime; val w0 = System.nanoTime()
-                if (m.name == "vanilla-decide") decideBegin()
+                if (m.name.startsWith("vanilla-decide")) decideBegin()
                 val r = m.run(s)
-                if (m.name == "vanilla-decide") decideEnd(folder.name, s.time)
+                if (m.name.startsWith("vanilla-decide")) decideEnd(folder.name, s.time)
                 runCpu[m.name] = (runCpu[m.name] ?: 0L) + (cpu.currentThreadCpuTime - c0)
                 runWall[m.name] = (runWall[m.name] ?: 0L) + (System.nanoTime() - w0)
                 m.name to r

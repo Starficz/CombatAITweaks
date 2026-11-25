@@ -607,6 +607,7 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         barrelIndex = dev?.barrelIndex(w) ?: -1,
         fuseRange = proximityFuse(w)?.first ?: 0f,
         fuseRadius = proximityFuse(w)?.second ?: 0f,
+        specFluxPerDam = runCatching { w.spec.derivedStats.fluxPerDam }.getOrNull() ?: -1f,
     )
 }
 

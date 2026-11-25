@@ -494,6 +494,11 @@ class SimWeapon(
      */
     val fuseRange: Float = 0f,
     val fuseRadius: Float = 0f,
+    /**
+     * The weapon spec's own flux per damage, unmodified by skills or hullmods (WeaponSpecAPI.getDerivedStats().getFluxPerDam();
+     * the attack AI's flux vote reads this, AttackAIModule.java:2294, RC7). -1: older snapshots.
+     */
+    val specFluxPerDam: Float = -1f,
 ) {
     /** [hints], or for older snapshots what the other fields tell (unaimable missiles, non-conserving launchers). */
     val hintBits: Int = if (hints >= 0) hints else

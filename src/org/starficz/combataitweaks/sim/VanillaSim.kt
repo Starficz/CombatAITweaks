@@ -127,10 +127,16 @@ class VanillaSim(
         val owner = ship.owner
         val cat = id in snap.cat
         val info = snap.vanilla[id]
+        /**
+         * Its ship AI runs ([VanillaInfo.aiRunning]): false for the AI-less player flagship, which vanilla gives no
+         * commands at all (decision log, capture13: no BasicShipAI.advance, no maneuver, shield or vent command), so the
+         * sim holds it as it holds a ship without vanilla info: no decisions, its engines idle.
+         */
+        val aiOn = info != null && info.aiRunning
         val def = inputs.defenses[id]
         val shooter = inputs.shooterById[id]
         val ranges = snap.vanillaRangesCache[id] ?: info?.let { VanillaRanges(it, ship.collisionRadius) }
-        val body = Body(ship)
+        val body = Body(ship).also { if (SimDebug.perturbSu != 0f && ship.parentId == null) SimDebug.perturb(id, it) }
         /**
          * Engine limits without a system, this step: with or without the zero-flux boost ([boostTick]); [lim] is this
          * step's with its mobility system's effect.
@@ -252,6 +258,12 @@ class VanillaSim(
          * vanilla's target picks take them (OO0O.java:1666-1720, BasicShipAI.java:885-920, RC7).
          */
         var ftgt = -1
+        /**
+         * BasicShipAI.target as a target code ([tgtCode]; -9: not read yet): set only by the maneuver pick (decision log
+         * capture13: every `tg` change is `by: pick`), while the strafe's own re-pick moves [target] / [ftgt] (its
+         * Öo0000 and MANEUVER_TARGET, StrafeTargetManeuverV2.java:380-400, RC7).
+         */
+        var aiTarget = -9
         /** BasicShipAI.maxAttackRange: set by an order near its location (_c66.java:340-342), cleared by the next pick. */
         var maxAttack = Float.MAX_VALUE
         var badTarget = false
@@ -299,6 +311,11 @@ class VanillaSim(
          * burned their drives at distant targets: n48 seed 1, the Mora's predicted death).
          */
         var backingOff = info?.flags?.contains("BACKING_OFF") == true
+        /**
+         * BACKING_OFF lasts ShipwideAIFlags' default 0.5 s past its last set (StrafeTargetManeuverV2.java:1040, O0oO.java:44,
+         * RC7): [backingOff] holds until then after the strafe stops backing off; captured with its time left.
+         */
+        var backingOffUntil = capturedFlagLeft("BACKING_OFF", 0.5f)
         /** Vanilla's ship statistics (obf combat/entities/oooO.java), sampled every ~1 s: BACKING_OFF, nearest-enemy edge distance. */
         val backingHist = StatHistory(20)
         val nearestHist = StatHistory(20)
@@ -318,8 +335,12 @@ class VanillaSim(
         var noShieldAtSnapshot = info?.flags?.contains("DO_NOT_USE_SHIELDS") == true
         var noShieldUntil = capturedFlagLeft("DO_NOT_USE_SHIELDS", 1f)
         var nextBehave = 0f
-        /** Its maneuver is the pursuit (the PURSUING flag): set by the maneuver pick. */
+        /**
+         * The PURSUING flag: the pursuit sets it every frame for ShipwideAIFlags' default 0.5 s (maneuvers/super.java:213,
+         * RC7), so it lapses 0.5 s after the pursuit ends, until [pursuingUntil]; captured with its time left.
+         */
         var pursuing = info?.flags?.contains("PURSUING") == true
+        var pursuingUntil = capturedFlagLeft("PURSUING", 0.5f)
         /** The maneuver is vanilla's pursuit (maneuvers/super.java, RC7), not the strafe: set by [pickManeuver]. */
         var inPursuit = false
         /**
@@ -959,20 +980,24 @@ class VanillaSim(
                     val px = a.body.x; val py = a.body.y
                     a.body.x = ctl.x[i]; a.body.y = ctl.y[i]; a.body.facing = ctl.facing[i]
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
-                } else if (a.info != null) {
+                } else if (a.aiOn) {
                     decide(a, time)
                 } else {
-                    Motion.step(a.body, a.lim, 0f, 0f, true, DT)
+                    // (no AI: no DECELERATE either, so an AI-less vanilla ship coasts; a ship without info brakes as before)
+                    Motion.step(a.body, a.lim, 0f, 0f, a.info == null, DT)
                 }
                 // the runner's oracle for vanilla ships too: it still decides (targets, vents), but flies its real path
-                oraclePath[a.index]?.let { ctl ->
-                    val px = a.body.x; val py = a.body.y
+                oraclePath[a.index]?.takeIf { i < SimDebug.oracleSteps }?.let { ctl ->
+                    // its velocity from the path alone: differenced against where its own decision moved it, a phased
+                    // ship's (moving at its time flow) grew geometrically, x(-mult) a step (2026-11-25: 1e7 su/s on
+                    // Harbingers and Shades by 1 s, read by aim and guidance, and a runaway after REPLAY_ORACLE_UNTIL)
+                    val px = if (i > 0) ctl.x[i - 1] else a.ship.x; val py = if (i > 0) ctl.y[i - 1] else a.ship.y
                     a.body.x = ctl.x[i]; a.body.y = ctl.y[i]; a.body.facing = ctl.facing[i]
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
                 }
             }
             // the map's push-back at its edges (Motion.mapPush; not on given paths, not leaving on the travel drive)
-            for (a in agents) if (catTl[a.index] == null && oraclePath[a.index] == null && !a.travel && alive(a))
+            for (a in agents) if (catTl[a.index] == null && (oraclePath[a.index] == null || i >= SimDebug.oracleSteps) && !a.travel && alive(a))
                 Motion.mapPush(a.body, a.lim, snap.mapHalfW, snap.mapHalfH, DT, (a.stepper?.engineMult ?: 1f) <= 0f)
             if (fighters.isNotEmpty()) flyFighters(fighters, time)
             if (field.fogOn && i % FieldState.FOG_STEPS == 0) updateFog(time)
@@ -1057,9 +1082,9 @@ class VanillaSim(
                 // the attack module (one plan: a missile volley or switched-off guns), forced on for the plan it
                 // chooses; missiles the ship AI fires itself are held off autofire otherwise
                 // the missiles the ship AI fires itself: AutofireManagerV2's live group vote (Volley.manualNow)
-                if (a != null && a.info != null) g.volley.manualNow(i)?.let { g.manual = it }
+                if (a != null && a.aiOn) g.volley.manualNow(i)?.let { g.manual = it }
                 val msl = a != null && g.manual.isNotEmpty()
-                val gunsOn = a != null && a.info != null
+                val gunsOn = a != null && a.aiOn
                 if (a != null && (msl || gunsOn)) {
                     attackModule(g, a, time, i, msl, gunsOn)
                     if (msl) { for (k in g.manual) { g.hold[k] = !g.force[k] }; g.volley.hold = g.hold }
@@ -1197,7 +1222,7 @@ class VanillaSim(
             for (a in agents) if (a.info?.phase != null && a.stepper != null) phaseAi(a, time, queues[a.id])
             SimDebug.phaseLog?.let { log -> for (a in agents) if (a.info?.phase != null) log.getOrPut(a.id) { BooleanArray(steps) }.let { if (i < it.size) it[i] = a.phased } }
             // vanilla ships' shield AI (shields.md), on this step's threats
-            for (a in agents) if (!a.cat && a.info != null) shieldAi(a, time, queueOf[a.index])
+            for (a in agents) if (!a.cat && a.aiOn) shieldAi(a, time, queueOf[a.index])
             // the quantum disruptor's AI and hit (CAT ships' too)
             for (a in agents) a.disruptor?.let { dz -> disruptorAI(a, dz, time) }
             // the entropy amplifier's AI and its effect on its target (CAT ships' too)

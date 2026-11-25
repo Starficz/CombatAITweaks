@@ -80,6 +80,7 @@ fun main() {
     policyTests()
     retreatResumeTests()
     attackLockTests()
+    pdTurretTests()
     attackPlanTests()
     captureRuleTests()
     fluxTradeTests()

@@ -57,8 +57,12 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
         MV_MOVE, MV_RETREAT -> false
         else -> { val c = tgtCode(a); c == -1 || !codeAlive(c) }
     }
+    if (a.aiTarget == -9) a.aiTarget = tgtCode(a)
+    if (a.pursuing && !a.inPursuit && time >= a.pursuingUntil) a.pursuing = false
     if (a.maneuverLeft <= 0f || tgtGone) {
         pickManeuver(a, time)
+        a.aiTarget = tgtCode(a)
+        // (BasicShipAI.target stays the pick's: a resumed strafe's own target is the strafe's, its MANEUVER_TARGET)
         if (time < 1e-3f) resumeManeuver(a)
         DecisionLog.out?.let { decisionEvent(a, time, "pick") }
     }
@@ -334,7 +338,8 @@ internal fun VanillaSim.maneuverRange(a: Agent, t: Tgt, harass: Boolean, moveIn:
  * 8 s) and the target disabled (the pursuit when aligned). Durations get vanilla's +-0.5 s jitter (a stable roll).
  */
 internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
-    a.pursuing = false
+    // (the flag outlives the pursuit by its 0.5 s)
+    a.pursuing = time < a.pursuingUntil
     a.ventStandoff = true
     // before the run's first pick, the target vanilla's AI holds is the captured one: the orders and the map border
     // run before the new pick and read it (BasicShipAI.java:772-803, RC7: the border strafes it at 1200, and only
@@ -496,21 +501,79 @@ internal fun VanillaSim.resumeManeuver(a: Agent) {
     if (inf.maneuverDuration <= 0f || inf.maneuverElapsed < 0f) return
     val kind = capturedManeuverKind(inf.maneuver) ?: return
     val simKind = simManeuverKind(a)
+    // a captured explore with time left goes on whatever the sim would pick (BasicShipAI picks only when the queue's
+    // maneuver ends, maneuvers/I.java:104-108, RC7; capture13: a Brawler exploring 1.6 s more, the sim pursued at once):
+    // along the way it moves (its heading was fixed at its start), or faces when slow
+    if (inf.maneuver == "ExploreManeuver" && simKind != 'm') {
+        val h = if (a.body.speed < 10f) a.body.facing else angleOf(a.body.vx, a.body.vy)
+        val r = Math.toRadians(h.toDouble())
+        setMoveTo(a, a.body.x + cos(r).toFloat() * EXPLORE_REACH, a.body.y + sin(r).toFloat() * EXPLORE_REACH, 0f)
+        a.pursuingUntil = a.capturedFlagLeft("PURSUING", 0.5f); a.pursuing = a.pursuingUntil > 0f
+        a.maneuverLeft = max(0f, inf.maneuverDuration - inf.maneuverElapsed) * a.tm()
+        return
+    }
+    // a captured strafe goes on as itself even when the sim also strafes: its own target, range and side (the sim's
+    // pick may take another target, or pass an allied side; capture13: the strafe side disagreed at t+0 in 308 of
+    // 386 bin-0 misses)
+    if (kind == 's' && simKind == 's' && resumeStrafe(a)) { a.maneuverLeft = max(0f, inf.maneuverDuration - inf.maneuverElapsed) * a.tm(); return }
     if (simKind != kind) {
-        // the strafe and the pursuit on the same target swap: the captured one goes on (the strafe at the range its
-        // MANEUVER_RANGE_FROM_TARGET flag held, less the radii; the pursuit at full speed)
-        val t = tgtOf(a) ?: return
-        val d = dist(a, t)
-        when {
-            kind == 's' && simKind == 'P' -> {
-                val mr = a.ship.maneuverRange?.takeIf { inf.strafe?.targetId == t.id } ?: return
-                setStrafe(a, max(0f, mr - radii(a, t)), 1f, 0, d, 0f)
-            }
-            kind == 'P' && simKind == 's' && liveCode(a) == tgtCode(a) -> setPursuit(a, t, 1f, 1f, d, 0f)
-            else -> return
+        // whatever the sim picked, the captured maneuver goes on until its time runs out (maneuvers/I.java:104-108):
+        // the strafe on its own target at the range its MANEUVER_RANGE_FROM_TARGET flag held, less the radii; the
+        // pursuit at full speed on the live target; the escort by its escortee (capture13: Moras and Drovers strafing
+        // with time left escorted at t+0, the sim's mnv agreed less in 0-1 s than the captured state held)
+        // (not over a retreat)
+        val ok = simKind != null && when (kind) {
+            's' -> resumeStrafe(a)
+            'P' -> (simKind == 's' && liveCode(a) == tgtCode(a) || simKind == 'e' || simKind == 'm') && resumePursuit(a)
+            'e' -> resumeEscort(a)
+            else -> false
         }
+        if (!ok) return
     }
     a.maneuverLeft = max(0f, inf.maneuverDuration - inf.maneuverElapsed) * a.tm()
+}
+
+/** [resumeManeuver]'s strafe: on the captured strafe's target (an enemy ship alive), else the picked one if the same. */
+private fun VanillaSim.resumeStrafe(a: Agent): Boolean {
+    val sid = a.info?.strafe?.targetId ?: return false
+    agents.firstOrNull { it.id == sid && it.owner != a.owner && it.owner in 0..1 && alive(it) }?.let { setTgtCode(a, it.index) }
+    val t = tgtOf(a) ?: return false
+    val mr = a.ship.maneuverRange?.takeIf { sid == t.id } ?: return false
+    a.mv = 0
+    setStrafe(a, max(0f, mr - radii(a, t)), 1f, 0, dist(a, t), 0f)
+    // the captured strafe holds no fresh PURSUING: only what the capture had left of it
+    a.pursuingUntil = a.capturedFlagLeft("PURSUING", 0.5f); a.pursuing = a.pursuingUntil > 0f
+    return true
+}
+
+/** [resumeManeuver]'s pursuit: on the captured live target. */
+private fun VanillaSim.resumePursuit(a: Agent): Boolean {
+    val c = liveCode(a)
+    if (c == -1) return false
+    setTgtCode(a, c)
+    val t = tgtOf(a) ?: return false
+    a.mv = 0
+    setPursuit(a, t, 1f, 1f, dist(a, t), 0f)
+    return true
+}
+
+/**
+ * [resumeManeuver]'s escort: its ordered escortee, else (the auto-escort's escortee is not captured) the nearest
+ * friendly ship at least its size, no phase ship, within the carrier's 2000 + radii.
+ */
+private fun VanillaSim.resumeEscort(a: Agent): Boolean {
+    var best = orderEscortee(a)
+    if (best < 0) {
+        var bd = Float.MAX_VALUE
+        for (x in agents) {
+            if (x === a || x.owner != a.owner || !alive(x) || x.ord() < a.ord() || (x.ship.reallyPhaseShip ?: x.ship.isPhaseShip)) continue
+            val d = dist(a, x)
+            if (d <= 2000f + x.ship.collisionRadius + a.ship.collisionRadius && d < bd) { bd = d; best = x.index }
+        }
+    }
+    if (best < 0) return false
+    setEscort(a, best, 1f, 0f)
+    return true
 }
 
 /** Starts the strafe at [arg] for [dur] (+-0.5 s), with an explicit strafe side ([side] != 0) until its slow update. */
@@ -554,6 +617,7 @@ internal fun VanillaSim.setPursuit(a: Agent, t: Tgt, frac: Float, dur: Float, d:
     a.maneuverLeft = max(0.5f, dur + jitter(a, d))
     a.inPursuit = true
     a.pursuing = true
+    a.pursuingUntil = max(a.pursuingUntil, time + 0.5f)
     a.pursueFrac = frac
     a.pursueNext = time + 0.5f + 0.5f * a.phase
     a.pursueHold0 = pursueHold0(a, t)
@@ -623,11 +687,15 @@ internal fun VanillaSim.pursue(a: Agent, time: Float) {
         else -> Float.MAX_VALUE
     }
     val heading = leadBearing(a, t, proj)
-    a.backingOff = false
+    a.backingOff = time < a.backingOffUntil
     a.pursuing = true
+    a.pursuingUntil = time + 0.5f
     mobility(a, time, d > a.pursueHold0 + 500f)
     val cmd = strafeCmd
-    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
+    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    // the heading the flocking AI holds for the jets AI (BasicShipAI.java:373, maneuvers/super.String(), RC7): the lead
+    // bearing, reversed while its retreat flag is up or it is overloaded / venting
+    cmd.jetHeading = if (a.pursueRetreat || a.down()) normalizeAngle(heading + 180f) else heading
     val muchBigger = t.ord() - a.ord() >= 2 && !a.reckless && enemyThreat(a, t, d, time) > 0f
     if (a.pursueRetreat || a.down()) cmd.back = true
     else if (a.pursueFrac != 1f && a.body.speed / max(1f, a.baseLim.maxSpeed) > a.pursueFrac) cmd.decel = true
@@ -945,16 +1013,21 @@ internal fun VanillaSim.inDanger(a: Agent, time: Float): Boolean {
     val over = a.overloadLeft() > 2f || (a.venting() && a.ventLeft() > 2f)
     val vs = vsOf(a)
     threatEval(a, time)
-    val p = vs.primary
+    // the heaviest entry, a fighter's too (_c57.Ò00000)
+    val p = vs.primaryCode
     var d = over || (lowHull && (flux >= 0.8f || !st.shieldUp)) ||
-        (shield && !st.shieldUp && time >= a.safeVentUntil && p >= 0) || (!shield && flux > 0.95f)
-    if (!d || p < 0) return false
+        (shield && !st.shieldUp && time >= a.safeVentUntil && p != -1) || (!shield && flux > 0.95f)
+    if (!d || p == -1) return false
     if (!vs.hasIncoming && !(vs.threatLevel() > 0.05f && !vs.allPassiveA)) return false
     if (def.shield == ShieldKind.FRONT && (def.armor?.rating ?: 0f) <= 50f * a.ord()) return false
     if (a.phased) return false
     // (isReallyPhaseShip: a damper "phase" ship such as the Vanguard is not one; older snapshots: isPhaseShip)
     if ((a.ship.reallyPhaseShip ?: a.ship.isPhaseShip) && flux < 0.85f) return false
     if (!shield && !a.ship.isPhaseShip && !a.strafeRoll) return false
+    if (p < -1) {
+        val f = fighterList[-2 - p]
+        return length(f.body.x - a.body.x, f.body.y - a.body.y) + a.ship.collisionRadius + f.ship.collisionRadius <= vs.fReach[-2 - p]
+    }
     val e = agents[p]
     return dist(a, e) + a.ship.collisionRadius + e.ship.collisionRadius <= vs.reach[p]
 }
@@ -1051,7 +1124,8 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     if (time < a.backOffMinUntil) hold = max(hold, a.backOffMinRange)
     val big = a.ship.hullClass == HullClass.CRUISER || a.ship.hullClass == HullClass.CAPITAL
     val engage = ventHold || (!backOff && !a.down()) || (d >= hold && big)
-    a.backingOff = backingOffFlag(backOff, fluxDisadv, ventHold)
+    if (backingOffFlag(backOff, fluxDisadv, ventHold)) a.backingOffUntil = time + 0.5f
+    a.backingOff = time < a.backingOffUntil
     SimDebug.ship?.let { pre -> if (a.id.startsWith(pre) && ((time / DT).toInt() % 10 == 0)) SimDebug.out(
         "  strafe t+%.1f %s -> %s d %.0f hold %.0f backOff %s (flag %s, flux %.2f hard %.2f thr %.2f, badTarget %s, enemiesBehind %s covers %s fluxDisadv %s inDanger %s) engage %s ventHold %s".format(
         time, a.id.take(8), t.id.take(8), d, hold, backOff, time < a.backOffFlagUntil, a.flux(), a.hard(), thr, a.badTarget,
@@ -1287,7 +1361,7 @@ internal fun VanillaSim.shieldCovers(a: Agent, t: Tgt, time: Float): Boolean {
         val dx = f.body.x - a.body.x; val dy = f.body.y - a.body.y
         if (length(dx, dy) > 3000f) continue
         if (fighterReach(a, fk) + a.ship.collisionRadius + f.ship.collisionRadius + 500f < dT) continue
-        val w = fighterEntry(a, fk)
+        val w = fighterEntry(a, fk, time)
         // a fighter's entry is active when negative ([fighterEntry]); a passive one is skipped
         if (w >= 0f || -w <= best) continue
         val b = angleOf(dx, dy)
@@ -1877,6 +1951,11 @@ private fun VanillaSim.stalled(a: Agent, time: Float, h: Int, t: Tgt?) {
     // deployment backed off for 1-6 s while vanilla's charged in (vv6 seed 6)
     if ((a.info?.deployedFor ?: Float.MAX_VALUE) + time < STAT_HISTORY_FULL) return
     if (a.backingHist.mean(5f) >= 0.01f) return
+    // until its 5 s windows hold the sim's own samples (the prefill holds the captured BACKING_OFF and the range on
+    // its current trend), only renew a BACK_OFF the real ship had at the snapshot: vanilla checks every 0.25-0.75 s, so
+    // a stall without the flag had failed its last check (capture13: of 117 stalls at t+0-0.5 without a captured
+    // BACK_OFF, 104 had no BACK_OFF in reality within 1 s)
+    if (time < STALL_WARMUP && a.info?.flags?.contains("BACK_OFF") != true) return
     val slope = a.nearestHist.slope(5f)
     if (slope <= -2f || slope >= 5f) return
     // the attack module's longest range of any weapon with ammo, missiles included (AttackAIModule.java:1767-1812,
@@ -1889,8 +1968,12 @@ private fun VanillaSim.stalled(a: Agent, time: Float, h: Int, t: Tgt?) {
 /** Seconds from deployment until a ship's statistics hold their 20 samples (one per ~1 s). */
 private const val STAT_HISTORY_FULL = 20f
 
+/** The behaviour module's statistics window: before it passes, the stall check reads the prefill ([stalled]). */
+private const val STALL_WARMUP = 5f
+
+/** Misc.getSizeNum (Misc.java:1333-1349): capital 5, cruiser 3, destroyer 2, else 1. */
 internal fun VanillaSim.sizeNum(e: Agent) = when (e.ship.hullClass) {
-    HullClass.CAPITAL -> 4f; HullClass.CRUISER -> 3f; HullClass.DESTROYER -> 2f; else -> 1f
+    HullClass.CAPITAL -> 5f; HullClass.CRUISER -> 3f; HullClass.DESTROYER -> 2f; else -> 1f
 }
 
 /** Closing speed of [e] on [a] (positive: approaching). */
@@ -2025,7 +2108,14 @@ private fun wingStandoff(a: Agent): Float {
 internal fun VanillaSim.cornerCheese(t: Agent, time: Float): Boolean {
     val until = cornerUntil ?: FloatArray(agents.size) { -1f }.also { u ->
         cornerUntil = u
-        for (a in agents) a.cornerTarget?.let { id -> agents.firstOrNull { it.id == id }?.let { u[it.index] = 1f + roll(a, 0f, 41) } }
+        // (not when a ship of the same side targets it without STANDING_OFF: the behaviour module flags every ship
+        // whose target is marked on its 0.25-0.75 s tick for 1 s, so the mark has lapsed; capture13: 53 of 58 such
+        // ships backed off at t+0-0.5 in the sim and had no BACK_OFF in reality within 1 s)
+        for (a in agents) a.cornerTarget?.let { id ->
+            agents.firstOrNull { it.id == id }?.let { t ->
+                if (cornerMarkHeld(a.owner, t)) u[t.index] = 1f + roll(a, 0f, 41)
+            }
+        }
         cornerNext = 0.5f + 0.4f * cornerRoll(time)
     }
     if (time >= cornerNext) {
@@ -2043,6 +2133,12 @@ internal fun VanillaSim.cornerCheese(t: Agent, time: Float): Boolean {
         }
     }
     return time < until[t.index]
+}
+
+/** No live ship of [owner]'s side whose target as the behaviour module reads it ([friendTarget]) is [t] lacks the captured STANDING_OFF flag. */
+private fun VanillaSim.cornerMarkHeld(owner: Int, t: Agent): Boolean = agents.none { f ->
+    f.owner == owner && alive(f) && !f.ship.isFighter && f.info?.aiRunning != false && friendTarget(f) == t.index &&
+        f.info?.flags?.contains("STANDING_OFF_VS_SHIP_ON_MAP_BORDER") != true
 }
 
 /** A deterministic 0..1 roll for the engine's corner timers. */
