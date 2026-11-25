@@ -336,6 +336,47 @@ private fun threatFadeTests() {
     }
     check(!allPassive(300f), "threat entry: a gun reaching with its projectile's fade is an active threat")
     check(allPassive(0f), "threat entry: without the fade the same gun is out of reach")
+    droneStrikeThreatTests()
+}
+
+private fun droneStrikeThreatTests() {
+    // a Tempest-like enemy 2,000 away: its gun (700) can't reach, its drone strike (threat 8, range 2,250 + radii) can.
+    // Captured only as the shooter's systemThreat (no ship.system), ready in [readyIn] s: an active entry when it's
+    // under 3 s from ready (_c57.java:584-598), else passive
+    fun allPassive(readyIn: Float): Boolean {
+        val gunW = SimWeapon(
+            0f, 0f, 0f, 120f, 360f, 0f, 700f, FireMode.PROJECTILE, 100f, 0f, DamageKind.KINETIC,
+            softFlux = false, chargeUp = 0f, burstSize = 1, burstDelay = 0f, burstDuration = 0f, cooldown = 1f,
+            fluxCost = 50f, phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0, disabledFor = 0f,
+            ammo = -1, maxAmmo = -1, ammoPerSecond = 0f, reloadSize = 0f, speed = 1000f, spread = 2f,
+            conservative = false, noAim = false, missile = null, sustainedDps = 100f, group = 0, aitAutofire = false,
+        )
+        val strike = SystemThreat(readyIn = readyIn, cycle = 1f, uses = Int.MAX_VALUE, damage = 1200f, emp = 0f,
+            kind = DamageKind.ENERGY, range = 2205f, arc = 360f, angle = 0f, speed = 400f, id = "drone_strike")
+        val d = ship("D", owner = 1, hull = HullClass.DESTROYER, radius = 50f, maxSpeed = 0f, accel = 0f, decel = 0f)
+        val e = ship("E", owner = 0, x = 2000f, facing = 180f, hull = HullClass.FRIGATE, radius = 50f, maxSpeed = 0f, accel = 0f, decel = 0f)
+        val vi = VanillaInfo(personality = "steady", recklessMode = false, weapons = listOf(gun(700f)), threatRange = 900f,
+            projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f)
+        val ve = VanillaInfo(personality = "steady", recklessMode = false, weapons = listOf(gun(700f)), threatRange = 900f,
+            projectileSpeed = 800f, automated = false, flags = emptyList(), strength = 10f,
+            sysThreatAmount = 8f, sysThreatRange = 2250f, sysThreatArc = 360f, sysThreatAngle = 0f)
+        val snap = Snapshot(
+            time = 100f, ships = listOf(d, e), params = SimParams(2),
+            targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
+            inputs = DamageInputs(listOf(SimShooter("E", 0, 0f, 0f, 5000f, 200f, 1f, 0f, FloatArray(6) { 1f }, listOf(gunW),
+                systemThreat = strike)),
+                emptyList(), emptyList(),
+                mapOf("D" to motionDef("D", 1, HullClass.DESTROYER, 50f), "E" to motionDef("E", 0, HullClass.FRIGATE, 50f)), DamageRules()),
+            cat = emptySet(), vanilla = mapOf("D" to vi, "E" to ve),
+        )
+        val sim = VanillaSim(snap)
+        sim.run()
+        val a = sim.agents.first { it.id == "D" }
+        with(sim) { vsOf(a).nextThreat = 0f; threatEval(a, 0f) }
+        return with(sim) { vsOf(a).allPassiveA }
+    }
+    check(!allPassive(0f), "threat entry: a ready drone strike (systemThreat only) in its range is an active threat")
+    check(allPassive(5f), "threat entry: a drone strike 5 s from ready isn't")
 }
 
 private fun fighterScanTests() {
