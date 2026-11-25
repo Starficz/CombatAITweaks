@@ -499,6 +499,7 @@ object SnapshotCodec {
         w.key("barrelIndex"); w.int(x.barrelIndex)
         w.key("fuseRange"); w.num(x.fuseRange)
         w.key("fuseRadius"); w.num(x.fuseRadius)
+        w.key("specFluxPerDam"); w.num(x.specFluxPerDam)
         w.endObj()
     }
 
@@ -581,6 +582,7 @@ object SnapshotCodec {
         barrelIndex = if (o.has("barrelIndex")) o.i("barrelIndex") else -1,
         fuseRange = if (o.has("fuseRange")) o.f("fuseRange") else 0f,
         fuseRadius = if (o.has("fuseRadius")) o.f("fuseRadius") else 0f,
+        specFluxPerDam = if (o.has("specFluxPerDam")) o.f("specFluxPerDam") else -1f,
     )
 
     fun encWeaponBoost(w: JsonW, x: WeaponBoost) {
