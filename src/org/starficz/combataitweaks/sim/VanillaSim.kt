@@ -1173,7 +1173,13 @@ class VanillaSim(
                     val ax = shotX[c]; val ay = shotY[c]
                     val t = if (len2 <= 1e-6f) 0f else (((ax - x0) * dx + (ay - y0) * dy) / len2).coerceIn(0f, 1f)
                     val qx = x0 + dx * t - ax; val qy = y0 + dy * t - ay
-                    if (qx * qx + qy * qy <= r * r && t < best) { best = t; hitBy = agents[shotCand[c]] }
+                    if (qx * qx + qy * qy <= r * r && t < best) {
+                        // the hull, not its shield circle, unless the shield is up and covers that side (effRadius
+                        // less its +10 aim margin): the weapons lane's hit shape for shots already in flight
+                        val sk = sinkAt[shotCand[c]]
+                        if (sk != null) { val er = sk.effRadius(ax + qx, ay + qy, i, true) - 10f; if (qx * qx + qy * qy > er * er) continue }
+                        best = t; hitBy = agents[shotCand[c]]
+                    }
                 }
                 st[2] -= DT
                 if (hitBy != null) {
