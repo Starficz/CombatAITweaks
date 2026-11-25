@@ -500,6 +500,17 @@ internal fun VanillaSim.resumeManeuver(a: Agent) {
     if (inf.maneuverDuration <= 0f || inf.maneuverElapsed < 0f) return
     val kind = capturedManeuverKind(inf.maneuver) ?: return
     val simKind = simManeuverKind(a)
+    // a captured explore with time left goes on whatever the sim would pick (BasicShipAI picks only when the queue's
+    // maneuver ends, maneuvers/I.java:104-108, RC7; capture13: a Brawler exploring 1.6 s more, the sim pursued at once):
+    // along the way it moves (its heading was fixed at its start), or faces when slow
+    if (inf.maneuver == "ExploreManeuver" && simKind != 'm') {
+        val h = if (a.body.speed < 10f) a.body.facing else angleOf(a.body.vx, a.body.vy)
+        val r = Math.toRadians(h.toDouble())
+        setMoveTo(a, a.body.x + cos(r).toFloat() * EXPLORE_REACH, a.body.y + sin(r).toFloat() * EXPLORE_REACH, 0f)
+        a.pursuingUntil = a.capturedFlagLeft("PURSUING", 0.5f); a.pursuing = a.pursuingUntil > 0f
+        a.maneuverLeft = max(0f, inf.maneuverDuration - inf.maneuverElapsed) * a.tm()
+        return
+    }
     if (simKind != kind) {
         // the strafe and the pursuit on the same target swap: the captured one goes on (the strafe at the range its
         // MANEUVER_RANGE_FROM_TARGET flag held, less the radii; the pursuit at full speed)
