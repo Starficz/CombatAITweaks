@@ -1246,6 +1246,8 @@ class VanillaSim(
                 for (k in mf until ms.hits.size) q += ms.hits[k]
                 missileConsumed[sk] = ms.hits.size
             }
+            // flares fly and offer themselves to the hostile PD ([stepFlares])
+            stepFlares(i, pdFleetBySide)
             // point defense's shots and beam ticks meet the missiles (lost from their next step)
             pdSweep?.step(i)
             // hostile missiles that meet destroy each other (lost from their next step)

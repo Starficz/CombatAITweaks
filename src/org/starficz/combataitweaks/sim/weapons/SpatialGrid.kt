@@ -143,7 +143,7 @@ internal class PdFleet(list: List<PdFire>) {
     fun engage(
         existing: ArrayList<PdFire.Track>?,
         i: Int, x: Float, y: Float, vx: Float, vy: Float, ax: Float, ay: Float,
-        hp: Float, radius: Float,
+        hp: Float, radius: Float, flare: Boolean = false,
     ): ArrayList<PdFire.Track>? {
         beforeStep(i)
         var list = existing
@@ -153,7 +153,7 @@ internal class PdFleet(list: List<PdFire>) {
             val gx = activeX[s]; val gy = activeY[s]
             val dx = x - gx; val dy = y - gy
             val r = activeR[s] + radius
-            if (dx * dx + dy * dy <= r * r) {
+            if (dx * dx + dy * dy <= r * r && (!flare || (isStepwise[activeDef[s]] && !defenders[activeDef[s]].ignoresFlares))) {
                 val j = activeDef[s]
                 var tr: PdFire.Track? = null
                 if (list != null) {
@@ -165,7 +165,7 @@ internal class PdFleet(list: List<PdFire>) {
                 if (tr == null) {
                     tr = defenders[j].track(hp, radius)
                     if (tr != null) {
-                        tr.defIndex = j
+                        tr.defIndex = j; tr.flare = flare
                         if (list == null) list = ArrayList(2)
                         list.add(tr)
                     }

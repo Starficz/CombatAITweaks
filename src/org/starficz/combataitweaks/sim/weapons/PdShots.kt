@@ -34,21 +34,33 @@ class PdShots internal constructor() {
     var fadeAt = FloatArray(16)
     /** Its weapon's id (the audit's killer). */
     var who = arrayOfNulls<String>(16)
+    /**
+     * Its collision segment's length behind its point, along its flight ([PdGeom.sweptContact]; 0: a point). A
+     * MovingRay (BALLISTIC_AS_BEAM: the vulcan's, the machine guns') collides as the segment from its tail to its head
+     * (MovingRay.java: rayExtender's from / to), the tail held at the muzzle until the ray is maxPulseLength long
+     * (max(length, 1.5 frames of flight)); a BallisticProjectile as its bounds segment, max(min(0.75 length, 2.5 width),
+     * 3 frames at 30 fps) behind its point (BallisticProjectile.java:95-106, RC7). Either way no longer than it has flown.
+     */
+    var tail = FloatArray(16)
 
     /** The PD weapons firing here (their pending candidates resolve before each sweep). */
     val fires = ArrayList<PdFire>()
+
+    /** The run's flares: PD candidates and targets like missiles ([FlareField], [stepFlares]). */
+    val flares = FlareField()
 
     /** Damage type -> armor mult (the field's: [ShotField.armorMult]). */
     var armorMult: FloatArray = DamageRules().armorMult
 
     fun add(x0: Float, y0: Float, vx0: Float, vy0: Float, from: Float, until: Float, dmg: Float, k: Int,
-            own: Int, source: Int, fuseRange: Float, blastRadius: Float, weapon: String?, fadeFrom: Float = until) {
+            own: Int, source: Int, fuseRange: Float, blastRadius: Float, weapon: String?, fadeFrom: Float = until,
+            tailLength: Float = 0f) {
         if (until <= from) return
         if (n == x.size) grow()
         val j = n++
         x[j] = x0; y[j] = y0; vx[j] = vx0; vy[j] = vy0; t0[j] = from; tEnd[j] = until; fadeAt[j] = min(fadeFrom, until)
         damage[j] = dmg; armorDmg[j] = dmg * armorMult[k]; kind[j] = k; owner[j] = own; src[j] = source
-        fuse[j] = fuseRange; blast[j] = blastRadius; who[j] = weapon
+        fuse[j] = fuseRange; blast[j] = blastRadius; who[j] = weapon; tail[j] = tailLength
     }
 
     private fun grow() {
@@ -56,6 +68,7 @@ class PdShots internal constructor() {
         x = x.copyOf(c); y = y.copyOf(c); vx = vx.copyOf(c); vy = vy.copyOf(c); t0 = t0.copyOf(c); tEnd = tEnd.copyOf(c)
         damage = damage.copyOf(c); armorDmg = armorDmg.copyOf(c); kind = kind.copyOf(c); owner = owner.copyOf(c)
         src = src.copyOf(c); fuse = fuse.copyOf(c); blast = blast.copyOf(c); who = who.copyOf(c); fadeAt = fadeAt.copyOf(c)
+        tail = tail.copyOf(c)
     }
 
     /** Shot [j]'s damage if it hits at time [t]: full until it fades, then (1 - fade)^2. */
@@ -75,7 +88,7 @@ class PdShots internal constructor() {
             if (k != l) {
                 x[k] = x[l]; y[k] = y[l]; vx[k] = vx[l]; vy[k] = vy[l]; t0[k] = t0[l]; tEnd[k] = tEnd[l]
                 damage[k] = damage[l]; armorDmg[k] = armorDmg[l]; kind[k] = kind[l]; owner[k] = owner[l]; src[k] = src[l]
-                fuse[k] = fuse[l]; blast[k] = blast[l]; who[k] = who[l]; fadeAt[k] = fadeAt[l]
+                fuse[k] = fuse[l]; blast[k] = blast[l]; who[k] = who[l]; fadeAt[k] = fadeAt[l]; tail[k] = tail[l]
             }
             who[l] = null
             n = l
@@ -101,7 +114,7 @@ class PdShots internal constructor() {
         nb++
     }
 
-    fun clear() { n = 0; nb = 0; java.util.Arrays.fill(who, null); java.util.Arrays.fill(bwho, null) }
+    fun clear() { n = 0; nb = 0; java.util.Arrays.fill(who, null); java.util.Arrays.fill(bwho, null); flares.clear() }
 }
 
 /**
@@ -121,7 +134,7 @@ internal class PdTargets {
     var maxV = 0f
 
     fun add(px: Float, py: Float, pvx: Float, pvy: Float, facing: Float, radius: Float, halfL: Float, halfW: Float,
-            own: Int, hpLeft: Float, s: MissileSim, idx: Int) {
+            own: Int, hpLeft: Float, s: MissileSim?, idx: Int) {
         if (n == x.size) {
             val c = n * 2
             x = x.copyOf(c); y = y.copyOf(c); vx = vx.copyOf(c); vy = vy.copyOf(c); cos = cos.copyOf(c); sin = sin.copyOf(c)
@@ -137,7 +150,34 @@ internal class PdTargets {
         n++
     }
 
+    /** A live flare ([FlareField] index [idx]): a circle, its sim null. */
+    fun addFlare(px: Float, py: Float, pvx: Float, pvy: Float, radius: Float, own: Int, hpLeft: Float, idx: Int) {
+        add(px, py, pvx, pvy, 0f, radius, 0f, 0f, own, hpLeft, null, idx)
+    }
+
     fun clear() { n = 0; maxV = 0f; grid.clear(); java.util.Arrays.fill(sim, null) }
+}
+
+/**
+ * A shot's collision segment behind its point ([PdShots.tail]). The weapons whose .proj spawns BALLISTIC_AS_BEAM (a
+ * MovingRay; the .wpn projectileSpecId -> its .proj spawnType, RC7) collide from the ray's tail to its
+ * head: maxPulseLength = max(length, 1.5 frames of flight at 60 fps) (MovingRay's constructor); every other
+ * projectile as its bounds segment, max(min(0.75 length, 2.5 width), speed x 3 / 30) behind its point
+ * (BallisticProjectile.java:95-106). The snapshot has the projectile's length and width but not its spawn type.
+ */
+object ShotTail {
+    val RAY_WEAPONS = setOf("amblaster", "autopulse", "cryoblaster", "cryoflux", "disintegrator", "gauss", "gigacannon",
+        "heavy_mass_driver", "heavyblaster", "heavymg", "hveldriver", "ioncannon", "ioncannon_fighter", "ionpulser",
+        "irpulse", "irpulse_fighter", "kineticblaster", "light_mass_driver", "lightdualmg", "lightmg", "miningblaster",
+        "minipulser", "mjolnir", "neoferric_quadcoil", "pseudoparticle_jet", "pulselaser", "railgun", "rift_lightning",
+        "shredder", "tpc", "voidblaster", "vpdriver", "vulcan")
+
+    /** The segment length of weapon [weaponId]'s shots at [speed] with its projectile [length] and [width] (0: unknown). */
+    fun of(weaponId: String?, speed: Float, length: Float, width: Float): Float {
+        if (speed <= 0f) return 0f
+        return if (weaponId != null && weaponId in RAY_WEAPONS) max(length, 1.5f * speed / 60f)
+        else max(min(0.75f * length, 2.5f * width), speed * 3f / 30f)
+    }
 }
 
 /** Pure collision geometry of per-shot point defense. */
@@ -190,6 +230,88 @@ object PdGeom {
         best = min(best, segCross(ax, ay, bx, by, hl, hw, -hl, 0f))
         best = min(best, segCross(ax, ay, bx, by, hl, -hw, -hl, 0f))
         return if (best <= 1f) best * dt else -1f
+    }
+
+    /**
+     * [contact] for a shot that collides as a segment [len] long trailing its point along the unit ([ux], [uy]) (its
+     * flight direction): the first time in [0, [dt]] the segment, moving at ([qx], [qy]) relative to the missile, meets
+     * its triangle or circle; -1: it doesn't. In the missile's frame the segment sweeps a parallelogram, which also
+     * covers missiles crossing behind the point (a fast missile crossing a vulcan ray's 30 su). The time is found by
+     * bisection on the swept share (to dt / 64).
+     */
+    fun sweptContact(px: Float, py: Float, qx: Float, qy: Float, dt: Float, ux: Float, uy: Float, len: Float,
+                     c: Float, s: Float, radius: Float, hl: Float, hw: Float): Float {
+        if (len < 0.5f) return contact(px, py, qx, qy, dt, c, s, radius, hl, hw)
+        // quick reject: the swept region's box against the reach circle's
+        val rr = reach(radius, hl, hw)
+        val ex = px + qx * dt; val ey = py + qy * dt
+        val minX = min(px, ex) - max(0f, ux * len); val maxX = max(px, ex) - min(0f, ux * len)
+        val minY = min(py, ey) - max(0f, uy * len); val maxY = max(py, ey) - min(0f, uy * len)
+        if (minX > rr || maxX < -rr || minY > rr || maxY < -rr) return -1f
+        val lx = ux * len; val ly = uy * len
+        if (!sweptMeets(px, py, qx * dt, qy * dt, lx, ly, c, s, radius, hl, hw)) return -1f
+        if (sweptMeets(px, py, 0f, 0f, lx, ly, c, s, radius, hl, hw)) return 0f
+        var lo = 0f; var hi = 1f
+        repeat(6) {
+            val m = 0.5f * (lo + hi)
+            if (sweptMeets(px, py, qx * dt * m, qy * dt * m, lx, ly, c, s, radius, hl, hw)) hi = m else lo = m
+        }
+        return hi * dt
+    }
+
+    /**
+     * Whether the parallelogram P, P + Q, P + Q - U, P - U (relative to the missile's centre) meets the missile: its
+     * triangle (facing ([c], [s]), [hl], [hw]; separating axes) or, with [hl] 0, its circle of [radius].
+     */
+    internal fun sweptMeets(px: Float, py: Float, qx: Float, qy: Float, ux: Float, uy: Float, c: Float, s: Float,
+                            radius: Float, hl: Float, hw: Float): Boolean {
+        val qL = qx * qx + qy * qy; val uL = ux * ux + uy * uy
+        if (hl <= 0f) {
+            // the circle: the origin inside, or within its radius of an edge
+            if (qL > 1e-9f && uL > 1e-9f) {
+                val d1 = cross(qx, qy, -px, -py); val d2 = cross(-ux, -uy, -(px + qx), -(py + qy))
+                val d3 = cross(-qx, -qy, -(px + qx - ux), -(py + qy - uy)); val d4 = cross(ux, uy, -(px - ux), -(py - uy))
+                if ((d1 >= 0f && d2 >= 0f && d3 >= 0f && d4 >= 0f) || (d1 <= 0f && d2 <= 0f && d3 <= 0f && d4 <= 0f)) return true
+            }
+            val r2 = radius * radius
+            return segDist2(px, py, px + qx, py + qy) <= r2 || segDist2(px, py, px - ux, py - uy) <= r2 ||
+                segDist2(px + qx, py + qy, px + qx - ux, py + qy - uy) <= r2 ||
+                segDist2(px - ux, py - uy, px + qx - ux, py + qy - uy) <= r2
+        }
+        // into the triangle's frame (x along its facing)
+        val ax = px * c + py * s; val ay = -px * s + py * c
+        val bqx = qx * c + qy * s; val bqy = -qx * s + qy * c
+        val bux = ux * c + uy * s; val buy = -ux * s + uy * c
+        val x0 = ax; val y0 = ay; val x1 = ax + bqx; val y1 = ay + bqy
+        val x2 = ax + bqx - bux; val y2 = ay + bqy - buy; val x3 = ax - bux; val y3 = ay - buy
+        // the triangle's edge normals, then the parallelogram's
+        if (separates(1f, 0f, x0, y0, x1, y1, x2, y2, x3, y3, hl, hw)) return false
+        if (separates(hw, 2f * hl, x0, y0, x1, y1, x2, y2, x3, y3, hl, hw)) return false
+        if (separates(-hw, 2f * hl, x0, y0, x1, y1, x2, y2, x3, y3, hl, hw)) return false
+        if (qL > 1e-9f && separates(-bqy, bqx, x0, y0, x1, y1, x2, y2, x3, y3, hl, hw)) return false
+        if (uL > 1e-9f && separates(-buy, bux, x0, y0, x1, y1, x2, y2, x3, y3, hl, hw)) return false
+        return true
+    }
+
+    private fun cross(ax: Float, ay: Float, bx: Float, by: Float): Float = ax * by - ay * bx
+
+    /** The squared distance from the origin to the segment (ax, ay)-(bx, by). */
+    private fun segDist2(ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val dx = bx - ax; val dy = by - ay
+        val l2 = dx * dx + dy * dy
+        val t = if (l2 < 1e-9f) 0f else (-(ax * dx + ay * dy) / l2).coerceIn(0f, 1f)
+        val x = ax + dx * t; val y = ay + dy * t
+        return x * x + y * y
+    }
+
+    /** Whether axis ([nx], [ny]) separates the 4 points from the triangle (hl, hw), (hl, -hw), (-hl, 0). */
+    private fun separates(nx: Float, ny: Float, x0: Float, y0: Float, x1: Float, y1: Float, x2: Float, y2: Float,
+                          x3: Float, y3: Float, hl: Float, hw: Float): Boolean {
+        val t0 = nx * hl + ny * hw; val t1 = nx * hl - ny * hw; val t2 = -nx * hl
+        val tMin = min(t0, min(t1, t2)); val tMax = max(t0, max(t1, t2))
+        val p0 = nx * x0 + ny * y0; val p1 = nx * x1 + ny * y1; val p2 = nx * x2 + ny * y2; val p3 = nx * x3 + ny * y3
+        val pMin = min(min(p0, p1), min(p2, p3)); val pMax = max(max(p0, p1), max(p2, p3))
+        return pMax < tMin || pMin > tMax
     }
 
     /** Whether (x, y) lies in the triangle (hl, hw), (hl, -hw), (-hl, 0). */
@@ -270,6 +392,7 @@ internal class PdSweep(
         tg.clear()
         for (s in sims) if (s.hasLive()) s.pdTargets(tg, bounds)
         val te = (i + 1) * DT
+        if (shots.flares.n > 0) shots.flares.pdTargets(tg, te)
         if (tg.n > 0) {
             val ts = i * DT
             for (j in 0 until shots.n) projectile(j, ts, te, i)
@@ -287,14 +410,19 @@ internal class PdSweep(
         val sx = sh.x[j] + vx * (a - sh.t0[j]); val sy = sh.y[j] + vy * (a - sh.t0[j])
         val ex = sx + vx * (b - a); val ey = sy + vy * (b - a)
         val own = sh.owner[j]; val fuse = sh.fuse[j]; val dt = b - a
+        // its collision segment behind its point at the step's end (no longer than it has flown), along its flight
+        val spd = sqrt(vx * vx + vy * vy)
+        val len = if (sh.tail[j] <= 0f || spd < 1e-3f) 0f else min(sh.tail[j], spd * (b - sh.t0[j]))
+        val ux = if (len <= 0f) 0f else vx / spd; val uy = if (len <= 0f) 0f else vy / spd
         var best = Float.MAX_VALUE; var bestM = -1; var fused = false
-        tg.grid.forEachNear(min(sx, ex), min(sy, ey), max(sx, ex), max(sy, ey), fuse + tg.maxV * (te - a)) { m ->
+        tg.grid.forEachNear(min(sx, ex), min(sy, ey), max(sx, ex), max(sy, ey), fuse + len + tg.maxV * (te - a)) { m ->
             if (tg.owner[m] != own && tg.hp[m] > 0f) {
                 // the missile at time a, flying straight to where it is at the step's end
                 val back = te - a
                 val px = sx - (tg.x[m] - tg.vx[m] * back); val py = sy - (tg.y[m] - tg.vy[m] * back)
                 val qx = vx - tg.vx[m]; val qy = vy - tg.vy[m]
-                val tc = PdGeom.contact(px, py, qx, qy, dt, tg.cos[m], tg.sin[m], tg.r[m], tg.hl[m], tg.hw[m])
+                val tc = if (len <= 0f) PdGeom.contact(px, py, qx, qy, dt, tg.cos[m], tg.sin[m], tg.r[m], tg.hl[m], tg.hw[m])
+                    else PdGeom.sweptContact(px, py, qx, qy, dt, ux, uy, len, tg.cos[m], tg.sin[m], tg.r[m], tg.hl[m], tg.hw[m])
                 if (tc >= 0f && tc < best) { best = tc; bestM = m; fused = false }
                 if (fuse > 0f) {
                     PdGeom.closest(px, py, qx, qy, dt, cl)
@@ -345,7 +473,8 @@ internal class PdSweep(
     }
 
     private fun hit(m: Int, d: Float, who: String?, i: Int) {
-        tg.sim[m]!!.pdHit(tg.k[m], i + 1, d, who)
+        val s = tg.sim[m]
+        if (s != null) s.pdHit(tg.k[m], i + 1, d, who) else shots.flares.hit(tg.k[m], d)
         tg.hp[m] -= d
     }
 }
