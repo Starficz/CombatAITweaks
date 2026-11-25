@@ -120,6 +120,8 @@ class Volley(
     private val ineligible = BooleanArray(weapons.size)
     private var manualSet: IntArray? = null
     private var eligibleAt = -1
+    private val hasAmmoWeapon = weapons.any { it.ammo >= 0 }
+    private var lastAmmoSig = Int.MIN_VALUE
     /** Weapon [k]'s cooldown left and ammo now (the attack module's candidate test). */
     fun cooldownLeft(k: Int): Float = gunnery.cooldownLeft(k)
     fun ammoLeft(k: Int): Int = gunnery.ammoLeft(k)
@@ -178,10 +180,10 @@ class Volley(
     private val merged = BooleanArray(weapons.size)
     private val inBurst = BooleanArray(weapons.size)
 
-    fun step(i: Int, gate: FluxGate) {
+    fun step(i: Int, gate: FluxGate, stepSpan: Int = 1) {
         retarget(i, aimPending); aimPending = false
         gunnery.shipSink = if (shipTarget >= 0) targets[shipTarget] else null
-        if (discipline != null && i % FireDiscipline.EVERY_STEPS == 0) {
+        if (discipline != null && i % FireDiscipline.EVERY_STEPS < stepSpan) {
             val t = if (shipTarget >= 0) targets[shipTarget].target.hullClass else null
             for (k in weapons.indices) inBurst[k] = if (discipline.fighter) gunnery.firing(k) else gunnery.inBurst(k)
             if (discipline.vanillaRule) eligibility(i)
@@ -194,7 +196,7 @@ class Volley(
         val b = blocked
         var anyHulk = false
         for (k in weapons.indices) if (hulkBlocked[k]) { anyHulk = true; break }
-        if (h == null && f == null && b == null && !anyHulk) gunnery.step(i, gate, sinkOf, enabled)
+        if (h == null && f == null && b == null && !anyHulk) gunnery.stepDirect(i, gate, current, targets, enabled, null, stepSpan)
         else {
             val aim = aimAt
             for (k in weapons.indices) {
@@ -208,7 +210,7 @@ class Volley(
                 val lineBlocked = (b != null && current[k] >= 0 && b[current[k]] && w.friendlyFire) || hulkBlocked[k]
                 merged[k] = (f != null && f[k] && !lineBlocked) || ((enabled?.get(k) ?: true) && !(h != null && h[k]) && !lineBlocked)
             }
-            gunnery.step(i, gate, sinkOf, merged, f)
+            gunnery.stepDirect(i, gate, current, targets, merged, f, stepSpan)
         }
     }
 
@@ -217,26 +219,68 @@ class Volley(
     /** Per weapon: the slot's size class for the interval: 0.25 small or PD, 0.5 medium, 1 large (private.java:50-58). */
     private val pickMult = FloatArray(weapons.size) { k ->
         val w = weapons[k]
-        if (w.pd || w.size <= 1) 0.25f else if (w.size == 2) 0.5f else 1f
+        if (w.pd || w.size <= 1) 0.5f else if (w.size == 2) 0.5f else 1f
     }
     private val seed = shooter.shipId.hashCode()
     // per target, this retarget pass: the effective radius from the shooter (stamped by step)
     private var fightersOnly = false
     private var mountCos = 1f
     private var mountSin = 0f
-    private val isFighter = BooleanArray(targets.size) { targets[it].target.hullClass == HullClass.FIGHTER }
-    private val allTargets = IntArray(targets.size) { it }
-    private val shipTargets: IntArray
-    private val fighterTargets: IntArray
+    /** Per weapon: never targets fighters in vanilla [fits] (STRIKE without PD/ANTI_FTR, or ammo missile without noAim/PD/ANTI_FTR). */
+    private val skipFighters = BooleanArray(weapons.size) { k ->
+        val w = weapons[k]
+        !w.pd && !w.antiFighter && (w.strike || (w.missile != null && w.ammo >= 0 && !w.noAim))
+    }
+    /** Exact upper bound from ship centre to target centre (minus hitRadius) for any weapon on this ship in vanilla [fits]. */
+    private val nearBound: Float
     init {
-        var nShip = 0
-        for (t in targets.indices) if (!isFighter[t]) nShip++
-        val ships = IntArray(nShip)
-        val ftrs = IntArray(targets.size - nShip)
-        var si = 0; var fi = 0
-        for (t in targets.indices) if (isFighter[t]) ftrs[fi++] = t else ships[si++] = t
-        shipTargets = ships
-        fighterTargets = ftrs
+        var maxMount = 0f
+        var maxRng = shooter.maxRange
+        for (k in weapons.indices) {
+            val w = weapons[k]
+            val mr = sqrt(w.mountX * w.mountX + w.mountY * w.mountY)
+            if (mr > maxMount) maxMount = mr
+            val b = w.boost?.range ?: 1f
+            val r = if (b > 1f) w.range * b else w.range
+            if (r > maxRng) maxRng = r
+        }
+        nearBound = maxRng + maxMount + 11f
+    }
+    private var nearBuilt = false
+    private var nearAll: IntArray? = null
+    private var nearShips: IntArray? = null
+    private var nearFighters: IntArray? = null
+    private var nearAllN = 0
+    private var nearShipsN = 0
+    private var nearFightersN = 0
+
+    private fun buildNear(sx: Float, sy: Float) {
+        nearBuilt = true
+        val n = targets.size
+        var all = nearAll
+        if (all == null) {
+            all = IntArray(n)
+            nearAll = all
+            nearShips = IntArray(pass.shipTargets.size)
+            nearFighters = IntArray(pass.fighterTargets.size)
+        }
+        val ships = nearShips!!
+        val ftrs = nearFighters!!
+        val isF = pass.isFighter
+        val px = pass.x; val py = pass.y; val ph = pass.hit
+        val live = pass.liveAll; val liveN = pass.liveAllN
+        val bound = nearBound
+        var na = 0; var ns = 0; var nf = 0
+        for (li in 0 until liveN) {
+            val t = live[li]
+            val dx = px[t] - sx; val dy = py[t] - sy
+            val r = bound + ph[t]
+            if (dx * dx + dy * dy <= r * r) {
+                all[na++] = t
+                if (isF[t]) ftrs[nf++] = t else ships[ns++] = t
+            }
+        }
+        nearAllN = na; nearShipsN = ns; nearFightersN = nf
     }
 
     /**
@@ -259,13 +303,16 @@ class Volley(
         mountCos = kotlin.math.cos(sf * DEG_TO_RAD); mountSin = kotlin.math.sin(sf * DEG_TO_RAD)
         // nothing within any weapon's reach: every pick comes out empty (exact cull: early break)
         var anyNear = false
+        nearBuilt = false
         val reach = if (aitTargets) shooter.maxRange * 1.5f + 400f else shooter.maxRange + 200f
         pass.at(i)
         val px = pass.x; val py = pass.y; val ph = pass.hit
-        for (t in targets.indices) {
+        val live = pass.liveAll; val liveN = pass.liveAllN
+        for (li in 0 until liveN) {
+            val t = live[li]
             val dx = px[t] - sx; val dy = py[t] - sy
             val r = reach + ph[t]
-            if (dx * dx + dy * dy <= r * r && !targets[t].gone) { anyNear = true; break }
+            if (dx * dx + dy * dy <= r * r) { anyNear = true; break }
         }
         val aim = aimAt
         for (k in weapons.indices) {
@@ -285,7 +332,7 @@ class Volley(
             if (ait) {
                 nextPick[k] = i + max(1, kotlin.math.round((0.25f + 0.25f * r) / DT).toInt())
             } else {
-                val secs = if (current[k] >= 0) (0.5f + 0.5f * r) * pickMult[k] else 0.05f + 0.05f * r
+                val secs = if (current[k] >= 0) (0.5f + 0.5f * r) * pickMult[k] else 0.20f + 0.10f * r
                 nextPick[k] = i + max(1, kotlin.math.round(secs / DT).toInt())
             }
         }
@@ -311,29 +358,39 @@ class Volley(
         val tx = t.targetTimeline.x[i] - mx; val ty = t.targetTimeline.y[i] - my
         val dT = sqrt(tx * tx + ty * ty)
         if (dT < 1f) return false
+        val t2r = dT - t.target.collisionRadius - t.target.collisionRadius
+        val hsSinks = hs.sinks; val hsX = hs.x; val hsY = hs.y; val hsR = hs.r
         for (q in 0 until hs.count) {
-            val hk = hs.sinks[q] ?: continue
+            val hk = hsSinks[q] ?: continue
             if (hk === t) continue
-            val r = hk.target.collisionRadius
-            val hx = hk.targetTimeline.x[i] - mx; val hy = hk.targetTimeline.y[i] - my
-            val along = (hx * tx + hy * ty) / dT
-            if (along <= 0f) continue
-            val dH = sqrt(hx * hx + hy * hy)
-            if (dH > dT + r) continue
-            val off = abs(hx * ty - hy * tx) / dT
-            if (off < 0.8f * r && dH - 0.8f * r < dT - t.target.collisionRadius - t.target.collisionRadius) return true
+            val hx = hsX[q] - mx; val hy = hsY[q] - my
+            if (hx * tx + hy * ty <= 0f) continue
+            val r = hsR[q]
+            val lim = dT + r
+            val dH2 = hx * hx + hy * hy
+            if (dH2 > lim * lim) continue
+            val r08 = 0.8f * r
+            val cross = abs(hx * ty - hy * tx)
+            if (cross > r08 * dT * 1.0001f) continue
+            val dH = sqrt(dH2)
+            if (dH > lim) continue
+            if (cross / dT < r08 && dH - r08 < t2r) return true
         }
         // the hulks already on the field at the capture (where they are this step)
         val ex = hs.extX; val ey = hs.extY; val er = hs.extR
         for (q in 0 until hs.extN) {
-            val r = er[q]
             val hx = ex[q] - mx; val hy = ey[q] - my
-            val along = (hx * tx + hy * ty) / dT
-            if (along <= 0f) continue
-            val dH = sqrt(hx * hx + hy * hy)
-            if (dH > dT + r) continue
-            val off = abs(hx * ty - hy * tx) / dT
-            if (off < 0.8f * r && dH - 0.8f * r < dT - t.target.collisionRadius - t.target.collisionRadius) return true
+            if (hx * tx + hy * ty <= 0f) continue
+            val r = er[q]
+            val lim = dT + r
+            val dH2 = hx * hx + hy * hy
+            if (dH2 > lim * lim) continue
+            val r08 = 0.8f * r
+            val cross = abs(hx * ty - hy * tx)
+            if (cross > r08 * dT * 1.0001f) continue
+            val dH = sqrt(dH2)
+            if (dH > lim) continue
+            if (cross / dT < r08 && dH - r08 < t2r) return true
         }
         return false
     }
@@ -347,6 +404,25 @@ class Volley(
      */
     private fun eligibility(i: Int) {
         if (i < eligibleAt) return
+        if (manualSet != null) {
+            if (!hasAmmoWeapon) { eligibleAt = Int.MAX_VALUE; return }
+            var sig = 1
+            for (k in weapons.indices) {
+                val a = gunnery.ammoLeft(k)
+                val bucket = if (a < 0) 3 else if (a == 0) 0 else if (a <= 20) 1 else 2
+                sig = sig * 31 + bucket
+            }
+            if (sig == lastAmmoSig) { eligibleAt = i + FireDiscipline.EVERY_STEPS; return }
+            lastAmmoSig = sig
+        } else if (hasAmmoWeapon) {
+            var sig = 1
+            for (k in weapons.indices) {
+                val a = gunnery.ammoLeft(k)
+                val bucket = if (a < 0) 3 else if (a == 0) 0 else if (a <= 20) 1 else 2
+                sig = sig * 31 + bucket
+            }
+            lastAmmoSig = sig
+        }
         eligibleAt = i + FireDiscipline.EVERY_STEPS
         var changed = manualSet == null
         for (g0 in weapons.indices) {
@@ -445,13 +521,19 @@ class Volley(
         val my = sy + w.mountX * mountSin + w.mountY * mountCos
         val rng = gunnery.range(k)
         val px = pass.x; val py = pass.y; val ph = pass.hit
-        val list = if (fightersOnly) fighterTargets else allTargets
-        for (li in list.indices) {
+        if (!nearBuilt) buildNear(sx, sy)
+        val list: IntArray
+        val listN: Int
+        if (fightersOnly) { list = nearFighters!!; listN = nearFightersN }
+        else if (skipFighters[k]) { list = nearShips!!; listN = nearShipsN }
+        else { list = nearAll!!; listN = nearAllN }
+        for (li in 0 until listN) {
             val t = list[li]
             val cdx = px[t] - mx; val cdy = py[t] - my
             val far = rng + ph[t] + 10f
-            if (cdx * cdx + cdy * cdy > far * far) continue
-            val bearing = fits(k, t, i, sx, sy, sf)
+            val d2 = cdx * cdx + cdy * cdy
+            if (d2 > far * far) continue
+            val bearing = fitsDirect(k, t, i, sx, sy, sf, mx, my, rng, cdx, cdy, d2)
             if (bearing < 0f) continue
             val unblocked = !lessVsShieldsBlocked(k, t, i, sx, sy)
             val turn = abs(shortestRotation(gunnery.angle(k), bearing - 360f))
@@ -473,6 +555,22 @@ class Volley(
         val w = weapons[k]
         val t = targets[ti]
         if (t.gone) return -1f
+        val tx = t.targetTimeline.x[i]; val ty = t.targetTimeline.y[i]
+        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
+        val my = sy + w.mountX * mountSin + w.mountY * mountCos
+        val cdx = tx - mx; val cdy = ty - my
+        val rng = gunnery.range(k)
+        val far = rng + t.target.hitRadius + 10f
+        val d2 = cdx * cdx + cdy * cdy
+        if (d2 > far * far) return -1f
+        return fitsDirect(k, ti, i, sx, sy, sf, mx, my, rng, cdx, cdy, d2)
+    }
+
+    private fun fitsDirect(k: Int, ti: Int, i: Int, sx: Float, sy: Float, sf: Float,
+                           mx: Float, my: Float, rng: Float, cdx: Float, cdy: Float, d2: Float): Float {
+        val w = weapons[k]
+        val t = targets[ti]
+        if (t.gone) return -1f
         if (w.strike && !w.vsFrigates && t.target.hullClass == HullClass.FRIGATE) return -1f
         // fighters (gunnery.md §5): not for STRIKE weapons (unless PD), nor ammo-limited missiles (unless they don't aim
         // or are PD)
@@ -480,17 +578,10 @@ class Volley(
             if (w.strike && !w.pd && !w.antiFighter) return -1f
             if (w.missile != null && w.ammo >= 0 && !w.noAim && !w.pd && !w.antiFighter) return -1f
         } else if (fightersOnly) return -1f
-        val tx = t.targetTimeline.x[i]; val ty = t.targetTimeline.y[i]
-        val mx = sx + w.mountX * mountCos - w.mountY * mountSin
-        val my = sy + w.mountX * mountSin + w.mountY * mountCos
-        val cdx = tx - mx; val cdy = ty - my
-        // cheap cull first: beyond range + the largest possible effR (shield radius + 10)
-        val far = gunnery.range(k) + t.target.hitRadius + 10f
-        if (cdx * cdx + cdy * cdy > far * far) return -1f
-        // effR from the mount (private.java:312)
-        val r = t.effRadius(mx, my, i)
-        val dist = sqrt(cdx * cdx + cdy * cdy)
-        if (dist > gunnery.range(k) + r) return -1f
+        // effR from the mount (private.java:312), reusing dist
+        val dist = sqrt(d2)
+        val r = t.effRadiusDelta(-cdx, -cdy, dist, i)
+        if (dist > rng + r) return -1f
         gunnery.prepareSink(t, i, sx, sy)
         gunnery.leadFor(k, w, mx, my)
         val dx = gunnery.leadX - mx; val dy = gunnery.leadY - my
@@ -592,6 +683,7 @@ class Volley(
         allowShips: Boolean, allowFighters: Boolean, bypassShieldsOnly: Boolean = false,
     ): Int {
         if (!allowShips && !allowFighters) return -1
+        val isFighter = pass.isFighter
         if (shipTarget >= 0 && (if (isFighter[shipTarget]) allowFighters else allowShips) &&
             aitCanEngage(k, shipTarget, i, sx, sy, sf, engRange) &&
             (!bypassShieldsOnly || (!isFighter[shipTarget] && aitBypassesShields(k, shipTarget, i, sx, sy)))) {
@@ -603,7 +695,7 @@ class Volley(
             (!bypassShieldsOnly || (!isFighter[cur] && aitBypassesShields(k, cur, i, sx, sy)))) {
             return cur
         }
-        val arr = if (allowShips && allowFighters) allTargets else if (allowShips) shipTargets else fighterTargets
+        val arr = if (allowShips && allowFighters) pass.allTargets else if (allowShips) pass.shipTargets else pass.fighterTargets
         if (arr.isEmpty()) return -1
         val w = weapons[k]
         val mx = sx + w.mountX * mountCos - w.mountY * mountSin
@@ -690,28 +782,60 @@ class TargetPass(private val targets: List<FireControl>) {
     val x = FloatArray(targets.size)
     val y = FloatArray(targets.size)
     val hit = FloatArray(targets.size) { targets[it].target.hitRadius }
+    internal val isFighter = BooleanArray(targets.size) { targets[it].target.hullClass == HullClass.FIGHTER }
+    internal val allTargets = IntArray(targets.size) { it }
+    internal val shipTargets: IntArray
+    internal val fighterTargets: IntArray
+    internal val liveAll = IntArray(targets.size)
+    internal var liveAllN = 0
     private var step = -1
+    init {
+        var nShip = 0
+        for (t in targets.indices) if (!isFighter[t]) nShip++
+        val ships = IntArray(nShip)
+        val ftrs = IntArray(targets.size - nShip)
+        var si = 0; var fi = 0
+        for (t in targets.indices) if (isFighter[t]) ftrs[fi++] = t else ships[si++] = t
+        shipTargets = ships
+        fighterTargets = ftrs
+    }
 
     fun at(i: Int) {
         if (step == i) return
         step = i
-        for (t in targets.indices) { val tl = targets[t].targetTimeline; x[t] = tl.x[i]; y[t] = tl.y[i] }
+        var ln = 0
+        for (t in targets.indices) {
+            val fc = targets[t]
+            val tl = fc.targetTimeline
+            x[t] = tl.x[i]; y[t] = tl.y[i]
+            if (!fc.gone) liveAll[ln++] = t
+        }
+        liveAllN = ln
     }
 }
 
 /** Fills [hs] with this step's hulks (dead ships) and untargetable (phased) ships among the sims' ships. */
 internal fun VanillaSim.fillHulks(hs: HulkSet, sinks: Array<FireControl>, ships: Array<VanillaSim.Agent>) {
-    hs.count = 0
+    var c = 0
     for (q in sinks.indices) {
         val a = ships[q]
         if (a.ship.isFighter || !(a.phased || !alive(a))) continue
-        hs.sinks[hs.count++] = sinks[q]
+        val sk = sinks[q]
+        hs.sinks[c] = sk
+        hs.x[c] = a.body.x
+        hs.y[c] = a.body.y
+        hs.r[c] = sk.target.collisionRadius
+        c++
     }
+    hs.count = c
 }
 
 /** Hulks and untargetable ships this step, as targets' [FireControl]s (their paths and radii): [Volley.hulks]. */
 class HulkSet(n: Int) {
     val sinks = arrayOfNulls<FireControl>(n)
+    val x = FloatArray(n)
+    val y = FloatArray(n)
+    val r = FloatArray(n)
     var count = 0
     /** The hulks on the field at the capture: positions now (the sim drifts them), radii, count. */
     var extX = FloatArray(0)

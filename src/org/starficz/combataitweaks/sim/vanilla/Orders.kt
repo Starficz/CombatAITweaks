@@ -249,7 +249,7 @@ private fun VanillaSim.avoidMove(a: Agent, time: Float): Boolean {
  */
 internal fun VanillaSim.borderAvoid(a: Agent, time: Float, escorting: Boolean): Boolean {
     val hw = snap.mapHalfW; val hh = snap.mapHalfH
-    if (hw <= 0f || hh <= 0f || a.info?.flags?.contains("DO_NOT_AVOID_BORDER") == true) return false
+    if (hw <= 0f || hh <= 0f || a.doNotAvoidBorder) return false
     var m = max(500f, (a.ranges?.maxGun ?: 0f) / 2f + 300f)
     var dur = 5f
     if (escorting) { m = 100f; dur = 2f }
@@ -772,16 +772,21 @@ internal fun VanillaSim.resumeAvoidance(a: Agent) {
  */
 internal fun VanillaSim.collisionCheck(a: Agent, time: Float) {
     if (time < a.avoidNext && time >= a.avoidUntil) return
-    a.avoidNext = time + 0.067f
+    a.avoidNext = time + 0.15f
     val l = a.baseLim
     val tau = min(5f, l.maxSpeed / max(1f, 0.5f * (l.acceleration + l.deceleration)))
+    val ax = a.body.x; val ay = a.body.y; val aR = a.ship.collisionRadius
     for (o in agents) {
         if (o === a || !alive(o) || o.index == a.target || !avoids(a, o)) continue
-        val d = dist(a, o)
-        val reach = a.ship.collisionRadius + o.ship.collisionRadius
-        if (d > reach + 750f) continue
-        val ux = (a.body.x - o.body.x) / max(1f, d); val uy = (a.body.y - o.body.y) / max(1f, d)
-        val closing = ux * (o.body.vx - a.body.vx) + uy * (o.body.vy - a.body.vy)
+        val reach = aR + o.ship.collisionRadius
+        val maxD = reach + 750f
+        val dx = ax - o.body.x; val dy = ay - o.body.y
+        if (abs(dx) > maxD || abs(dy) > maxD) continue
+        val d2 = dx * dx + dy * dy
+        if (d2 > maxD * maxD) continue
+        val d = kotlin.math.sqrt(d2)
+        val invD = 1f / max(1f, d)
+        val closing = (dx * (o.body.vx - a.body.vx) + dy * (o.body.vy - a.body.vy)) * invD
         if (closing < -10f) continue
         val ttc = max(0f, d - reach) / max(1e-3f, closing)
         if (ttc < tau || d < reach + 50f) { a.avoidUntil = time + 0.25f * tau; return }
@@ -798,78 +803,120 @@ internal fun VanillaSim.collisionCheck(a: Agent, time: Float) {
  * blocks a cone from where it is to where it will be after min(tau, its time to contact) (x2 undefended or down),
  * widened by the radii's angular size, at most 170 deg. True when one triggers avoidance.
  */
-internal fun VanillaSim.missileAvoidScan(a: Agent, tau0: Float): Boolean {
-    val vs = vsOf(a)
-    vs.avoidN = 0
-    val b = a.body
-    val rs = a.ship.collisionRadius
-    val front = a.def?.shield == ShieldKind.FRONT
-    val noDef = a.def?.shield == ShieldKind.NONE && !a.ship.isPhaseShip
-    var trig = false
-    val st = a.stepper
-    val omni = a.def?.shield == ShieldKind.OMNI
-    val shieldUp = st?.shieldUp == true
-    val shieldAt = if (omni && !vs.desired.isNaN()) vs.desired else b.facing + (a.def?.shieldOffset ?: 0f)
-    val shieldHalf = max(0f, (a.def?.shieldArc ?: 0f) - 10f) / 2f
-    forEachHostileMissile(a) { mx, my, mvx, mvy, mr, _, damage, maxSpeed, etaMod, _, isMine, mineRange, _, _, _ ->
-        val d = length(b.x - mx, b.y - my)
-        var r = rs + mr
+/** Reusable visitor for [missileAvoidScan] (zero per-call lambda/ref allocation). */
+internal class MissileAvoidScanner(private val sim: VanillaSim) : org.starficz.combataitweaks.sim.weapons.LiveMissileVisitor {
+    private var a: Agent? = null
+    private var vs: VsState? = null
+    private var bx = 0f; private var by = 0f; private var bvx = 0f; private var bvy = 0f
+    private var rs = 0f; private var tau0 = 0f
+    private var front = false; private var noDef = false; private var omni = false; private var shieldUp = false
+    private var shieldAt = 0f; private var shieldHalf = 0f
+    private var trig = false
+
+    fun scan(a: Agent, tau0: Float): Boolean {
+        val ams = sim.activeMissiles
+        val aOwn = a.owner
+        if (ams != null && aOwn in 0..1 && ams.bySideN[aOwn] == 0) {
+            a.vs?.let { it.avoidN = 0; it.avoidMissiles = false }
+            return false
+        }
+        val vs = sim.vsOf(a)
+        vs.avoidN = 0
+        val b = a.body
+        this.a = a; this.vs = vs; this.tau0 = tau0
+        bx = b.x; by = b.y; bvx = b.vx; bvy = b.vy
+        rs = a.ship.collisionRadius
+        val def = a.def
+        front = def?.shield == ShieldKind.FRONT
+        noDef = def?.shield == ShieldKind.NONE && !a.ship.isPhaseShip
+        omni = def?.shield == ShieldKind.OMNI
+        shieldUp = a.stepper?.shieldUp == true
+        shieldAt = if (omni && !vs.desired.isNaN()) vs.desired else b.facing + (def?.shieldOffset ?: 0f)
+        shieldHalf = max(0f, (def?.shieldArc ?: 0f) - 10f) / 2f
+        trig = false
+        if (ams != null && aOwn in 0..1) {
+            val n = ams.bySideN[aOwn]
+            val list = ams.bySide[aOwn]
+            val pad = rs + 1251f
+            for (k in 0 until n) list[k]!!.forEachLiveNear(bx, by, pad, this)
+        } else {
+            val sims = sim.catMissileSims
+            if (sims.isNotEmpty()) {
+                val owners = sim.catMissileOwner
+                val pad = rs + 1251f
+                for (mk in sims.indices) if (owners[mk] == aOwn) sims[mk].forEachLiveNear(bx, by, pad, this)
+            } else {
+                sim.forEachHostileMissile(a, this)
+            }
+        }
+        vs.avoidMissiles = trig
+        return trig
+    }
+
+    override fun visit(
+        x: Float, y: Float, vx: Float, vy: Float, radius: Float, owner: Int, damage: Float, maxSpeed: Float,
+        etaModifier: Float, targetId: String?, isMine: Boolean, mineRange: Float, untilBlast: Float, isGuided: Boolean,
+        kind: DamageKind,
+    ) {
+        var r = rs + radius
         if (isMine) r += mineRange + max(50f, mineRange * 0.25f)
-        // the pre-filter (CollisionAnalysisModule.java:167-231): only a missile nearer (to the hull; a waiting DEM by
-        // 1.5 x its wait at its speed; a front shield's under 2,000 at a quarter) than its damage; left to the shield
-        // (no avoidance, no cone): under 1,000 damage at a cruiser or bigger with an omni shield under 0.9 flux; one in the
-        // raised shield's arc (- 10) costing under 5 % of the free flux and under 1,000; one outside it opening away
+        val dx = bx - x; val dy = by - y
+        val maxD = r + 1250f
+        if (abs(dx) > maxD + 1f || abs(dy) > maxD + 1f) return
+        val d = length(dx, dy)
+        if (d > maxD) return
+        // the pre-filter (CollisionAnalysisModule.java:167-231)
         var edge = d - rs
-        if (etaMod < 0f) edge += etaMod * max(maxSpeed, 50f) * 1.5f
+        if (etaModifier < 0f) edge += etaModifier * max(maxSpeed, 50f) * 1.5f
         val edge0 = edge
         if (front && edge < 2000f) edge *= 0.25f
+        if (edge > damage) return
+        val a = a!!; val vs = vs!!
         var ignore = omni && a.flux() < 0.9f && a.ord() >= 4 && damage < 1000f
-        val ux0 = (b.x - mx) / max(1f, d); val uy0 = (b.y - my) / max(1f, d)
+        val ux = dx / max(1f, d); val uy = dy / max(1f, d)
+        val rvx = vx - bvx; val rvy = vy - bvy
         if (!ignore && shieldUp && !isMine) {
-            val inArc = abs(shortestRotation(shieldAt, angleOf(mx - b.x, my - b.y))) <= shieldHalf
+            val inArc = abs(shortestRotation(shieldAt, angleOf(-dx, -dy))) <= shieldHalf
             if (inArc) {
                 val cost = (a.def?.fluxPerDamage ?: 1f) * (a.def?.shieldDamageTakenMult ?: 1f) * damage
                 if (cost < 0.05f * a.fluxAvailable() && cost < 1000f) ignore = true
             } else {
-                val opening = ux0 * (mvx - b.vx) + uy0 * (mvy - b.vy)
+                val opening = ux * rvx + uy * rvy
                 if (opening < -rs * 0.1f && opening < -10f && edge0 > rs * 0.1f) ignore = true
             }
         }
-        if (edge <= damage && d <= r + 1250f) {
-            val tau = if (isMine) 3f else tau0
-            val ux = (b.x - mx) / max(1f, d); val uy = (b.y - my) / max(1f, d)
-            val rvx = mvx - b.vx; val rvy = mvy - b.vy
-            val closing = ux * rvx + uy * rvy
-            var eta = if (closing > 0f) max(0f, d - rs) / closing else Float.MAX_VALUE
-            var dem = false
-            var hold = r
-            if (etaMod < 0f) {
-                val wait = etaMod - 3f; val sp = max(maxSpeed, 50f)
-                eta = (d - rs) / sp + wait; hold = -wait * sp * 2f; dem = true
-            }
-            var shieldTakes = ignore
-            if (front) { if (d > hold + 50f && eta > tau) shieldTakes = true; hold *= 10f }
-            val ttc = if (dem) eta else if (closing > 0f) max(0f, d - hold) / closing else Float.MAX_VALUE
-            if ((closing >= -10f || dem) && (ttc < tau || d < hold + 50f) && !shieldTakes) {
-                trig = true
-                var k = min(tau, ttc)
-                if (noDef || a.down()) k *= 2f
-                val a0 = angleOf(mx - b.x, my - b.y)
-                val ex = mx + rvx * k - b.x; val ey = my + rvy * k - b.y
-                val d1 = max(1f, length(ex, ey))
-                val turn = shortestRotation(a0, angleOf(ex, ey))
-                val h0 = min(180f, 360f * r / (6.28f * max(1f, d)))
-                val h1 = min(180f, 360f * r / (6.28f * d1))
-                val width = min(170f, abs(turn) + h0 + h1)
-                val mid = a0 + turn / 2f + (if (d < d1) -1f else 1f) * Math.signum(turn) * (h1 - h0) / 2f
-                if (vs.avoidN * 2 + 2 > vs.avoidCones.size) vs.avoidCones = vs.avoidCones.copyOf(vs.avoidCones.size * 2)
-                vs.avoidCones[vs.avoidN * 2] = mid; vs.avoidCones[vs.avoidN * 2 + 1] = width; vs.avoidN++
-            }
+        val tau = if (isMine) 3f else tau0
+        val closing = ux * rvx + uy * rvy
+        var eta = if (closing > 0f) max(0f, d - rs) / closing else Float.MAX_VALUE
+        var dem = false
+        var hold = r
+        if (etaModifier < 0f) {
+            val wait = etaModifier - 3f; val sp = max(maxSpeed, 50f)
+            eta = (d - rs) / sp + wait; hold = -wait * sp * 2f; dem = true
+        }
+        var shieldTakes = ignore
+        if (front) { if (d > hold + 50f && eta > tau) shieldTakes = true; hold *= 10f }
+        val ttc = if (dem) eta else if (closing > 0f) max(0f, d - hold) / closing else Float.MAX_VALUE
+        if ((closing >= -10f || dem) && (ttc < tau || d < hold + 50f) && !shieldTakes) {
+            trig = true
+            var k = min(tau, ttc)
+            if (noDef || a.down()) k *= 2f
+            val a0 = angleOf(-dx, -dy)
+            val ex = x + rvx * k - bx; val ey = y + rvy * k - by
+            val d1 = max(1f, length(ex, ey))
+            val turn = shortestRotation(a0, angleOf(ex, ey))
+            val h0 = min(180f, 360f * r / (6.28f * max(1f, d)))
+            val h1 = min(180f, 360f * r / (6.28f * d1))
+            val width = min(170f, abs(turn) + h0 + h1)
+            val mid = a0 + turn / 2f + (if (d < d1) -1f else 1f) * Math.signum(turn) * (h1 - h0) / 2f
+            if (vs.avoidN * 2 + 2 > vs.avoidCones.size) vs.avoidCones = vs.avoidCones.copyOf(vs.avoidCones.size * 2)
+            vs.avoidCones[vs.avoidN * 2] = mid; vs.avoidCones[vs.avoidN * 2 + 1] = width; vs.avoidN++
         }
     }
-    vs.avoidMissiles = trig
-    return trig
 }
+
+internal fun VanillaSim.missileAvoidScan(a: Agent, tau0: Float): Boolean =
+    (missileAvoidScanner ?: MissileAvoidScanner(this).also { missileAvoidScanner = it }).scan(a, tau0)
 
 /**
  * The evasion heading while avoiding missiles (CollisionAnalysisModule.java:555-667, RC7, its last branch): in each free

@@ -323,30 +323,30 @@ internal fun VanillaSim.fighterDefense(s: SimShip, hp: Float, id: String = s.id)
  * then every fighter flies: a wing's leader its attack run, escort or retreat, wingmen their formation slot, a
  * fighter out of ammo home to land.
  */
-internal fun VanillaSim.flyFighters(fighters: Array<Fighter>, time: Float) {
+internal fun VanillaSim.flyFighters(fighters: Array<Fighter>, time: Float, dt: Float = DT) {
     fillFighterFoes()
     carrierTick(fighters, time)
-    for (w in wingList) wingStep(w, time)
-    for (cf in carriers) if (cf != null) carrierStep(cf, time)
+    for (w in wingList) wingStep(w, time, dt)
+    for (cf in carriers) if (cf != null) carrierStep(cf, time, dt)
     for (f in fighters) {
-        if (f.dead) { Motion.step(f.body, f.lim, 0f, 0f, true, DT); f.holdFire = true; continue }
+        if (f.dead) { Motion.step(f.body, f.lim, 0f, 0f, true, dt); f.holdFire = true; continue }
         // FighterAI.doNotFireDelay: no fire for 3 s after launch (FighterAI.java:59, 264)
         f.holdFire = time < f.noFireUntil || f.recallAt >= 0f
         val w = f.wing ?: continue
         when {
-            f.returning -> flyHome(f, w, time)
-            f === w.leader -> flyLeader(f, w, time)
-            else -> flyWingman(f, w, w.leader, time)
+            f.returning -> flyHome(f, w, time, dt)
+            f === w.leader -> flyLeader(f, w, time, dt)
+            else -> flyWingman(f, w, w.leader, time, dt)
         }
     }
 }
 
 /** A carrier's step: time pulled back, the older snapshots' refill, and its fighter module every 0.5-1 s. */
-internal fun VanillaSim.carrierStep(cf: CarrierFighters, time: Float) {
+internal fun VanillaSim.carrierStep(cf: CarrierFighters, time: Float, dt: Float = DT) {
     val c = cf.carrier
     if (!alive(c)) return
     if (cf.atPull < 0) cf.atPull = fightersOut(cf)
-    if (cf.pullBack) cf.pulledFor += DT * c.tm() else cf.pulledFor = 0f
+    if (cf.pullBack) cf.pulledFor += dt * c.tm() else cf.pulledFor = 0f
     if (cf.legacy && cf.legacyAt >= 0f && time >= cf.legacyAt) {
         var revived = false
         for (w in cf.wings) {
@@ -680,7 +680,7 @@ internal fun VanillaSim.carrierPick(cf: CarrierFighters, c: Agent, own: Int): In
  * A wing's step: landings done, who flies (leader: the first launched member, M.java:276-305), the bay, and the
  * leader's re-pick (each second on an attack run, 2 s escorting, and at once when its target dies).
  */
-internal fun VanillaSim.wingStep(w: Wing, time: Float) {
+internal fun VanillaSim.wingStep(w: Wing, time: Float, dt: Float = DT) {
     val c = w.carrier
     val cf = if (c != null) carriers[c.index] else null
     var flying = 0
@@ -695,7 +695,7 @@ internal fun VanillaSim.wingStep(w: Wing, time: Float) {
     }
     w.flying = flying
     if (lead !== w.leader) { w.leader = lead; w.nextPick = time }
-    if (c != null && cf != null && alive(c)) bayStep(w, cf, c, time)
+    if (c != null && cf != null && alive(c)) bayStep(w, cf, c, time, dt)
     if (lead != null && (time >= w.nextPick || (w.target != -1 && !tAlive(w.target)) ||
             (w.mode == FLY_ESCORT && w.escort >= 0 && !alive(agents[w.escort])))) {
         pickWing(w, lead, time)
@@ -709,7 +709,7 @@ internal fun VanillaSim.wingStep(w: Wing, time: Float) {
  * for a fighter that landed); the clock runs at the carrier's shared rate while it isn't overloaded or venting; a bay
  * at work for a short wing loses 1 % rate a second (0.5 % pulled back), else gains it, within 0.3-1.
  */
-internal fun VanillaSim.bayStep(w: Wing, cf: CarrierFighters, c: Agent, time: Float) {
+internal fun VanillaSim.bayStep(w: Wing, cf: CarrierFighters, c: Agent, time: Float, dt: Float = DT) {
     if (time >= w.nextCheck) {
         w.nextCheck = time + 0.25f + 0.5f * w.draw()
         for (f in w.members) if (!f.dead && !f.returning && ((f.refitAt >= 0f && time >= f.refitAt) || needsRefit(f, w, cf, c))) {
@@ -723,7 +723,7 @@ internal fun VanillaSim.bayStep(w: Wing, cf: CarrierFighters, c: Agent, time: Fl
     // an extra deployment is requested whenever no replacement is under way (B.java:336-341)
     if (w.left < 0f && w.extraLeft > 0) { w.left = replacementTime(w); w.extraReq = true; w.extraLeft-- }
     val working = w.left >= 0f
-    w.rate += if (working && w.flying < w.size) -0.01f * DT * (if (cf.pullBack) 0.5f else 1f) else 0.01f * DT
+    w.rate += if (working && w.flying < w.size) -0.01f * dt * (if (cf.pullBack) 0.5f else 1f) else 0.01f * dt
     w.rate = w.rate.coerceIn(MIN_REPLACEMENT_RATE, 1f)
     w.fast = min(w.fast, max(0, max(w.size, w.extraLimit) - w.flying))
     if (!working) return
@@ -731,7 +731,7 @@ internal fun VanillaSim.bayStep(w: Wing, cf: CarrierFighters, c: Agent, time: Fl
         val t = 0.3f + 0.5f * w.draw()
         if (t + 1f < w.left) { w.fast--; w.left = t }
     }
-    if (!c.down()) w.left -= DT * c.tm() * sharedRate(cf)
+    if (!c.down()) w.left -= dt * c.tm() * sharedRate(cf)
     if (w.left > 0f) return
     w.left = -1f
     // launched only for a short wing, an extra only below its cap (B.java:358-360)
@@ -770,6 +770,7 @@ internal fun VanillaSim.launch(f: Fighter, c: Agent, time: Float) {
     f.queue.clear()
     f.body.x = c.body.x; f.body.y = c.body.y; f.body.vx = c.body.vx; f.body.vy = c.body.vy
     f.body.facing = c.body.facing; f.body.angularVelocity = 0f
+    f.prevX = c.body.x; f.prevY = c.body.y; f.prevFacing = c.body.facing
     f.noFireUntil = time + 3f
 }
 

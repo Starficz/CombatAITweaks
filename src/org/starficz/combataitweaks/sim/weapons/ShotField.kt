@@ -79,7 +79,16 @@ internal class ShotField {
 
     var armorMult: FloatArray = DamageRules().armorMult
 
-    fun srcOf(id: String): Int = srcIndex[id] ?: UNKNOWN_SRC
+    private var lastSrcId: String? = null
+    private var lastSrcVal: Int = UNKNOWN_SRC
+
+    fun srcOf(id: String): Int {
+        if (id === lastSrcId) return lastSrcVal
+        val v = srcIndex[id] ?: UNKNOWN_SRC
+        lastSrcId = id
+        lastSrcVal = v
+        return v
+    }
 
     /** A new run: no shots; the snapshot's projectiles go into [capXY] / [capInfo]. */
     fun capture(shots: List<InFlightShot>) {
@@ -87,6 +96,8 @@ internal class ShotField {
         pd.clear()
         pd.armorMult = armorMult
         srcIndex.clear()
+        lastSrcId = null
+        lastSrcVal = UNKNOWN_SRC
         capXY.clear(); capInfo.clear()
         for (s in shots) { capXY += floatArrayOf(s.x, s.y, s.timeLeft); capInfo += s }
     }

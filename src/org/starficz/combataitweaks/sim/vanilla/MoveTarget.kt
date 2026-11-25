@@ -17,7 +17,7 @@ import org.starficz.combataitweaks.sim.motion.*
  * ([fighterEntry], [fighterReach]). Its flux level is not captured (snapshots keep its hard flux level only): the
  * hard flux level stands in (a lower bound; fighters have no shields, so it is ~0).
  */
-internal class Tgt(@JvmField val agent: Agent?, @JvmField val fighter: Fighter?, private val viewer: Agent, private val sim: VanillaSim) {
+internal class Tgt(@JvmField var agent: Agent?, @JvmField var fighter: Fighter?, private val viewer: Agent, private val sim: VanillaSim) {
     val body: Body get() = agent?.body ?: fighter!!.body
     val ship: SimShip get() = agent?.ship ?: fighter!!.ship
     val id: String get() = agent?.id ?: fighter!!.id
@@ -40,13 +40,13 @@ internal class Tgt(@JvmField val agent: Agent?, @JvmField val fighter: Fighter?,
     fun down(): Boolean = agent?.down() ?: false
     fun disabled(ovl: Float, vent: Float): Boolean = agent?.disabled(ovl, vent) ?: false
     fun threatRange(): Float = agent?.threatRange() ?: sim.fighterReach(viewer, fighter!!.index)
-    val shooter get() = if (agent != null) agent.shooter else sim.inputs.shooterById[fighter!!.ship.id]
+    val shooter get() = agent?.shooter ?: sim.inputs.shooterById[fighter!!.ship.id]
 }
 
-/** [a]'s maneuver target now (a ship or a fighter), or null. */
+/** [a]'s maneuver target now (a ship or a fighter), or null. Reuses [Agent.tgtView] (zero allocation). */
 internal fun VanillaSim.tgtOf(a: Agent): Tgt? = when {
-    a.target >= 0 -> Tgt(agents[a.target], null, a, this)
-    a.ftgt >= 0 -> Tgt(null, fighterList[a.ftgt], a, this)
+    a.target >= 0 -> a.tgtView.also { it.agent = agents[a.target]; it.fighter = null }
+    a.ftgt >= 0 -> a.tgtView.also { it.agent = null; it.fighter = fighterList[a.ftgt] }
     else -> null
 }
 
@@ -79,8 +79,12 @@ internal fun VanillaSim.closing(t: Tgt, a: Agent): Float {
 }
 
 /** Its hull level now: a fighter's hit points over its maximum. */
-internal fun VanillaSim.hullLevelOf(t: Tgt): Float =
-    t.agent?.let { hullLevelOf(it) } ?: (t.fighter!!.hp / max(1f, t.fighter.maxHp)).coerceIn(0f, 1f)
+internal fun VanillaSim.hullLevelOf(t: Tgt): Float {
+    val ag = t.agent
+    if (ag != null) return hullLevelOf(ag)
+    val f = t.fighter!!
+    return (f.hp / max(1f, f.maxHp)).coerceIn(0f, 1f)
+}
 
 /** [t]'s threat to [a] ([enemyThreat]; a fighter: its entry's aimed weight, [fighterEntry]). */
 internal fun VanillaSim.enemyThreat(a: Agent, t: Tgt, d: Float, time: Float): Float =
