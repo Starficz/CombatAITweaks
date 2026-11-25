@@ -127,6 +127,12 @@ class VanillaSim(
         val owner = ship.owner
         val cat = id in snap.cat
         val info = snap.vanilla[id]
+        /**
+         * Its ship AI runs ([VanillaInfo.aiRunning]): false for the AI-less player flagship, which vanilla gives no
+         * commands at all (decision log, capture13: no BasicShipAI.advance, no maneuver, shield or vent command), so the
+         * sim holds it as it holds a ship without vanilla info: no decisions, its engines idle.
+         */
+        val aiOn = info != null && info.aiRunning
         val def = inputs.defenses[id]
         val shooter = inputs.shooterById[id]
         val ranges = snap.vanillaRangesCache[id] ?: info?.let { VanillaRanges(it, ship.collisionRadius) }
@@ -959,10 +965,11 @@ class VanillaSim(
                     val px = a.body.x; val py = a.body.y
                     a.body.x = ctl.x[i]; a.body.y = ctl.y[i]; a.body.facing = ctl.facing[i]
                     a.body.vx = (a.body.x - px) / DT; a.body.vy = (a.body.y - py) / DT
-                } else if (a.info != null) {
+                } else if (a.aiOn) {
                     decide(a, time)
                 } else {
-                    Motion.step(a.body, a.lim, 0f, 0f, true, DT)
+                    // (no AI: no DECELERATE either, so an AI-less vanilla ship coasts; a ship without info brakes as before)
+                    Motion.step(a.body, a.lim, 0f, 0f, a.info == null, DT)
                 }
                 // the runner's oracle for vanilla ships too: it still decides (targets, vents), but flies its real path
                 oraclePath[a.index]?.let { ctl ->
@@ -1057,9 +1064,9 @@ class VanillaSim(
                 // the attack module (one plan: a missile volley or switched-off guns), forced on for the plan it
                 // chooses; missiles the ship AI fires itself are held off autofire otherwise
                 // the missiles the ship AI fires itself: AutofireManagerV2's live group vote (Volley.manualNow)
-                if (a != null && a.info != null) g.volley.manualNow(i)?.let { g.manual = it }
+                if (a != null && a.aiOn) g.volley.manualNow(i)?.let { g.manual = it }
                 val msl = a != null && g.manual.isNotEmpty()
-                val gunsOn = a != null && a.info != null
+                val gunsOn = a != null && a.aiOn
                 if (a != null && (msl || gunsOn)) {
                     attackModule(g, a, time, i, msl, gunsOn)
                     if (msl) { for (k in g.manual) { g.hold[k] = !g.force[k] }; g.volley.hold = g.hold }
@@ -1197,7 +1204,7 @@ class VanillaSim(
             for (a in agents) if (a.info?.phase != null && a.stepper != null) phaseAi(a, time, queues[a.id])
             SimDebug.phaseLog?.let { log -> for (a in agents) if (a.info?.phase != null) log.getOrPut(a.id) { BooleanArray(steps) }.let { if (i < it.size) it[i] = a.phased } }
             // vanilla ships' shield AI (shields.md), on this step's threats
-            for (a in agents) if (!a.cat && a.info != null) shieldAi(a, time, queueOf[a.index])
+            for (a in agents) if (!a.cat && a.aiOn) shieldAi(a, time, queueOf[a.index])
             // the quantum disruptor's AI and hit (CAT ships' too)
             for (a in agents) a.disruptor?.let { dz -> disruptorAI(a, dz, time) }
             // the entropy amplifier's AI and its effect on its target (CAT ships' too)

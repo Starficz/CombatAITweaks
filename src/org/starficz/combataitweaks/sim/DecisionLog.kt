@@ -23,7 +23,7 @@ internal fun VanillaSim.decisionSample(i: Int, time: Float, guns: List<VanillaSi
     val sb = DecisionLog.out ?: return
     if (i % DecisionLog.every != 0 || time > DecisionLog.until) return
     for (a in agents) {
-        if (a.cat || a.info == null || !alive(a)) continue
+        if (a.cat || !a.aiOn || !alive(a)) continue
         decisionLine(sb, a, time, "S", guns.firstOrNull { it.id == a.id })
     }
 }
@@ -31,7 +31,7 @@ internal fun VanillaSim.decisionSample(i: Int, time: Float, guns: List<VanillaSi
 /** A module evaluation of [a] just ran ([kind]: pick, vent, repick, slow): its state after it. */
 internal fun VanillaSim.decisionEvent(a: Agent, time: Float, kind: String) {
     val sb = DecisionLog.out ?: return
-    if (a.cat || a.info == null || time > DecisionLog.until) return
+    if (a.cat || !a.aiOn || time > DecisionLog.until) return
     decisionLine(sb, a, time, kind, null)
 }
 
