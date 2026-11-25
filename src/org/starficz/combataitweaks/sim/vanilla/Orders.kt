@@ -59,21 +59,67 @@ internal fun VanillaSim.orderEscortee(a: Agent): Int {
 internal fun VanillaSim.pickOrders(a: Agent, time: Float): Boolean {
     a.mv = 0
     a.inPursuit = false
-    if (a.retreatOrder) { a.mv = MV_RETREAT; a.maneuverLeft = 3f + jitter(a, 0f); return true }
+    if (a.retreatOrder) { a.mv = MV_RETREAT; a.maneuverLeft = 3f + jitter(a, 0f); return orderManeuver(a) }
     if (avoidMove(a, time)) return true
     val esc = orderEscortee(a)
     if (borderAvoid(a, time, esc >= 0)) return true
     if (esc >= 0) {
         val e = agents[esc]
         if (dist(a, e) < 2000f) setEscort(a, esc, 2f, time) else setMoveTo(a, e.body.x, e.body.y, 2f)
-        return true
+        return orderManeuver(a)
     }
     val it = orderTarget(a)
     if (it >= 0 && a.info?.assignment == "INTERCEPT" && dist(a, agents[it]) > 2700f) {
         setMoveTo(a, agents[it].body.x, agents[it].body.y, 2f)
-        return true
+        return orderManeuver(a)
     }
-    return taskMove(a, time)
+    return taskMove(a, time) && orderManeuver(a)
+}
+
+/**
+ * The order response's maneuver comes with no target ship (_c66.java:98-478, RC7: every response that sets a maneuver
+ * leaves its target null), so pickManeuver clears BasicShipAI.target before it sets it (BasicShipAI.java:832-835,
+ * 862-864): [Agent.aiTarget] is none until the next pick that gets past the orders. The working [Agent.target] stays
+ * (the systems, shields and guns read BasicShipAI.target, else MANEUVER_TARGET, else the ship target: BasicShipAI.java:
+ * 403-416, OO0O.java:3280-3296). The move-to's own nearest enemy is only its MANEUVER_TARGET flag (_c65.java:108), the
+ * captured target's fallback. capture16obj: tgt agreement .939, 500 "sim switched, real kept" in the move-to.
+ */
+private fun VanillaSim.orderManeuver(a: Agent): Boolean {
+    a.orderNoTarget = true
+    carrierOrderEscort(a)
+    return true
+}
+
+/**
+ * A carrier under an order escorts a ship on the same assignment before the order's own maneuver (BasicShipAI.java:
+ * 838-860, OO0O.java:2385-2470 with no range cap, RC7): a carrier for the AI, not retreating, with an assignment (not an
+ * intercept when reckless or aggressive), nobody escorting it; the nearest friendly ship its size or bigger, not a
+ * phase ship, not non-combat, with no other escort, not a carrier escorting, on its assignment (type and target): an
+ * escort of 3 s (2 + 1 for a carrier). capture16obj: Condors, Shepherds and Drovers escorting in reality (by
+ * pickManeuver#5, L854) moved to the objective in the sim (27 mnv misses).
+ */
+private fun VanillaSim.carrierOrderEscort(a: Agent) {
+    val inf = a.info ?: return
+    if (!inf.carrier || inf.noAutoEscort || a.retreatOrder || inf.assignment.isEmpty()) return
+    if (inf.assignment == "INTERCEPT" && (a.personality == "reckless" || a.aggressive)) return
+    for (o in agents) if (o !== a && o.owner == a.owner && alive(o) && o.mv == MV_ESCORT && o.escortee == a.index) return
+    var best = -1; var bestD = Float.MAX_VALUE
+    for (x in agents) {
+        if (x === a || x.owner != a.owner || !alive(x) || x.ship.isFighter || x.ord() < a.ord()) continue
+        if ((x.ship.reallyPhaseShip ?: x.ship.isPhaseShip) || x.info?.nonCombat == true) continue
+        if (x.mv == MV_ESCORT && x.escortee == a.index) continue
+        val xi = x.info ?: continue
+        if (xi.assignment != inf.assignment || xi.assignmentTargetId != inf.assignmentTargetId ||
+            !(xi.assignmentX == inf.assignmentX || (xi.assignmentX.isNaN() && inf.assignmentX.isNaN())) ||
+            !(xi.assignmentY == inf.assignmentY || (xi.assignmentY.isNaN() && inf.assignmentY.isNaN()))) continue
+        if (xi.carrier && x.mv == MV_ESCORT) continue
+        var escorts = 0
+        for (o in agents) if (o !== a && o !== x && o.owner == a.owner && alive(o) && o.mv == MV_ESCORT && o.escortee == x.index) escorts++
+        if (escorts >= 1) continue
+        val d = dist(a, x)
+        if (d < bestD) { bestD = d; best = x.index }
+    }
+    if (best >= 0) setEscort(a, best, 3f, 0f)
 }
 
 /** Location orders the order response moves a ship to (admiral.md 6.2; CombatAssignmentType names). */

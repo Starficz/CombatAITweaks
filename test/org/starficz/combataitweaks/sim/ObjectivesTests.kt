@@ -13,6 +13,7 @@ import org.starficz.combataitweaks.sim.vanilla.moveAimPoint
 import org.starficz.combataitweaks.sim.vanilla.setMoveTo
 import org.starficz.combataitweaks.sim.vanilla.objectivesStep
 import org.starficz.combataitweaks.sim.vanilla.taskKind
+import org.starficz.combataitweaks.sim.vanilla.pickOrders
 
 internal fun objectivesTests() {
     moveSteerTests()
@@ -109,6 +110,19 @@ private fun moveSteerTests() {
             check(s.tgt == -1, "move-to: no enemy within 2200 -> no target")
             moveAimPoint(d, s.aim)
             check(s.aim[0] < -1f && s.aim[1] < 1500f, "move-to: an eastward drift aims west of the point") { "${s.aim.toList()}" }
+        }
+    }
+    // an order's move-to clears BasicShipAI.target (BasicShipAI.java:832-835, 862-864): the response has no target ship
+    run {
+        val sim = objScene(listOf(Triple("E1", 5000f, 0f)), asg = "CAPTURE", ax = 0f, ay = 4000f)
+        val d = sim.agents.first { it.id == "D" }
+        d.body.x = 0f; d.body.y = 0f; d.body.vx = 0f; d.body.vy = 0f
+        with(sim) {
+            d.target = sim.agents.first { it.id == "E1" }.index
+            check(pickOrders(d, 0f), "order move-to: a CAPTURE 4000 away moves there")
+            check(d.mv == org.starficz.combataitweaks.sim.vanilla.MV_MOVE, "order move-to: the move-to maneuver") { "mv ${d.mv}" }
+            check(d.orderNoTarget, "order move-to: BasicShipAI.target is cleared")
+            check(d.target >= 0, "order move-to: the working (MANEUVER_TARGET) target stays") { "target ${d.target}" }
         }
     }
 }
