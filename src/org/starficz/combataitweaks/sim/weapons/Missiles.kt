@@ -89,16 +89,12 @@ internal const val TWO_STAGE = "MISSILE_TWO_STAGE_SECOND_UNGUIDED"
  * A two-stage missile in flight past its aiming stage (MissileTwoStageSecondUnguidedAI.seekTarget, RC7): the AI holds
  * the flight time at 0 while it aims, so a captured one that has flown longer than a frame flies a fixed heading.
  */
-internal fun InFlightMissile.twoStageLocked(): Boolean = info.aiType == TWO_STAGE && flightTime > 0.15f
+internal fun InFlightMissile.twoStageLocked(): Boolean = info.isTwoStage && flightTime > 0.15f
 
 /** Flies straight on whatever it meets: no target (rockets, lost targets) or a two-stage missile past its aiming. */
 internal fun InFlightMissile.fliesStraight(): Boolean = targetId == null || twoStageLocked()
 
-fun MissileInfo.isGuidedMissile(): Boolean = when (aiType) {
-    "MISSILE", "MISSILE_TWO_STAGE_SECOND_UNGUIDED", "HEATSEEKER", "CIRCLE_TARGET", "MIRV" -> true
-    "" -> isMine || maxTurnRate > 0f
-    else -> isMine
-}
+fun MissileInfo.isGuidedMissile(): Boolean = isGuided
 
 class MissileSim(
     private val target: SimDefense,
@@ -217,6 +213,12 @@ class MissileSim(
         val demPrefMin = demRolled(dem0?.preferredMin, 2)
         val demPrefMax = demRolled(dem0?.preferredMax, 3)
         val demTargeting = demRolled(dem0?.targetingTime, 4)
+        /** Precomputed negative etaModifier when active (DEM not in FIRE, or DEM-carrying MIRV). */
+        val cachedEtaMod = when {
+            dem0 != null -> -demTrigger / max(50f, m.info.maxSpeed)
+            m.info.hasMirvDem -> -splitRange / max(50f, m.info.maxSpeed)
+            else -> 0f
+        }
         private fun demRolled(mid: Float?, q: Int): Float {
             if (mid == null) return 0f
             val h = dem0!!.rollHalf
@@ -400,10 +402,8 @@ class MissileSim(
     /** Vanilla's Missile.getEtaModifier (DEMScript.java:186-188, 351; MirvAI.java:89-90): negative while a DEM awaits
      *  firing (so heavyCount keeps orbiting/drifting DEMs even when closing < 0) or on a DEM-carrying MIRV like Hydra. */
     private fun etaMod(f: Flight): Float {
-        val info = f.m.info
-        if (info.dem != null) return if (f.dem != DemState.FIRE) -f.demTrigger / max(50f, info.maxSpeed) else 0f
-        if (info.mirv?.sub?.missile?.dem != null) return -f.splitRange / max(50f, info.maxSpeed)
-        return 0f
+        if (f.dem0 != null) return if (f.dem != DemState.FIRE) f.cachedEtaMod else 0f
+        return f.cachedEtaMod
     }
 
     /**
@@ -481,6 +481,9 @@ class MissileSim(
         return n
     }
 
+    /** True when at least one step-wise missile is currently active in [live]. */
+    internal val hasLive: Boolean get() = live.isNotEmpty()
+
     /** The field's projectiles in flight ([ShotField]): MIRV projectile warheads join it; null: not kept. */
     internal var shots: ShotField? = null
 
@@ -492,28 +495,52 @@ class MissileSim(
      * (C.java:427-480, RC7). Changes nothing.
      */
     fun forEachIncoming(visit: IncomingMissileVisitor) {
+        val n = live.size
+        if (n == 0) return
         val v = incomingView
-        for (k in live.indices) {
+        for (k in 0 until n) {
             val f = live[k]
             if (!(f.flight >= 0f)) continue
-            val m = f.m; val info = m.info
-            v.x = f.x; v.y = f.y; v.vx = f.vx; v.vy = f.vy
-            v.owner = m.owner; v.sourceId = m.sourceId; v.targetId = m.targetId
-            v.damage = m.damage; v.emp = m.emp; v.kind = m.kind; v.friendlyFire = m.friendlyFire
-            // Missile.isFizzling: past its flight time (flamed out)
-            v.fizzling = info.maxFlightTime > 0f && f.flight > info.maxFlightTime
-            v.etaModifier = etaMod(f)
-            // its AI a GuidedMissileAI (a DEM's until DEMScript takes over past its WAIT, DEMScript.java:257)
-            v.guided = info.isGuidedMissile() && (info.dem == null || f.dem == DemState.WAIT)
-            // C.java:476-484: a heatseeker, or turning >= 180 deg/s with acceleration >= its max speed >= 100
-            v.agile = info.aiType == "HEATSEEKER" ||
-                (info.maxTurnRate >= 180f && info.acceleration >= info.maxSpeed && info.maxSpeed >= 100f)
-            v.isMine = info.isMine
-            v.minePrimed = info.isMine && !f.primedAt.isNaN()
-            v.untilBlast = if (v.minePrimed) max(0f, info.mineDelay - (f.flight - f.primedAt)) else 0f
-            v.mineRange = if (info.mineRange > 0f) info.mineRange else info.mineTrigger
+            fillIncoming(f, v)
             visit.visit(v)
         }
+    }
+
+    /** Bounding-box (+ optional squared-distance & friendly-no-FF) filtered [forEachIncoming] (exact). */
+    fun forEachIncomingNear(bx: Float, by: Float, range: Float, visit: IncomingMissileVisitor,
+                            aOwn: Int = -1, range2: Float = Float.POSITIVE_INFINITY) {
+        val n = live.size
+        if (n == 0) return
+        val v = incomingView
+        for (k in 0 until n) {
+            val f = live[k]
+            if (!(f.flight >= 0f)) continue
+            val dx = bx - f.x
+            if (abs(dx) > range) continue
+            val dy = by - f.y
+            if (abs(dy) > range) continue
+            if (dx * dx + dy * dy > range2) continue
+            val m = f.m
+            if (aOwn >= 0 && m.owner == aOwn && !m.friendlyFire && !m.info.isMine &&
+                !(m.info.maxFlightTime > 0f && f.flight > m.info.maxFlightTime)) continue
+            fillIncoming(f, v)
+            visit.visit(v)
+        }
+    }
+
+    private fun fillIncoming(f: Flight, v: IncomingMissile) {
+        val m = f.m; val info = m.info
+        v.x = f.x; v.y = f.y; v.vx = f.vx; v.vy = f.vy
+        v.owner = m.owner; v.sourceId = m.sourceId; v.targetId = m.targetId
+        v.damage = m.damage; v.emp = m.emp; v.kind = m.kind; v.friendlyFire = m.friendlyFire
+        v.fizzling = info.maxFlightTime > 0f && f.flight > info.maxFlightTime
+        v.etaModifier = etaMod(f)
+        v.guided = info.isGuided && (info.dem == null || f.dem == DemState.WAIT)
+        v.agile = info.isAgile
+        v.isMine = info.isMine
+        v.minePrimed = info.isMine && !f.primedAt.isNaN()
+        v.untilBlast = if (v.minePrimed) max(0f, info.mineDelay - (f.flight - f.primedAt)) else 0f
+        v.mineRange = if (info.mineRange > 0f) info.mineRange else info.mineTrigger
     }
 
     /**
@@ -521,13 +548,33 @@ class MissileSim(
      * scan (CollisionAnalysisModule.java:300-430, 555-667, RC7). Changes nothing.
      */
     fun forEachLive(visit: LiveMissileVisitor) {
-        for (k in live.indices) {
+        val n = live.size
+        if (n == 0) return
+        for (k in 0 until n) {
             val f = live[k]
             if (!(f.flight >= 0f)) continue
             val m = f.m; val info = m.info
             val untilBlast = if (info.isMine && !f.primedAt.isNaN()) max(0f, info.mineDelay - (f.flight - f.primedAt)) else Float.NaN
             visit.visit(f.x, f.y, f.vx, f.vy, m.radius, m.owner, m.damage, info.maxSpeed, etaMod(f), m.targetId,
-                info.isMine, if (info.mineRange > 0f) info.mineRange else info.mineTrigger, untilBlast, info.isGuidedMissile(), m.kind)
+                info.isMine, if (info.mineRange > 0f) info.mineRange else info.mineTrigger, untilBlast, info.isGuided, m.kind)
+        }
+    }
+
+    /** Bounding-box filtered [forEachLive] (exact: mines always pass when [includeMines], else within [pad] + radius). */
+    fun forEachLiveNear(bx: Float, by: Float, pad: Float, visit: LiveMissileVisitor, includeMines: Boolean = true) {
+        val n = live.size
+        if (n == 0) return
+        for (k in 0 until n) {
+            val f = live[k]
+            if (!(f.flight >= 0f)) continue
+            val m = f.m; val info = m.info
+            if (!includeMines || !info.isMine) {
+                val lim = pad + m.radius
+                if (abs(bx - f.x) > lim || abs(by - f.y) > lim) continue
+            }
+            val untilBlast = if (info.isMine && !f.primedAt.isNaN()) max(0f, info.mineDelay - (f.flight - f.primedAt)) else Float.NaN
+            visit.visit(f.x, f.y, f.vx, f.vy, m.radius, m.owner, m.damage, info.maxSpeed, etaMod(f), m.targetId,
+                info.isMine, if (info.mineRange > 0f) info.mineRange else info.mineTrigger, untilBlast, info.isGuided, m.kind)
         }
     }
 
@@ -669,7 +716,7 @@ class MissileSim(
         for (k in live.indices) {
             val f = live[k]
             val info = f.m.info
-            if (!(f.flight >= 0f) || f.m.owner == own || info.isMine || info.dem != null || info.aiType == "ROCKET" ||
+            if (!(f.flight >= 0f) || f.m.owner == own || info.isMine || info.dem != null || info.isRocket ||
                 info.maxTurnRate <= 0f || f.immuneTo(fid)) continue
             val dx = f.x - x; val dy = f.y - y
             if (dx * dx + dy * dy > range * range) continue
@@ -1590,39 +1637,40 @@ internal fun VanillaSim.missileBlockers(
     deliver: (Int, Hit) -> Unit,
 ): MissileBlockers {
     return MissileBlockers { m, x0, y0, x1, y1, time, i ->
+        if (shipGrid.count == 0 && fighterGrid.count == 0) return@MissileBlockers false
         val dx = x1 - x0; val dy = y1 - y0
         val len2 = dx * dx + dy * dy
         val len = sqrt(len2)
         val minX = min(x0, x1); val maxX = max(x0, x1)
         val minY = min(y0, y1); val maxY = max(y0, y1)
         var hitK = -1; var best = 2f
-        shipGrid.forEachNear(minX, minY, maxX, maxY, 0f) { sl ->
-            val a = agents[shipGrid.id[sl]]
-            val s = sinkAt[a.index]!!
+        if (shipGrid.count > 0) shipGrid.forEachNear(minX, minY, maxX, maxY, 0f) { sl ->
             val ax = shipGrid.x[sl] - x0; val ay = shipGrid.y[sl] - y0
             val pre = len + shipGrid.r[sl]
             if (ax * ax + ay * ay > pre * pre) return@forEachNear
+            val a = agents[shipGrid.id[sl]]
             // MISSILE_FF also hits its own side (A.java:74-79: MISSILE_FF vs SHIP any owner), never its launcher
             if ((a.owner == m.owner && (!m.friendlyFire || a.id == m.sourceId)) || a.id == m.targetId) return@forEachNear
             val t = if (len2 <= 1e-6f) 0f else ((ax * dx + ay * dy) / len2).coerceIn(0f, 1f)
             if (t > best || (t == best && hitK in 0..a.index)) return@forEachNear
+            val s = sinkAt[a.index]!!
             val qx = ax - dx * t; val qy = ay - dy * t
             val q2 = qx * qx + qy * qy
             val rMax = s.target.hitRadius + 10f
             if (q2 > rMax * rMax) return@forEachNear
-            val r = s.effRadius(x0, y0, i)
+            val r = s.effRadiusFromDelta(-ax, -ay, i)
             if (q2 <= r * r) { best = t; hitK = a.index }
         }
         // hostile fighters in the path (MISSILE_* vs FIGHTER, hostile only): within their collision radius
         var hitF = -1
         val fs = fighterList
-        fighterGrid.forEachNear(minX, minY, maxX, maxY, 0f) { sl ->
-            val q = fighterGrid.id[sl]
-            val fi = fs[q]
-            if (fi.ship.owner == m.owner) return@forEachNear
+        if (fighterGrid.count > 0) fighterGrid.forEachNear(minX, minY, maxX, maxY, 0f) { sl ->
             val ax = fighterGrid.x[sl] - x0; val ay = fighterGrid.y[sl] - y0
             val pre = len + fighterGrid.r[sl]
             if (ax * ax + ay * ay > pre * pre) return@forEachNear
+            val q = fighterGrid.id[sl]
+            val fi = fs[q]
+            if (fi.ship.owner == m.owner) return@forEachNear
             val t = if (len2 <= 1e-6f) 0f else ((ax * dx + ay * dy) / len2).coerceIn(0f, 1f)
             if (t > best || (t == best && (hitF < 0 || q >= hitF))) return@forEachNear
             val qx = ax - dx * t; val qy = ay - dy * t

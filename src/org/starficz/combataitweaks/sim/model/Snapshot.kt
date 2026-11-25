@@ -70,8 +70,47 @@ class Snapshot(
     @Transient
     internal val aitGroupsByShip = java.util.concurrent.ConcurrentHashMap<String, List<org.starficz.combataitweaks.sim.vanilla.AitWeaponGroup>>()
 
+    /** Per-ship threat weapon tables (immutable function of [inputs.shooterById]), built once per snapshot. */
+    @delegate:Transient
+    internal val threatWeaponCache: Map<String, ThreatWeaponTable> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val m = HashMap<String, ThreatWeaponTable>(inputs.shooters.size * 2)
+        for (sh in inputs.shooters) {
+            var n = 0
+            for (w in sh.weapons) if (!w.pd) n++
+            if (n == 0) {
+                m[sh.shipId] = ThreatWeaponTable.EMPTY
+                continue
+            }
+            val tw = FloatArray(n * 2)
+            var wi = 0
+            for (w in sh.weapons) if (!w.pd) {
+                tw[wi++] = w.range
+                tw[wi++] = when (w.size) { 3 -> 4f; 2 -> 2f; else -> 1f }
+            }
+            val order = (0 until n).sortedByDescending { tw[2 * it] * 1.05f }
+            val reach = FloatArray(n) { tw[2 * order[it]] * 1.05f }
+            val cum = FloatArray(n)
+            var sum = 0f
+            for (q in 0 until n) { sum += tw[2 * order[q] + 1]; cum[q] = sum }
+            m[sh.shipId] = ThreatWeaponTable(tw, reach, cum)
+        }
+        m
+    }
+
     /** Its JSON form: [encode] and [decode] in tools/codec (not shipped: the trace and the replay need them). */
     companion object
+}
+
+/** Precomputed per-shooter non-PD weapon ranges/weights for VanillaSim's threat evaluator & omniAim. */
+internal class ThreatWeaponTable(
+    @JvmField val weapons: FloatArray,
+    @JvmField val reach: FloatArray,
+    @JvmField val cum: FloatArray,
+) {
+    companion object {
+        private val EMPTY_F = FloatArray(0)
+        val EMPTY = ThreatWeaponTable(EMPTY_F, EMPTY_F, EMPTY_F)
+    }
 }
 
 /**

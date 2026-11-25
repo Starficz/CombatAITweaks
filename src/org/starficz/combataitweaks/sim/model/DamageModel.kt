@@ -198,6 +198,18 @@ class MissileInfo(
      */
     val hullId: String = "",
 ) {
+    /** Precomputed once from immutable spec fields (perf: avoids String hashing in hot missile scans). */
+    @JvmField val isGuided: Boolean = when (aiType) {
+        "MISSILE", "MISSILE_TWO_STAGE_SECOND_UNGUIDED", "HEATSEEKER", "CIRCLE_TARGET", "MIRV" -> true
+        "" -> isMine || maxTurnRate > 0f
+        else -> isMine
+    }
+    @JvmField val isTwoStage: Boolean = aiType == "MISSILE_TWO_STAGE_SECOND_UNGUIDED"
+    @JvmField val isRocket: Boolean = aiType == "ROCKET"
+    @JvmField val isAgile: Boolean = aiType == "HEATSEEKER" ||
+        (maxTurnRate >= 180f && acceleration >= maxSpeed && maxSpeed >= 100f)
+    @JvmField val hasMirvDem: Boolean = mirv?.sub?.missile?.dem != null
+
     /** This flight model at another max speed (a launcher's missiles under its ship's missile speed bonus). */
     fun withMaxSpeed(v: Float) = MissileInfo(v, acceleration, maxTurnRate, turnAcceleration, launchSpeed, maxFlightTime,
         flameoutTime, fadeTime, armingTime, noCollisionWhileFading, reduceDamageWhileFading, isMine, mineRange, mirv, dem,
@@ -641,6 +653,8 @@ class SimShooter(
      */
     val eccmChance: Float = -1f,
 ) {
+    /** Cached static AttackState weapon-group template ([org.starficz.combataitweaks.sim.vanilla.AttackState]), shared across sims. */
+    @Transient @Volatile internal var attackGroupsCache: Any? = null
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f
 }
@@ -898,7 +912,10 @@ class ArmorInfo(
     val minArmorFraction: Float,
     val maxArmorDamageReduction: Float,
     val hullDamageTakenMult: Float,
-)
+) {
+    /** Cached per-cell 20 deg hull sector index ([org.starficz.combataitweaks.sim.vanilla.armorSectorsOf]), shared across sims. */
+    @Transient @Volatile internal var sectorsCache: IntArray? = null
+}
 
 /**
  * A ship system on at the snapshot on a defending ship (plan §11b): its effect on the ship's defences and what it

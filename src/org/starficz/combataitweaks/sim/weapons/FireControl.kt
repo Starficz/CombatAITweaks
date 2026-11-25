@@ -57,12 +57,12 @@ class ShooterFlux(
     private var step = 0
 
     /** Moves to step [i]: dissipation over the step, before its weapons fire. */
-    fun tick(i: Int) {
+    fun tick(i: Int, stepSpan: Int = 1) {
         step = i
-        time = (i + 1) * DT
+        time = (i + stepSpan) * DT
         if (time >= ventUntil) floor = 0f
         flux = if (time >= ventFrom && time < ventUntil) 0f.also { floor = 0f }
-               else max(floor, flux - shooter.dissipation * DT * timeMult)
+               else max(floor, flux - shooter.dissipation * DT * stepSpan * timeMult)
     }
 
     override fun silenced() = time < shooter.silenceTime ||
@@ -121,6 +121,8 @@ class FireControl(
     private val semiBack: Float
     private val semiLeft: Float
     private val semiRight: Float
+    /** Upper bound on [effRadius] from any direction (shield radius or largest hull semi-axis, + 10). */
+    internal val maxEffR: Float
     init {
         val a = target.armor
         val sp = if (a != null) spriteFromGrid(a) else null
@@ -137,6 +139,7 @@ class FireControl(
             val len = max(1f, target.collisionRadius); val wid = max(1f, 0.6f * target.collisionRadius)
             semiFront = len; semiBack = len; semiLeft = wid; semiRight = wid
         }
+        maxEffR = max(target.hitRadius, max(max(semiFront, semiBack), max(semiLeft, semiRight))) + 10f
     }
     private var facingStep = -1
     private var facingCos = 1f
@@ -152,7 +155,11 @@ class FireControl(
     fun effRadius(fx: Float, fy: Float, i: Int, withShield: Boolean = true): Float {
         val tx = targetTimeline.x[i]; val ty = targetTimeline.y[i]
         val dx = fx - tx; val dy = fy - ty
-        val d = sqrt(dx * dx + dy * dy)
+        return effRadiusDelta(dx, dy, sqrt(dx * dx + dy * dy), i, withShield)
+    }
+
+    /** [effRadius] given already-computed relative vector ([dx], [dy]) = (from - target) and its length [d]. */
+    internal fun effRadiusDelta(dx: Float, dy: Float, d: Float, i: Int, withShield: Boolean = true): Float {
         if (d < 1e-3f) return target.hitRadius + 10f
         if (withShield && shieldCoversAt(dx, dy, i)) return target.hitRadius + 10f
         if (facingStep != i) {
@@ -166,14 +173,76 @@ class FireControl(
         return l * w / sqrt((w * c) * (w * c) + (l * s) * (l * s)) + 10f
     }
 
+    /** [effRadius] given relative vector ([dx], [dy]) = (from - target) without precomputed sqrt: skips sqrt when shielded. */
+    internal fun effRadiusFromDelta(dx: Float, dy: Float, i: Int): Float {
+        val d2 = dx * dx + dy * dy
+        if (d2 < 1e-6f) return target.hitRadius + 10f
+        if (shieldCoversAt2(dx, dy, d2, i)) return target.hitRadius + 10f
+        val d = sqrt(d2)
+        if (facingStep != i) {
+            val f = targetTimeline.facing[i] * DEG_TO_RAD
+            facingCos = cos(f); facingSin = sin(f); facingStep = i
+        }
+        val c = (dx * facingCos + dy * facingSin) / d
+        val s = (dy * facingCos - dx * facingSin) / d
+        val l = if (c >= 0f) semiFront else semiBack
+        val w = if (s > 0f) semiLeft else semiRight
+        return l * w / sqrt((w * c) * (w * c) + (l * s) * (l * s)) + 10f
+    }
+
+    /** Per-step shield facing/arc cache (enabled by VanillaSim where shield state is fixed during fireStep/hitStep). */
+    internal var shieldCacheOn = false
+    private var shStep = -1
+    private var shFacing = Float.NaN
+    private var shHalfArc = 0f
+    private var shCos = 1f
+    private var shSin = 0f
+    private var shSignedCosHi = 2f
+    private var shSignedCosLo = -2f
+
     /** Whether this target's shield is up at step [i] and covers relative vector ([rx], [ry]) from its centre. */
-    fun shieldCoversAt(rx: Float, ry: Float, i: Int): Boolean {
+    fun shieldCoversAt(rx: Float, ry: Float, i: Int): Boolean = shieldCoversAt2(rx, ry, rx * rx + ry * ry, i)
+
+    private fun shieldCoversAt2(rx: Float, ry: Float, r2: Float, i: Int): Boolean {
         if (target.shield == ShieldKind.NONE) return false
+        if (shieldCacheOn) {
+            if (shStep != i) {
+                val sv = shield
+                val f = if (sv != null) sv.facing(i) else if (target.shieldOn) targetTimeline.facing[i] + target.shieldOffset else Float.NaN
+                val ha = (if (sv != null) sv.arc() else target.shieldActiveArc) * 0.5f
+                shFacing = f
+                shHalfArc = ha
+                if (!f.isNaN() && ha < 180f) {
+                    val fr = f * DEG_TO_RAD
+                    shCos = cos(fr); shSin = sin(fr)
+                    if (ha > 0.2f) {
+                        val cHi = cos((ha - 0.2f) * DEG_TO_RAD)
+                        shSignedCosHi = cHi * abs(cHi)
+                    } else shSignedCosHi = 2f
+                    if (ha < 179.8f) {
+                        val cLo = cos((ha + 0.2f) * DEG_TO_RAD)
+                        shSignedCosLo = cLo * abs(cLo)
+                    } else shSignedCosLo = -2f
+                }
+                shStep = i
+            }
+            val sf = shFacing
+            if (sf.isNaN()) return false
+            val halfArc = shHalfArc
+            if (halfArc >= 180f) return true
+            if (r2 > 1e-6f) {
+                val dot = rx * shCos + ry * shSin
+                val dot2 = dot * abs(dot)
+                if (dot2 >= r2 * shSignedCosHi) return true
+                if (dot2 <= r2 * shSignedCosLo) return false
+            }
+            return abs(shortestRotation(sf, angleOf(rx, ry))) <= halfArc
+        }
         val sv = shield
         val sf = if (sv != null) sv.facing(i) else if (target.shieldOn) targetTimeline.facing[i] + target.shieldOffset else Float.NaN
         if (sf.isNaN()) return false
-        val arc = if (sv != null) sv.arc() else target.shieldActiveArc
-        return arc >= 360f || abs(shortestRotation(sf, angleOf(rx, ry))) <= arc / 2f
+        val halfArc = (if (sv != null) sv.arc() else target.shieldActiveArc) * 0.5f
+        return halfArc >= 180f || abs(shortestRotation(sf, angleOf(rx, ry))) <= halfArc
     }
 
     /** The collision radius toward (fx, fy) at step [i]: [effRadius] without the AI's pad (shield circle or hull ellipse). */
@@ -242,8 +311,9 @@ class FireControl(
     internal fun beamTick(
         w: SimWeapon, st: Gunnery.WeaponState, shooter: SimShooter, time: Float,
         mx: Float, my: Float, dist: Float, onTarget: Boolean, vsSize: Float, timeMult: Float = shooter.timeMult,
+        dtEngine: Float = DT,
     ) {
-        st.beamTick += DT
+        st.beamTick += dtEngine
         if (st.beamTick < BEAM_TICK - 1e-4f) return
         val tick = st.beamTick
         st.beamTick = 0f
@@ -604,6 +674,8 @@ class Gunnery(
         var level = if (w.mode == FireMode.BEAM && w.phase == WeaponPhase.FIRING) 1f else 0f
         /** The spread tracker's spread now (trackers/J.java); the max when unknown. */
         var spread = if (w.minSpread >= 0f && w.spreadNow >= 0f) w.spreadNow else w.spread
+        /** Deferred turret-turn step accumulated while skipping deep-cooldown aim passes. */
+        var turretSkip = 0
     }
 
     /** Weapons the damage model has disabled this step (index as [SimShooter.weapons]); null: none. */
@@ -659,16 +731,28 @@ class Gunnery(
     /** Whether the system was on in the last step. */
     private var systemOn = false
     /** The weapons the system strengthens, the ship's radius (its farthest mount, a proxy), the last centre distance. */
-    private val boosted = weapons.indices.filter { weapons[it].boost?.strengthens == true }.toIntArray()
+    private val boosted: IntArray = run {
+        var n = 0
+        for (k in weapons.indices) if (weapons[k].boost?.strengthens == true) n++
+        if (n == 0) EMPTY_INTS else IntArray(n).also { a ->
+            var j = 0; for (k in weapons.indices) if (weapons[k].boost?.strengthens == true) a[j++] = k
+        }
+    }
     /**
      * The weapons the weapon-boost AI weighs (R.java:85-110): the spec's weapon types (a spec without a list: none,
      * any range: [boostAnyType]); older snapshots: the ones the system strengthens.
      */
     private val boostTypes = shooter.system?.weaponTypes ?: -1
     private val boostAnyType = boostTypes >= 0 && (boostTypes and WeaponTypes.ANY) != 0
-    private val boostAi = if (boostTypes < 0) boosted
-        else if (boostAnyType) IntArray(0)
-        else weapons.indices.filter { WeaponTypes.has(boostTypes, weapons[it].weaponClass, false) }.toIntArray()
+    private val boostAi: IntArray = if (boostTypes < 0) boosted
+        else if (boostAnyType) EMPTY_INTS
+        else {
+            var n = 0
+            for (k in weapons.indices) if (WeaponTypes.has(boostTypes, weapons[k].weaponClass, false)) n++
+            if (n == 0) EMPTY_INTS else IntArray(n).also { a ->
+                var j = 0; for (k in weapons.indices) if (WeaponTypes.has(boostTypes, weapons[k].weaponClass, false)) a[j++] = k
+            }
+        }
     private var lastSystemDist = Float.NaN
     private val mountRadius = weapons.maxOfOrNull { sqrt(it.mountX * it.mountX + it.mountY * it.mountY) } ?: 0f
     private val hefActiveDur = shooter.system?.let { max(0.5f, (it.onTime - it.chargeUp - it.chargeDown) * shooter.timeMult) } ?: 2f
@@ -851,7 +935,8 @@ class Gunnery(
     internal fun relVx(): Float = sRvx
     internal fun relVy(): Float = sRvy
     private var sGap = 0f; private var sClosing = 0f
-    private var sEffR = 0f
+    private var prepSink: FireControl? = null; private var prepStep = -1
+    private var prepSx = Float.NaN; private var prepSy = Float.NaN
     // the shooter's velocity this step
     private var svx = 0f; private var svy = 0f; private var svStep = -1
     // aimWeapon's results (no allocation)
@@ -863,6 +948,8 @@ class Gunnery(
 
     /** The geometry of [sink] at step [i] from the shooter at (sx, sy), for [leadFor] and its hits ([FireControl.shoot]). */
     internal fun prepareSink(sink: FireControl, i: Int, sx: Float, sy: Float) {
+        if (prepSink === sink && prepStep == i && prepSx == sx && prepSy == sy) return
+        prepSink = sink; prepStep = i; prepSx = sx; prepSy = sy
         if (svStep != i) { svx = FireControl.velocityX(timeline, i); svy = FireControl.velocityY(timeline, i); svStep = i }
         sSx = sx; sSy = sy
         val tl = sink.targetTimeline
@@ -873,8 +960,7 @@ class Gunnery(
         val cd = max(1e-3f, sqrt(cx * cx + cy * cy))
         sGap = max(0f, cd - 0.75f * (ownRadius + sink.target.collisionRadius))
         sClosing = -(cx * sRvx + cy * sRvy) / cd
-        sEffR = sink.effRadius(sx, sy, i)
-        sink.effR = sEffR; sink.shooterVx = svx; sink.shooterVy = svy; sink.targetVx = tvx; sink.targetVy = tvy
+        sink.shooterVx = svx; sink.shooterVy = svy; sink.targetVx = tvx; sink.targetVy = tvy
     }
 
     private fun aitAccFor(w: SimWeapon, st: WeaponState): Float {
@@ -911,43 +997,47 @@ class Gunnery(
     }
 
     private fun aimWeapon(k: Int, w: SimWeapon, st: WeaponState, sink: FireControl, i: Int, sf: Float, cosF: Float,
-                          sinF: Float, on: Boolean) {
-        if (aitLead && w.aitAutofire) { aimWeaponAit(k, w, st, sink, i, sf, cosF, sinF, on); return }
+                          sinF: Float, on: Boolean, dtS: Float) {
+        if (aitLead && w.aitAutofire) { aimWeaponAit(k, w, st, sink, i, sf, cosF, sinF, on, dtS); return }
         val sx = timeline.x[i]; val sy = timeline.y[i]
         val mx = sx + w.mountX * cosF - w.mountY * sinF
         val my = sy + w.mountX * sinF + w.mountY * cosF
         leadFor(k, w, mx, my)
         val dx = leadX - mx; val dy = leadY - my
         val dist = max(1f, sqrt(dx * dx + dy * dy))
-        // effR from this mount (OO0O.super(mount, target, true), private.java:624)
-        val effR = sink.effRadius(mx, my, i)
-        sink.effR = effR
-        val tol = 0.75f * effR / dist * RAD_TO_DEG
         val boost = w.boost
-        // vanilla's fire test (P.java:618-632): dist(mount, lead) <= range' + effR, range' = range - 0.4 effR for a weapon
-        // with no fade (beams) and range > 300: a CAT Executor held at its beams' edge fired six beams where the game
-        // fired the two forward-most (n49 seed 6)
         val rangeNow = w.range * (if (on && boost != null) boost.range else 1f)
-        // every weapon without a projectile fade range (O0oO.getProjectileFadeRange: fade time x speed; beams 0), not
-        // beams only; older snapshots: beams
-        val noFade = if (w.fadeRange >= 0f) w.fadeRange <= 0f else (w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM)
-        aInRange = dist <= rangeNow + effR - (if (noFade && rangeNow > 300f) 0.4f * effR else 0f)
         val localBearing = shortestRotation(sf, angleOf(dx, dy))
         val offSlot = shortestRotation(w.slotAngle, localBearing)
-        aInArc = w.noAim || abs(offSlot) <= w.arc / 2f + tol
         // the turret tracks the aim point within its arc
         val desired = w.slotAngle + offSlot.coerceIn(-w.arc / 2f, w.arc / 2f)
         val turn = shortestRotation(st.angle, desired)
         // the idle turret's 5x (vanilla's tracker rate: TurretRate)
-        val maxTurn = TurretRate.now(w.turnRate, w.idleTurnRate, st.phase != WeaponPhase.READY) * dtShip
+        val turnMult = 1 + st.turretSkip
+        st.turretSkip = 0
+        val maxTurn = TurretRate.now(w.turnRate, w.idleTurnRate, st.phase != WeaponPhase.READY) * dtS * turnMult
         st.angle = normalizeAngle(st.angle + turn.coerceIn(-maxTurn, maxTurn))
-        aAimed = w.noAim || abs(shortestRotation(st.angle, localBearing)) <= tol
         aMx = mx; aMy = my; aDist = dist
+        // Exact fast path: beyond rangeNow + maxEffR, aInRange is guaranteed false (and effR / aInArc / aAimed are unused)
+        if (dist > rangeNow + sink.maxEffR) {
+            aInRange = false; aInArc = false; aAimed = false
+            return
+        }
+        // effR from this mount (OO0O.super(mount, target, true), private.java:624), skipping sqrt when shielded
+        val effR = sink.effRadiusFromDelta(mx - sTx, my - sTy, i)
+        sink.effR = effR
+        val tol = 0.75f * effR / dist * RAD_TO_DEG
+        // every weapon without a projectile fade range (O0oO.getProjectileFadeRange: fade time x speed; beams 0), not
+        // beams only; older snapshots: beams
+        val noFade = if (w.fadeRange >= 0f) w.fadeRange <= 0f else (w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM)
+        aInRange = dist <= rangeNow + effR - (if (noFade && rangeNow > 300f) 0.4f * effR else 0f)
+        aInArc = w.noAim || abs(offSlot) <= w.arc / 2f + tol
+        aAimed = w.noAim || abs(shortestRotation(st.angle, localBearing)) <= tol
     }
 
     /** AI Tweaks `AutofireAI.advance` / `analyzeHit` / `isHitInRange` / `stabilizeOnTarget`. */
     private fun aimWeaponAit(k: Int, w: SimWeapon, st: WeaponState, sink: FireControl, i: Int, sf: Float, cosF: Float,
-                             sinF: Float, on: Boolean) {
+                             sinF: Float, on: Boolean, dtS: Float) {
         val sx = timeline.x[i]; val sy = timeline.y[i]
         val mx = sx + w.mountX * cosF - w.mountY * sinF
         val my = sy + w.mountX * sinF + w.mountY * cosF
@@ -961,13 +1051,13 @@ class Gunnery(
         val rangeNow = w.range * (if (on && w.boost != null) w.boost.range else 1f)
         val desired = w.slotAngle + offSlot.coerceIn(-w.arc / 2f, w.arc / 2f)
         val turn = shortestRotation(st.angle, desired)
-        val maxTurn = TurretRate.now(w.turnRate, w.idleTurnRate, st.phase != WeaponPhase.READY) * dtShip
+        val maxTurn = TurretRate.now(w.turnRate, w.idleTurnRate, st.phase != WeaponPhase.READY) * dtS
         st.angle = normalizeAngle(st.angle + turn.coerceIn(-maxTurn, maxTurn))
         aMx = mx; aMy = my; aDist = dist
         if (w.noAim) {
             aInArc = true; aAimed = true
             aInRange = dist <= rangeNow + effR
-            st.onTargetTime += dtShip
+            st.onTargetTime += dtS
             return
         }
         val rad = (sf + st.angle) * DEG_TO_RAD
@@ -1002,7 +1092,7 @@ class Gunnery(
         val maxR = if (conserve || hitShield) rangeNow else rangeNow + max(0f, w.fadeRange) * 0.33f
         aInRange = hasHit && hitDist <= maxR
         if (hasHit) {
-            st.onTargetTime += dtShip
+            st.onTargetTime += dtS
             val plainBeam = w.mode == FireMode.BEAM && !conserve
             val cr = sink.target.collisionRadius
             val halfArc = if (dist <= cr) 180f else asin((cr / dist).coerceIn(0f, 1f)) * RAD_TO_DEG
@@ -1016,10 +1106,10 @@ class Gunnery(
     }
 
     /** Time on target (private.java:76-94): a new target resets it; firing adds, 3 s without firing resets. */
-    private fun trackTime(st: WeaponState, sink: FireControl?) {
-        if (sink !== st.sinkRef) { st.sinkRef = sink; st.firingFor = 0f; st.idleFor = 0f; st.onTargetTime = 0f }
-        if (st.phase == WeaponPhase.FIRING || st.phase == WeaponPhase.CHARGING) { st.firingFor += dtShip; st.idleFor = 0f }
-        else { st.idleFor += dtShip; if (st.idleFor > 3f) { st.firingFor = 0f; st.idleFor = 0f } }
+    private fun trackTime(st: WeaponState, sink: FireControl?, dtS: Float) {
+        if (sink !== st.sinkRef) { st.sinkRef = sink; st.firingFor = 0f; st.idleFor = 0f; st.onTargetTime = 0f; st.turretSkip = 0 }
+        if (st.phase == WeaponPhase.FIRING || st.phase == WeaponPhase.CHARGING) { st.firingFor += dtS; st.idleFor = 0f }
+        else { st.idleFor += dtS; if (st.idleFor > 3f) { st.firingFor = 0f; st.idleFor = 0f } }
     }
 
     /** Whether weapon [k] was in range, in arc and aimed at its target last step (vanilla keeps such a target). */
@@ -1117,13 +1207,24 @@ class Gunnery(
      * [enabled]: weapons switched off by fire discipline start no new shots (a burst under way finishes).
      */
     fun step(i: Int, gate: FluxGate, sinkOf: (Int) -> FireControl?, enabled: BooleanArray? = null,
-             forced: BooleanArray? = null) {
-        val time = (i + 1) * DT
+             forced: BooleanArray? = null, stepSpan: Int = 1) = stepImpl(i, gate, null, null, sinkOf, enabled, forced, stepSpan)
+
+    /** Allocation/boxing-free overload for [Volley]: reads target index directly from [current] into [targets]. */
+    internal fun stepDirect(i: Int, gate: FluxGate, current: IntArray, targets: List<FireControl>,
+                            enabled: BooleanArray? = null, forced: BooleanArray? = null, stepSpan: Int = 1) =
+        stepImpl(i, gate, current, targets, null, enabled, forced, stepSpan)
+
+    private fun stepImpl(i: Int, gate: FluxGate, current: IntArray?, targets: List<FireControl>?,
+                         sinkOf: ((Int) -> FireControl?)?, enabled: BooleanArray?, forced: BooleanArray?, stepSpan: Int) {
+        val dtE = DT * stepSpan
+        val dtS = dtShip * stepSpan
+        val time = (i + stepSpan) * DT
         val silenced = gate.silenced()
         val sx = timeline.x[i]; val sy = timeline.y[i]; val sf = timeline.facing[i]
         var on = clock != null && clock.isOn(i * DT)
-        if (!on && clock != null && (aitHef || i % SYSTEM_EVAL_STEPS == 0) &&
-            wantsSystem(i, gate, sinkOf, sx, sy) && clock.tryUse(i * DT)) on = true
+        if (!on && clock != null && (aitHef || i % SYSTEM_EVAL_STEPS < stepSpan) &&
+            wantsSystem(i, gate, sinkOf ?: { k -> val ci = current!![k]; if (ci < 0) null else targets!![ci] }, sx, sy) &&
+            clock.tryUse(i * DT)) on = true
         val lidarNow = lidar && on
         val lidarCharging = lidarNow && clock!!.sinceUse(i * DT) < lidarIn
         var trig = false
@@ -1133,19 +1234,39 @@ class Gunnery(
         var px = 0f; var py = 0f
         var vsSize = 1f
 
+        val dis = disabled
         for (k in states.indices) {
             val w = weapons[k]
             val st = states[k]
-            regenAmmo(w, st)
+            if (st.ammo >= 0 && w.ammoPerSecond > 0f) regenAmmo(w, st, dtS)
             if (time < w.disabledFor) continue
-            val dis = disabled
-            if (dis != null && k < dis.size && dis[k]) { disable(w, st); continue }
+            if (dis != null && k < dis.size && dis[k]) { disable(w, st, dtS); continue }
             // the spread tracker decays only while the weapon is idle (trackers/J.java:31-44, called with its cooldown
             // tracker's state == idle: O0oO.java:805, 824, RC7): not in the charge-up or the cooldown between shots, so
             // sustained fire builds the spread to its max (a heavy autocannon's 1 s cooldown used to take 10 of its 18 deg)
-            if (w.minSpread >= 0f && st.phase == WeaponPhase.READY) st.spread = max(w.minSpread, st.spread - w.spreadDecay * dtShip)
+            if (w.minSpread >= 0f && st.phase == WeaponPhase.READY) st.spread = max(w.minSpread, st.spread - w.spreadDecay * dtS)
 
-            val sink = sinkOf(k)
+            val sink = if (current != null) { val ci = current[k]; if (ci < 0) null else targets!![ci] } else sinkOf!!(k)
+            if (sink == null && st.phase == WeaponPhase.READY && w.mode != FireMode.BEAM && w.mode != FireMode.BURST_BEAM && st.sync == null) {
+                st.onTarget = false
+                trackTime(st, null, dtS)
+                continue
+            }
+            val frozen = silenced && silentFor < MIN_VENT_RELOAD
+            // Deep-cooldown or disabled/silenced READY fast path: weapon cannot fire this step, so defer turret tracking
+            // to 10 Hz when running at 20 Hz, skipping expensive effRadius/shieldCoversAt checks.
+            val deepCd = st.phase == WeaponPhase.COOLDOWN && st.timeLeft > 2f * dtS + EPS
+            val heldReady = st.phase == WeaponPhase.READY && (silenced || (enabled != null && !enabled[k]))
+            if (stepSpan == 1 && (deepCd || heldReady) &&
+                w.mode != FireMode.BEAM && w.mode != FireMode.BURST_BEAM &&
+                !(aitLead && w.aitAutofire) && st.sync == null && (forced == null || !forced[k])) {
+                if (((i + k) and 1) != 0) {
+                    if (sink != null) st.turretSkip++
+                    trackTime(st, sink, dtS)
+                    if (deepCd && !frozen) st.timeLeft -= dtS
+                    continue
+                }
+            }
             if (sink !== lastSink) {
                 lastSink = sink
                 far = true
@@ -1167,7 +1288,7 @@ class Gunnery(
             val forcedMissile = forced != null && forced[k] && w.missile != null && sink != null
             if (!far && sink != null) {
                 if (!trig) { cosF = cos(sf * DEG_TO_RAD); sinF = sin(sf * DEG_TO_RAD); trig = true }
-                aimWeapon(k, w, st, sink, i, sf, cosF, sinF, on)
+                aimWeapon(k, w, st, sink, i, sf, cosF, sinF, on, dtS)
                 mx = aMx; my = aMy; dist = aDist; inRange = aInRange; inArc = aInArc; aimed = aAimed
             } else if (forcedMissile) {
                 if (!trig) { cosF = cos(sf * DEG_TO_RAD); sinF = sin(sf * DEG_TO_RAD); trig = true }
@@ -1176,7 +1297,7 @@ class Gunnery(
                 dist = sqrt((px - mx) * (px - mx) + (py - my) * (py - my))
             }
             st.onTarget = aimed && inRange && inArc
-            trackTime(st, sink)
+            trackTime(st, sink, dtS)
             if (forcedMissile) { inRange = true; inArc = true; aimed = true }
             var canEngage = inRange && inArc && !silenced && (enabled == null || enabled[k])
             // lidar on: every non-missile weapon holds through the charge-up, then only the hardpoint non-beam
@@ -1197,22 +1318,23 @@ class Gunnery(
                 canEngage = aitAllowsTarget(w, st, sink, i, mx, my, lidarNow, rof)
             }
             if (w.mode == FireMode.BEAM) {
-                beamStep(w, st, gate, sink, canEngage && aimed && st.ammo != 0, aimed && inRange, time, mx, my, dist, dmg, fluxCost)
+                beamStep(w, st, gate, sink, canEngage && aimed && st.ammo != 0, aimed && inRange, time, mx, my, dist, dmg, fluxCost, dtS, dtE)
                 continue
             }
             // the first minVentTimeForWeaponReload (2 s, settings.json) of a vent or overload freezes the weapon clocks
             // (trackers/B.java:70-80, E.java:55-60, RC7); after it they run on (the sim ran them all along)
-            val frozen = silenced && silentFor < MIN_VENT_RELOAD
             if (w.mode == FireMode.BURST_BEAM && w.beamBurst > 0f) {
-                burstBeamStep(w, st, gate, sink, canEngage && aimed && st.ammo != 0, aimed && inRange, silenced, frozen,
-                    time, mx, my, dist, dmg, fluxCost, rof)
+                for (sub in 0 until stepSpan) {
+                    burstBeamStep(w, st, gate, sink, canEngage && aimed && st.ammo != 0, aimed && inRange, silenced, frozen,
+                        (i + sub + 1) * DT, mx, my, dist, dmg, fluxCost, rof, dtShip, DT)
+                }
                 continue
             }
             if (st.sync != null) aitSyncTick(st, rof, silenced, gate, fluxCost)
-            runCycle(w, st, gate, sink, canEngage, aimed, inRange, silenced, if (frozen) 0f else dtShip, time, i, mx, my,
-                sf, dist, dmg, fluxCost, rof)
+            runCycle(w, st, gate, sink, canEngage, aimed, inRange, silenced, if (frozen) 0f else dtS, time, i, mx, my,
+                sf, dist, dmg, fluxCost, rof, dtE)
         }
-        silentFor = if (silenced) silentFor + dtShip else 0f
+        silentFor = if (silenced) silentFor + dtS else 0f
         systemOn = on
     }
 
@@ -1263,7 +1385,7 @@ class Gunnery(
     /** One weapon's projectile / burst-beam state machine through this step's [budget0] (its ship's seconds). */
     private fun runCycle(w: SimWeapon, st: WeaponState, gate: FluxGate, sink: FireControl?, canEngage: Boolean, aimed: Boolean,
                          inRange: Boolean, silenced: Boolean, budget0: Float, time: Float, i: Int, mx: Float, my: Float,
-                         sf: Float, dist: Float, dmg: Float, fluxCost: Float, rof: Float) {
+                         sf: Float, dist: Float, dmg: Float, fluxCost: Float, rof: Float, dtE: Float) {
         run {
             // Run the weapon's state machine through this step's time. A phase that ends mid-step hands the rest
             // of the step to the next phase, so cycle times don't round up to whole steps.
@@ -1298,7 +1420,9 @@ class Gunnery(
                         if (silenced) { endBurst(w, st); break@cycle }
                         when (w.mode) {
                             FireMode.BURST_BEAM -> {
-                                if (sink != null) sink.beamTick(w, st, shooter, time, mx, my, dist, aimed && inRange, dmg, timeMult)
+                                val active = min(budget, st.timeLeft)
+                                val activeE = if (active > 0f) active / max(0.01f, timeMult) else 0f
+                                if (sink != null && activeE > 0f) sink.beamTick(w, st, shooter, time, mx, my, dist, aimed && inRange, dmg, timeMult, activeE)
                                 if (st.timeLeft > budget + EPS) { st.timeLeft -= budget; break@cycle }
                                 budget = max(0f, budget - st.timeLeft)
                                 endBurst(w, st, rof)
@@ -1341,12 +1465,12 @@ class Gunnery(
      * A weapon the damage model has disabled (translation of obfuscated code, O0oO.java:723-729, RC7): a burst under way
      * ends into a full cooldown, a charge-up or a beam is dropped; its cooldown keeps running.
      */
-    private fun disable(w: SimWeapon, st: WeaponState) {
+    private fun disable(w: SimWeapon, st: WeaponState, dtS: Float) {
         when (st.phase) {
             WeaponPhase.FIRING -> if (w.mode == FireMode.BEAM) { st.phase = WeaponPhase.READY; st.level = 0f }
                 else { st.level = 0f; st.phase = WeaponPhase.COOLDOWN; st.timeLeft = w.cooldown + (if (w.beamBurst > 0f) w.rampDown / 3f else 0f); st.shotsLeft = 0 }
             WeaponPhase.CHARGING -> { st.phase = WeaponPhase.READY; st.level = 0f }
-            WeaponPhase.COOLDOWN -> { st.timeLeft -= dtShip; st.level = 0f; if (st.timeLeft <= 0f) st.phase = WeaponPhase.READY }
+            WeaponPhase.COOLDOWN -> { st.timeLeft -= dtS; st.level = 0f; if (st.timeLeft <= 0f) st.phase = WeaponPhase.READY }
             WeaponPhase.READY -> st.level = 0f
         }
     }
@@ -1393,8 +1517,7 @@ class Gunnery(
      */
     private fun burstBeamStep(w: SimWeapon, st: WeaponState, gate: FluxGate, sink: FireControl?, trigger: Boolean,
                               onTarget: Boolean, silenced: Boolean, frozen: Boolean, time: Float, mx: Float, my: Float,
-                              dist: Float, dmg: Float, fluxCost: Float, rof: Float) {
-        val dt = dtShip
+                              dist: Float, dmg: Float, fluxCost: Float, rof: Float, dt: Float, dtE: Float) {
         val window = max(0.05f, w.rampUp + w.beamBurst)
         val cool = refireDelay(w.cooldown + w.rampDown / 3f, rof)
         if (st.phase == WeaponPhase.READY || st.phase == WeaponPhase.CHARGING) {
@@ -1421,7 +1544,7 @@ class Gunnery(
         }
         if (before <= 0f && st.level <= 0f) return
         val b = 0.5f * (before + st.level)
-        if (sink != null) sink.beamTick(w, st, shooter, time, mx, my, dist, onTarget, dmg * b * b, timeMult)
+        if (sink != null) sink.beamTick(w, st, shooter, time, mx, my, dist, onTarget, dmg * b * b, timeMult, dtE)
     }
 
     /** The volley's flux at the end of the charge-up (B.java:149-163, RC7): false (and nothing fires) when unaffordable. */
@@ -1440,8 +1563,7 @@ class Gunnery(
      * flux or damage in it, and no tail after release.
      */
     private fun beamStep(w: SimWeapon, st: WeaponState, gate: FluxGate, sink: FireControl?, trigger: Boolean, onTarget: Boolean,
-                         time: Float, mx: Float, my: Float, dist: Float, dmg: Float, fluxCost: Float) {
-        val dt = dtShip
+                         time: Float, mx: Float, my: Float, dist: Float, dmg: Float, fluxCost: Float, dt: Float, dtE: Float) {
         var trig = trigger
         if (trig) { val cost = fluxCost * dt; if (gate.affords(cost)) gate.spend(cost) else trig = false }
         val before = st.level
@@ -1451,7 +1573,7 @@ class Gunnery(
             trig -> WeaponPhase.CHARGING; else -> WeaponPhase.COOLDOWN }
         if (st.level <= 0f && before <= 0f) { st.beamTick = 0f; return }
         val b = 0.5f * (before + st.level)
-        if (sink != null) sink.beamTick(w, st, shooter, time, mx, my, dist, onTarget, dmg * b * b, timeMult)
+        if (sink != null) sink.beamTick(w, st, shooter, time, mx, my, dist, onTarget, dmg * b * b, timeMult, dtE)
     }
 
     /**
@@ -1526,11 +1648,11 @@ class Gunnery(
         st.shotsLeft = 0
     }
 
-    private fun regenAmmo(w: SimWeapon, st: WeaponState) {
+    private fun regenAmmo(w: SimWeapon, st: WeaponState, dtS: Float) {
         if (st.ammo < 0 || w.ammoPerSecond <= 0f) return
         // vanilla zeroes the accumulator whenever the magazine is full (trackers/_c79.advance, audit row 15)
         if (st.ammo >= w.maxAmmo) { st.ammoAccrued = 0f; return }
-        st.ammoAccrued += w.ammoPerSecond * dtShip
+        st.ammoAccrued += w.ammoPerSecond * dtS
         val chunk = if (w.reloadSize > 0f) w.reloadSize else 1f
         while (st.ammoAccrued >= chunk && st.ammo < w.maxAmmo) {
             st.ammoAccrued -= chunk
@@ -1549,6 +1671,7 @@ class Gunnery(
         const val LIDAR_CHARGE_UP = 3.25f
         /** AI Tweaks `Preset.holdFireThreshold`: non-PD weapons on shielded ships hold at 0.93 flux. */
         const val AIT_OVERFLUX_HOLD = 0.93f
+        val EMPTY_INTS = IntArray(0)
 
         fun aitCycleDuration(w: SimWeapon): Float = when (w.mode) {
             FireMode.BEAM -> 1f

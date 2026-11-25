@@ -244,9 +244,9 @@ class PdFire(
     // the step being gathered and its candidates: track, weapon, and the state to aim at it (STRIDE floats each)
     private var candStep = -1
     private var cCount = 0
-    private var cTrack = arrayOfNulls<Track>(16)
-    private var cK = IntArray(16)
-    private var cData = FloatArray(16 * STRIDE)
+    private var cTrack: Array<Track?> = EMPTY_TRACKS
+    private var cK: IntArray = EMPTY_INTS
+    private var cData: FloatArray = EMPTY_FLOATS
 
     /**
      * Whether PD weapon [k] held a missile target lately (its gun then leaves ships alone): the last resolved step, i - 2
@@ -369,7 +369,8 @@ class PdFire(
     private fun addCandidate(t: Track, k: Int, x: Float, y: Float, vx: Float, vy: Float, ax: Float, ay: Float, mx: Float,
                              my: Float, facing: Float) {
         if (cCount == cK.size) {
-            cTrack = cTrack.copyOf(cCount * 2); cK = cK.copyOf(cCount * 2); cData = cData.copyOf(cCount * 2 * STRIDE)
+            val nc = if (cCount == 0) 16 else cCount * 2
+            cTrack = cTrack.copyOf(nc); cK = cK.copyOf(nc); cData = cData.copyOf(nc * STRIDE)
         }
         cTrack[cCount] = t; cK[cCount] = k
         val o = cCount * STRIDE
@@ -645,19 +646,23 @@ class PdFire(
 internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy: HashMap<String, FloatArray>? = null,
     rollSalt: Int? = null): PdFire {
     val ws = a.shooter?.weapons ?: emptyList()
-    fun twinOf(p: PdWeapon): Int {
-        for (k in ws.indices) if (abs(ws[k].mountX - p.mountX) < 0.5f && abs(ws[k].mountY - p.mountY) < 0.5f) return k
-        return -1
+    val pdWs = pd.weapons
+    val pn = pdWs.size
+    val twinIdx = IntArray(pn) { q ->
+        val p = pdWs[q]
+        var found = -1
+        for (k in ws.indices) if (abs(ws[k].mountX - p.mountX) < 0.5f && abs(ws[k].mountY - p.mountY) < 0.5f) { found = k; break }
+        found
     }
-    val fluxOf = FloatArray(pd.weapons.size) { q ->
-        val p = pd.weapons[q]
-        if (p.fluxPerSecond > 0f) p.fluxPerSecond else twinOf(p).let { k -> if (k >= 0) FireDiscipline.perSecond(ws[k]) else 0f }
+    val fluxOf = FloatArray(pn) { q ->
+        val p = pdWs[q]
+        if (p.fluxPerSecond > 0f) p.fluxPerSecond else twinIdx[q].let { k -> if (k >= 0) FireDiscipline.perSecond(ws[k]) else 0f }
     }
-    val g = gunOf[a.id]
-    val aitActive = Tuning.aitPd != 0f && snap.aitSettings["aitweaks_use_vanilla_ai"] != "true" &&
+    val g = gunByAgent[a.index]
+    val aitActive = Tuning.aitPd != 0f && aitActiveSetting &&
         (a.info?.aitShipAi == "ext" || ws.any { it.aitAutofire })
-    val fadeOf = if (!aitActive) null else FloatArray(pd.weapons.size) { q ->
-        twinOf(pd.weapons[q]).let { k -> if (k >= 0) max(0f, ws[k].fadeRange) else 0f }
+    val fadeOf = if (!aitActive) null else FloatArray(pn) { q ->
+        twinIdx[q].let { k -> if (k >= 0) max(0f, ws[k].fadeRange) else 0f }
     }
     val fire = PdFire(pd, a.tl, null, silent = { !alive(a) || a.down() || a.phased }, stepwise = true,
         gate = a.stepper?.gate, fluxOf = fluxOf, noFlux = g?.let { gg -> { gg.volley.noFlux } },
@@ -667,40 +672,44 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy
     if (Tuning.pdPerShot != 0f) {
         shotField.pd.fires += fire
         // the turret where the capture found it (vanilla's one turret: the gun twin's aim)
-        for (q in pd.weapons.indices) twinOf(pd.weapons[q]).let { k -> if (k >= 0) fire.startTurret(q, ws[k].angle) }
+        for (q in 0 until pn) twinIdx[q].let { k -> if (k >= 0) fire.startTurret(q, ws[k].angle) }
     }
     fire.ignoresFlares = pdIgnoresFlares(a.shooter)
-    if (pd.weapons.any { it.ignoresFlares == 1 }) fire.ignoresFlaresW = BooleanArray(pd.weapons.size) { pd.weapons[it].ignoresFlares == 1 }
-    if (Tuning.pdTail != 0f) fire.tailOf = FloatArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k ->
+    if (pdWs.any { it.ignoresFlares == 1 }) fire.ignoresFlaresW = BooleanArray(pn) { pdWs[it].ignoresFlares == 1 }
+    if (Tuning.pdTail != 0f) fire.tailOf = FloatArray(pn) { q -> twinIdx[q].let { k ->
         if (k >= 0 && ws[k].mode == FireMode.PROJECTILE && ws[k].missile == null)
-            ShotTail.of(ws[k].weaponId, pd.weapons[q].speed, ws[k].projLength, ws[k].projWidth,
-                pd.weapons[q].spawnType.ifEmpty { ws[k].spawnType }) else 0f } }
-    fire.wid = Array(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) ws[k].weaponId else null } }
-    fire.kindOf = IntArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) ws[k].kind.ordinal else DamageKind.FRAGMENTATION.ordinal } }
-    fire.fadeRangeOf = FloatArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) max(0f, ws[k].fadeRange) else 0f } }
-    fire.maxSpread = FloatArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k -> if (k >= 0) max(0f, ws[k].spread) else 0f } }
-    fire.burstWindow = FloatArray(pd.weapons.size) { q ->
-        twinOf(pd.weapons[q]).let { k -> if (k >= 0 && ws[k].mode == FireMode.BURST_BEAM) burstBeamWindow(ws[k]) else 0f }
+            ShotTail.of(ws[k].weaponId, pdWs[q].speed, ws[k].projLength, ws[k].projWidth,
+                pdWs[q].spawnType.ifEmpty { ws[k].spawnType }) else 0f } }
+    fire.wid = Array(pn) { q -> twinIdx[q].let { k -> if (k >= 0) ws[k].weaponId else null } }
+    fire.kindOf = IntArray(pn) { q -> twinIdx[q].let { k -> if (k >= 0) ws[k].kind.ordinal else DamageKind.FRAGMENTATION.ordinal } }
+    fire.fadeRangeOf = FloatArray(pn) { q -> twinIdx[q].let { k -> if (k >= 0) max(0f, ws[k].fadeRange) else 0f } }
+    fire.maxSpread = FloatArray(pn) { q -> twinIdx[q].let { k -> if (k >= 0) max(0f, ws[k].spread) else 0f } }
+    fire.burstWindow = FloatArray(pn) { q ->
+        twinIdx[q].let { k -> if (k >= 0 && ws[k].mode == FireMode.BURST_BEAM) burstBeamWindow(ws[k]) else 0f }
     }
     if (g != null) {
         val twin = IntArray(ws.size) { -1 }
-        for (q in pd.weapons.indices) { val k = twinOf(pd.weapons[q]); if (k >= 0) twin[k] = q }
+        for (q in 0 until pn) { val k = twinIdx[q]; if (k >= 0) twin[k] = q }
         g.pdTwin = twin; g.pdFire = fire
-        fire.gun = g.volley; fire.gunTwin = IntArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]) }
-        fire.perAmmo = FloatArray(pd.weapons.size) { q ->
-            twinOf(pd.weapons[q]).let { k -> if (k >= 0) pdPerAmmo(ws[k]) else 0f }
+        fire.gun = g.volley; fire.gunTwin = twinIdx
+        fire.perAmmo = FloatArray(pn) { q ->
+            twinIdx[q].let { k -> if (k >= 0) pdPerAmmo(ws[k]) else 0f }
         }
         // the fire audit: a twin's PD shot is one projectile of its damage, as the trace's fire records count it
         if (firedBy != null) {
             // made on its first shot: a ship that never fires has no row, as in [FireControl.shoot]
             fire.firedRow = { firedBy.getOrPut(a.id) { FloatArray(steps) } }
-            fire.shotDamage = FloatArray(pd.weapons.size) { q ->
-                twinOf(pd.weapons[q]).let { k -> if (k >= 0 && ws[k].mode == FireMode.PROJECTILE && ws[k].missile == null) ws[k].damage else 0f }
+            fire.shotDamage = FloatArray(pn) { q ->
+                twinIdx[q].let { k -> if (k >= 0 && ws[k].mode == FireMode.PROJECTILE && ws[k].missile == null) ws[k].damage else 0f }
             }
         }
     }
     return fire
 }
+private val EMPTY_TRACKS = emptyArray<PdFire.Track?>()
+private val EMPTY_INTS = IntArray(0)
+private val EMPTY_FLOATS = FloatArray(0)
+
 /**
  * A burst beam's firing window (s): its raw ramp-up + burst when captured (trackers/E.java:62-99 burst mode, RC7),
  * else the spec's burst duration; per-shot PD spreads the burst's damage over it, a tick per step.

@@ -82,17 +82,17 @@ class DefenseOutcome(val steps: Int, detail: Boolean = true) {
      * the shield up, and the
      * raw landing during each raise's unfold (raise to raise + unfold time, while up), all of it and what missed.
      */
-    val raises = IntArray(5)
+    val raises = if (detail || SimDebug.diagnostics) IntArray(5) else EMPTY_INTS
     var upSteps = 0
-    val rawUnfold = FloatArray(5)
-    val missUnfold = FloatArray(5)
+    val rawUnfold = if (detail || SimDebug.diagnostics) FloatArray(5) else EMPTY_FLOATS
+    val missUnfold = if (detail || SimDebug.diagnostics) FloatArray(5) else EMPTY_FLOATS
     /**
      * Up episodes that started and ended in the run, by length in 0.5 s bins (the last bin 6 s and over); and the CAT
      * shield rule's reason per step ([org.starficz.combataitweaks.sim.SimDebug.shieldWhy] runs only: down by a bleed,
      * held, forecast, beam, queued hit, missile, snapshot shot, nothing: down).
      */
-    val upEpisodes = IntArray(13)
-    val upWhy = IntArray(8)
+    val upEpisodes = if (detail || SimDebug.diagnostics) IntArray(13) else EMPTY_INTS
+    val upWhy = if (detail || SimDebug.diagnostics || SimDebug.shieldWhy) IntArray(8) else EMPTY_INTS
     /** A vent within the run (a scheduled one, [DefenseResolver.resolve]'s ventAt): when it started and ended, or -1. */
     var ventStart = -1f
     var ventEnd = -1f
@@ -116,6 +116,8 @@ class DefenseOutcome(val steps: Int, detail: Boolean = true) {
         const val RAISE_VENT = 2
         const val RAISE_INITIAL = 3
         const val RAISE_OVERLOAD = 4
+        private val EMPTY_INTS = IntArray(0)
+        private val EMPTY_FLOATS = FloatArray(0)
     }
 }
 
@@ -267,7 +269,7 @@ class DefenseResolver(
          * Ends the system captured on at the snapshot now (the vanilla sim's own model of that system takes over
          * through [useSystem]: a fortress shield's AI toggling it off, its stages).
          */
-        fun endCapturedSystem() { state.capturedCut = state.time / state.def.timeMult }
+        fun endCapturedSystem() { state.cutCaptured() }
 
         /** Overloads it now for [base] s of base duration (a quantum disruptor's hit). */
         fun forceOverload(base: Float) = state.forceOverload(base, state.time)
@@ -490,19 +492,29 @@ class DefenseResolver(
         private val sysOnUntil = sys?.onLeft ?: 0f
         /** Engine time the captured system was ended early ([Stepper.endCapturedSystem]); MAX_VALUE: not. */
         var capturedCut = Float.MAX_VALUE
+        private var sysOnEnd = sysOnUntil
+        private var sysEffEnd = sysEffectUntil
+        private val hasShield = def.shield != ShieldKind.NONE
+        private val sysNoShield = sys?.noShield == true
+        private val sysNoFiring = sys?.noFiring == true
+        fun cutCaptured() {
+            capturedCut = time / def.timeMult
+            sysOnEnd = min(sysOnUntil, capturedCut)
+            sysEffEnd = min(sysEffectUntil, capturedCut)
+        }
         private fun engineTime() = time / def.timeMult
         /** A system the sim's ship AI switches on during the run (the damper), its engine-time window. */
         var used: DefenseSystem? = null
         var usedUntil = 0f
         private fun usedOn() = used != null && engineTime() < usedUntil
-        private fun capturedEffect() = sys != null && engineTime() < min(sysEffectUntil, capturedCut) && engineTime() >= sysEffectFrom
-        private fun capturedOn() = sys != null && engineTime() < min(sysOnUntil, capturedCut)
+        private fun capturedEffect() = sys != null && engineTime().let { it < sysEffEnd && it >= sysEffectFrom }
+        private fun capturedOn() = sys != null && engineTime() < sysOnEnd
         /** The system in force now: the captured one while it lasts, else one used during the run. */
         fun cur(): DefenseSystem? = if (capturedOn()) sys else if (usedOn()) used else null
         fun sysEffect() = capturedEffect() || (!capturedOn() && usedOn())
         fun sysOn() = capturedOn() || usedOn()
 
-        fun ventBlocked() = cur()?.noVent == true && sysOn()
+        fun ventBlocked() = cur()?.noVent == true
 
         /** Whether a vent the system holds back keeps the shield down for the whole run once it starts. */
         var pendingHold = true
@@ -573,12 +585,21 @@ class DefenseResolver(
         var risePeak = -1f
         fun noteRise() { if (flux > risePeak) risePeak = flux }
 
-        fun canShield() = def.shield != ShieldKind.NONE && !venting && !ventHeld && overloadLeft <= 0f && !aiDown && !phased &&
-            !(cur()?.noShield == true && sysOn())
+        fun canShield(): Boolean {
+            if (!hasShield || venting || ventHeld || overloadLeft > 0f || aiDown || phased) return false
+            if (!sysNoShield && used == null) return true
+            val c = cur()
+            return c == null || !c.noShield
+        }
 
         // the ship's own weapons: they can't fire while venting, overloaded or under a no-firing system; firing costs
         // soft flux
-        override fun silenced() = venting || overloadLeft > 0f || phased || (cur()?.noFiring == true && sysOn())
+        override fun silenced(): Boolean {
+            if (venting || overloadLeft > 0f || phased) return true
+            if (!sysNoFiring && used == null) return false
+            val c = cur()
+            return c != null && c.noFiring
+        }
         override fun affords(cost: Float) = flux + cost <= def.maxFlux
         override fun spend(cost: Float) { flux += cost; fireSpent += cost; if (cost > 0f) noteRise() }
         override fun level() = flux / def.maxFlux.coerceAtLeast(1f)
@@ -734,6 +755,7 @@ class DefenseResolver(
         private val compSince = FloatArray(nComp) { if (def.compHp[it] < def.compMaxHp[it]) 0f else 99f }
         /** When a component at 0 hp gets disabled (its health tracker checks every 0.5-1.5 s: the mean wait). */
         private val compDisableAt = FloatArray(nComp) { if (def.compState[it] == 0 && def.compHp[it] <= 0f) DISABLE_DELAY else Float.MAX_VALUE }
+        private var boundWeapons: List<SimWeapon>? = null
         private var weaponComp: IntArray? = null
         var weaponsHit = def.compState.any { it == 1 }
         private val engineTotal = def.compContribution.sumOf { max(0f, it).toDouble() }.toFloat()
@@ -743,14 +765,20 @@ class DefenseResolver(
 
         fun bindWeapons(weapons: List<SimWeapon>) {
             if (nComp == 0) return
-            weaponComp = IntArray(weapons.size) { k ->
-                val slot = weapons[k].slotId
-                if (slot.isEmpty()) -1 else def.compSlot.indexOf(slot)
-            }
+            boundWeapons = weapons
+            weaponComp = null
         }
 
         fun weaponDisabled(k: Int): Boolean {
-            val map = weaponComp ?: return false
+            var map = weaponComp
+            if (map == null) {
+                val ws = boundWeapons ?: return false
+                map = IntArray(ws.size) { idx ->
+                    val slot = ws[idx].slotId
+                    if (slot.isEmpty()) -1 else def.compSlot.indexOf(slot)
+                }
+                weaponComp = map
+            }
             val c = if (k < map.size) map[k] else -1
             return c >= 0 && compState[c] != 0
         }

@@ -37,6 +37,35 @@ import org.starficz.combataitweaks.sim.weapons.*
 
 internal fun VanillaSim.decide(a: Agent, time: Float) {
     val dt = DT * a.tm()
+    // 6.7 Hz decision cadence with 20 Hz physics integration: reuse last Cmd + desiredFacing for up to 2 steps
+    // whenever no timed module (stats/vent/maneuver expiry) or target death requires a full decision pass.
+    if (time >= DT * 0.5f && a.decideReady && a.decideSkipCount > 0 && !a.phased &&
+        a.maneuverLeft > dt && time < a.nextStat && time < a.nextVentCheck &&
+        DecisionLog.out == null && SimDebug.mvLog == null && SimDebug.ship == null) {
+        val tgtAlive = when (a.mv) {
+            MV_ESCORT -> a.escortee >= 0 && alive(agents[a.escortee])
+            MV_MOVE, MV_RETREAT -> true
+            else -> { val c = tgtCode(a); c != -1 && codeAlive(c) }
+        }
+        if (tgtAlive) {
+            a.decideSkipCount--
+            a.maneuverLeft -= dt
+            if (a.flux() > 0.7f) a.highT += dt else { a.highT = 0f; a.highTLimit = 4f + 6f * roll(a, time, 9) }
+            a.approachT = max(0f, a.approachT - dt)
+            a.backingOff = time < a.backingOffUntil
+            var mask = a.cmdMask
+            var df = a.decideFacing
+            a.mob?.let { run ->
+                if (run.noAccel) mask = mask and (16 or 32 or 64).inv()
+                if (run.forward) mask = (mask and (32 or 64).inv()) or 16
+                if (run.noStrafe) mask = mask and (4 or 8).inv()
+                if (run.noTurn) df = a.body.facing
+            }
+            applyPhysicsAndTurn(a, mask, df, dt, time, a.decideRate)
+            return
+        }
+    }
+    a.decideSkipCount = if (time < DT * 0.5f) a.index % 3 else 2
     // the admiral's per-ship retreat on its ~1 s tick (the statistics' cadence)
     if (time >= a.nextStat) admiralRetreat(a, time)
     sampleStats(a, time)
@@ -75,7 +104,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
         MV_ESCORT -> { escortMove(a, time); return }
         MV_MOVE -> { moveToMove(a, time); return }
     }
-    if (a.target < 0 && a.ftgt < 0) { Motion.step(a.body, a.lim, 0f, 0f, true, DT); return }
+    if (a.target < 0 && a.ftgt < 0) { a.decideReady = false; Motion.step(a.body, a.lim, 0f, 0f, true, DT); return }
     // the strafe's slow update every 0.5-1 s (StrafeTargetManeuverV2.java:376-466, RC7): the re-pick clears badTarget
     // and sets it only from a pick (a null pick keeps the target); the pursuit keeps its target (maneuvers/super.java)
     if (time >= a.nextRepick) {
@@ -355,7 +384,8 @@ internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
     val t = tgtOf(a) ?: return
     // a target the side neither sees (the fog) nor has seen (its seen-enemies list): the explore maneuver, 2-4 s
     // (BasicShipAI.java:936-941, OO0O.java:3483-3505, RC7; a fighter: the fog only)
-    if (field.fogOn && (t.agent?.hidden ?: t.fighter!!.hidden) && !field.seen(t.id, time)) { setExplore(a, time); return }
+    if (field.fogOn && (t.agent?.hidden ?: t.fighter!!.hidden) &&
+        !(t.agent?.let { field.seenAgent(it, agents, time) } ?: field.seen(t.id, time))) { setExplore(a, time); return }
     if (autoEscort(a, time)) return
     val d = dist(a, t)
     val radii = radii(a, t)
@@ -634,8 +664,11 @@ internal fun VanillaSim.setPursuit(a: Agent, t: Tgt, frac: Float, dur: Float, d:
 }
 
 /** Its hull level now (1 without a defence model). */
-internal fun VanillaSim.hullLevelOf(e: Agent): Float =
-    e.stepper?.let { st -> e.def?.let { st.hull / max(1f, it.maxHull) } } ?: 1f
+internal fun VanillaSim.hullLevelOf(e: Agent): Float {
+    val st = e.stepper ?: return 1f
+    val d = e.def ?: return 1f
+    return st.hull / max(1f, d.maxHull)
+}
 
 /** setManeuver's +-0.5 s jitter, as a stable per-ship roll. */
 internal fun VanillaSim.jitter(a: Agent, d: Float) = (hash(a.id + d.toInt() / 100) % 1000) / 1000f - 0.5f
@@ -1661,18 +1694,25 @@ internal fun VanillaSim.strafeSide(a: Agent, t: Tgt, helplessT: Boolean, approac
 /** movement.md §3.1: greedy thruster choice toward [heading] at full speed. */
 internal fun VanillaSim.moveInDirection(a: Agent, heading: Float, cmd: Cmd) {
     val b = a.body; val l = a.lim
-    val hx = cos(Math.toRadians(heading.toDouble())).toFloat(); val hy = sin(Math.toRadians(heading.toDouble())).toFloat()
+    val hr = heading * DEG_TO_RAD
+    val hx = cos(hr); val hy = sin(hr)
     val cur = b.vx * hx + b.vy * hy
-    fun gain(dirDeg: Float, acc: Float): Float {
-        var vx = b.vx + cos(Math.toRadians(dirDeg.toDouble())).toFloat() * acc / 60f
-        var vy = b.vy + sin(Math.toRadians(dirDeg.toDouble())).toFloat() * acc / 60f
-        val s = length(vx, vy)
-        if (s >= l.maxSpeed && s > 0f) { vx *= l.maxSpeed / s; vy *= l.maxSpeed / s }
+    val maxS = l.maxSpeed
+    val fr = b.facing * DEG_TO_RAD
+    val cf = cos(fr); val sf = sin(fr)
+    fun gain(dx: Float, dy: Float, acc: Float): Float {
+        val k = acc / 60f
+        var vx = b.vx + dx * k
+        var vy = b.vy + dy * k
+        val s2 = vx * vx + vy * vy
+        if (s2 >= maxS * maxS && s2 > 0f) { val inv = maxS / sqrt(s2); vx *= inv; vy *= inv }
         return vx * hx + vy * hy - cur
     }
-    val f = b.facing
-    val gF = gain(f, l.acceleration); val gB = gain(f + 180f, l.deceleration)
-    val gL = gain(f + 90f, l.acceleration * l.strafeFactor); val gR = gain(f - 90f, l.acceleration * l.strafeFactor)
+    val gF = gain(cf, sf, l.acceleration)
+    val gB = gain(-cf, -sf, l.deceleration)
+    val strafeAcc = l.acceleration * l.strafeFactor
+    val gL = gain(-sf, cf, strafeAcc)
+    val gR = gain(sf, -cf, strafeAcc)
     val best = max(0f, max(max(gF, gB), max(gL, gR)))
     val sum = max(0f, gF) + max(0f, gB) + max(0f, gL) + max(0f, gR)
     fun ok(g: Float) = g > 0f && (g > 0.75f * best || g > 0.33f * sum)
@@ -1715,11 +1755,12 @@ internal fun VanillaSim.applyAndTurn(a: Agent, cmd: Cmd, wantFacing: Float, dt: 
         if (cmd.fwd) fx += 1f; if (cmd.back) fx -= 1f; if (cmd.left) sx += 1f; if (cmd.right) sx -= 1f
         var dvx = Float.NaN; var dvy = Float.NaN
         if (!cmd.jetHeading.isNaN()) {
-            val h = Math.toRadians(cmd.jetHeading.toDouble())
-            dvx = cos(h).toFloat() * a.baseLim.maxSpeed; dvy = sin(h).toFloat() * a.baseLim.maxSpeed
+            val h = cmd.jetHeading * DEG_TO_RAD
+            dvx = cos(h) * a.baseLim.maxSpeed; dvy = sin(h) * a.baseLim.maxSpeed
         } else if (fx != 0f || sx != 0f) {
-            val f = Math.toRadians(b.facing.toDouble()); val sd = Math.toRadians(b.facing + 90.0)
-            val x = (fx * cos(f) + sx * cos(sd)).toFloat(); val y = (fx * sin(f) + sx * sin(sd)).toFloat()
+            val f = b.facing * DEG_TO_RAD
+            val cf = cos(f); val sf = sin(f)
+            val x = fx * cf - sx * sf; val y = fx * sf + sx * cf
             val n = sqrt(x * x + y * y)
             dvx = x / n * a.baseLim.maxSpeed; dvy = y / n * a.baseLim.maxSpeed
         }
@@ -1732,7 +1773,17 @@ internal fun VanillaSim.applyAndTurn(a: Agent, cmd: Cmd, wantFacing: Float, dt: 
         if (run.noStrafe) { cmd.left = false; cmd.right = false }
         if (run.noTurn) desiredFacing = b.facing
     }
-    a.cmdMask = (if (cmd.left) 4 else 0) or (if (cmd.right) 8 else 0) or (if (cmd.fwd) 16 else 0) or (if (cmd.back) 32 else 0) or (if (cmd.decel) 64 else 0)
+    val mask = (if (cmd.left) 4 else 0) or (if (cmd.right) 8 else 0) or (if (cmd.fwd) 16 else 0) or (if (cmd.back) 32 else 0) or (if (cmd.decel) 64 else 0)
+    a.cmdMask = mask
+    a.decideFacing = desiredFacing
+    a.decideRate = rate
+    a.decideReady = true
+    applyPhysicsAndTurn(a, mask, desiredFacing, dt, time, rate)
+}
+
+/** Pure physics & turn integration for [applyAndTurn] and the 10 Hz [decide] cached step. */
+internal fun VanillaSim.applyPhysicsAndTurn(a: Agent, mask: Int, desiredFacing: Float, dt: Float, time: Float, rate: Float) {
+    val b = a.body
     val sys = a.ship.system
     val active = a.mob == null && sys != null && time < a.sysActiveUntil
     val base = if (active && sys!!.activeSpeedIncrease > 0f) EngineLimits(a.lim.maxSpeed + sys.activeSpeedIncrease,
@@ -1743,27 +1794,39 @@ internal fun VanillaSim.applyAndTurn(a: Agent, cmd: Cmd, wantFacing: Float, dt: 
     val l = if (!a.phased || a.info?.phase == null) base
         else EngineLimits(base.maxSpeed * phaseSpeedMult(a.info?.phase, a.hard()) / a.capturedPhaseSpeedMult, base.acceleration,
             base.deceleration, base.strafeFactor, base.turnAcceleration, base.maxTurnRate)
-    fun push(dirDeg: Float, acc: Float, bleed: Float) {
-        b.vx += cos(Math.toRadians(dirDeg.toDouble())).toFloat() * acc * dt
-        b.vy += sin(Math.toRadians(dirDeg.toDouble())).toFloat() * acc * dt
-        val s = b.speed
-        if (s > l.maxSpeed) { val ns = max(l.maxSpeed, s - bleed * dt); b.vx *= ns / s; b.vy *= ns / s }
+    val maxS = l.maxSpeed
+    val maxS2 = maxS * maxS
+    fun push(dx: Float, dy: Float, acc: Float, bleed: Float) {
+        val k = acc * dt
+        b.vx += dx * k
+        b.vy += dy * k
+        val s2 = b.vx * b.vx + b.vy * b.vy
+        if (s2 > maxS2) {
+            val s = sqrt(s2)
+            val ns = max(maxS, s - bleed * dt)
+            val ratio = ns / s
+            b.vx *= ratio; b.vy *= ratio
+        }
     }
-    val bleedFB = 2f * max(l.acceleration, l.deceleration)
-    if (cmd.fwd) push(b.facing, l.acceleration, bleedFB)
-    if (cmd.back) push(b.facing + 180f, l.deceleration, bleedFB)
-    if (cmd.left) push(b.facing + 90f, l.acceleration * l.strafeFactor, 2f * l.acceleration)
-    if (cmd.right) push(b.facing - 90f, l.acceleration * l.strafeFactor, 2f * l.acceleration)
-    if (cmd.decel) {
+    if ((mask and (4 or 8 or 16 or 32)) != 0) {
+        val fr = b.facing * DEG_TO_RAD
+        val cf = cos(fr); val sf = sin(fr)
+        val bleedFB = 2f * max(l.acceleration, l.deceleration)
+        if ((mask and 16) != 0) push(cf, sf, l.acceleration, bleedFB)
+        if ((mask and 32) != 0) push(-cf, -sf, l.deceleration, bleedFB)
+        if ((mask and 4) != 0) push(-sf, cf, l.acceleration * l.strafeFactor, 2f * l.acceleration)
+        if ((mask and 8) != 0) push(sf, -cf, l.acceleration * l.strafeFactor, 2f * l.acceleration)
+    }
+    if ((mask and 64) != 0) {
         val s = b.speed
-        if (s <= 1f || s <= l.deceleration * dt) { b.vx = 0f; b.vy = 0f } else { val ns = s - l.deceleration * dt; b.vx *= ns / s; b.vy *= ns / s }
+        if (s <= 1f || s <= l.deceleration * dt) { b.vx = 0f; b.vy = 0f } else { val ns = s - l.deceleration * dt; val r = ns / s; b.vx *= r; b.vy *= r }
         // over the top speed, braking also bleeds 2 x acceleration (H.java:810-818, RC7)
         val s2 = b.speed
-        if (s2 > l.maxSpeed) { val ns = max(l.maxSpeed, s2 - 2f * l.acceleration * dt); b.vx *= ns / s2; b.vy *= ns / s2 }
+        if (s2 > maxS) { val ns = max(maxS, s2 - 2f * l.acceleration * dt); val r = ns / s2; b.vx *= r; b.vy *= r }
     }
-    if (!cmd.fwd && !cmd.back && !cmd.left && !cmd.right && !cmd.decel) {
-        val s = b.speed
-        if (s > l.maxSpeed) { val ns = max(l.maxSpeed, s - 2f * l.acceleration * dt); b.vx *= ns / s; b.vy *= ns / s }
+    if (mask == 0) {
+        val s2 = b.vx * b.vx + b.vy * b.vy
+        if (s2 > maxS2) { val s = sqrt(s2); val ns = max(maxS, s - 2f * l.acceleration * dt); val r = ns / s; b.vx *= r; b.vy *= r }
     }
     // turning: thrust toward the desired facing unless coasting lands within 1°, brake when it would overshoot
     val turnDecel = 0.5f * l.turnAcceleration

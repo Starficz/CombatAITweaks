@@ -21,13 +21,13 @@ import org.starficz.combataitweaks.sim.motion.*
 // swarming, the smooth follower SmoothMovementModuleCombatCopy) and FighterWingFormation.
 
 /** Move toward [ang] at [speed] (the engine AI's heading and speed). */
-internal fun moveAt(f: Fighter, ang: Float, speed: Float) {
+internal fun moveAt(f: Fighter, ang: Float, speed: Float, dt: Float = DT) {
     val rad = ang * DEG_TO_RAD
-    Motion.steerToVelocity(f.body, f.lim, cos(rad) * speed, sin(rad) * speed, DT)
+    Motion.steerToVelocity(f.body, f.lim, cos(rad) * speed, sin(rad) * speed, dt)
 }
 
 /** No movement command this step: it drifts on (or brakes). */
-internal fun coast(f: Fighter, brake: Boolean) = Motion.step(f.body, f.lim, 0f, 0f, brake, DT)
+internal fun coast(f: Fighter, brake: Boolean, dt: Float = DT) = Motion.step(f.body, f.lim, 0f, 0f, brake, dt)
 
 /** The heading of unit([a]) + unit([b]) x [k] (a spread or a nudge added to a heading). */
 internal fun blend(a: Float, b: Float, k: Float): Float {
@@ -36,17 +36,17 @@ internal fun blend(a: Float, b: Float, k: Float): Float {
 }
 
 /** A wing's leader: retreat (to its side's edge), escort its ship, or its attack run; its spread first. */
-internal fun VanillaSim.flyLeader(f: Fighter, w: Wing, time: Float) {
+internal fun VanillaSim.flyLeader(f: Fighter, w: Wing, time: Float, dt: Float = DT) {
     spreadStep(w, f, time)
     when {
         w.mode == FLY_RETREAT || (w.mode == FLY_ESCORT && (w.escort < 0 || !alive(agents[w.escort]))) -> {
             f.target = -1
             val ang = if (f.ship.owner == 0) 270f else 90f
-            moveAt(f, ang, f.lim.maxSpeed)
-            Motion.turnToward(f.body, f.lim, ang, DT)
+            moveAt(f, ang, f.lim.maxSpeed, dt)
+            Motion.turnToward(f.body, f.lim, ang, dt)
         }
-        w.mode == FLY_ESCORT -> escortFly(f, w, agents[w.escort], time)
-        else -> attackRun(f, w, time)
+        w.mode == FLY_ESCORT -> escortFly(f, w, agents[w.escort], time, dt)
+        else -> attackRun(f, w, time, dt)
     }
 }
 
@@ -145,9 +145,9 @@ internal fun VanillaSim.arrivalStep(w: Wing, l: Fighter, time: Float) {
  * bends the approach (not inside the run range) and the pass; attack_at_an_angle aims beside the target,
  * leader_no_swarm turns away after a close pass; the arrival matching caps its speed.
  */
-internal fun VanillaSim.attackRun(f: Fighter, w: Wing, time: Float) {
+internal fun VanillaSim.attackRun(f: Fighter, w: Wing, time: Float, dt: Float = DT) {
     val tgt = w.target
-    if (tgt == -1 || !tAlive(tgt)) { coast(f, true); f.target = -1; return }
+    if (tgt == -1 || !tAlive(tgt)) { coast(f, true, dt); f.target = -1; return }
     arrivalStep(w, f, time)
     f.target = tgt
     val tb = tBody(tgt); val r = tRadius(tgt)
@@ -181,11 +181,11 @@ internal fun VanillaSim.attackRun(f: Fighter, w: Wing, time: Float) {
             face = move
         }
     }
-    moveAt(f, move, if (w.capOn) min(f.lim.maxSpeed, w.cap) else f.lim.maxSpeed)
+    moveAt(f, move, if (w.capOn) min(f.lim.maxSpeed, w.cap) else f.lim.maxSpeed, dt)
     // over the matched speed: slowed by 2 x its acceleration a second (AttackRunManeuver.java:396-403)
     val s = f.body.speed
-    if (s > w.cap) { val ns = max(w.cap, s - f.lim.acceleration * DT * 2f); f.body.vx *= ns / s; f.body.vy *= ns / s }
-    Motion.turnToward(f.body, f.lim, face, DT)
+    if (s > w.cap) { val ns = max(w.cap, s - f.lim.acceleration * dt * 2f); f.body.vx *= ns / s; f.body.vy *= ns / s }
+    Motion.turnToward(f.body, f.lim, face, dt)
 }
 
 /**
@@ -397,7 +397,7 @@ internal fun VanillaSim.blockedBy(f: Fighter, t: Int): Int {
  * of the gap to it, back off when nearer than its range); else to its slot (full speed over 100 away or spreading,
  * matching the escorted ship within 50).
  */
-internal fun VanillaSim.escortFly(f: Fighter, w: Wing, e: Agent, time: Float) {
+internal fun VanillaSim.escortFly(f: Fighter, w: Wing, e: Agent, time: Float, dt: Float = DT) {
     f.target = -1
     if (time >= w.escNext) escortRefresh(w, f, e, time)
     val radii = f.ship.collisionRadius + e.ship.collisionRadius
@@ -411,33 +411,33 @@ internal fun VanillaSim.escortFly(f: Fighter, w: Wing, e: Agent, time: Float) {
     val supportish = w.role == ROLE_SUPPORT || w.range <= 0f
     if (t != -1 && !supportish && !regrouping(w)) {
         val b = tBody(t)
-        if (length(b.x - e.body.x, b.y - e.body.y) < 700f + radii) { approach(f, t); return }
+        if (length(b.x - e.body.x, b.y - e.body.y) < 700f + radii) { approach(f, t, dt); return }
     }
-    Motion.turnToward(f.body, f.lim, face, DT)
-    if (t != -1 && supportish && !e.down() && !w.stayInFront && standOff(f, w, e, t)) return
+    Motion.turnToward(f.body, f.lim, face, dt)
+    if (t != -1 && supportish && !e.down() && !w.stayInFront && standOff(f, w, e, t, dt)) return
     val sx = e.body.x + w.escSlotX; val sy = e.body.y + w.escSlotY
     val ds = length(sx - f.body.x, sy - f.body.y)
     val spread = w.spreadOn && w.spreadW > 0.5f
     if (ds > 100f || spread) {
         var mv = angleOf(sx - f.body.x, sy - f.body.y)
         if (spread) mv = blend(mv, w.spreadAngle, w.spreadW * 1.5f)
-        moveAt(f, mv, f.lim.maxSpeed)
+        moveAt(f, mv, f.lim.maxSpeed, dt)
     } else if (ds < 50f) {
-        if (e.body.speed < 10f && f.body.speed > 5f) coast(f, true) else moveAt(f, w.escFacing, e.body.speed)
-    } else coast(f, false)
+        if (e.body.speed < 10f && f.body.speed > 5f) coast(f, true, dt) else moveAt(f, w.escFacing, e.body.speed, dt)
+    } else coast(f, false, dt)
 }
 
 /** Support wings' stand-off (EscortTargetManeuverV3.java:333-365): back to the escorted ship, along the spread, or away from [t]. */
-internal fun VanillaSim.standOff(f: Fighter, w: Wing, e: Agent, t: Int): Boolean {
+internal fun VanillaSim.standOff(f: Fighter, w: Wing, e: Agent, t: Int, dt: Float = DT): Boolean {
     val b = tBody(t)
     val keep = f.optRange + 0.75f * tRadius(t)
-    val dt = dist2(f, b); val det = length(b.x - e.body.x, b.y - e.body.y); val dfe = dist2(f, e.body)
-    if (dfe > det * 0.33f) { moveAt(f, angleOf(e.body.x - f.body.x, e.body.y - f.body.y), f.lim.maxSpeed); return true }
+    val distT = dist2(f, b); val det = length(b.x - e.body.x, b.y - e.body.y); val dfe = dist2(f, e.body)
+    if (dfe > det * 0.33f) { moveAt(f, angleOf(e.body.x - f.body.x, e.body.y - f.body.y), f.lim.maxSpeed, dt); return true }
     if (w.spreadOn && w.spreadW > 0.5f && abs(shortestRotation(angleOf(f.body.x - b.x, f.body.y - b.y), w.spreadAngle)) < 120f) {
-        moveAt(f, w.spreadAngle, f.lim.maxSpeed); return true
+        moveAt(f, w.spreadAngle, f.lim.maxSpeed, dt); return true
     }
-    if (dt < keep - 100f || (dt < det + 100f && dt < keep + 1000f)) {
-        moveAt(f, angleOf(f.body.x - b.x, f.body.y - b.y), f.lim.maxSpeed); return true
+    if (distT < keep - 100f || (distT < det + 100f && distT < keep + 1000f)) {
+        moveAt(f, angleOf(f.body.x - b.x, f.body.y - b.y), f.lim.maxSpeed, dt); return true
     }
     return false
 }
@@ -447,7 +447,7 @@ internal fun VanillaSim.standOff(f: Fighter, w: Wing, e: Agent, t: Int): Boolean
  * own top speed), offset to the side of the enemy ships' centre by the angle that passes its optimal range + a
  * quarter of the target's radius away (+60 once inside it, none beyond 1.5 x); facing it from within that + 200.
  */
-internal fun VanillaSim.approach(f: Fighter, t: Int) {
+internal fun VanillaSim.approach(f: Fighter, t: Int, dt: Float = DT) {
     val b = tBody(t)
     val keep = f.optRange + 0.25f * tRadius(t)
     val tt = dist2(f, b) / max(1f, f.lim.maxSpeed)
@@ -457,8 +457,8 @@ internal fun VanillaSim.approach(f: Fighter, t: Int) {
     var a9 = asin((keep / max(1e-3f, sqrt(keep * keep + d5 * d5))).coerceIn(0f, 1f)) * RAD_TO_DEG
     if (d5 < keep) a9 += 60f else if (d5 > keep * 1.5f) a9 = 0f
     val heading = a6 + sideSign(f, b) * a9
-    moveAt(f, heading, f.lim.maxSpeed)
-    Motion.turnToward(f.body, f.lim, if (d5 < keep + 200f) a6 else heading, DT)
+    moveAt(f, heading, f.lim.maxSpeed, dt)
+    Motion.turnToward(f.body, f.lim, if (d5 < keep + 200f) a6 else heading, dt)
 }
 
 /**
@@ -493,8 +493,8 @@ internal fun VanillaSim.sideSign(f: Fighter, b: Body): Float {
  * distance (bombers 0, fighters 200, interceptors 500, assault 75, support 100; none with wingmen_no_swarm or while
  * regrouping), it faces it and moves up to that distance from its slot toward the ring at 0.75 x its optimal range.
  */
-internal fun VanillaSim.flyWingman(f: Fighter, w: Wing, lead: Fighter?, time: Float) {
-    if (lead == null) { coast(f, true); return }
+internal fun VanillaSim.flyWingman(f: Fighter, w: Wing, lead: Fighter?, time: Float, dt: Float = DT) {
+    if (lead == null) { coast(f, true, dt); return }
     val heading = if (lead.body.speed <= 1f || w.bomber) lead.body.facing else angleOf(lead.body.vx, lead.body.vy)
     formationSlot(w, f.slot, 4f * lead.ship.collisionRadius, heading)
     val px = lead.body.x + w.tmpX; val py = lead.body.y + w.tmpY
@@ -524,8 +524,8 @@ internal fun VanillaSim.flyWingman(f: Fighter, w: Wing, lead: Fighter?, time: Fl
         }
     }
     follow(f, tx, ty, tvx, tvy, max(f.lim.maxSpeed, lead.lim.maxSpeed + 50f + if (w.rapidReform) 0.33f * f.lim.maxSpeed else 0f),
-        f.lim.acceleration * if (w.rapidReform) 1.25f else 1f)
-    Motion.turnToward(f.body, f.lim, face, DT)
+        f.lim.acceleration * if (w.rapidReform) 1.25f else 1f, dt)
+    Motion.turnToward(f.body, f.lim, face, dt)
 }
 
 /** A wingman's swarm target near its slot (maneuvers/M.String.new, M.java:152-198), a target code; -1: none. */
@@ -610,7 +610,7 @@ internal fun formationSlot(w: Wing, k: Int, sp: Float, heading: Float) {
  * the velocity gap to (tvx, tvy) scaled by its catch-up time + 0.75; over [top] it eases down (at least 50/s); the
  * fighter takes its velocity and moves with it (maneuvers/M.java:299-321).
  */
-internal fun follow(f: Fighter, tx: Float, ty: Float, tvx: Float, tvy: Float, top: Float, acc: Float) {
+internal fun follow(f: Fighter, tx: Float, ty: Float, tvx: Float, tvy: Float, top: Float, acc: Float, dt: Float = DT) {
     val b = f.body
     var sx = (tx - b.x) * 3f; var sy = (ty - b.y) * 3f
     var wx = tvx - b.vx; var wy = tvy - b.vy
@@ -618,23 +618,23 @@ internal fun follow(f: Fighter, tx: Float, ty: Float, tvx: Float, tvy: Float, to
     wx *= k; wy *= k
     sx += wx; sy += wy
     val sl = length(sx, sy)
-    var mag = sl / (DT * DT)
+    var mag = sl / (dt * dt)
     if (mag > acc) mag = acc
-    if (sl > 1e-6f && acc > 0f) { b.vx += sx / sl * mag * DT; b.vy += sy / sl * mag * DT }
+    if (sl > 1e-6f && acc > 0f) { b.vx += sx / sl * mag * dt; b.vy += sy / sl * mag * dt }
     val v = b.speed
     if (v >= top && v > 0f) {
         var dec = max(max(v - top, 50f), 2f * mag)
-        if (dec * DT > v - top) dec = (v - top) / DT
-        b.vx -= b.vx / v * dec * DT; b.vy -= b.vy / v * dec * DT
+        if (dec * dt > v - top) dec = (v - top) / dt
+        b.vx -= b.vx / v * dec * dt; b.vy -= b.vy / v * dec * dt
     }
-    b.x += b.vx * DT; b.y += b.vy * DT
+    b.x += b.vx * dt; b.y += b.vy * dt
 }
 
 /**
  * Home to land (HeadToTargetWhileAvoidingEnemiesManeuver, then the landing maneuver O.java: within 200 of its landing
  * spot it lands, 3 s): it is out of the fight from there ([Fighter.landAt]). Its carrier lost: it stops returning.
  */
-internal fun VanillaSim.flyHome(f: Fighter, w: Wing, time: Float) {
+internal fun VanillaSim.flyHome(f: Fighter, w: Wing, time: Float, dt: Float = DT) {
     f.target = -1
     val c = w.carrier
     if (c == null || !alive(c)) { f.returning = false; return }
@@ -645,16 +645,16 @@ internal fun VanillaSim.flyHome(f: Fighter, w: Wing, time: Float) {
         f.landAt = time + 3f
         return
     }
-    steerTo(f, c.body.x, c.body.y, c.body.vx, c.body.vy, angleOf(dx, dy))
+    steerTo(f, c.body.x, c.body.y, c.body.vx, c.body.vy, angleOf(dx, dy), dt)
 }
 
 /** Toward ([px], [py]) moving with ([vx], [vy]) (closing at up to 2/s of the gap, top speed at most), facing [face]. */
-internal fun steerTo(f: Fighter, px: Float, py: Float, vx: Float, vy: Float, face: Float) {
+internal fun steerTo(f: Fighter, px: Float, py: Float, vx: Float, vy: Float, face: Float, dt: Float = DT) {
     var dvx = vx + (px - f.body.x) * 2f
     var dvy = vy + (py - f.body.y) * 2f
     val s = length(dvx, dvy)
     val v = f.lim.maxSpeed
     if (s > v) { dvx *= v / s; dvy *= v / s }
-    Motion.steerToVelocity(f.body, f.lim, dvx, dvy, DT)
-    Motion.turnToward(f.body, f.lim, face, DT)
+    Motion.steerToVelocity(f.body, f.lim, dvx, dvy, dt)
+    Motion.turnToward(f.body, f.lim, face, dt)
 }

@@ -22,6 +22,8 @@ class FloatList(capacity: Int = 16) {
         data[size++] = v
     }
 
+    fun clear() { size = 0 }
+
     fun toList(): List<Float> = List(size) { data[it] }
 }
 internal const val RAD_TO_DEG = (180.0 / PI).toFloat()

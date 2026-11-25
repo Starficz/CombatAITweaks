@@ -138,7 +138,7 @@ internal fun VanillaSim.systemTarget(a: Agent, target: Int, time: Float): Int {
     if (target < 0) return if (!a.cat && a.target < 0 && a.ftgt >= 0 && !fighterList[a.ftgt].dead) -2 - a.ftgt else target
     if (!field.fogOn) return target
     val t = agents[target]
-    return if (t.hidden && !field.seen(t.id, time)) -1 else target
+    return if (t.hidden && !field.seenAgent(t, agents, time)) -1 else target
 }
 
 /** The live target a target [code] names ([tgtCode]) seen from [a]: a ship with hull left, a fighter in space; or null. */
@@ -498,7 +498,8 @@ internal fun VanillaSim.burnStopClear(a: Agent, run: MobilityRun, t: Tgt?): Bool
         if (length(dx, dy) <= look + a.ship.collisionRadius && abs(shortestRotation(a.body.facing, angleOf(dx, dy))) <= 105f) return false
         k += 2
     }
-    if (t?.agent != null && aboutToExplode(a, t.agent, run.info.cooldownDur)) return false
+    val ta = t?.agent
+    if (ta != null && aboutToExplode(a, ta, run.info.cooldownDur)) return false
     // the surround stop holds only for a burn that started clear (A.java:689-692: !ÒO0000)
     if (a.reckless || run.blockedAtUse) return true
     val r = a.ship.collisionRadius + 300f
@@ -1263,7 +1264,8 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     val settledFull = if (run.turnAllowed) b.speed >= 0.75f * a.baseLim.maxSpeed else a.settledFor > 3f && b.speed >= 0.95f * a.baseLim.maxSpeed
     val settledAny = run.turnAllowed || a.settledFor > 0f
     // the target about to explode ahead blocks it (A.java:330-332)
-    if (t?.agent != null && aboutToExplode(a, t.agent, run.info.cooldownDur)) return false
+    val ta = t?.agent
+    if (ta != null && aboutToExplode(a, ta, run.info.cooldownDur)) return false
     // BACK_OFF: only facing away (>= 100 deg) from the target
     if (backOff) { if (t == null) return false; if (abs(shortestRotation(angleOf(t.body.x - b.x, t.body.y - b.y), b.facing)) < 100f) return false }
     // an order location not within 5 deg of the facing: no dash (A.java:349-356; RUN_QUICKLY not modelled); facing a
