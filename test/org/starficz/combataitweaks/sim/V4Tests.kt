@@ -60,6 +60,8 @@ internal fun v4Tests() {
         v4SearchTests()
         v4RolloutTests()
         v4TerminalAdaptTests()
+        v4ControllerTests()
+        v4FleetTests()
     } finally {
         Tuning.reset()
     }
@@ -191,4 +193,99 @@ private fun v4TerminalAdaptTests() {
     Tuning.reset()
     check(d.sims <= 60 && (d.intents["P"]!!.stance == Stance.BACK || d.intents["P"]!!.target == "E2"),
         "v4 adaptive K: within the budget, same decision") { "sims ${d.sims} ${d.intents["P"]?.code()} adapted ${tac.adapted}" }
+}
+
+/** The controller seam (docs/v4-design.md §8.1): #1 is exactly CAT's steering, #2 hands the ship to the mimic, the record. */
+private fun v4ControllerTests() {
+    val plan = org.starficz.combataitweaks.plan.Controllers
+    val cat = org.starficz.combataitweaks.plan.CatSteerController
+    val mim = org.starficz.combataitweaks.plan.MimicController
+    check(plan.inGame(mim) === cat && plan.inGame(cat) === cat && plan.byName("mimic") === mim && plan.byName(null) === cat,
+        "v4 controller: the frame AI never takes the offline-only stand-in; the default is CAT's steering")
+    // #1 = Steer.velocity on the same view, both stances
+    val v = org.starficz.combataitweaks.plan.SteerView(4)
+    v.add(0f, 0f, 10f, 0f, 50f, 0); v.add(800f, 100f, 0f, 0f, 50f, 1); v.add(-300f, 400f, 0f, 0f, 50f, 1)
+    for (stance in listOf(org.starficz.combataitweaks.plan.ControlIntent.PRESS, org.starficz.combataitweaks.plan.ControlIntent.BACK)) {
+        val inp = org.starficz.combataitweaks.plan.ControlInput()
+        inp.view = v; inp.self = 0; inp.range = 400f; inp.maxSpeed = 200f; inp.intent.target = 1; inp.intent.stance = stance
+        val out = org.starficz.combataitweaks.plan.ControlCommands()
+        cat.control(inp, out)
+        val ref = FloatArray(3)
+        org.starficz.combataitweaks.plan.Steer.velocity(v, 0, if (stance == org.starficz.combataitweaks.plan.ControlIntent.BACK)
+            org.starficz.combataitweaks.plan.SteerMode.RETREAT else org.starficz.combataitweaks.plan.SteerMode.ADVANCE, 1, 400f, 200f, ref)
+        check(out.vx == ref[0] && out.vy == ref[1] && (out.heading == ref[2] || (out.heading.isNaN() && ref[2].isNaN())) &&
+            out.shield == org.starficz.combataitweaks.plan.ControlCommands.LEAVE && out.vent == org.starficz.combataitweaks.plan.ControlCommands.LEAVE,
+            "v4 controller #1: CAT's steering, engines only (stance $stance)") { "${out.vx},${out.vy} vs ${ref.toList()}" }
+    }
+    // in the sim: the mimic stand-in takes P out of CAT's steering (no vanilla info here: it drifts), CAT presses E1
+    val snap = v4Snap(100f)
+    val opts = Options.build(snap)
+    val recs = ArrayList<org.starficz.combataitweaks.plan.ControlRecord>()
+    val rc = VanillaSim(snap, VanillaSimParams(), catPolicy = opts.policy(mapOf("P" to Intent()), ctlLog = { recs += it })).run()
+    opts.controller = mim
+    val rm = VanillaSim(snap, VanillaSimParams(), catPolicy = opts.policy(mapOf("P" to Intent()))).run()
+    fun endGap(r: Map<String, VanillaSim.Result>): Float { val t = r["P"]!!.timeline; return hypot(t.x[t.steps - 1] - 820f, t.y[t.steps - 1]) }
+    check(endGap(rc) < 700f && kotlin.math.abs(endGap(rm) - 820f) < 5f, "v4 controller #2: the mimic flies the CAT ship, not CAT's steering") {
+        "cat ${endGap(rc)} mimic ${endGap(rm)}" }
+    // the record: every 5 steps, P by CAT ("cat"), its features and thrust; nothing logged without the switch
+    val p = recs.filter { it.id == "P" }
+    check(p.size == 40 && p.all { it.controller == "cat" && it.x.size == org.starficz.combataitweaks.plan.ControlFeatures.NAMES.size } &&
+        p.any { it.thrust and org.starficz.combataitweaks.plan.Thrust.ACCELERATE != 0 } && p[0].json().startsWith("{\"s\":0.0,\"id\":\"P\""),
+        "v4 controller record: P's frames every 0.25 s with features and engine bits") { "${p.size} ${p.firstOrNull()?.json()}" }
+    // the same run with the log on and off is identical (the log only reads)
+    val r0 = VanillaSim(snap, VanillaSimParams(), catPolicy = Options.build(snap).policy(mapOf("P" to Intent()))).run()
+    check(r0["P"]!!.timeline.x.contentEquals(rc["P"]!!.timeline.x) && r0["E1"]!!.outcome!!.hullLost.contentEquals(rc["E1"]!!.outcome!!.hullLost),
+        "v4 controller record: logging changes nothing in the run")
+    // the calibration's taken scale: half the damage landing on side 0
+    val half = VanillaSim(snap, VanillaSimParams(takenScale = floatArrayOf(0.5f, 1f)), catPolicy = Options.build(snap).policy(mapOf("P" to Intent()))).run()
+    check(half["P"]!!.outcome!!.hullLost.last() < r0["P"]!!.outcome!!.hullLost.last() && r0["P"]!!.outcome!!.hullLost.last() > 0f,
+        "v4 calibration: the taken scale cuts the damage landing on its side")
+}
+
+/** The fleet layer's M2 rules (docs/v4-design.md §5.4, §5.7, §6.5): engagements followed, walls, the calibration. */
+private fun v4FleetTests() {
+    fun fb(t: Float, enemies: Set<String>, eRate: Double, oRate: Double, killAll: Double = 0.0) =
+        org.starficz.combataitweaks.plan2.ClusterFeedback(t, 0, listOf("P"), enemies, 0.0, 0.0, 0.0, killAll, Double.NaN, eRate, oRate, false)
+    val fleet = org.starficz.combataitweaks.plan2.Fleet()
+    // the same fight across snapshots (an enemy joins): one engagement; a different fight: another
+    val e1 = fleet.feed(listOf(fb(0f, setOf("A", "B"), 10.0, 100.0)))[0]!!
+    val e2 = fleet.feed(listOf(fb(2f, setOf("A", "B", "C"), 10.0, 100.0)))[0]!!
+    val e3 = fleet.feed(listOf(fb(3f, setOf("X"), 10.0, 100.0)))[0]!!
+    check(e1 === e2 && e3 !== e1, "v4 fleet: an engagement is followed by its enemies") { "${e1.key} ${e2.key} ${e3.key}" }
+    // walled: no progress, rising cost, over the span; not before the span; progress or a falling cost isn't a wall
+    val f2 = org.starficz.combataitweaks.plan2.Fleet()
+    var e = f2.feed(listOf(fb(0f, setOf("A"), 10.0, 100.0)))[0]!!
+    check(f2.wall(e) == org.starficz.combataitweaks.plan2.Wall.NONE, "v4 fleet: no wall before the history spans the window")
+    for (t in 1..12) e = f2.feed(listOf(fb(t.toFloat(), setOf("A"), 10.0, 100.0 + t)))[0]!!
+    check(f2.wall(e) == org.starficz.combataitweaks.plan2.Wall.WALLED, "v4 fleet: no progress and rising cost is a wall")
+    val f3 = org.starficz.combataitweaks.plan2.Fleet()
+    var g = f3.feed(listOf(fb(0f, setOf("A"), 200.0, 100.0)))[0]!!
+    for (t in 1..12) g = f3.feed(listOf(fb(t.toFloat(), setOf("A"), 200.0, 100.0)))[0]!!
+    check(f3.wall(g) == org.starficz.combataitweaks.plan2.Wall.NONE, "v4 fleet: a fight making progress is not walled")
+    val f4 = org.starficz.combataitweaks.plan2.Fleet()
+    var h = f4.feed(listOf(fb(0f, setOf("A"), 10.0, 200.0)))[0]!!
+    for (t in 1..12) h = f4.feed(listOf(fb(t.toFloat(), setOf("A"), 10.0, 200.0 - 10.0 * t)))[0]!!
+    check(f4.wall(h) == org.starficz.combataitweaks.plan2.Wall.NONE, "v4 fleet: a falling cost is not a wall yet")
+    h = f4.feed(listOf(fb(13f, setOf("A"), 10.0, 50.0, killAll = 0.9)))[0]!!
+    check(f4.wall(h) == org.starficz.combataitweaks.plan2.Wall.WON, "v4 fleet: enemies dying in most draws is a won fight")
+    // the feedback of a real decision: P's cluster, its enemies, rates from the draws
+    val tac = Tactical(null, sims = 12, k = 3, passCands = 3)
+    val d = tac.run(v4Snap(100f))
+    val (fbs, ships) = org.starficz.combataitweaks.plan2.Feedback.of(d, 10f)
+    check(fbs.size == 1 && fbs[0].ships == listOf("P") && "E1" in fbs[0].enemies && ships["P"] != null && d.finalDraws.size == 3 &&
+        fbs[0].ownRate >= 0.0 && fbs[0].enemyRate >= 0.0, "v4 fleet: feedback from the published intents' draws") {
+        "${fbs.map { it.ships to it.enemies }} ${d.finalDraws.size}" }
+    // the calibration: the sim forecasts P losing L over 10 s, the snapshot 10 s on shows 2 L: the scale on side 0 rises
+    val cal = org.starficz.combataitweaks.plan2.Calibration()
+    val s0 = v4Snap(100f)
+    val draws = List(3) { org.starficz.combataitweaks.plan2.Draw(emptyMap(), lost = mapOf("P" to 300f, "E1" to 0f, "E2" to 0f)) }
+    val dec = org.starficz.combataitweaks.plan2.Decision(emptyMap(), emptyMap(), DoubleArray(3), DoubleArray(3), 3, 0, emptyList(),
+        Options.build(s0), draws)
+    check(cal.before(s0, 10f) == null, "v4 calibration: no scale before a forecast matures")
+    cal.after(s0, dec)
+    val s1 = Snapshot(10f, s0.ships, s0.params, emptyMap(), emptyMap(), DamageInputs(s0.inputs.shooters, emptyList(), emptyList(),
+        s0.inputs.defenses.mapValues { (id, x) -> if (id == "P") v4Defense("P", 0, false, 400f, 100000f) else x }), setOf("P"))
+    val sc = cal.before(s1, 10f)
+    check(sc != null && sc[0] > 1f && sc[1] == 1f && cal.samples.size == 1, "v4 calibration: real losses over the forecast raise that side's scale") {
+        "${sc?.toList()} ${cal.samples.map { it.toList() }}" }
 }

@@ -15,7 +15,11 @@ import org.starficz.combataitweaks.sim.model.Snapshot
 /** Every CAT ship's outcome in one draw (one sim under one salt). */
 class Draw(val ships: Map<String, ShipDraw>, val terminal: Double = 0.0,
            /** Raw landed on each CAT ship per step, every delivery (the next snapshot's shield forecast). */
-           val raw: Map<String, FloatArray> = emptyMap()) {
+           val raw: Map<String, FloatArray> = emptyMap(),
+           /** Hull and armor points every ship (both sides) lost over the run (the fleet layer's progress, the calibration). */
+           val lost: Map<String, Float> = emptyMap(),
+           /** Every ship (both sides) dead by the run's end. */
+           val dead: Set<String> = emptySet()) {
     /** The value of [ids] (every CAT ship: the fleet), plus the learned terminal value of the end state ([Options.terminal]). */
     fun value(ids: Collection<String>): Double = ids.sumOf { (ships[it]?.value ?: 0f).toDouble() } + terminal
 }
@@ -29,12 +33,20 @@ class Rollout(private val pool: ExecutorService?) {
     /** One draw of [intents] on [opts]' snapshot under [salt] (0: the game's rolls). */
     fun draw(opts: Options, intents: Map<String, Intent>, salt: Int, policyOf: ((Map<String, Intent>) -> CatPolicy)? = null): Draw {
         val pol = policyOf?.invoke(intents) ?: opts.policy(intents)
-        val r = VanillaSim(opts.snap, VanillaSimParams(rollSalt = salt), catPolicy = pol).run()
+        val r = VanillaSim(opts.snap, VanillaSimParams(rollSalt = salt, takenScale = opts.takenScale), catPolicy = pol).run()
         val tm = opts.terminal
         val own = opts.snap.ships.firstOrNull { it.id in opts.snap.cat }?.owner ?: 0
         val term = if (tm == null) 0.0 else tm.value(TerminalFeatures.vector(TerminalFeatures.ships(opts.snap, r), own))
         return Draw(opts.ships.keys.associateWith { Score.ship(it, r) }, term,
-            opts.ships.keys.mapNotNull { id -> r[id]?.rawAll?.let { id to it } }.toMap())
+            opts.ships.keys.mapNotNull { id -> r[id]?.rawAll?.let { id to it } }.toMap(), lost(r),
+            r.keys.filterTo(HashSet()) { org.starficz.combataitweaks.plan.Judge.deathTime(it, r) >= 0f })
+    }
+
+    /** Hull and armor points each ship with a defence lost by the run's end. */
+    private fun lost(r: Map<String, VanillaSim.Result>): Map<String, Float> {
+        val out = HashMap<String, Float>()
+        for ((id, x) in r) { val o = x.outcome ?: continue; if (o.steps > 0) out[id] = o.hullLost[o.steps - 1] + o.armorHpLost[o.steps - 1] }
+        return out
     }
 
     /** Every (intents, salt) pair of [jobs] at once ([policyOf]: another way to fly them); draws in order. */
@@ -71,6 +83,8 @@ class Decision(
     val passes: Int,
     val tried: List<Tried>,
     val options: Options,
+    /** The published intents' draws under the planning salts (the fleet layer's feedback, §5.7). */
+    val finalDraws: List<Draw> = emptyList(),
 ) {
     /** The planning salts' forecast of the published intents' fleet value over the start's (means of the draws). */
     fun forecastGain(): Double = Score.mean(draws) - Score.mean(startDraws)
@@ -83,8 +97,10 @@ private class Incumbent(val intents: HashMap<String, Intent>, var draws: DoubleA
     var deaths = IntArray(0)
     /** The first draw's raw per CAT ship (the published intents' forecast for the next snapshot). */
     var raw: Map<String, FloatArray> = emptyMap()
+    var last: List<Draw> = emptyList()
     fun take(d: List<Draw>, from: Int, k: Int, ids: Collection<String>) {
         raw = d[from].raw
+        last = d.subList(from, from + k)
         draws = DoubleArray(k) { d[from + it].value(ids) }
         deaths = IntArray(k) { d[from + it].ships.values.count { s -> s.died } }
         for (id in ids) trouble[id] = (0 until k).count { d[from + it].ships[id]?.trouble == true }
@@ -120,6 +136,8 @@ class Tactical(
     val terminal: TerminalModel? = null,
 ) {
     val rollout = Rollout(pool)
+    /** Fills the fleet layer's goal targets, the controller and the calibration's scale into each snapshot's options. */
+    var prepare: ((Options) -> Unit)? = null
     private val incumbent = HashMap<String, Intent>()
     private val lastTried = HashMap<String, Long>()
     private val nearMiss = HashMap<String, Double>()
@@ -146,6 +164,7 @@ class Tactical(
         if (V4Tuning.v4Forecast != 0f && lastRawTime >= 0f && snap.time >= lastRawTime)
             opts.incoming = lastRaw.mapValues { (_, r) -> org.starficz.combataitweaks.plan.CatShield.Forecast(r, snap.time - lastRawTime) }
         opts.since = opts.ships.keys.associateWith { id -> stanceAt[id]?.let { snap.time - it } ?: 0f }
+        prepare?.invoke(opts)
         if (!carry) { incumbent.clear(); nearMiss.clear() }
         if (seed != null) { incumbent.clear(); incumbent.putAll(seed) }
         incumbent.keys.retainAll(opts.ships.keys)
@@ -175,7 +194,7 @@ class Tactical(
         stanceAt.keys.retainAll(opts.ships.keys)
         lastRaw = inc.raw; lastRawTime = snap.time
         incumbent.clear(); incumbent.putAll(inc.intents)
-        return Decision(HashMap(inc.intents), start, startDraws, inc.draws, used, passes, tried, opts)
+        return Decision(HashMap(inc.intents), start, startDraws, inc.draws, used, passes, tried, opts, inc.last)
     }
 
     /** One coordinate-ascent pass over [cands] (all under every salt at once); returns the sims it ran. */

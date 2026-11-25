@@ -55,6 +55,11 @@ class VanillaSimParams(
      * values (damage x chance), the PD and missile rolls seeded by ship id and launch state only.
      */
     var realRolls: Boolean = false,
+    /**
+     * v4's per-battle bias calibration (plan2 Calibration, docs/v4-design.md §6.5): a scale on the damage of every hit
+     * landing on a side's ships, by owner (0, 1); null: none (1).
+     */
+    var takenScale: FloatArray? = null,
 )
 
 /**
@@ -125,7 +130,8 @@ class VanillaSim(
         /** 31^|id| (Int arithmetic): [rollHash]'s step over this id. */
         val idPow31 = id.fold(1) { acc, _ -> acc * 31 }
         val owner = ship.owner
-        val cat = id in snap.cat
+        /** Flown by CAT's controller; a CAT ship under a host-flown controller ([CatPolicy.controller]: the mimic) is vanilla's. */
+        val cat = id in snap.cat && !catPolicy.controller.hostFlown
         val info = snap.vanilla[id]
         val def = inputs.defenses[id]
         val shooter = inputs.shooterById[id]
@@ -903,6 +909,8 @@ class VanillaSim(
                         // a phased ship takes no hits: shots and missiles pass through it (the stepper drops them too,
                         // Defense.applyHit), so none count as raw on it or as the shooter's landed
                         if (st.phased) continue
+                        // the per-battle calibration's scale on what lands on this side (null in every default run)
+                        p.takenScale?.let { sc -> if (a.owner in sc.indices) h.damage *= sc[a.owner] }
                         a.rawByAcc.getOrPut(h.sourceId) { FloatArray(1) }[0] += h.damage
                         a.rawByDel.getOrPut(h.sourceId) { FloatArray(3) }[when (h.delivery) { Delivery.MISSILE -> 1; Delivery.BEAM -> 2; else -> 0 }] += h.damage
                         a.shieldInNow += st.shieldFluxOf(h)
@@ -939,6 +947,7 @@ class VanillaSim(
             for (a in agents) engineDamage(a)
             for (a in agents) a.disp?.let { ds -> displacerTick(a, ds, time) }
             // decisions and movement
+            steer.ctlLog?.before(i)
             for (a in agents) {
                 if (steer.steers(a)) {
                     steer.move(a, i, time)
@@ -963,6 +972,7 @@ class VanillaSim(
             // the map's push-back at its edges (Motion.mapPush; not on given paths, not leaving on the travel drive)
             for (a in agents) if (catTl[a.index] == null && oraclePath[a.index] == null && !a.travel && alive(a))
                 Motion.mapPush(a.body, a.lim, snap.mapHalfW, snap.mapHalfH, DT, (a.stepper?.engineMult ?: 1f) <= 0f)
+            steer.ctlLog?.after(i, time, steer)
             if (fighters.isNotEmpty()) flyFighters(fighters, time)
             if (field.fogOn && i % FieldState.FOG_STEPS == 0) updateFog(time)
             for (a in agents) {
@@ -1187,6 +1197,7 @@ class VanillaSim(
             SimDebug.phaseLog?.let { log -> for (a in agents) if (a.info?.phase != null) log.getOrPut(a.id) { BooleanArray(steps) }.let { if (i < it.size) it[i] = a.phased } }
             // vanilla ships' shield AI (shields.md), on this step's threats
             for (a in agents) if (!a.cat && a.info != null) shieldAi(a, time, queueOf[a.index])
+            steer.mimicShields(time)
             // the quantum disruptor's AI and hit (CAT ships' too)
             for (a in agents) a.disruptor?.let { dz -> disruptorAI(a, dz, time) }
             // the entropy amplifier's AI and its effect on its target (CAT ships' too)
@@ -1520,12 +1531,60 @@ class VanillaSim(
             val st = a.stepper
             if (c.flux == 2 && st != null && a.def?.canVent == true && !a.down()) st.vent()
             if (c.flux == 1) rolloutBleed[k] = time + V4Tuning.v4Bleed
+            if (c.sys) useSystem(a, time)
+        }
+        /** [a]'s mobility system on now when ready, up, not down and its flux allows (the rollout's and the mimic's use). */
+        private fun useSystem(a: Agent, time: Float) {
+            val st = a.stepper
             val run = a.mob
-            if (c.sys && run != null && run.ready() && !run.on && !a.down() &&
+            if (run != null && run.ready() && !run.on && !a.down() &&
                 (run.info.fluxPerUse <= 0f || st == null || st.flux + run.info.fluxPerUse <= st.maxFlux)) {
                 if (run.info.fluxPerUse > 0f) st?.addFlux(run.info.fluxPerUse)
                 run.use(); a.sysStarts += time
             }
+        }
+
+        // the controller seam ([ShipController], docs/v4-design.md §8.1): its input and output (one sim, one thread)
+        private val ctlIn = org.starficz.combataitweaks.plan.ControlInput()
+        private val ctlOut = org.starficz.combataitweaks.plan.ControlCommands()
+        /** [a]'s desired velocity and facing into [out] by the policy's controller (#1: CAT's [Steer] on [view]). */
+        private fun control(a: Agent, self: Int, mode: SteerMode, t: Int, range: Float, time: Float) {
+            val ci = ctlIn
+            ci.view = view; ci.self = self; ci.range = range; ci.maxSpeed = a.lim.maxSpeed; ci.time = time
+            ci.intent.target = t
+            ci.intent.stance = when {
+                mode == SteerMode.RETREAT -> org.starficz.combataitweaks.plan.ControlIntent.BACK
+                standoffOf[a.index] > 0f -> org.starficz.combataitweaks.plan.ControlIntent.HOLD
+                else -> org.starficz.combataitweaks.plan.ControlIntent.PRESS
+            }
+            policy.controller.control(ci, ctlOut)
+            out[0] = ctlOut.vx; out[1] = ctlOut.vy; out[2] = ctlOut.heading
+        }
+
+        // the offline stand-in ([org.starficz.combataitweaks.plan.MimicController]): CAT ships flown by the vanilla
+        // mimic (Agent.cat false), the intent applied at t = 0 and held for the policy's window; then vanilla decides
+        /** The learner's record ([ControlLogger]); null: off. */
+        val ctlLog = policy.controlLog?.let { ControlLogger(this@VanillaSim, policy, it) }
+        private val hostFlown = policy.controller.hostFlown
+        private val mimic = BooleanArray(agents.size) { k -> hostFlown && agents[k].id in snap.cat }
+        private val mimicBleed = FloatArray(agents.size)
+        private val mimicEnd = (policy.window / DT + 0.5f).toInt()
+        init { if (hostFlown) for (a in agents) if (mimic[a.index]) mimicStart(a) }
+        private fun mimicStart(a: Agent) {
+            val id = a.id
+            policy.intents?.pinned(id)?.let { e -> agents.indexOfFirst { it.id == e && alive(it) } }?.takeIf { it >= 0 }?.let {
+                a.orderTarget = it; org.starficz.combataitweaks.sim.vanilla.setTgtCode(a, it) }
+            if (policy.retreatAt(id) <= 0f) a.backOffFlagUntil = max(a.backOffFlagUntil, policy.window)
+            mimicBleed[a.index] = policy.bleed(id)
+            if (policy.sysOrder(id)?.action == org.starficz.combataitweaks.plan.SysAction.USE) useSystem(a, 0f)
+        }
+        /** After vanilla's shield AI: a mimic-flown ship's shield held down over its bleed. */
+        fun mimicShields(time: Float) {
+            if (hostFlown) for (a in agents) if (mimic[a.index] && time < mimicBleed[a.index]) a.stepper?.shieldDown = true
+        }
+        /** At the window's end the pinned target is no longer an order: the ship's own orders again. */
+        private fun mimicWindow(i: Int) {
+            if (hostFlown && i == mimicEnd) for (a in agents) if (mimic[a.index]) a.orderTarget = -2
         }
         /** The rules' view of the ships, only when some steered ship flies a rule other than closest. */
         private val scene = if (agents.any { steers(it) && rules[it.index] != TargetRule.CLOSEST }) TargetScene(agents.size) else null
@@ -1571,6 +1630,7 @@ class VanillaSim(
         }
 
         fun beginStep(i: Int, time: Float) {
+            mimicWindow(i)
             if (i % RETARGET_STEPS == 0) {
                 scene?.let { fillScene(it) }
                 for (a in agents) if (steers(a)) target[a.index] = pickTarget(a, i)
@@ -1629,7 +1689,7 @@ class VanillaSim(
                 val mode = mode(a, time)
                 val range = if (t >= 0) Pursuit.approachDistance(a.ship, agents[t].ship.collisionRadius) + standoffOf[a.index] else 0f
                 lastRange[a.index] = range
-                Steer.velocity(view, self, mode, if (t >= 0) viewIdx[t] else -1, range, a.lim.maxSpeed, out)
+                control(a, self, mode, if (t >= 0) viewIdx[t] else -1, range, time)
                 out.copyInto(desired[a.index])
                 has[a.index] = true
             }

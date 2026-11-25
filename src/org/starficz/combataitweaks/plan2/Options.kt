@@ -56,6 +56,15 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
     var incoming: Map<String, org.starficz.combataitweaks.plan.CatShield.Forecast> = emptyMap()
     /** Seconds each ship has held its stance before the snapshot (the stand-in's "since"). */
     var since: Map<String, Float> = emptyMap()
+    /**
+     * The low-level controller the sims fly CAT ships by (docs/v4-design.md §8.1): CAT's steering; the replay's
+     * REPLAY_V4_CTRL may pick the offline vanilla-mimic stand-in.
+     */
+    var controller: org.starficz.combataitweaks.plan.ShipController = org.starficz.combataitweaks.plan.CatSteerController
+    /** The fleet layer's goal target per CAT ship (plan2 Fleet: a reassigned ship's new enemy), always a target candidate. */
+    var goalTarget: Map<String, String> = emptyMap()
+    /** The per-battle calibration's damage scale on what lands on each side (plan2 Calibration, §6.5); null: none. */
+    var takenScale: FloatArray? = null
 
     /** Cluster -> its CAT ships, sorted. */
     val members: Map<Int, List<String>> = cluster.entries.groupBy({ it.value }, { it.key }).mapValues { it.value.sorted() }
@@ -86,7 +95,8 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
             out += Candidate(id, cur.copy(stance = s), Part.STANCE)
         // a null target flies the nearest first: the explicit nearest isn't a change
         val now = cur.target ?: o.nearest
-        for (t in o.targets) if (t != now) {
+        val goal = goalTarget[id]?.takeIf { it in o.enemies && it !in o.targets }
+        for (t in if (goal != null) o.targets + goal else o.targets) if (t != now) {
             val st = if (cur.stance == Stance.HOLD && o.standoff(t) == null) Stance.PRESS else cur.stance
             out += Candidate(id, cur.copy(target = t, stance = st), Part.TARGET)
         }
@@ -102,7 +112,8 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
      * first [V4Tuning.v4Window] s, then the [model]'s continuation at every decision point; [log] records what the
      * rollout saw.
      */
-    fun policy(intents: Map<String, Intent>, log: RolloutLog? = null): CatPolicy {
+    fun policy(intents: Map<String, Intent>, log: RolloutLog? = null,
+               ctlLog: ((org.starficz.combataitweaks.plan.ControlRecord) -> Unit)? = null): CatPolicy {
         val retreat = HashMap<String, Float>(); val bleed = HashMap<String, Float>()
         val vent = HashSet<String>(); val sys = HashMap<String, SysOrder>()
         val pin = HashMap<String, String>(); val stand = HashMap<String, Float>(); val floor = HashMap<String, Float>()
@@ -136,7 +147,7 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
         }
         val fc = incoming
         return CatPolicy(retreatAt = retreat, bleed = bleed, ventNow = vent, sysOrders = sys, intents = hooks, incoming = fc,
-            holdForecast = fc, replan = fc.isNotEmpty())
+            holdForecast = fc, replan = fc.isNotEmpty(), controller = controller, controlLog = ctlLog, window = window)
     }
 
     companion object {

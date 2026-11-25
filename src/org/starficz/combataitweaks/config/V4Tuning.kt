@@ -67,6 +67,30 @@ object V4Tuning {
      */
     val v4Forecast by knob("v4Forecast", 0f, 0f, 1f, Group.V4)
 
+    // ---- the fleet layer (M2 structure, plan2 Fleet; docs/v4-design.md §5.4, §5.7, §6.5): offline only, untuned
+
+    /** v4 fleet: seconds between fleet cycles (sooner when a fight is unwinnable). */
+    val v4FleetEvery by knob("v4FleetEvery", 2.5f, 0.5f, 30f, Group.V4)
+    /** v4 fleet: seconds of tactical feedback kept per engagement. */
+    val v4FleetHistory by knob("v4FleetHistory", 25f, 5f, 120f, Group.V4)
+    /** v4 fleet: a fight is unwinnable when every candidate was rejected and a ship of it dies in more than this share of draws. */
+    val v4UnwinDeath by knob("v4UnwinDeath", 0.5f, 0f, 1f, Group.V4)
+    /** v4 fleet: a fight's history must span this many seconds before it can be walled. */
+    val v4WallSpan by knob("v4WallSpan", 10f, 0f, 60f, Group.V4)
+    /** v4 fleet: walled when its enemies lose under this share of what its ships lose (mean rates over the history). */
+    val v4WallRatio by knob("v4WallRatio", 0.5f, 0f, 5f, Group.V4)
+    /** v4 fleet: a fight is won (overkill) when all its enemies die in more than this share of the last cycle's draws. */
+    val v4WonShare by knob("v4WonShare", 0.5f, 0f, 1f, Group.V4)
+    /** v4 fleet: value a reassignment costs per second of travel, per 1,000 of the ship's worth. */
+    val v4TravelCost by knob("v4TravelCost", 100f, 0f, 10000f, Group.V4)
+    /** v4 calibration: weight of each new sample in the running log-mean scale per side. */
+    val v4CalRate by knob("v4CalRate", 0.3f, 0f, 1f, Group.V4)
+    /** v4 calibration: bounds of the scale on damage landing on a side. */
+    val v4CalMin by knob("v4CalMin", 0.5f, 0.1f, 1f, Group.V4)
+    val v4CalMax by knob("v4CalMax", 1.5f, 1f, 10f, Group.V4)
+    /** v4 calibration: a side's sample counts only when the sim or the snapshots show at least this much lost (hull + armor points). */
+    val v4CalMinLoss by knob("v4CalMinLoss", 200f, 0f, 100000f, Group.V4)
+
     /** Ensures `V4Tuning`'s knobs are registered in [Tuning] when [Tuning] initializes first. */
     internal fun ensureRegistered() {}
 }

@@ -136,6 +136,15 @@ class CatPolicy(
     private val sysOrders: Map<String, SysOrder> = emptyMap(),
     /** v4's intents (plan2, docs/v4-design.md §6.1): a pinned target, a stand-off and the contingency rule. Null: v3. */
     val intents: CatIntents? = null,
+    /**
+     * The low-level controller CAT ships fly by ([ShipController], docs/v4-design.md §8.1): CAT's steering by default;
+     * the replay may pick the offline-only vanilla-mimic stand-in ([MimicController]).
+     */
+    val controller: ShipController = CatSteerController,
+    /** The learner's record of every step of this run ([ControlRecord]); null: off (the replay's REPLAY_V4_CTRLLOG). */
+    val controlLog: ((ControlRecord) -> Unit)? = null,
+    /** Seconds since the snapshot the intents are flown before the continuation ([MimicController]'s window). */
+    val window: Float = 0f,
 ) {
     fun retreatAt(id: String): Float = (retreatAt[id] ?: NEVER).let { if (it >= NEVER) it else it - retreatLead }
     fun ventAt(id: String): Float = ventAt[id] ?: NEVER

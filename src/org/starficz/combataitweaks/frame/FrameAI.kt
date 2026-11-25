@@ -310,7 +310,7 @@ class FrameAI(val ship: ShipAPI) {
         retreatingNow = retreat
         view.view.retreating[self] = retreat
         view.view.target[self] = t
-        Steer.velocity(view.view, self, mode, t, range, ship.maxSpeed, out)
+        control(view.view, self, retreat, t, range, now)
         val tgt = view.ships[t]
         ship.shipTarget = tgt
         Drive.toward(ship, out[0], out[1])
@@ -335,6 +335,21 @@ class FrameAI(val ship: ShipAPI) {
             " " + (orders.search[ship.id] ?: "") + sysTag +
             // CAT's facing this frame (catFacing): the heading it turns to; absent while vanilla has the facing
             if (facing.heading.isNaN()) "" else " h%.0f".format(facing.heading)
+    }
+
+    // the controller seam (docs/v4-design.md §8.1): the same one the sim's CAT steering calls
+    private val ctlIn = org.starficz.combataitweaks.plan.ControlInput()
+    private val ctlOut = org.starficz.combataitweaks.plan.ControlCommands()
+    private val controller = org.starficz.combataitweaks.plan.Controllers.inGame(org.starficz.combataitweaks.plan.CatSteerController)
+
+    /** The desired velocity and facing into [out] by the controller (#1: CAT's [Steer] on the frame's view). */
+    private fun control(v: SteerView, self: Int, retreat: Boolean, t: Int, range: Float, now: Float) {
+        val ci = ctlIn
+        ci.view = v; ci.self = self; ci.range = range; ci.maxSpeed = ship.maxSpeed; ci.time = now
+        ci.intent.target = t
+        ci.intent.stance = if (retreat) org.starficz.combataitweaks.plan.ControlIntent.BACK else org.starficz.combataitweaks.plan.ControlIntent.PRESS
+        controller.control(ci, ctlOut)
+        out[0] = ctlOut.vx; out[1] = ctlOut.vy; out[2] = ctlOut.heading
     }
 
     private var mobKindInit = false
