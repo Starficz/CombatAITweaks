@@ -11,6 +11,21 @@ import kotlin.math.min
 /** Weapon types as the ship's stats split them. */
 enum class WeaponClass { BALLISTIC, ENERGY, MISSILE, OTHER }
 
+/**
+ * A system AI's first evaluation after a snapshot, in seconds: vanilla's AIs run an IntervalTracker(min, max) since the
+ * ship deployed (ai/system, RC7: W, ifsuper, A, E, R... 0.25-0.5 s; F 0.5-1 s; Q 1.5-2.5 s), so at a snapshot the
+ * time to its next firing is the residual life of a U(min, max) interval: density P(I > r) / E[I], uniform to [min]
+ * then falling to 0 at [max]. [u] (0..1, a roll per ship and snapshot) through that distribution's inverse. capture14's
+ * logged AI evaluations: the first one 0.19 s (median) and 0.37 s (p90) after the snapshot for the 0.25-0.5 s trackers,
+ * 0.36 / 0.73 s for F's; the sim took 0.25 x a per-ship constant (0-0.25 s, the same at every snapshot).
+ */
+fun trackerFirstEval(u: Float, min: Float, max: Float): Float {
+    val g = u.coerceIn(0f, 1f) * 0.5f * (min + max)
+    if (g <= min || max <= min) return g
+    val span = max - min
+    return max - kotlin.math.sqrt(max(0f, span * span - 2f * span * (g - min)))
+}
+
 /** Vanilla's setting `minRefireDelay`: a fire rate above 1 never makes a weapon delay shorter. */
 const val MIN_REFIRE_DELAY = 0.05f
 

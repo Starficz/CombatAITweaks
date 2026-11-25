@@ -93,14 +93,14 @@ class MobilityView {
     /** Engaging its target (not backing off), and the BACK_OFF flag. */
     var engaged = true
     var backOff = false
-    /** Share of the last ~5 s spent backing off, and the hard flux level's slope over it (per second). */
+    /** The ship statistics' 5 s windows: BACKING_OFF's mean, the hard flux level's slope (per second). */
     var backingOffAvg = 0f
     var hardSlope = 0f
     /** The threat evaluator's level over 0 ([threatLevel]: some enemy weapon in reach aiming at it). */
     var threatened = false
     /** The system's flux per use as a share of the max flux. */
     var useLevel = 0f
-    /** The nearest enemy ship (frigate or bigger) moving away faster than 20 su/s. */
+    /** The nearest enemy ship's edge distance (frigate or bigger, within 3,000) rising faster than 20 su/s over the statistics' 5 s. */
     var enemyReceding = false
     /** Centre distance to its target (NaN: none), its facing's angle off the bearing to it, the closing speed. */
     var targetDist = Float.NaN
@@ -120,7 +120,8 @@ class MobilityView {
  * to the engine, and vanilla's AI for when to use it. [phase] (0..1, per ship) spreads the AI's evaluation interval
  * over vanilla's 0.25-0.5 s.
  */
-class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phase: Float) {
+class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phase: Float, firstEval: Float = 0.25f * phase,
+                  forcedPhase: Float = 0f) {
     enum class State { IDLE, IN, ACTIVE, OUT, COOLDOWN }
     /** Debug (decision diff): the rule that fired the last use. */
     @JvmField var why = ""
@@ -143,7 +144,8 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
      * 3 s every charge-down frame). Seconds left.
      */
     private var post = 0f
-    private var nextEval = 0.25f * phase
+    /** Its AI's next evaluation; the first: [firstEval] ([trackerFirstEval] of its 0.25-0.5 s tracker). */
+    private var nextEval = firstEval
     /** The effect level the charge-down started from (the scripts leave accel / turn accel at their last values in OUT). */
     private var outLevel = 1f
     /**
@@ -343,6 +345,20 @@ class MobilityRun(val info: SystemInfo, val kind: MobilityKind, private val phas
         // a burning burn drive's active checks run on an interval advanced at twice the rate (A.java:637)
         nextEval = time + (0.25f + 0.25f * roll) * (if (kind == MobilityKind.BURN && on) 0.5f else 1f)
         return true
+    }
+
+    /**
+     * The microburn AI's forced evaluation (ifsuper.java:101-108, RC7): a clock that runs while the system is ready, and
+     * once past 1 s evaluates at the first ready step the ship is settled (its turn under max(5, turn accel / 2)),
+     * then restarts; it runs beside the 0.25-0.5 s tracker. Its phase at a snapshot: [forcedPhase] (0..1, a roll).
+     */
+    private var sinceForced = forcedPhase
+
+    /** Whether the forced evaluation fires this ready step of [dt] seconds ([settled]: the AI's turn test held). */
+    fun forcedDue(dt: Float, settled: Boolean): Boolean {
+        if (sinceForced > 1f) { if (settled) { sinceForced = 0f; return true }; return false }
+        sinceForced += dt
+        return false
     }
 
     /** Vanilla's AI: use it now? (Only asked while [ready].) */

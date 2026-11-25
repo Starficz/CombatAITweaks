@@ -241,11 +241,9 @@ class VanillaSim(
         /** Its phase displacer (systems.md §10) or phase teleporter; null: none. */
         val disp = ship.system?.takeIf { isDisplacer(it) || isTeleporter(it) }?.let { Displacer(it, phase) }
         /** Its mobility system under the per-system model ([MobilityRun]); null: none. */
-        val mob = ship.system?.let { s -> mobilityKind(s)?.let { MobilityRun(s, it, phase).also { r -> r.resume(info?.burnAi) } } }
-        /** ~5 s averages for the jets AI: the share of time backing off, the hard flux level's slope (per second). */
-        var backOffAvg = 0f
-        var hardSlope = 0f
-        var lastHardLvl = ship.hardFluxLevel
+        /** A 0..1 roll per ship and snapshot: where its system AI's interval tracker stands ([trackerFirstEval]). */
+        val sysRoll = rnd(id + "#sys1st" + snap.time)
+        val mob = ship.system?.let { s -> mobilityKind(s)?.let { MobilityRun(s, it, phase, trackerFirstEval(sysRoll, 0.25f, 0.5f), rnd(id + "#sysForced" + snap.time)).also { r -> r.resume(info?.burnAi) } } }
         /** Seconds its angular velocity has stayed under max(5, turn acceleration / 2) (the burn AI's `settled`). */
         var settledFor = info?.burnAi?.steady ?: 0f
         /** The burn drive is holding its shield down (noShield). */

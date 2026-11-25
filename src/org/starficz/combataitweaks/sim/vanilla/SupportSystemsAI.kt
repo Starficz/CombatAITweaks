@@ -234,6 +234,7 @@ internal fun VanillaSim.supportAI(a: Agent, s: SupportSystem, time: Float, incom
 
 /** The AI's interval tracker (vanilla's IntervalTracker(min, min + span)). */
 private fun VanillaSim.due(a: Agent, s: SupportSystem, time: Float, min: Float = 0.25f, span: Float = 0.25f): Boolean {
+    if (s.nextEval < 0f) s.nextEval = time + trackerFirstEval(a.sysRoll, min, min + span)
     if (time < s.nextEval) return false
     s.nextEval = time + min + span * roll(a, "sup", time)
     return true

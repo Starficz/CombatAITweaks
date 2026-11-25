@@ -126,11 +126,6 @@ internal fun VanillaSim.tickMobility(a: Agent, run: MobilityRun) {
     }
     a.lim = run.limits(a.baseLim)
     if (abs(a.body.angularVelocity) < max(5f, a.baseLim.turnAcceleration * 0.5f)) a.settledFor += DT * a.tm() else a.settledFor = 0f
-    val k = DT / 5f
-    a.backOffAvg += ((if (a.backingOff) 1f else 0f) - a.backOffAvg) * k
-    val h = a.hard()
-    a.hardSlope += ((h - a.lastHardLvl) / DT - a.hardSlope) * k
-    a.lastHardLvl = h
 }
 
 /**
@@ -208,7 +203,10 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, shipTarget: Int, desir
     // the burn drive keeps a ship target only: with vanilla's fighter target (A.java:376-560) its R3 long dash fired at far
     // fighters ~3x as often as reality's (vv-systems4: enforcer / enforcer_xiv / vanguard uses up, real flat); open
     val target = systemTarget(a, shipTarget, time).let { if (run.kind == MobilityKind.BURN && it <= -2) -1 else it }
-    if (!run.due(time, rnd(a.id + "mob" + (time * 8f).toInt()))) return
+    val due = run.due(time, rnd(a.id + "mob" + (time * 8f).toInt()))
+    // the microburn's forced evaluation, past 1 s at the first settled ready step (ifsuper.java:101-108, RC7)
+    val forced = run.kind == MobilityKind.MICROBURN && !run.on && run.ready() && run.forcedDue(DT * a.tm(), a.settledFor > 0f)
+    if (!due && !forced) return
     if (!run.on && (!run.ready() || a.down() || travelBlocksSystem(a, time))) return
     val st = a.stepper
     if (!run.on && st != null && st.flux + run.info.fluxPerUse > st.maxFlux) return
@@ -227,16 +225,11 @@ internal fun VanillaSim.mobilityAI(a: Agent, time: Float, shipTarget: Int, desir
     // the quiet rule's threat test (W.java:101-105): some threat and not every entry passive (_c57 Ö00000)
     v.threatened = threatLevel(a) > 0f && !vsOf(a).allPassiveA
     v.useLevel = if (st != null) run.info.fluxPerUse / max(1f, st.maxFlux) else 0f
-    v.backingOffAvg = a.backOffAvg; v.hardSlope = a.hardSlope
-    // the nearest enemy ship (frigate or bigger): moving away faster than 20 su/s?
-    var near: Agent? = null; var nearD = Float.MAX_VALUE
-    for (e in agents) {
-        if (e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
-        val dd = dist(a, e)
-        if (dd < nearD) { nearD = dd; near = e }
-    }
-    v.enemyReceding = near != null && nearD > 1f &&
-        ((near.body.x - b.x) * (near.body.vx - b.vx) + (near.body.y - b.y) * (near.body.vy - b.vy)) / nearD > 20f
+    // the jets' stuck rule reads the ship statistics' 5 s windows (W.java:161-171, RC7; series entities/I.java:36-62):
+    // BACKING_OFF's mean, the hard flux level's slope, the nearest enemy's edge distance's slope (over 20 su/s: the
+    // enemy draws away). The sim kept ~5 s running averages and the nearest enemy's speed at the moment
+    v.backingOffAvg = a.backingHist.mean(5f); v.hardSlope = a.hardHist.slope(5f)
+    v.enemyReceding = a.nearestHist.slope(5f) > 20f
     val t = sysTgt(a, target)
     if (t == null) v.targetDist = Float.NaN else {
         val dd = max(1f, dist(a, t))
@@ -1186,11 +1179,15 @@ internal fun VanillaSim.alliesInCone(a: Agent, dir: Float, half: Float, range: F
     return false
 }
 
-/** Weak armor (armor ahead under 75% of its rating: the worst region's loss here) and low hull (< 150 x size): each one size down. */
+/**
+ * The dash AIs' armor test (A.java:239-241, 694-696, ifsuper.java:227-229, RC7): the armor evaluator's mean over the
+ * 90 deg ahead ([armorToward]) over 75 % of the rating; weak armor and low hull (< 150 x size) each take a size down.
+ * The sim read the grid's worst cell loss (one cell stripped anywhere: weak armor).
+ */
 internal fun VanillaSim.armorFine(a: Agent): Boolean {
     val rating = a.def?.armor?.rating ?: return true
     if (rating <= 0f) return true
-    return (rating - (a.stepper?.armorLostMax ?: 0f)) / rating >= 0.75f
+    return armorToward(a, a.body.facing, 90f) / rating > 0.75f
 }
 
 internal fun VanillaSim.lowHull(a: Agent) = (a.stepper?.hull ?: Float.MAX_VALUE) < 150f * a.ord()
@@ -1462,6 +1459,16 @@ internal fun VanillaSim.microburnWant(a: Agent, run: MobilityRun, t: Tgt?, time:
         if (e.owner == a.owner) {
             if (d <= 1250f && abs(shortestRotation(b.facing, angleOf(dx, dy))) <= 105f) allied += e.weight()
         } else if (d <= 1750f && (t == null || e.index != t.index)) enemy += e.weight()
+    }
+    // fighter wing leaders weigh 1 on both sides (OO0O.java:2929-2954, 3027-3051, RC7: only a wing's other fighters
+    // are skipped; a FIGHTER weighs 1 in OO0O.Ò00000(Ship, boolean), :2988-3021); the sim counted ships only
+    for (f in fighterList) {
+        if (f.dead || f.ship.owner !in 0..1 || f.wing?.leader !== f || (t != null && t.fighter === f)) continue
+        val dx = f.body.x - ex; val dy = f.body.y - ey
+        val d = length(dx, dy)
+        if (f.ship.owner == a.owner) {
+            if (d <= 1250f && abs(shortestRotation(b.facing, angleOf(dx, dy))) <= 105f) allied += 1f
+        } else if (d <= 1750f) enemy += 1f
     }
     val ahead = a.reckless || allied + a.weight() >= 2f * enemy + (if (t == null) 0f else t.agent?.weight() ?: 1f)
     val ahead2 = a.reckless || allied >= 2f * enemy
