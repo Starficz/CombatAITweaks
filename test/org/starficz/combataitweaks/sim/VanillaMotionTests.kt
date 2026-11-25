@@ -147,8 +147,9 @@ private fun stalledReachTests() {
         val sim = destroyerVsFrigate(listOf(gun(700f), gun(2400f, WeaponKind.MISSILE, missileUsable)))
         val d = sim.agents.first { it.id == "D" }
         d.target = sim.agents.indexOfFirst { it.id == "F" }
-        with(sim) { sampleStats(d, 0f); stalledBackOff(d, 0f) }
-        check((d.backOffFlagUntil > 0f) == expectBackOff, "stalled back-off at 1300 with a 700 gun and $name: " +
+        // (past the first 5 s, when the stall check reads only the prefill: [stalled]'s warmup)
+        with(sim) { sampleStats(d, 0f); stalledBackOff(d, 6f) }
+        check((d.backOffFlagUntil > 6f) == expectBackOff, "stalled back-off at 1300 with a 700 gun and $name: " +
             if (expectBackOff) "backs off" else "holds") { "backOffFlagUntil ${d.backOffFlagUntil}" }
     }
     // its statistics need ~20 s from deployment (20 samples, ship/I.java, entities/A.java): a ship deployed 5 s ago
@@ -156,14 +157,14 @@ private fun stalledReachTests() {
     val fresh = destroyerVsFrigate(listOf(gun(700f)), deployedFor = 5f)
     val d2 = fresh.agents.first { it.id == "D" }
     d2.target = fresh.agents.indexOfFirst { it.id == "F" }
-    with(fresh) { sampleStats(d2, 0f); stalledBackOff(d2, 0f) }
-    check(d2.backOffFlagUntil <= 0f, "stalled back-off: not before its statistics fill, 20 s after deployment") { "backOffFlagUntil ${d2.backOffFlagUntil}" }
+    with(fresh) { sampleStats(d2, 0f); stalledBackOff(d2, 6f) }
+    check(d2.backOffFlagUntil <= 6f, "stalled back-off: not before its statistics fill, 20 s after deployment") { "backOffFlagUntil ${d2.backOffFlagUntil}" }
     // neither check runs while the enemy fleet escapes or is in full retreat (var81, N.java:220-224, RC7)
     val esc = destroyerVsFrigate(listOf(gun(700f)), escaping = true)
     val d3 = esc.agents.first { it.id == "D" }
     d3.target = esc.agents.indexOfFirst { it.id == "F" }
-    with(esc) { sampleStats(d3, 0f); stalledBackOff(d3, 0f) }
-    check(d3.backOffFlagUntil <= 0f, "stalled back-off: none while the enemy fleet escapes") { "backOffFlagUntil ${d3.backOffFlagUntil}" }
+    with(esc) { sampleStats(d3, 0f); stalledBackOff(d3, 6f) }
+    check(d3.backOffFlagUntil <= 6f, "stalled back-off: none while the enemy fleet escapes") { "backOffFlagUntil ${d3.backOffFlagUntil}" }
 }
 
 private fun borderFirstPickTests() {

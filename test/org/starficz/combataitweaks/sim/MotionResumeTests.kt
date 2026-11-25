@@ -5,6 +5,7 @@ package org.starficz.combataitweaks.sim
 
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.capturedManeuverKind
+import org.starficz.combataitweaks.sim.vanilla.cornerCheese
 import org.starficz.combataitweaks.sim.vanilla.pickManeuver
 import org.starficz.combataitweaks.sim.vanilla.resumeManeuver
 import org.starficz.combataitweaks.sim.vanilla.simManeuverKind
@@ -14,6 +15,9 @@ internal fun motionResumeTests() {
     maneuverResumeTests()
     flagLeftTests()
     cornerBackOffTests()
+    strafeResumeTests()
+    stallWarmupTests()
+    cornerSeedTests()
 }
 
 private fun resumeDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -29,9 +33,9 @@ private fun resumeDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefens
 )
 
 /** A vanilla destroyer "D" (owner 1) with [info], its captured target frigate "F" 900 east, on an 18,000 square map. */
-private fun duel(info: VanillaInfo): VanillaSim {
-    val d = ship("D", owner = 1, hull = HullClass.DESTROYER, radius = 50f, maxSpeed = 60f, maneuverTarget = "F")
-    val f = ship("F", owner = 0, x = 900f, hull = HullClass.FRIGATE, radius = 50f)
+private fun duel(info: VanillaInfo, mr: Float? = null, fx: Float = 900f): VanillaSim {
+    val d = ship("D", owner = 1, hull = HullClass.DESTROYER, radius = 50f, maxSpeed = 60f, maneuverTarget = "F", maneuverRange = mr)
+    val f = ship("F", owner = 0, x = fx, hull = HullClass.FRIGATE, radius = 50f)
     val snap = Snapshot(
         time = 100f, ships = listOf(d, f), params = SimParams(20), targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
         inputs = DamageInputs(emptyList(), emptyList(), emptyList(),
@@ -42,11 +46,11 @@ private fun duel(info: VanillaInfo): VanillaSim {
 }
 
 private fun info(maneuver: String = "", elapsed: Float = -1f, duration: Float = -1f, flags: List<String> = emptyList(),
-                 flagLeft: FloatArray = FloatArray(0)) = VanillaInfo(
+                 flagLeft: FloatArray = FloatArray(0), strafe: StrafeState? = null) = VanillaInfo(
     personality = "steady", recklessMode = false,
     weapons = listOf(WeaponInfo(0, WeaponSize.MEDIUM, WeaponKind.BALLISTIC, false, 0f, 120f, 700f, 50f, true, false, false, false, 100f)),
     threatRange = 700f, projectileSpeed = 800f, automated = false, flags = flags, flagLeft = flagLeft, strength = 10f,
-    deployedFor = 300f, maneuver = maneuver, maneuverElapsed = elapsed, maneuverDuration = duration)
+    deployedFor = 300f, maneuver = maneuver, maneuverElapsed = elapsed, maneuverDuration = duration, strafe = strafe)
 
 private val NAME = mapOf('s' to "StrafeTargetManeuverV2", 'P' to "super", 'e' to "EscortTargetManeuverV3", 'm' to "ExploreManeuver")
 
@@ -115,4 +119,68 @@ private fun cornerBackOffTests() {
     val em = m.agents.first { it.id == "E0" }
     with(m) { stalledBackOff(em, 1f) }
     check(em.backOffMinUntil < 0f, "corner back-off: none vs a target mid-map") { "min until ${em.backOffMinUntil}" }
+}
+
+// ---------------------------------------------------------------------------------------------- capture13 (round 15)
+
+private fun strafeState(target: String, side: Float) = StrafeState(targetId = target, side = side, escapeHeading = Float.NaN,
+    pickFlag = false, blockedBehind = false, armorCoin = false, shieldCovers = true)
+
+private fun strafeResumeTests() {
+    // a captured strafe with time left goes on as itself (maneuvers/I.java:104-108, RC7): its target, the range its
+    // MANEUVER_RANGE_FROM_TARGET flag held less the radii, its side, and the time left, whatever the sim picked
+    val sim = duel(info("StrafeTargetManeuverV2", 1f, 2.5f, strafe = strafeState("F", -1f)), mr = 600f)
+    val d = sim.agents.first { it.id == "D" }
+    with(sim) { pickManeuver(d, 0f); resumeManeuver(d) }
+    check(simManeuverKind(d) == 's' && d.target == sim.agents.first { it.id == "F" }.index, "strafe resume: strafing its captured target")
+    near(d.range, 500f, 1e-3f, "strafe resume: the captured range less the radii")
+    check(d.sideCentroid == -1, "strafe resume: the captured side") { "side ${d.sideCentroid}" }
+    near(d.maneuverLeft, 1.5f, 1e-3f, "strafe resume: the captured time left")
+    // a captured escort with no friendly ship to escort: not forced
+    val esc = duel(info("EscortTargetManeuverV3", 1f, 2.5f))
+    val e = esc.agents.first { it.id == "D" }
+    with(esc) { pickManeuver(e, 0f); resumeManeuver(e) }
+    check(simManeuverKind(e) != 'e', "escort resume: no escortee, no escort")
+}
+
+private fun stallWarmupTests() {
+    // the stall check (N.java:227-235, RC7): a target beyond its reach within 3000, flat range, no backing off. Within the
+    // first 5 s (the prefilled statistics) only a BACK_OFF the snapshot had is renewed
+    val fresh = duel(info(), fx = 1300f)
+    val a = fresh.agents.first { it.id == "D" }
+    with(fresh) { stalledBackOff(a, 1f) }
+    check(a.backOffFlagUntil < 1f, "stall warmup: no new BACK_OFF from the prefill") { "until ${a.backOffFlagUntil}" }
+    val later = duel(info(), fx = 1300f)
+    val b = later.agents.first { it.id == "D" }
+    with(later) { stalledBackOff(b, 6f) }
+    check(b.backOffFlagUntil >= 7f - 1e-4f, "stall warmup: after 5 s the stall backs off") { "until ${b.backOffFlagUntil}" }
+    val held = duel(info(flags = listOf("BACK_OFF"), flagLeft = floatArrayOf(0.2f)), fx = 1300f)
+    val c = held.agents.first { it.id == "D" }
+    with(held) { stalledBackOff(c, 1f) }
+    check(c.backOffFlagUntil >= 2f - 1e-4f, "stall warmup: a captured BACK_OFF is renewed") { "until ${c.backOffFlagUntil}" }
+}
+
+/** Player ship "P" mid-map; enemies "E0" (STANDING_OFF vs P) and "E1" targeting [e1Target]. */
+private fun cornerSeedScene(e1Target: String): VanillaSim {
+    val ships = listOf(ship("P", owner = 0, hull = HullClass.CRUISER, radius = 120f),
+        ship("E0", owner = 1, x = 2000f, hull = HullClass.DESTROYER, radius = 60f, maneuverTarget = "P"),
+        ship("E1", owner = 1, x = 2000f, y = 400f, hull = HullClass.DESTROYER, radius = 60f, maneuverTarget = e1Target),
+        ship("Q", owner = 0, x = 4000f, y = 4000f, hull = HullClass.CRUISER, radius = 120f))
+    val snap = Snapshot(
+        time = 300f, ships = ships, params = SimParams(20), targetingRadius = emptyMap(), ownTargetRadius = emptyMap(),
+        inputs = DamageInputs(emptyList(), emptyList(), emptyList(),
+            ships.associate { it.id to resumeDef(it.id, it.owner, it.hullClass, it.collisionRadius) }, DamageRules()),
+        cat = emptySet(), vanilla = mapOf("E0" to info(flags = listOf("STANDING_OFF_VS_SHIP_ON_MAP_BORDER")), "E1" to info()),
+        mapHalfW = 9000f, mapHalfH = 9000f,
+    )
+    return VanillaSim(snap)
+}
+
+private fun cornerSeedTests() {
+    // a captured STANDING_OFF marks its target as the engine's corner-cheese target for 1-2 s (CombatEngine.java:3036-3113)
+    val ok = cornerSeedScene("Q")
+    check(with(ok) { cornerCheese(agents.first { it.id == "P" }, 0.1f) }, "corner seed: the stand-off's target is marked")
+    // ... unless another ship of that side targets it without the flag (the module would have flagged it: the mark lapsed)
+    val lapsed = cornerSeedScene("P")
+    check(!with(lapsed) { cornerCheese(agents.first { it.id == "P" }, 0.1f) }, "corner seed: a ship on it without the flag -> lapsed")
 }
