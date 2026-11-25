@@ -67,6 +67,22 @@ object V4Tuning {
      */
     val v4Forecast by knob("v4Forecast", 0f, 0f, 1f, Group.V4)
 
+    // ---- v4 in the game (planner Planner + plan2 Live): the tactical layer behind a switch; the fleet layer and the
+    // calibration stay off (M2 is untuned)
+
+    /**
+     * v4 in the game: 1 runs plan2's tactical search in the live planner (the r1T configuration: the rollout stand-in and
+     * the terminal value from data/config/combataitweaks/v4/) and the frame AI flies its intents; 0: v3.5's planner.
+     * Read when a battle's planner starts.
+     */
+    val v4Live by knob("v4Live", 0f, 0f, 1f, Group.V4)
+    /**
+     * v4 in the game: least game seconds between two tactical searches' snapshots (a search starts on the first
+     * snapshot due once the last one has finished); the published intents are held in between and re-published on every
+     * snapshot (fresh targets, ranges and forecast age). 0: a search on every snapshot the search thread is free for.
+     */
+    val v4Every by knob("v4Every", 0.5f, 0f, 5f, Group.V4)
+
     // ---- the fleet layer (M2 structure, plan2 Fleet; docs/v4-design.md §5.4, §5.7, §6.5): offline only, untuned
 
     /** v4 fleet: seconds between fleet cycles (sooner when a fight is unwinnable). */

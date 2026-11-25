@@ -62,6 +62,7 @@ internal fun v4Tests() {
         v4TerminalAdaptTests()
         v4ControllerTests()
         v4FleetTests()
+        v4LiveTests()
     } finally {
         Tuning.reset()
     }
@@ -295,4 +296,58 @@ private fun v4FleetTests() {
         s0.inputs.defenses.mapValues { (id, x) -> if (id == "P") v4Defense("P", 0, false, 5000f, 100000f) else x }), setOf("P"))
     val sc2 = cal2.before(s2, 10f)
     check(sc2 != null && sc2[0].isFinite() && sc2[0] < 1f, "v4 calibration: restored points don't make the scale NaN") { "${sc2?.toList()}" }
+}
+
+/** v4 in the game (plan2 Live, ModelJson): the models' reader, the held intents as orders, the cadence. */
+private fun v4LiveTests() {
+    // the game's model reader: numbers as the offline reader reads them (double -> float -> double), feature lists checked
+    val nb = org.starficz.combataitweaks.plan2.RolloutFeatures.BASE.size
+    val nc = org.starficz.combataitweaks.plan2.RolloutFeatures.CAND.size
+    fun q(l: List<String>) = l.joinToString(",") { "\"$it\"" }
+    fun v(n: Int, x: String) = (0 until n).joinToString(",") { x }
+    val rj = """{"name": "t", "base": [${q(org.starficz.combataitweaks.plan2.RolloutFeatures.BASE)}], "cand": [${q(org.starficz.combataitweaks.plan2.RolloutFeatures.CAND)}],
+        "mean": [${v(nb, "0.1")}], "std": [${v(nb, "1.0")}], "stanceW": [[${v(nb, "0")}],[${v(nb, "0")}],[${v(nb, "0")}]], "stanceB": [1.0, 0, 0],
+        "fluxW": [[${v(nb, "0")}],[${v(nb, "0")}],[${v(nb, "0")}]], "fluxB": [1, 0, -2.5e-1], "sysW": [${v(nb, "0")}], "sysB": -1,
+        "cMean": [${v(nc, "0")}], "cStd": [${v(nc, "1")}], "candW": [${v(nc, "0.3333333333333333")}]}"""
+    val rm = org.starficz.combataitweaks.plan2.ModelJson.rollout(rj, "t")
+    check(rm.mean[0] == 0.1f.toDouble() && rm.fluxB[2] == -0.25 && rm.sysB == -1.0 && rm.candW[0] == 0.33333334f.toDouble() &&
+        rm.stanceW.size == 3 && rm.stanceW[0].size == nb, "v4 live: the model reader reads the stand-in (float precision)")
+    val bad = runCatching { org.starficz.combataitweaks.plan2.ModelJson.rollout(rj.replace("\"flux\",", "\"fluxx\","), "t") }
+    check(bad.isFailure, "v4 live: a stand-in with other features is refused")
+    val tn = org.starficz.combataitweaks.plan2.TerminalFeatures.NAMES
+    val tm = org.starficz.combataitweaks.plan2.ModelJson.terminal("""{"names": [${q(tn)}], "mean": [${v(tn.size, "1")}], "std": [${v(tn.size, "2")}],
+        "w": [${v(tn.size, "0.5")}], "b": 3, "scale": 10}""", "t")
+    check(tm.value(DoubleArray(tn.size) { 3.0 }) == (3.0 + tn.size * 0.5) * 10.0, "v4 live: the model reader reads the terminal value")
+
+    // the live path: a decision, then its orders on the same snapshot as the sim flies the intent's first window
+    val snap = v4Snap()
+    val live = org.starficz.combataitweaks.plan2.V4Live(Tactical(null, sims = 60, k = 3, passCands = 12), every = 0.5f)
+    check(live.due(snap) && live.orders(snap, 0.25f, 16) == null, "v4 live: no orders before the first decision")
+    val d = live.decide(snap)
+    val lo = live.orders(snap, 0.25f, 16)!!
+    val i = d.intents["P"]!!
+    val o = lo.ships["P"]!!
+    val pol = d.options.policy(d.intents)
+    check(lo.fresh && o.intent == i && o.back == (pol.retreatAt("P") <= 0f) && o.bleed == pol.bleed("P") && o.vent == pol.ventsNow("P"),
+        "v4 live: the orders fly the decision's intent") { "${i.code()} back ${o.back}" }
+    check(o.target == (i.target ?: d.options.ships["P"]!!.nearest) && o.incoming != null && o.incoming!!.size == 16,
+        "v4 live: the target and the forecast bins") { "${o.target}" }
+    check(!live.due(Snapshot(0.3f, snap.ships, snap.params, snap.targetingRadius, snap.ownTargetRadius, snap.inputs, snap.cat)) &&
+        live.due(Snapshot(0.5f, snap.ships, snap.params, snap.targetingRadius, snap.ownTargetRadius, snap.inputs, snap.cat)),
+        "v4 live: a search every v4Every game seconds")
+    // held: re-published on a later snapshot, not fresh, the forecast moved on and the system order keeps its issue time
+    val later = Snapshot(0.3f, snap.ships, snap.params, snap.targetingRadius, snap.ownTargetRadius, snap.inputs, snap.cat)
+    val lo2 = live.orders(later, 0.25f, 16)!!
+    val o2 = lo2.ships["P"]!!
+    check(!lo2.fresh && lo2.decisionTime == 0f && o2.intent == i && o2.sys.issuedAt == o.sys.issuedAt, "v4 live: the intent held between decisions")
+    // a new round in the same engine (no ship in common): nothing published, a search due
+    val round = Snapshot(5f, snap.ships, snap.params, snap.targetingRadius, snap.ownTargetRadius, snap.inputs, setOf("E9"))
+    check(live.orders(round, 0.25f, 16) == null && live.due(round), "v4 live: a new round's ships drop the held decision")
+    // bins: shifted by the snapshot's age on the decision's raw
+    val raw = FloatArray(40) { (it + 1).toFloat() }
+    val b0 = org.starficz.combataitweaks.plan2.V4Live.incomingBins(raw, 0, 5, 3)
+    val b1 = org.starficz.combataitweaks.plan2.V4Live.incomingBins(raw, 6, 5, 3)
+    check(b0.toList() == listOf(5f, 5f, 5f) && b1.toList() == listOf(5f, 5f, 5f) &&
+        org.starficz.combataitweaks.plan2.V4Live.incomingBins(raw, 36, 5, 3).toList() == listOf(4f, 0f, 0f), "v4 live: forecast bins shift and end") {
+        "${b0.toList()} ${b1.toList()}" }
 }

@@ -1155,7 +1155,7 @@ fun dumpShip(w: java.io.PrintWriter, model: String, folder: String, s: Snapshot,
 // ("v4-measure": regret, winner's curse, stability; docs/v4-design.md §11). Knobs: Tuning.v4*; env below.
 
 /** The v4 models' worker pool (REPLAY_WORKERS, as V3Plan's: the caller's thread runs the first task). */
-private val v4Pool = (System.getenv("REPLAY_WORKERS")?.toIntOrNull() ?: 1).let { w ->
+internal val v4Pool = (System.getenv("REPLAY_WORKERS")?.toIntOrNull() ?: 1).let { w ->
     if (w <= 1) null else java.util.concurrent.Executors.newFixedThreadPool(w - 1) { r -> Thread(r).apply { isDaemon = true } }
 }
 
@@ -1487,7 +1487,7 @@ class V4State : Model {
 }
 
 /** The v4 models (appended to main's list). */
-fun v4Models(): List<Model> = listOf(V4Model("v4", true), V4Model("v4-cold", false), V4Measure(), V4State())
+fun v4Models(): List<Model> = listOf(V4Model("v4", true), V4Model("v4-cold", false), V4Measure(), V4State(), V4LiveCheck())
 // ======================================================================== end v4 (plan2)
 
 val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)
@@ -1835,6 +1835,7 @@ fun main(args: Array<String>) {
     shipDump?.close()
     for (m in models) if (m is V3Plan) m.report()
     for (m in models) if (m is V4Measure) m.report()
+    for (m in models) if (m is V4LiveCheck) m.report()
     budget.print()
     for (m in models) if (m is ClusterSizes) m.report()
     if (closing.isNotEmpty()) {

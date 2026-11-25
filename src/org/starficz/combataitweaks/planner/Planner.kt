@@ -80,6 +80,12 @@ class Orders(
     val rule: Map<String, TargetRule> = emptyMap(),
     /** Active-search `t = 0` mobility system commands ([SysOrder]). */
     val sysOrder: Map<String, SysOrder> = emptyMap(),
+    /**
+     * v4 ([org.starficz.combataitweaks.config.V4Tuning.v4Live]): every CAT ship's held intent these orders fly, and
+     * the snapshot time of the decision that chose it (-1: v3.5's orders).
+     */
+    val v4: Map<String, org.starficz.combataitweaks.plan2.Intent> = emptyMap(),
+    val v4DecisionTime: Float = -1f,
 ) {
     companion object {
         const val INCOMING_BIN = org.starficz.combataitweaks.plan.CatShield.INCOMING_BIN
@@ -113,6 +119,10 @@ class Planner private constructor() {
          * the tuning harness's equivalent of the old predictor's batches (dynamic speed, the `batches=` rate).
          */
         @Volatile @JvmStatic var snapshotsTotal = 0
+            private set
+
+        /** v4's tactical searches whose intents were published, over every battle of this game session (v4Live). */
+        @Volatile @JvmStatic var v4DecisionsTotal = 0
             private set
     }
 
@@ -176,6 +186,37 @@ class Planner private constructor() {
     private val search = org.starficz.combataitweaks.plan.Search(pool = pool)
     private val brackets get() = search.brackets
 
+    /**
+     * v4 in the game ([org.starficz.combataitweaks.config.V4Tuning.v4Live], read at every snapshot: the tuning harness
+     * plays its rounds in one engine): plan2's tactical search with the shipped models ([V4Game]) on its own thread, the
+     * sims on [pool]. Made on the first v4 snapshot; a new round's ships (none in common with the held decision) start it
+     * cold ([org.starficz.combataitweaks.plan2.V4Live.decide]).
+     */
+    @Volatile private var v4Made: org.starficz.combataitweaks.plan2.V4Live? = null
+    /** The v4 path for this snapshot, or null: v3.5 (v4Live off, or the models failed to load). */
+    private fun v4(): org.starficz.combataitweaks.plan2.V4Live? {
+        if (org.starficz.combataitweaks.config.V4Tuning.v4Live == 0f) return null
+        v4Made?.let { return it }
+        val m = V4Game.models() ?: return null
+        return org.starficz.combataitweaks.plan2.V4Live(org.starficz.combataitweaks.plan2.Tactical(pool, model = m.rollout, terminal = m.terminal))
+            .also { v4Made = it }
+    }
+    /** The v4 search's thread (one; idle, it times out like the pool's). */
+    private val v4Exec by lazy {
+        java.util.concurrent.ThreadPoolExecutor(1, 1, 10L, TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue()) { r ->
+            Thread(r, "CAT-v4-search").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
+        }.apply { allowCoreThreadTimeOut(true) }
+    }
+    private val v4Busy = AtomicBoolean(false)
+    // v4 stats (search thread writes, main thread reads for the log): searches, their wall ms sum / max, sims, failures
+    @Volatile private var v4Searches = 0
+    @Volatile private var v4MsSum = 0f
+    @Volatile private var v4MsMax = 0f
+    @Volatile private var v4SimsSum = 0
+    @Volatile private var v4Failures = 0
+    /** Held re-publications (planner thread). */
+    @Volatile private var v4Held = 0
+
     /** Main thread, every unpaused frame. */
     fun advance(engine: CombatEngineAPI) {
         val now = engine.getTotalElapsedTime(false)
@@ -202,6 +243,8 @@ class Planner private constructor() {
             }
             return
         }
+        // v4's models: read on the main thread (the game's loader), once a session
+        if (org.starficz.combataitweaks.config.V4Tuning.v4Live != 0f) V4Game.models()
         ensureThread()
 
         // new orders: stats, and the dev listener (main thread)
@@ -270,7 +313,8 @@ class Planner private constructor() {
         while (true) {
             val (snap, captureMs) = inbox.poll(IDLE_SECONDS, TimeUnit.SECONDS) ?: return
             try {
-                plan(snap, captureMs)
+                val live = v4()
+                if (live != null) planV4(live, snap, captureMs) else plan(snap, captureMs)
             } catch (e: Throwable) {
                 threadFailures++
                 Global.getLogger(Planner::class.java).error("CAT v3: planner sim failed", e)
@@ -309,6 +353,49 @@ class Planner private constructor() {
         dev?.sim(snap, org.starficz.combataitweaks.plan.Search.Step(st.sim, st.tries, st.vents, st.results, chosen = st.chosen,
             kind = "vent", cands = cands, ok = ok, rule = search.rules(), rules = search.rules()))
         publish(snap, st.results, byId, st.sim, captureMs, (System.nanoTime() - started) / 1e6f, ok)
+    }
+
+    /**
+     * v4 on one snapshot (planner thread): a tactical search starts on the search thread when one is due
+     * ([org.starficz.combataitweaks.plan2.V4Live.due]) and none is running; the latest decision's intents are published
+     * as orders on this snapshot either way (held between searches: fresh targets, ranges and forecast age).
+     */
+    private fun planV4(live: org.starficz.combataitweaks.plan2.V4Live, snap: Snapshot, captureMs: Float) {
+        if (live.due(snap) && v4Busy.compareAndSet(false, true)) {
+            v4Exec.execute {
+                val t0 = System.nanoTime()
+                try {
+                    val d = live.decide(snap)
+                    val ms = (System.nanoTime() - t0) / 1e6f
+                    v4Searches++; v4MsSum += ms; v4MsMax = maxOf(v4MsMax, ms); v4SimsSum += d.sims
+                } catch (e: Throwable) {
+                    v4Failures++
+                    Global.getLogger(Planner::class.java).error("CAT v4: tactical search failed", e)
+                } finally {
+                    v4Busy.set(false)
+                }
+            }
+        }
+        val started = System.nanoTime()
+        val lo = live.orders(snap, Orders.INCOMING_BIN, (Orders.INCOMING_SECONDS / Orders.INCOMING_BIN).toInt()) ?: return
+        if (lo.fresh) v4DecisionsTotal++ else v4Held++
+        val retreat = HashMap<String, Float>(); val targets = HashMap<String, String>(); val ranges = HashMap<String, Float>()
+        val bleed = HashMap<String, Float>(); val vent = HashSet<String>(); val sys = HashMap<String, SysOrder>()
+        val incoming = HashMap<String, FloatArray>(); val intents = HashMap<String, org.starficz.combataitweaks.plan2.Intent>()
+        val trace = HashMap<String, String>()
+        for ((id, o) in lo.ships) {
+            retreat[id] = if (o.back) snap.time else NEVER
+            targets[id] = o.target; ranges[id] = o.range
+            if (o.bleed > 0f) bleed[id] = o.bleed
+            if (o.vent) vent += id
+            sys[id] = o.sys
+            o.incoming?.let { incoming[id] = it }
+            intents[id] = o.intent
+            if (CatDevHooks.tracing) trace[id] = "v4 " + o.intent.code() + (if (lo.fresh) "" else " held")
+        }
+        published.set(Orders(++cycle, incoming, live.lastSims, retreat, emptySet(), trace, emptySet(), vent, bleed, snap.time,
+            emptyMap(), targets, ranges, snap.cat.size, captureMs, (System.nanoTime() - started) / 1e6f, emptyMap(), sys,
+            intents, lo.decisionTime))
     }
 
     private fun publish(snap: Snapshot, results: Map<String, VanillaSim.Result>, byId: Map<String, SimShip>, sims: Int,
@@ -369,5 +456,12 @@ class Planner private constructor() {
                 .format(now, ships, snapshots, counted, captureMsSum / n, captureMsMax,
                     simMsSum / n, simMsMax, ageSum / n,
                     failures, threadFailures, frames, bad, stale))
+        if (v4Made != null) {
+            val ns = v4Searches.coerceAtLeast(1)
+            Global.getLogger(Planner::class.java).info(
+                "CAT v4: t=%.0f decisions=%d (total %d) held=%d search=%.0f/%.0f ms (avg/max) sims=%.1f every=%.2f s failures=%d"
+                    .format(now, v4Searches, v4DecisionsTotal, v4Held, v4MsSum / ns, v4MsMax, v4SimsSum.toFloat() / ns,
+                        org.starficz.combataitweaks.config.V4Tuning.v4Every, v4Failures))
+        }
     }
 }
