@@ -58,6 +58,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
         else -> { val c = tgtCode(a); c == -1 || !codeAlive(c) }
     }
     if (a.aiTarget == -9) a.aiTarget = tgtCode(a)
+    if (a.pursuing && !a.inPursuit && time >= a.pursuingUntil) a.pursuing = false
     if (a.maneuverLeft <= 0f || tgtGone) {
         pickManeuver(a, time)
         if (time < 1e-3f) resumeManeuver(a)
@@ -336,7 +337,8 @@ internal fun VanillaSim.maneuverRange(a: Agent, t: Tgt, harass: Boolean, moveIn:
  * 8 s) and the target disabled (the pursuit when aligned). Durations get vanilla's +-0.5 s jitter (a stable roll).
  */
 internal fun VanillaSim.pickManeuver(a: Agent, time: Float) {
-    a.pursuing = false
+    // (the flag outlives the pursuit by its 0.5 s)
+    a.pursuing = time < a.pursuingUntil
     a.ventStandoff = true
     // before the run's first pick, the target vanilla's AI holds is the captured one: the orders and the map border
     // run before the new pick and read it (BasicShipAI.java:772-803, RC7: the border strafes it at 1200, and only
@@ -507,6 +509,8 @@ internal fun VanillaSim.resumeManeuver(a: Agent) {
             kind == 's' && simKind == 'P' -> {
                 val mr = a.ship.maneuverRange?.takeIf { inf.strafe?.targetId == t.id } ?: return
                 setStrafe(a, max(0f, mr - radii(a, t)), 1f, 0, d, 0f)
+                // the captured strafe holds no fresh PURSUING: only what the capture had left of it
+                a.pursuingUntil = a.capturedFlagLeft("PURSUING", 0.5f); a.pursuing = a.pursuingUntil > 0f
             }
             kind == 'P' && simKind == 's' && liveCode(a) == tgtCode(a) -> setPursuit(a, t, 1f, 1f, d, 0f)
             else -> return
@@ -556,6 +560,7 @@ internal fun VanillaSim.setPursuit(a: Agent, t: Tgt, frac: Float, dur: Float, d:
     a.maneuverLeft = max(0.5f, dur + jitter(a, d))
     a.inPursuit = true
     a.pursuing = true
+    a.pursuingUntil = max(a.pursuingUntil, time + 0.5f)
     a.pursueFrac = frac
     a.pursueNext = time + 0.5f + 0.5f * a.phase
     a.pursueHold0 = pursueHold0(a, t)
@@ -627,6 +632,7 @@ internal fun VanillaSim.pursue(a: Agent, time: Float) {
     val heading = leadBearing(a, t, proj)
     a.backingOff = false
     a.pursuing = true
+    a.pursuingUntil = time + 0.5f
     mobility(a, time, d > a.pursueHold0 + 500f)
     val cmd = strafeCmd
     cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false

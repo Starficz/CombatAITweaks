@@ -330,8 +330,12 @@ class VanillaSim(
         var noShieldAtSnapshot = info?.flags?.contains("DO_NOT_USE_SHIELDS") == true
         var noShieldUntil = capturedFlagLeft("DO_NOT_USE_SHIELDS", 1f)
         var nextBehave = 0f
-        /** Its maneuver is the pursuit (the PURSUING flag): set by the maneuver pick. */
+        /**
+         * The PURSUING flag: the pursuit sets it every frame for ShipwideAIFlags' default 0.5 s (maneuvers/super.java:213,
+         * RC7), so it lapses 0.5 s after the pursuit ends, until [pursuingUntil]; captured with its time left.
+         */
         var pursuing = info?.flags?.contains("PURSUING") == true
+        var pursuingUntil = capturedFlagLeft("PURSUING", 0.5f)
         /** The maneuver is vanilla's pursuit (maneuvers/super.java, RC7), not the strafe: set by [pickManeuver]. */
         var inPursuit = false
         /**
