@@ -164,6 +164,8 @@ class VanillaSim(
         val omni = FloatArray(steps) { Float.NaN }
         /** Its omni shield's facing now (vanilla's aim, turned at the shield's rate); NaN: not set yet. */
         var omniNow = Float.NaN
+        /** Its omni AI's last aim point (world angle, the mouse target it raises the shield toward: J.java:291-301); NaN: none. */
+        var omniLastAim = Float.NaN
         /** Its weapons as vanilla's threat evaluator weighs them: (range, size weight S1 M2 L4) pairs. */
         val threatWeapons: FloatArray = (shooter?.weapons ?: emptyList()).filter { !it.pd }.let { ws ->
             FloatArray(ws.size * 2) { k -> if (k % 2 == 0) ws[k / 2].range else when (ws[k / 2].size) { 3 -> 4f; 2 -> 2f; else -> 1f } }
