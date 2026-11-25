@@ -84,12 +84,6 @@ class Volley(
 
     /** Point defense fires weapon [k] once ([Gunnery.pdShot]): the seconds of fire it stands for, 0 when it can't. */
     fun pdShot(k: Int): Float = gunnery.pdShot(k)
-    /** Weapon [k]'s turret angle, set by the ship's PD ([Gunnery.setAngle]). */
-    fun setAngle(k: Int, a: Float) = gunnery.setAngle(k, a)
-    /** [Gunnery.pdEngaged]. */
-    var pdEngaged: ((Int, Int) -> Boolean)?
-        get() = gunnery.pdEngaged
-        set(v) { gunnery.pdEngaged = v }
 
     /**
      * Weapons the damage model has disabled (index as the shooter's weapons; null: none): they don't fire, a burst under

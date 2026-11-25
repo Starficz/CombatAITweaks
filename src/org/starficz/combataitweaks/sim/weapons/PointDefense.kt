@@ -316,10 +316,6 @@ class PdFire(
         val ux = FireControl.velocityX(timeline, s); val uy = FireControl.velocityY(timeline, s)
         val free = noFlux?.invoke() != true
         for (k in 0 until n) {
-            // one turret per weapon: a gun twin's is the gun model's (the captured angle at first, then wherever its
-            // gun or this PD slewed it); the sim used to keep a second PD turret starting at the slot's centre
-            val tw0 = gunTwin?.get(k) ?: -1
-            gun?.let { v -> if (tw0 >= 0) turret[k] = v.angle(tw0) }
             // this weapon's candidates: whether its current missile is one, and how many there are
             var count = 0; var curAt = -1
             for (q in 0 until cCount) if (cK[q] == k) { if (cTrack[q] === cur[k]) curAt = q; count++ }
@@ -372,7 +368,6 @@ class PdFire(
         val cycling = if (g0 != null && tw0 >= 0) g0.cycling(tw0) else onTarget[k] > 0f
         val maxTurn = TurretRate.now(w.turnRate, w.idleTurnRate, cycling) * DT
         turret[k] = normalizeAngle(turret[k] + turn.coerceIn(-maxTurn, maxTurn))
-        if (g0 != null && tw0 >= 0) g0.setAngle(tw0, turret[k])
         val aimed = abs(shortestRotation(turret[k], bearing)) <= max(0.75f * t.missileRadius / d * RAD_TO_DEG, 0.5f)
         wasAimed[k] = aimed
         if (!aimed) return
@@ -497,7 +492,6 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy
         val twin = IntArray(ws.size) { -1 }
         for (q in pd.weapons.indices) { val k = twinOf(pd.weapons[q]); if (k >= 0) twin[k] = q }
         g.pdTwin = twin; g.pdFire = fire
-        g.volley.pdEngaged = { k, i -> val q = twin[k]; q >= 0 && fire.engaged(q, i) }
         fire.gun = g.volley; fire.gunTwin = IntArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]) }
         fire.perAmmo = FloatArray(pd.weapons.size) { q ->
             twinOf(pd.weapons[q]).let { k -> if (k >= 0) pdPerAmmo(ws[k]) else 0f }
