@@ -274,6 +274,8 @@ class VanillaSim(
         var enemiesBehind = false
         var sideCentroid = 0
         var orbitSide = if (phase < 0.5f) 1 else -1
+        /** Its last frame's thrust commands as the decision log's `c` mask (bits 2 strafe left, 3 right, 4 forward, 5 back, 6 decelerate); diagnostics only. */
+        var cmdMask = 0
         /** The escape heading (movement.md §4.7): its direction (NaN: none), when it's next due, the back-off it was for. */
         var escapeCentre = Float.NaN
         var escapeWidth = 0f
@@ -367,6 +369,8 @@ class VanillaSim(
         /** The strafe's orbit-side flip latch and its 25 % roll (StrafeTargetManeuverV2.java:430-447, RC7), the approach timer. */
         var orbitFlipped = false
         var strafeRoll = false
+        /** The strafe's offensive coin (`ÔÒ0000`, random > 0.5 once per strafe, StrafeTargetManeuverV2.java:152, RC7). */
+        var offenseCoin = false
         var approachT = 0f
         /**
          * The maneuver beside the strafe and the pursuit ([pickManeuver]): 0 none, [MV_ESCORT] (the escortee [escortee],

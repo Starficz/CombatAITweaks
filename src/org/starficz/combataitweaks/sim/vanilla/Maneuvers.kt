@@ -41,6 +41,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
     if (time >= a.nextStat) admiralRetreat(a, time)
     sampleStats(a, time)
     stalledBackOff(a, time)
+    if (time < 1e-3f) resumeAvoidance(a)
     collisionCheck(a, time)
     updateThreat(a, time)
     // the vent module (decisions.md §5.1): high-flux timer every step, the checks every 0.5-1 s
@@ -88,6 +89,7 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
     if (time >= a.nextSlow) {
         a.nextSlow = time + 0.75f
         slowGeometry(a, time)
+        if (!a.inPursuit) orbitPick(a, time + 0.001f)
         DecisionLog.out?.let { decisionEvent(a, time, "slow") }
     }
     if (a.inPursuit) pursue(a, time) else { orbitUpdate(a, time); strafe(a, time) }
@@ -585,6 +587,8 @@ internal fun VanillaSim.setStrafe(a: Agent, arg: Float, dur: Float, side: Int, d
     slowGeometry(a, time)
     a.nextSlow = time + 0.5f + 0.5f * a.phase
     if (side != 0) a.sideCentroid = side
+    // its offensive coin, once per strafe (StrafeTargetManeuverV2.java:151-152)
+    a.offenseCoin = roll(a, time, 13) > 0.5f
     // a new orbit side: none yet, not flipped (its orbit update runs at construction)
     a.orbitSide = 0
     a.orbitFlipped = false
@@ -597,7 +601,7 @@ internal fun VanillaSim.setStrafe(a: Agent, arg: Float, dur: Float, side: Int, d
  * The run's first strafe on the target vanilla's strafe had at the capture continues that one ([StrafeState],
  * StrafeTargetManeuverV2.java:34-73, RC7): its pick's flag, what is behind it, the shield's cover, its side when none
  * was passed, the orbit update's coin, and both trackers' phases (the slow update with the re-pick, the orbit update).
- * The orbit side is not captured: its update at construction stands.
+ * Also the orbit side with its flip latch and the offensive coin when captured (else the update at construction stands).
  */
 internal fun VanillaSim.seedStrafe(a: Agent, passedSide: Int) {
     val s = a.info?.strafe ?: return
@@ -608,6 +612,9 @@ internal fun VanillaSim.seedStrafe(a: Agent, passedSide: Int) {
     a.covers = s.shieldCovers
     if (passedSide == 0) a.sideCentroid = s.side.toInt()
     a.strafeRoll = s.armorCoin
+    // its orbit side and flip latch (StrafeTargetManeuverV2.java:352-361) and its offensive coin (:151-152), not re-rolled
+    if (s.orbitSide != 0f) { a.orbitSide = if (s.orbitSide > 0f) 1 else -1; a.orbitFlipped = s.orbitFlipped }
+    if (s.offenseCoin >= 0) a.offenseCoin = s.offenseCoin == 1
     if (s.slowLeft >= 0f) { a.nextSlow = s.slowLeft; a.nextRepick = s.slowLeft }
     if (s.orbitLeft >= 0f) a.orbitNext = s.orbitLeft
 }
@@ -904,7 +911,8 @@ internal fun VanillaSim.slowGeometry(a: Agent, time: Float) {
     val t = tgtOf(a)!!
     val d = dist(a, t)
     a.enemiesBehind = rearEnemy(a, d, 150f)
-    var side = centroidSide(a, t)
+    val centroid = centroidSide(a, t)
+    var side = centroid
     val crowd = crowded(a, t)
     if (side == 0) {
         val lead = leadBearing(a, t)
@@ -919,7 +927,8 @@ internal fun VanillaSim.slowGeometry(a: Agent, time: Float) {
         side = if (l > r) 1 else if (r > l) -1 else 0
     }
     a.sideCentroid = side
-    a.crowded = crowd && side != 0
+    // crowded only with a centroid side: with none it is cleared before the ally count picks the side (:451-452)
+    a.crowded = crowd && centroid != 0
     a.covers = shieldCovers(a, t, time)
     a.broadside = broadsideOffset(a, time)
     a.inDanger = inDanger(a, time)
@@ -933,7 +942,15 @@ internal fun VanillaSim.slowGeometry(a: Agent, time: Float) {
 internal fun VanillaSim.orbitUpdate(a: Agent, time: Float) {
     if (time < a.orbitNext) return
     a.orbitNext = time + 0.2f + 0.2f * roll(a, time, 6)
-    val t = tgtOf(a)!!
+    orbitPick(a, time)
+}
+
+/**
+ * [orbitUpdate]'s body (StrafeTargetManeuverV2's `if()`, :311-370, RC7): also run by each slow update with a target
+ * (:383, :399-401), outside the orbit tracker, so the flip latch and the coins advance there too.
+ */
+internal fun VanillaSim.orbitPick(a: Agent, time: Float) {
+    val t = tgtOf(a) ?: return
     a.allySide = if (a.badTarget) 0 else allySide(a, t)
     val rvx = t.body.vx - a.body.vx; val rvy = t.body.vy - a.body.vy
     val rl = length(rvx, rvy)
@@ -1593,7 +1610,7 @@ internal fun VanillaSim.escortsOf(f: Agent, a: Agent): Boolean {
  * from the enemy centroid's side, else (in front of the target, not much bigger) the orbit side when "offensive"
  * (smaller target; same size at flux <= 0.65; bigger at <= 0.35 vs >= 0.75; more flux left; shielded or behind it
  * each), not at low hull, not when it closes faster than 0.67 x the relative speed or that speed is under 20; forced
- * offensive outside its reach on the 25 % roll (or always when it isn't a threat), for aggressive ships not under heavy
+ * offensive outside its reach on the strafe's 50 % coin (or always when it isn't a threat), for aggressive ships not under heavy
  * threat, or for a second after approaching while it opens; the other way otherwise. Behind it or vs a much bigger
  * ship: toward its rear.
  */
@@ -1630,7 +1647,9 @@ internal fun VanillaSim.strafeSide(a: Agent, t: Tgt, helplessT: Boolean, approac
     val tClosing = closing(t, a)
     if (tClosing >= 0.67f * relSpeed || relSpeed <= 20f) off = false
     val tThreat = enemyThreat(a, t, d, time)
-    if (a.strafeRoll && (tThreat <= 0f || d > t.threatRange() + radii(a, t) + 100f)) off = true
+    // outside its reach (or no threat entry) on the strafe's offensive coin (`ÔÒ0000`, :1318-1324), not the orbit
+    // update's 25 % armor coin (`ÔÔ0000`, :369, re-rolled every 0.2-0.4 s: only the turn to armor reads it, :526)
+    if (a.offenseCoin && (tThreat <= 0f || d > t.threatRange() + radii(a, t) + 100f)) off = true
     val heavy = a.threat > THREAT_HEAVY
     if (a.aggressive && !heavy && (sizeDiff <= 0 || behindT || helplessT)) off = true
     a.approachT = if (approaching) 1f else max(0f, a.approachT - dt)
@@ -1672,7 +1691,18 @@ internal fun VanillaSim.moveInDirection(a: Agent, heading: Float, cmd: Cmd) {
 internal fun VanillaSim.applyAndTurn(a: Agent, cmd: Cmd, wantFacing: Float, dt: Float, time: Float, rate: Float = 0f) {
     val b = a.body
     var desiredFacing = wantFacing
-    if (time < a.avoidUntil) avoidSteer(a, cmd)
+    if (time < a.avoidUntil) {
+        // the system AIs read the flocking AI's heading, which stays the maneuver's while it avoids (BasicShipAI.java:380-386,
+        // RC7: flockingAI.Ò00000(sequence.Object()); the avoidance heading goes to the engine AI only, movement/super.java:95-130)
+        var jh = cmd.jetHeading
+        if (jh.isNaN()) {
+            var fx = 0f; var sx = 0f
+            if (cmd.fwd) fx += 1f; if (cmd.back) fx -= 1f; if (cmd.left) sx += 1f; if (cmd.right) sx -= 1f
+            if (fx != 0f || sx != 0f) jh = b.facing + angleOf(fx, sx)
+        }
+        avoidSteer(a, cmd)
+        cmd.jetHeading = jh
+    }
     a.disp?.let { ds ->
         var fx = 0f; var sx = 0f
         if (cmd.fwd) fx += 1f; if (cmd.back) fx -= 1f; if (cmd.left) sx += 1f; if (cmd.right) sx -= 1f
@@ -1701,6 +1731,7 @@ internal fun VanillaSim.applyAndTurn(a: Agent, cmd: Cmd, wantFacing: Float, dt: 
         if (run.noStrafe) { cmd.left = false; cmd.right = false }
         if (run.noTurn) desiredFacing = b.facing
     }
+    a.cmdMask = (if (cmd.left) 4 else 0) or (if (cmd.right) 8 else 0) or (if (cmd.fwd) 16 else 0) or (if (cmd.back) 32 else 0) or (if (cmd.decel) 64 else 0)
     val sys = a.ship.system
     val active = a.mob == null && sys != null && time < a.sysActiveUntil
     val base = if (active && sys!!.activeSpeedIncrease > 0f) EngineLimits(a.lim.maxSpeed + sys.activeSpeedIncrease,

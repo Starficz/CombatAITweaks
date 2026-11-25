@@ -81,6 +81,7 @@ private fun VanillaSim.decisionLine(sb: StringBuilder, a: Agent, time: Float, ki
     b("bo", a.backingOff); b("B", time < a.backOffFlagUntil); b("P", a.pursuing)
     b("vt", st?.venting == true); b("ov", (st?.overloadLeft ?: 0f) > 0f); b("sh", st?.shieldUp == true); b("ph", a.phased)
     sb.append(",\"ns\":").append(a.sysStarts.size).append(",\"sd\":").append(a.sideCentroid).append(",\"so\":").append(a.orbitSide)
+        .append(",\"cm\":").append(a.cmdMask)
     b("dg", a.inDanger); b("cr", a.crowded)
     f("fx", a.flux()); f("hf", a.hard()); f("rg", a.range); f("th", a.threat); f("hT", a.highT)
     if (a.target >= 0) f("d", dist(a, agents[a.target]))

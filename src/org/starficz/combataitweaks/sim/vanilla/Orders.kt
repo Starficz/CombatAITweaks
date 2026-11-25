@@ -701,6 +701,24 @@ internal fun VanillaSim.battleLost(a: Agent, time: Float) {
 // ---------------------------------------------------------------------------------------------- collisions
 
 /**
+ * The captured collision avoidance goes on ([org.starficz.combataitweaks.sim.model.CollisionAvoidState]): each sticky
+ * flag still set holds until its time since last set passes the window (CollisionAnalysisModule.java:516-534, RC7), so
+ * the ship avoids (the maneuver doesn't steer, BasicShipAI.java:359-364) and checks every frame (:334-339) until the
+ * last one drops, unless a check sets one again. Without the state (older snapshots): the captured flag for a check.
+ */
+internal fun VanillaSim.resumeAvoidance(a: Agent) {
+    val inf = a.info ?: return
+    val c = inf.collision
+    var left = if (c == null && inf.avoidingCollision) DT else 0f
+    if (c != null) {
+        if (c.course) left = max(left, c.window - c.courseAge)
+        if (c.body) left = max(left, c.window - c.bodyAge)
+        if (c.missile) left = max(left, c.window - c.missileAge)
+    }
+    if (left > 0f) a.avoidUntil = max(a.avoidUntil, left)
+}
+
+/**
  * Ship-ship collision avoidance (CollisionAnalysisModule.java:70-547, BasicShipAI.java:492-539, RC7; movement.md 7),
  * checked every 0.05-0.08 s (every step while avoiding): ships within 2 x radius + 2000 at least its size (a frigate
  * ignores smaller frigates), not its maneuver target or escort chain; one closes at over -10 and reaches its radius

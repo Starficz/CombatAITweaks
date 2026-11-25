@@ -441,8 +441,9 @@ private fun VanillaSim.fighterEntries(a: Agent, vs: VsState, time: Float) {
  * points at [a]; not firing x 0.25, firing off [a] (beyond 2 x its angular radius + 10 of the drone's facing) x 0.5 then
  * as not firing (_c57.java:600-830); an energy weapon makes the entry active. A free shield's dissipation over its beam
  * damage takes 80 % off (as [threatWeapons]). The laser fires in SIGNAL, the payload in FIRE.
- * Sizes as the vanilla DEMs mount them (targeting lasers small, payloads medium; DemView carries neither size nor the
- * payload's DANGEROUS hint, so the Gorgon's and Dragonfire's 4 x (size - 1) and the Dragonfire's large mount are left out).
+ * Each weighs its mount size (small 1, medium 2, large 4) + 4 x ([a]'s hull size - 1) with a STRIKE or DANGEROUS hint
+ * (_c57.java:608-630), from the captured specs ([DemInfo.laserSize] etc.); older snapshots (size unknown): a small
+ * laser, a medium payload, no hint.
  */
 internal fun VanillaSim.demEntry(a: Agent, vs: VsState, v: org.starficz.combataitweaks.sim.weapons.MissileSim.DemView) {
     val dx = a.body.x - v.x; val dy = a.body.y - v.y
@@ -453,19 +454,24 @@ internal fun VanillaSim.demEntry(a: Agent, vs: VsState, v: org.starficz.combatai
     val angR = Math.toDegrees((a.ship.collisionRadius / max(1f, d)).toDouble()).toFloat()
     val onA = abs(shortestRotation(v.facing, angleOf(dx, dy))) <= (angR * 2f + 10f) / 2f
     var w = 0f; var beamShield = 0f
-    fun weapon(range: Float, size: Float, firing: Boolean, damage: Float) {
+    fun weapon(range: Float, mount: Int, strike: Boolean, firing: Boolean, damage: Float) {
         if (d > range + extra + radii) return
+        val size = demMountWeight(mount) + if (strike) 4f * (a.ord() - 1) else 0f
         w += size * (if (!firing) 0.25f else if (onA) 1f else 0.125f)
         beamShield += damage * inputs.rules.shieldMult[DamageKind.ENERGY.ordinal]
     }
-    weapon(v.laserRange, 1f, v.state == DemState.SIGNAL, 0f)
-    if (v.payloadRange < Float.MAX_VALUE) weapon(v.payloadRange, 2f, v.state == DemState.FIRE, v.payloadDamage)
+    weapon(v.laserRange, if (v.laserSize > 0) v.laserSize else 1, v.laserStrike, v.state == DemState.SIGNAL, 0f)
+    if (v.payloadRange < Float.MAX_VALUE)
+        weapon(v.payloadRange, if (v.payloadSize > 0) v.payloadSize else 2, v.payloadStrike, v.state == DemState.FIRE, v.payloadDamage)
     if (w <= 0f) return
     val ad = a.def
     if (ad != null && a.stepper != null && ad.shield != ShieldKind.NONE && !a.down() && a.flux() < 0.5f &&
         (ad.dissipation - ad.upkeep) * ad.fluxPerDamage > beamShield) w *= 0.2f
     vs.demW += w; vs.demActive = true
 }
+
+/** A threat entry's weapon weight by mount size (_c57.java:608-617, RC7): small 1, medium 2, large 4. */
+internal fun demMountWeight(mount: Int): Float = when (mount) { 3 -> 4f; 2 -> 2f; else -> 1f }
 
 /** The `dem_drone` hull's collision radius (data/hulls/dem_drone.ship). */
 private const val DEM_DRONE_RADIUS = 2f
