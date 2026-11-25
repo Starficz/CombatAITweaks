@@ -140,7 +140,7 @@ fun CombatEngineAPI.captureDamage(protectedIds: Set<String>): DamageInputs {
             timeLeft = timeLeft, sourceId = proj.source?.id ?: IN_FLIGHT,
             // dev-only (no sim reader): filled only when a dev mod captures them (CatDevHooks.capture)
             width = dev?.shotWidth(proj) ?: 0f, length = dev?.shotLength(proj) ?: 0f,
-            weaponId = dev?.shotWeaponId(proj) ?: "",
+            weaponId = proj.weapon?.spec?.weaponId ?: dev?.shotWeaponId(proj) ?: "",
         )
     }
     return DamageInputs(shooters, shots, missiles, defenses, rules, pointDefense)
@@ -513,7 +513,10 @@ private fun ShipAPI.captureWeapon(w: WeaponAPI, sys: WeaponSystemFactors): SimWe
         }
         w.isInBurst -> {
             phase = WeaponPhase.FIRING
-            shotsLeft = if (burstDelay > 0f) (w.burstFireTimeRemaining / burstDelay).toInt() + 1 else 1
+            // getBurstFireTimeRemaining counts in the spec's burst delay, not the rate-of-fire-scaled one (weapons
+            // lane r13: a ROF-boosted ship read wrong by the factor rof); kept as floor + 1 (the sim decodes one less)
+            val specDelay = projSpec?.burstDelay ?: 0f
+            shotsLeft = if (specDelay > 0f) (w.burstFireTimeRemaining / specDelay).toInt() + 1 else 1
             shotsLeft = shotsLeft.coerceIn(1, burst)
         }
         w.cooldownRemaining > 0f -> { phase = WeaponPhase.COOLDOWN; timeLeft = w.cooldownRemaining / liveRof }

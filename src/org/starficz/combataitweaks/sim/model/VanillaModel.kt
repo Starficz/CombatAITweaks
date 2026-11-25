@@ -125,6 +125,8 @@ class VanillaInfo(
      * signal, J.java:91, Q.java:85, and the vent module's, RC7). -1: older snapshots.
      */
     val sinceLastDamage: Float = -1f,
+    /** Its selected weapon group's index in ship.weaponGroupsCopy (the attack AI's group-ready vote reads it, AttackAIModule.java:437-553, RC7). -1: none or older snapshots. */
+    val selectedGroup: Int = -1,
 )
 
 /**

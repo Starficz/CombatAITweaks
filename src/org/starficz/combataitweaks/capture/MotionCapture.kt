@@ -645,6 +645,7 @@ fun CombatEngineAPI.captureVanilla(): Map<String, org.starficz.combataitweaks.si
             strafe = StrafeCapture.of(ship, ship.baseTimeMult()),
             aiRunning = ai != null && !(ship == playerShip && !isUIAutopilotOn),
             sinceLastDamage = ship.sinceLastDamageTaken,
+            selectedGroup = ship.selectedGroupAPI?.let { g -> ship.weaponGroupsCopy.indexOf(g) } ?: -1,
         )
     }
     return out
