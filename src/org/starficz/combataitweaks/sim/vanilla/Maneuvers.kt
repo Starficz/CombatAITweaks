@@ -61,8 +61,9 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
     if (a.aiTarget == -9) a.aiTarget = tgtCode(a)
     if (a.pursuing && !a.inPursuit && time >= a.pursuingUntil) a.pursuing = false
     if (a.maneuverLeft <= 0f || tgtGone) {
+        a.orderNoTarget = false
         pickManeuver(a, time)
-        a.aiTarget = tgtCode(a)
+        a.aiTarget = if (a.orderNoTarget) -1 else tgtCode(a)
         // (BasicShipAI.target stays the pick's: a resumed strafe's own target is the strafe's, its MANEUVER_TARGET)
         if (time < 1e-3f) resumeManeuver(a)
         DecisionLog.out?.let { decisionEvent(a, time, "pick") }

@@ -262,6 +262,8 @@ class VanillaSim(
          * Öo0000 and MANEUVER_TARGET, StrafeTargetManeuverV2.java:380-400, RC7).
          */
         var aiTarget = -9
+        /** The last pick set an order response's maneuver: BasicShipAI.target null ([org.starficz.combataitweaks.sim.vanilla.pickOrders]). */
+        var orderNoTarget = false
         /** BasicShipAI.maxAttackRange: set by an order near its location (_c66.java:340-342), cleared by the next pick. */
         var maxAttack = Float.MAX_VALUE
         var badTarget = false
