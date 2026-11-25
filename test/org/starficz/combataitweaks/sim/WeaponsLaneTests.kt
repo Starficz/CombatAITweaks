@@ -10,6 +10,8 @@ import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.weapons.Gunnery
 import org.starficz.combataitweaks.sim.weapons.HitShape
 import org.starficz.combataitweaks.sim.weapons.barrelOffset
+import org.starficz.combataitweaks.sim.weapons.burstShotsLeft
+import org.starficz.combataitweaks.sim.weapons.burstStartTimer
 import org.starficz.combataitweaks.sim.weapons.leadTerms
 import org.starficz.combataitweaks.sim.weapons.MissileScreen
 import org.starficz.combataitweaks.sim.weapons.MissileSim
@@ -164,4 +166,18 @@ internal fun weaponsLaneTests() {
     leadTerms(0f, 400f, true, lt); near(lt[1], 400f, 1e-3f, "guidance 0: two-stage full max speed")
     leadTerms(0.5f, 400f, false, lt); near(lt[0], 1.25f, 1e-6f, "guidance 0.5: mult 1.25"); near(lt[1], 100f, 1e-3f, "guidance 0.5: extra 100")
     leadTerms(2f, 400f, false, lt); near(lt[0], 1f, 1e-6f, "guidance 2: capped at 1"); near(lt[1], 200f, 1e-3f, "guidance 2: extra half")
+    // a burst under way at the snapshot (capture13): the capture's shots left counts the shot already fired once more
+    // (getBurstFireTimeRemaining is (burst - fired) x delay; the capture adds 1), and the next shot's timer isn't captured
+    fun burst(mode: FireMode, phase: WeaponPhase, left: Int, ptl: Float = 0f) = SimWeapon(
+        mountX = 0f, mountY = 0f, slotAngle = 0f, arc = 30f, turnRate = 90f, angle = 0f, range = 800f, mode = mode,
+        damage = 100f, emp = 0f, kind = DamageKind.HIGH_EXPLOSIVE, softFlux = false, chargeUp = 0f, burstSize = 5, burstDelay = 0.2f,
+        burstDuration = 1f, cooldown = 5f, fluxCost = 0f, phase = phase, phaseTimeLeft = ptl, shotsLeftInBurst = left,
+        disabledFor = 0f, ammo = 50, maxAmmo = 50, ammoPerSecond = 0f, reloadSize = 0f, speed = 1000f, spread = 0f,
+        conservative = false, noAim = false, missile = null, sustainedDps = 100f)
+    check(burstShotsLeft(burst(FireMode.PROJECTILE, WeaponPhase.FIRING, 5)) == 4, "burst: 5 of 5 captured -> 4 left (one fired)")
+    check(burstShotsLeft(burst(FireMode.PROJECTILE, WeaponPhase.FIRING, 2)) == 1, "burst: 2 captured -> the last shot")
+    check(burstShotsLeft(burst(FireMode.PROJECTILE, WeaponPhase.FIRING, 1)) == 1, "burst: never below one shot")
+    near(burstStartTimer(burst(FireMode.PROJECTILE, WeaponPhase.FIRING, 3)), 0.1f, 1e-6f, "burst: next shot after half the delay")
+    near(burstStartTimer(burst(FireMode.BURST_BEAM, WeaponPhase.FIRING, 0, 0.7f)), 0.7f, 1e-6f, "burst beam: its captured window")
+    near(burstStartTimer(burst(FireMode.PROJECTILE, WeaponPhase.COOLDOWN, 0, 2.5f)), 2.5f, 1e-6f, "cooldown: as captured")
 }

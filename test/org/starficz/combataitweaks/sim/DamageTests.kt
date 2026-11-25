@@ -1151,6 +1151,14 @@ private fun mirvAndDemTests() {
     fireSim.launch(InFlightMissile(500f, 0f, -100f, 0f, 180f, 0f, 1, 4000f, 0f, DamageKind.ENERGY, true, demInfo, 1f, "P", demState = DemState.FIRE))
     check(fireSim.heavyCount(1000f, 0f, 3500f, 0f, 0f) == 0,
         "heavyCount: drops receding DEM once etaMod == 0 (DemState.FIRE)")
+    // the motion lane's read API: live DEMs past their wait and still powered, with their laser and payload
+    val demSeen = ArrayList<String>()
+    val demSim = MissileSim(defense(id = "P", shieldOn = false), 0, still(10))
+    demSim.launch(InFlightMissile(500f, 0f, -100f, 0f, 180f, 0f, 1, 4000f, 0f, DamageKind.ENERGY, true, demInfo, 1f, "P", demState = DemState.WAIT))
+    demSim.launch(InFlightMissile(400f, 50f, 0f, 0f, 170f, 0f, 1, 4000f, 0f, DamageKind.ENERGY, true, demInfo, 2f, "P", demState = DemState.TURN_TO_TARGET))
+    demSim.launch(InFlightMissile(300f, 0f, 0f, 0f, 180f, 0f, 1, 4000f, 0f, DamageKind.ENERGY, true, demInfo, 13f, "P", demState = DemState.SIGNAL))
+    demSim.demFlights { v -> demSeen += "%.0f,%.0f,%.0f,%d,%s,%.0f,%b".format(v.x, v.y, v.facing, v.owner, v.state, v.payloadDamage, v.payloadIsBeam) }
+    check(demSeen == listOf("400,50,170,1,TURN_TO_TARGET,8000,true"), "demFlights: one active powered DEM (not WAIT, not fizzling)") { demSeen.joinToString(";") }
     val relSim = MissileSim(defense(id = "P", shieldOn = false), 0, still(10))
     val stdInfo = missileInfo(turn = 75f)
     relSim.launch(InFlightMissile(500f, 0f, -100f, 0f, 180f, 0f, 1, 1000f, 0f, DamageKind.HIGH_EXPLOSIVE, false, stdInfo, 1f, "P"))

@@ -453,6 +453,26 @@ class FireControl(
 }
 
 /**
+ * Shots left in the burst under way at the snapshot. The capture's [SimWeapon.shotsLeftInBurst] is
+ * floor(getBurstFireTimeRemaining / burstDelay) + 1, but vanilla's burst time remaining is already (burst size - shots
+ * fired) x burst delay (translation of obfuscated code: ship/A/J.getBurstFireTimeRemaining over the weapon's fire
+ * tracker, trackers/_c87: the first shot leaves as the burst starts and the counter counts it), so the capture counts
+ * one shot too many: 5 of 5 left on a firing Annihilator pod, which can't be. capture13 (decision-log spawn times):
+ * weapons firing at the snapshot shot 1,614 times in the sim's first second against 1,406 in the game.
+ */
+internal fun burstShotsLeft(w: SimWeapon): Int = (w.shotsLeftInBurst - 1).coerceAtLeast(1)
+
+/**
+ * Seconds to the next shot of a projectile burst under way at the snapshot: the tracker's burst-delay timer
+ * (trackers/_c87, set to the burst delay after each shot) isn't captured (getCooldownRemaining reads 0 mid-burst,
+ * ship/A/J.java:1003-1011), so its expected value, half the delay; the sim used 0, the next shot at once. capture13:
+ * guided launchers firing at the snapshot 383 -> 328 first-second launches (game 329).
+ */
+internal fun burstStartTimer(w: SimWeapon): Float =
+    if (w.phase == WeaponPhase.FIRING && w.mode != FireMode.BEAM && w.mode != FireMode.BURST_BEAM) w.burstDelay * 0.5f
+    else w.phaseTimeLeft
+
+/**
  * The angle offset of the barrel that fires this shot, then the next barrel (translation of obfuscated code:
  * Weapon.fireProjectile, O0oO.java:300-337, and the spec's offsets by slot and next index, _c76.java:88-110, RC7):
  * each shot leaves at the weapon's angle + its barrel's offset ([SimWeapon.angleOffsets]), barrels in order.
@@ -526,8 +546,8 @@ class Gunnery(
 
     internal class WeaponState(w: SimWeapon) {
         var phase = w.phase
-        var timeLeft = w.phaseTimeLeft
-        var shotsLeft = if (w.phase == WeaponPhase.FIRING) w.shotsLeftInBurst.coerceAtLeast(1) else 0
+        var timeLeft = burstStartTimer(w)
+        var shotsLeft = if (w.phase == WeaponPhase.FIRING) burstShotsLeft(w) else 0
         var angle = w.angle
         var ammo = w.ammo
         // the reload under way at the snapshot, in ammo (one chunk of reloadSize per full progress)
@@ -590,7 +610,7 @@ class Gunnery(
                 val age = when (w.phase) {
                     WeaponPhase.READY -> -1f
                     WeaponPhase.CHARGING -> max(0f, w.chargeUp - w.phaseTimeLeft)
-                    WeaponPhase.FIRING -> w.chargeUp + max(0, w.burstSize - w.shotsLeftInBurst) * w.burstDelay
+                    WeaponPhase.FIRING -> w.chargeUp + max(0, w.burstSize - burstShotsLeft(w)) * w.burstDelay
                     WeaponPhase.COOLDOWN -> w.chargeUp + max(0, w.burstSize - 1) * w.burstDelay + max(0f, w.cooldown - w.phaseTimeLeft)
                 }
                 if (age >= 0f) last = max(last, -age)

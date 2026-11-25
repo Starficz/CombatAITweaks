@@ -563,6 +563,38 @@ class MissileSim(
         live += Flight(m).also { it.tracks = tracksFor(m) }
     }
 
+    /** One live DEM flight as [demFlights] shows it (a reused view: copy what you keep). */
+    class DemView {
+        var x = 0f; var y = 0f; var facing = 0f
+        var owner = 0
+        var state = DemState.WAIT
+        /** Its targeting laser's range ([DemInfo.laserRange]; 0: none). */
+        var laserRange = 0f
+        /** The payload weapon's range ([DemInfo.payloadRange]; Float.MAX_VALUE unknown), damage, and beam (else burst). */
+        var payloadRange = 0f
+        var payloadDamage = 0f
+        var payloadIsBeam = false
+    }
+    private val demView = DemView()
+
+    /**
+     * Read-only: each live DEM flight past its wait (TURN_TO_TARGET, SIGNAL, FIRE; a DONE one has left [live]) and still
+     * powered (not fizzling: flight time under the spec's max), shown to [visit] one at a time in [DemView]. Vanilla lists
+     * an active `dem_drone` as a fighter-class threat (DEMScript.java:262-289), which the motion lane's threat entries add.
+     */
+    fun demFlights(visit: (DemView) -> Unit) {
+        val v = demView
+        for (k in live.indices) {
+            val f = live[k]
+            val p = f.m.info.dem ?: continue
+            if (f.dem == DemState.WAIT || f.dem == DemState.DONE || !(f.flight >= 0f) || f.flight >= f.m.info.maxFlightTime) continue
+            v.x = f.x; v.y = f.y; v.facing = f.facing; v.owner = f.m.owner; v.state = f.dem
+            v.laserRange = p.laserRange; v.payloadRange = p.payloadRange; v.payloadDamage = p.payloadDamage
+            v.payloadIsBeam = p.payloadIsBeam
+            visit(v)
+        }
+    }
+
     /** The side whose ship this sim's missiles fly at (all of them belong to the other side). */
     internal val targetSide get() = targetOwner
     /** Its launcher's missile guidance stat by source ship id ([SimShooter.missileGuidance]; < 0: not captured). */
