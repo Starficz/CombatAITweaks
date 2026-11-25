@@ -258,6 +258,12 @@ class VanillaSim(
          * vanilla's target picks take them (OO0O.java:1666-1720, BasicShipAI.java:885-920, RC7).
          */
         var ftgt = -1
+        /**
+         * BasicShipAI.target as a target code ([tgtCode]; -9: not read yet): set only by the maneuver pick (decision log
+         * capture13: every `tg` change is `by: pick`), while the strafe's own re-pick moves [target] / [ftgt] (its
+         * Öo0000 and MANEUVER_TARGET, StrafeTargetManeuverV2.java:380-400, RC7).
+         */
+        var aiTarget = -9
         /** BasicShipAI.maxAttackRange: set by an order near its location (_c66.java:340-342), cleared by the next pick. */
         var maxAttack = Float.MAX_VALUE
         var badTarget = false

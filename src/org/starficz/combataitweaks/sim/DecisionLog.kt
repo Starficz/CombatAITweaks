@@ -71,7 +71,9 @@ private fun VanillaSim.decisionLine(sb: StringBuilder, a: Agent, time: Float, ki
         else -> if (a.target < 0 && a.ftgt < 0) "-" else if (a.inPursuit) "P" else "s"
     }
     // (a fighter by its id, as the real log names it: "ftr" never matched, so every kept fighter target read as a switch)
-    val tg = if (a.target >= 0) agents[a.target].id else if (a.ftgt >= 0) fighterList[a.ftgt].id else ""
+    // BasicShipAI.target (the logged `tg`), not the strafe's re-picked one
+    val ac = if (a.aiTarget == -9) org.starficz.combataitweaks.sim.vanilla.tgtCode(a) else a.aiTarget
+    val tg = if (ac >= 0) agents[ac].id else if (ac < -1) fighterList[-2 - ac].id else ""
     sb.append("{\"id\":\"").append(a.id).append("\",\"t\":").append(Math.round(time * 100f) / 100f)
         .append(",\"k\":\"").append(kind).append("\",\"mv\":\"").append(mv).append("\",\"tg\":\"").append(tg).append('"')
     fun b(k: String, v: Boolean) { sb.append(",\"").append(k).append("\":").append(if (v) 1 else 0) }

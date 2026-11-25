@@ -57,9 +57,11 @@ internal fun VanillaSim.decide(a: Agent, time: Float) {
         MV_MOVE, MV_RETREAT -> false
         else -> { val c = tgtCode(a); c == -1 || !codeAlive(c) }
     }
+    if (a.aiTarget == -9) a.aiTarget = tgtCode(a)
     if (a.maneuverLeft <= 0f || tgtGone) {
         pickManeuver(a, time)
         if (time < 1e-3f) resumeManeuver(a)
+        a.aiTarget = tgtCode(a)
         DecisionLog.out?.let { decisionEvent(a, time, "pick") }
     }
     SimDebug.ship?.let { pre -> if (a.id.startsWith(pre) && ((time / DT).toInt() % 10 == 0)) debugManeuver(a, time) }
