@@ -352,37 +352,18 @@ internal fun VanillaSim.burnPathClear(a: Agent, run: MobilityRun, target: Int, t
         if (abs(shortestRotation(a.body.facing, angleOf(dx, dy))) <= 15f) return false
     }
     if (bombersAhead(a, look)) return false
-    if (heavyMissileAhead(a, look + a.ship.collisionRadius)) return false
+    val xy = missileXY(a.owner)
+    var k = 0
+    while (k < xy.size) {
+        val dx = xy[k] - a.body.x; val dy = xy[k + 1] - a.body.y
+        if (length(dx, dy) <= look + a.ship.collisionRadius && abs(shortestRotation(a.body.facing, angleOf(dx, dy))) <= 105f) return false
+        k += 2
+    }
     if (a.reckless) return true
     // chasingFar (A.java:939-984): not backing off, the maneuver's target beyond MANEUVER_RANGE_FROM_TARGET + 100
     // (+ r when closing >= 10)
     if (chasingFar(a, target, time)) return true
     return !burnSurrounded(a, target, ex, ey, ex, ey, look)
-}
-
-/**
- * The burn drives' missile veto (OO0O.String(ship, facing, 210, range), OO0O.java:2890-2923, RC7; A.java:333-334,
- * 723-724): a hostile missile within [range] in the 210-deg arc ahead, of 200 damage or more (fragmentation x 0.33),
- * closing on the ship (its velocity toward it) or without engines (a mine). The sim vetoed on any hostile missile there.
- */
-internal fun VanillaSim.heavyMissileAhead(a: Agent, range: Float): Boolean {
-    var hit = false
-    val bx = a.body.x; val by = a.body.y; val facing = a.body.facing
-    forEachHostileMissile(a) { mx, my, mvx, mvy, _, _, damage, _, _, _, isMine, _, _, _, kind ->
-        if (!hit && heavyMissileCounts(bx - mx, by - my, mvx, mvy, damage, kind == DamageKind.FRAGMENTATION, isMine, facing, range)) hit = true
-    }
-    return hit
-}
-
-/** [heavyMissileAhead]'s test for one missile: [dx], [dy] ship minus missile, ([mvx], [mvy]) its velocity. */
-internal fun heavyMissileCounts(dx: Float, dy: Float, mvx: Float, mvy: Float, damage: Float, frag: Boolean, engineless: Boolean,
-                                facing: Float, range: Float): Boolean {
-    if (damage * (if (frag) 0.33f else 1f) < 200f) return false
-    val d = sqrt(dx * dx + dy * dy)
-    if (d > range) return false
-    if (abs(shortestRotation(facing, angleOf(-dx, -dy))) > 105f) return false
-    val closing = if (d > 1e-3f) (dx * mvx + dy * mvy) / d else 0f
-    return closing >= 0f || engineless
 }
 
 /** The surround test's exemption (A.java:939-984): not backing off, the target beyond MANEUVER_RANGE_FROM_TARGET + 100 (+ r when closing >= 10). */
@@ -517,7 +498,13 @@ internal fun VanillaSim.burnStopClear(a: Agent, run: MobilityRun, t: Tgt?): Bool
         if (abs(shortestRotation(a.body.facing, angleOf(dx, dy))) <= 15f) return false
     }
     if (bombersAhead(a, look)) return false
-    if (heavyMissileAhead(a, look + a.ship.collisionRadius)) return false
+    val xy = missileXY(a.owner)
+    var k = 0
+    while (k < xy.size) {
+        val dx = xy[k] - a.body.x; val dy = xy[k + 1] - a.body.y
+        if (length(dx, dy) <= look + a.ship.collisionRadius && abs(shortestRotation(a.body.facing, angleOf(dx, dy))) <= 105f) return false
+        k += 2
+    }
     if (t?.agent != null && aboutToExplode(a, t.agent, run.info.cooldownDur)) return false
     // the surround stop holds only for a burn that started clear (A.java:689-692: !ÒO0000)
     if (a.reckless || run.blockedAtUse) return true
@@ -1324,10 +1311,8 @@ internal fun VanillaSim.burnToggleWant(a: Agent, run: MobilityRun, t: Tgt?, time
     // facing the target: within (30 + tol) / 2 ([dashFacingTol], A.java:375-384, 462)
     val facingTgt = off <= dashFacingTol(a)
     val band = d > 0.25f * range && d <= 0.7f * range
-    // lead: the target's miss distance from the dash segment, 1.3 rr .. 0.75 gun range + rr, within +-80 deg; the
-    // attack module's weapon range (AttackAIModule.õ00000: the best non-missile group's, ranges.gun; A.java:466, 548-562,
-    // RC7), as the microburn's; the sim read the longest gun
-    val gun = a.ranges?.gun ?: a.ship.weaponReach
+    // lead: the target's miss distance from the dash segment, 1.3 rr .. 0.75 gun range + rr, within +-80 deg
+    val gun = a.ranges?.maxGun ?: a.ship.weaponReach
     val f = Math.toRadians(b.facing.toDouble()); val ux = cos(f).toFloat(); val uy = sin(f).toFloat()
     val along = ((lp[0] - b.x) * ux + (lp[1] - b.y) * uy).coerceIn(0f, look)
     val miss = length(b.x + ux * along - lp[0], b.y + uy * along - lp[1])
