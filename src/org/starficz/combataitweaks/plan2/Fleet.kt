@@ -233,13 +233,13 @@ class FleetCycle(val time: Float, val walls: Map<Int, Wall>, val freed: List<Str
  * The per-battle bias calibration (§6.5): each decision's forecast of the hull and armor lost per side over the
  * horizon, against what the snapshots show that much later, for the ships in both. Its running scale per side (log
  * mean at rate [V4Tuning.v4CalRate], within [V4Tuning.v4CalMin]..[V4Tuning.v4CalMax]) scales the damage landing on
- * that side in later forecasts ([Options.takenScale]). Per side only for now, not per engagement or delivery.
+ * that side in later forecasts ([Options.takenScale]). Samples per ship, the scale per side (not per engagement or delivery yet).
  */
 class Calibration {
     private class Pending(val time: Float, val state: Map<String, Pair<Int, Float>>, val simLost: Map<String, Float>, val scale: FloatArray)
     private val pending = ArrayList<Pending>()
     val scale = floatArrayOf(1f, 1f)
-    /** Matured samples: (time, side, real, sim before scaling, scale applied to that forecast). */
+    /** Matured samples, one per ship: (time, side, real, sim before scaling, scale applied to that forecast). */
     val samples = ArrayList<FloatArray>()
 
     fun reset() { pending.clear(); samples.clear(); scale[0] = 1f; scale[1] = 1f }
@@ -260,20 +260,22 @@ class Calibration {
         val now = state(s)
         val due = pending.filter { s.time >= it.time + horizon - 0.5f }
         for (p in due) {
-            val real = DoubleArray(2); val sim = DoubleArray(2)
+            // per ship (2026-11-24: a whole side's sum per snapshot swung |ln real/sim| 1.4-2.0): each ship that lost or
+            // was forecast to lose at least v4CalMinLoss is a sample; the side's scale moves by their mean log ratio
+            val logs = Array(2) { ArrayList<Double>() }
             for ((id, v) in p.state) {
                 val n = now[id] ?: continue
                 val r = v.second - n.second; val f = p.simLost[id] ?: 0f
                 if (!r.isFinite() || !f.isFinite()) continue
                 // a ship can show more points later than before (armor or hull restored): no negative loss
-                real[v.first] += max(0f, r).toDouble()
-                sim[v.first] += f.toDouble()
+                val real = max(0f, r)
+                if (f < V4Tuning.v4CalMinLoss && real < V4Tuning.v4CalMinLoss) continue
+                samples += floatArrayOf(p.time, v.first.toFloat(), real, f, p.scale[v.first])
+                logs[v.first] += ln((real + 1.0) / (f + 1.0))
             }
             for (side in 0..1) {
-                if (sim[side] < V4Tuning.v4CalMinLoss && real[side] < V4Tuning.v4CalMinLoss) continue
-                samples += floatArrayOf(p.time, side.toFloat(), real[side].toFloat(), sim[side].toFloat(), p.scale[side])
-                val ratio = (real[side] + 1.0) / (sim[side] + 1.0)
-                val l = (1 - V4Tuning.v4CalRate) * ln(scale[side].toDouble()) + V4Tuning.v4CalRate * ln(ratio)
+                if (logs[side].isEmpty()) continue
+                val l = (1 - V4Tuning.v4CalRate) * ln(scale[side].toDouble()) + V4Tuning.v4CalRate * logs[side].average()
                 if (l.isFinite()) scale[side] = exp(l).toFloat().coerceIn(V4Tuning.v4CalMin, V4Tuning.v4CalMax)
             }
         }

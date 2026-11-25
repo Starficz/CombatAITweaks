@@ -95,7 +95,7 @@ class V4Fleet(private val fleetOn: Boolean, private val calibOn: Boolean, privat
             // the forecast's error in log units: the unscaled sim, and the sim under the scale it was run with
             val raw = err { abs(ln((it[2] + 1.0) / (it[3] + 1.0))) }
             val scaled = err { abs(ln((it[2] + 1.0) / (it[3] * it[4] + 1.0))) }
-            System.err.println("  m2 calibration: %d samples; |ln real/sim| unscaled %.3f, as run (scaled) %.3f; scale now %.2f / %.2f".format(
+            System.err.println("  m2 calibration: %d ship samples; |ln real/sim| unscaled %.3f, as run (scaled) %.3f; scale now %.2f / %.2f".format(
                 x.size, raw, scaled, cal.scale[0], cal.scale[1]))
             for (side in 0..1) {
                 val xs = x.filter { it[1].toInt() == side }
