@@ -1416,9 +1416,7 @@ internal fun VanillaSim.omniAim(a: Agent, time: Float, step: Int): Float {
     val aim = aimShipOf(a, vs)
     var desired = Float.NaN
     if (md.isNaN() || (!vs.bigInArc && vs.underThreat())) {
-        val fa = fighterAim(a, vs, aim)
-        if (!fa.isNaN()) desired = fa
-        else if (aim >= 0) desired = leanedAim(a, vs, aim, activeArc(a))
+        if (aim >= 0) desired = leanedAim(a, vs, aim, activeArc(a))
         else if (!md.isNaN()) desired = md
         else if (on) desired = nearestWithin(a, 1000f)
     } else desired = md
@@ -1427,12 +1425,8 @@ internal fun VanillaSim.omniAim(a: Agent, time: Float, step: Int): Float {
     if (desired.isNaN()) {
         vs.noAimFor += DT * a.tm()
         if (vs.noAimFor > 15f) vs.rel = def.shieldOffset
-        // a raise snaps to the last mouse target (J.java:291-301: toggle at it, forceFacing): the sim kept the old facing,
-        // and a Centurion screened by fighters (no ship to aim at) dropped it as misaligned every 0.4 s
-        else if (!on && !a.omniLastAim.isNaN()) vs.rel = shortestRotation(facing, a.omniLastAim)
     } else {
         vs.noAimFor = 0f
-        a.omniLastAim = desired
         if (!on) vs.rel = shortestRotation(facing, desired)
         else {
             val world = normalizeAngle(facing + vs.rel)
@@ -1446,33 +1440,6 @@ internal fun VanillaSim.omniAim(a: Agent, time: Float, step: Int): Float {
     }
     a.omniNow = normalizeAngle(facing + vs.rel)
     return a.omniNow
-}
-
-/**
- * A fighter as the omni AI's aim (J.java:102-132): vanilla's primary threat is the heaviest entry, fighters within
- * 3,000 included (_c57.java:277-288); the sim's threat evaluator lists ships only. Only looked for when fighters weigh
- * in the total ([VsState.total] over the listed ships' weights); the heaviest fighter entry ([fighterEntry]) when it
- * outweighs the ship primary and is within its own reach (+ radii + 100); NaN: none.
- */
-private fun VanillaSim.fighterAim(a: Agent, vs: VsState, aim: Int): Float {
-    var ships = 0f
-    for (e in agents) if (vs.listed[e.index]) ships += vs.w[e.index]
-    if (vs.total - ships <= 1e-3f) return Float.NaN
-    val pw = if (vs.primary >= 0) vs.w[vs.primary] else 0f
-    var best = -1; var bw = pw
-    val fs = fighterList
-    for (fk in fs.indices) {
-        val f = fs[fk]
-        if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
-        if (length(a.body.x - f.body.x, a.body.y - f.body.y) > 3000f) continue
-        val w = abs(fighterEntry(a, fk))
-        if (w > bw) { bw = w; best = fk }
-    }
-    if (best < 0) return Float.NaN
-    val f = fs[best]
-    val d = length(f.body.x - a.body.x, f.body.y - a.body.y)
-    if (fighterReach(a, best) + a.ship.collisionRadius + f.ship.collisionRadius + 100f < d && aim >= 0) return Float.NaN
-    return angleOf(f.body.x - a.body.x, f.body.y - a.body.y)
 }
 
 /** The aim at [aim] leaned toward the heaviest other listed threat (J.java:203-225). */
