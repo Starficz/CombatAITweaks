@@ -617,8 +617,8 @@ class Gunnery(
     private val boostAi = if (boostTypes < 0) boosted
         else if (boostAnyType) IntArray(0)
         else weapons.indices.filter { WeaponTypes.has(boostTypes, weapons[it].weaponClass, false) }.toIntArray()
-    private val mountRadius = weapons.maxOfOrNull { sqrt(it.mountX * it.mountX + it.mountY * it.mountY) } ?: 0f
     private var lastSystemDist = Float.NaN
+    private val mountRadius = weapons.maxOfOrNull { sqrt(it.mountX * it.mountX + it.mountY * it.mountY) } ?: 0f
     private val hefActiveDur = shooter.system?.let { max(0.5f, (it.onTime - it.chargeUp - it.chargeDown) * shooter.timeMult) } ?: 2f
 
 
@@ -759,6 +759,8 @@ class Gunnery(
         // weapon's: the sim used the first boosted weapon's autofire target, any nearer ship it was shooting at
         val sink = shipSink ?: run { lastSystemDist = Float.NaN; return false }
         val d = length(sink.targetTimeline.x[i] - sx, sink.targetTimeline.y[i] - sy)
+        // vanilla takes the instantaneous closing speed (OO0O.java:400-409, RC7); the distance change since the last
+        // evaluation tested the same on capture13 (Sunder / Hammerhead uses and every field within noise, 2026-11-24)
         val closing = !lastSystemDist.isNaN() && (lastSystemDist - d) / (SYSTEM_EVAL_STEPS * DT) > 5f
         lastSystemDist = d
         var maxR = 0f; var total = 0f; var firing = 0f
@@ -974,10 +976,16 @@ class Gunnery(
     /** The turret's current aim of weapon [k], ship-local. */
     fun angle(k: Int): Float = states[k].angle
 
-    /** Whether weapon [k] is in its firing cycle (charging, firing or cooling down: vanilla's isFiring, roughly). */
+    /**
+     * Whether weapon [k] is in its firing cycle (charging, firing or cooling down): vanilla's isFiring, its cooldown
+     * tracker's state not IDLE (O0oO.java:1290, void.java:1012, RC7).
+     */
     fun cycling(k: Int): Boolean = states[k].phase != WeaponPhase.READY
 
-    /** Weapon [k] charging or firing (vanilla's isFiring, for the fighters' manager). */
+    /**
+     * Weapon [k] charging or firing, cool-down left out: NOT vanilla's isFiring ([cycling] is). The fighters' manager
+     * reads it where vanilla's (_c59.java:88) reads isFiring; switching it to [cycling] tested within noise on capture13.
+     */
     fun firing(k: Int): Boolean = states[k].phase == WeaponPhase.FIRING || states[k].phase == WeaponPhase.CHARGING
 
     /** AI Tweaks `WeaponHandle.isInFiringSequence`: warmup (`CHARGING`) or non-interruptible burst (`inBurst`). */
@@ -1509,3 +1517,4 @@ class Gunnery(
         }
     }
 }
+

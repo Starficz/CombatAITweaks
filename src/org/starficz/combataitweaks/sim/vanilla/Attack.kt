@@ -1067,7 +1067,7 @@ private fun VanillaSim.atkRules(g: Gun, a: Agent, k: Int, seed: Long) {
     if (useIt || !missile || (e.once && frigate && !reserve && !hold) ||
         (!hold && (tg.crossing <= 50f || e.noAimLike) && (!tg.isFighter || antiFtr))) {
         if (!w.hint(WeaponHint.FIRE_WHEN_INEFFICIENT) && tg.facing &&
-            tg.fluxPerDamage * tg.shieldTaken * inputs.rules.shieldMult[w.kind.ordinal] < 0.5f * (w.fluxCost / max(1f, w.damage)) &&
+            tg.fluxPerDamage * tg.shieldTaken * inputs.rules.shieldMult[w.kind.ordinal] < 0.5f * fluxPerDam(w) &&
             tg.flux - 0.2f < a.flux() && a.flux() > 0.4f && a.hard() + 0.1f < a.flux()) {
             inefficient = true; e.score -= wt * 2f
         } else if (reserve) e.score -= wt * 2f
@@ -1106,7 +1106,9 @@ internal fun VanillaSim.atkFluxOk(g: Gun, a: Agent, t: Agent?, gi: Int, time: Fl
     if (t.down()) return true
     if (tdef.shield == ShieldKind.NONE || !tst.shieldUp) return true
     val face = if (tdef.shield == ShieldKind.OMNI && !t.omniNow.isNaN()) t.omniNow else t.body.facing + tdef.shieldOffset
-    if (!inArc(face, tdef.shieldArc, t.body.x, t.body.y, a.body.x, a.body.y)) return true
+    // the shield's ACTIVE arc (AAM.java:2210, RC7): one still unfolding covers less; the sim took the full arc, so it
+    // aborted plans on a shield just raised that vanilla fired through (capture12 decision log: votes "notFacing")
+    if (!inArc(face, tst.activeArc, t.body.x, t.body.y, a.body.x, a.body.y)) return true
     val ws = g.shooter.weapons; val ks = g.atk.groups[gi]
     val maxF = max(1f, st.maxFlux)
     val level = st.flux / maxF
@@ -1131,11 +1133,25 @@ internal fun VanillaSim.atkFluxOk(g: Gun, a: Agent, t: Agent?, gi: Int, time: Fl
         if (g.volley.isDisabled(k, time) || ammo == 0 || w.hint(WeaponHint.NO_MANUAL_FIRE)) continue
         val sw = when (w.size) { 1 -> 1f; 2 -> 3f; 3 -> 7f; else -> sizeWeight(w) }
         val eff = tdef.fluxPerDamage * tdef.shieldDamageTakenMult * inputs.rules.shieldMult[w.kind.ordinal]
-        var cost = (w.fluxCost / max(1f, w.damage)) * f
+        var cost = fluxPerDam(w) * f
         if (w.lessVsShields && ammo >= 0 && (ammo < w.maxAmmo || ammo <= 1)) cost = 100f
         vote += if (!w.hint(WeaponHint.FIRE_WHEN_INEFFICIENT) && eff < cost) -sw else sw
     }
     return vote >= 0f
+}
+
+/**
+ * The weapon spec's flux per damage (WeaponSpreadsheetLoader.java:346, :362, :414, RC7): a burst's flux over its
+ * damage. [SimWeapon.fluxCost] is per burst (per second for beams) and [SimWeapon.damage] per shot (per second for
+ * beams), so a projectile weapon's is the burst's flux over burstSize shots, a burst beam's over its burst's damage.
+ * Before 2026-11-24 the sim divided a burst's flux by one shot's damage: a Heavy Autocannon (burst 3) voted at 2.7
+ * flux per damage instead of 0.9, against every Kinetic-vs-shield plan (capture12: most of the step-0 flux aborts).
+ * Live values (ship modifiers applied), where vanilla reads the base spec.
+ */
+internal fun fluxPerDam(w: SimWeapon): Float = when (w.mode) {
+    FireMode.BEAM -> w.fluxCost / max(1f, w.damage)
+    FireMode.BURST_BEAM -> w.fluxCost / max(1f, w.damage * max(0.1f, w.burstDuration))
+    else -> w.fluxCost / max(1f, w.damage * max(1, w.burstSize))
 }
 
 /**
