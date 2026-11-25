@@ -969,9 +969,9 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     val helplessT = t.disabled(3f, 4f)
     val cr = a.ship.backOff?.crOffset ?: 0f
     val thr = backOffThreshold(a, t)
-    val corner = a.owner == 1 && t.agent?.let { cornerCheese(it, time) } == true
     missileCover(a, t, time)
-    var backOff = time < a.backOffFlagUntil || corner
+    // (the corner stand-off comes through BACK_OFF and BACK_OFF_MIN_RANGE from the behaviour module: [cornerBackOff])
+    var backOff = time < a.backOffFlagUntil
     if ((a.flux() > 0.9f + 0.2f * cr || a.hard() > thr) && !helplessT) backOff = true
     if (a.badTarget) backOff = true
     var fluxDisadv = false
@@ -1048,7 +1048,6 @@ internal fun VanillaSim.strafe(a: Agent, time: Float) {
     }
     // BACK_OFF_MIN_RANGE clamps the hold (movement.md:265): the corner stand-off, a lidar array's ([lidarFlags])
     // (plus the target's longest wing range over 1,500: N.java:315-323)
-    if (corner) hold = max(hold, CORNER_STANDOFF + max(0f, t.ship.wingRange - 1500f))
     if (time < a.backOffMinUntil) hold = max(hold, a.backOffMinRange)
     val big = a.ship.hullClass == HullClass.CRUISER || a.ship.hullClass == HullClass.CAPITAL
     val engage = ventHold || (!backOff && !a.down()) || (d >= hold && big)
@@ -1840,6 +1839,7 @@ internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
     val h = ((a.index * 40503) xor ((time * 1000f).toInt() * 2654435)) and 0xFFFF
     a.nextStall = time + 0.25f + 0.5f * h / 65535f
     battleLost(a, time)
+    cornerBackOff(a, time)
     // neither check runs while the enemy fleet escapes or is in full retreat (var81, N.java:220-224, 226, 267, RC7)
     if (a.info?.enemyEscaping == true) return
     // both checks run vs the target as vanilla reads it (var77: the ship target first, N.java:213, 760-767, RC7)
@@ -1847,6 +1847,26 @@ internal fun VanillaSim.stalledBackOff(a: Agent, time: Float) {
     stalled(a, time, h, tgtOfCode(a, vt))
     // then the ahead-of-friends check on the same tick (N.java:236-306): never vs a fighter (N.java:262)
     if (vt >= 0 && aheadOfFriends(a, agents[vt])) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f)
+}
+
+/**
+ * The behaviour module's corner stand-off (N.java:311-327, RC7), on its tick, whatever the enemy fleet does: its target
+ * as the module reads it ([friendTarget]; a fighter's carrier) among the engine's corner-cheese targets ([cornerCheese])
+ * sets BACK_OFF and BACK_OFF_MIN_RANGE 3,700 (+ its longest wing range over 1,500) for 1 s. The sim had it inside the
+ * strafe only, against the maneuver target, for owner 1: no flag, so pickManeuver never saw it (capture12: the
+ * Auroras, Condors and Shrikes standing off a ship by the map edge had BACK_OFF in reality, none in the sim).
+ */
+private fun VanillaSim.cornerBackOff(a: Agent, time: Float) {
+    val vt = friendTarget(a)
+    val t = when {
+        vt >= 0 -> agents[vt]
+        vt <= -2 -> fighterList[-2 - vt].wing?.carrier
+        else -> null
+    } ?: return
+    if (!cornerCheese(t, time)) return
+    a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f)
+    a.backOffMinRange = CORNER_STANDOFF + max(0f, t.ship.wingRange - 1500f)
+    a.backOffMinUntil = time + 1f
 }
 
 /** [stalledBackOff]'s stall check vs [t]. */
