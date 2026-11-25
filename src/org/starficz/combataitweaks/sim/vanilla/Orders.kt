@@ -411,7 +411,10 @@ internal fun VanillaSim.escortMove(a: Agent, time: Float) {
     val px = e.body.x + a.slotX; val py = e.body.y + a.slotY
     val dp = length(px - a.body.x, py - a.body.y)
     val cmd = strafeCmd
-    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
+    cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false
+    // the heading the flocking AI holds for the jets AI (BasicShipAI.java:373, EscortTargetManeuverV3.String(), :118-172,
+    // RC7): the way to its slot, every frame, near the slot too
+    cmd.jetHeading = escortRoute(a, e, angleOf(px - a.body.x, py - a.body.y))
     val ef = escortFacing(a, e)
     if (dp > 200f) moveInDirection(a, escortRoute(a, e, angleOf(px - a.body.x, py - a.body.y)), cmd)
     else if (dp < 100f) {
@@ -424,7 +427,7 @@ internal fun VanillaSim.escortMove(a: Agent, time: Float) {
     // it faces its threat's bearing (EscortTargetManeuverV3.java:118-170, 1051-1140, RC7: Oô0000 for the target it
     // keeps, the threat with its blocker; not the lead point, not only within reach of the escortee)
     val threat = a.escThreat.takeIf { it >= 0 && alive(agents[it]) }?.let { agents[it] }
-    a.backingOff = false
+    a.backingOff = time < a.backingOffUntil
     mobility(a, time, dp > 1500f)
     val idle = if (dist(a, e) <= radii(a, e) + 1000f) ef else angleOf(e.body.x - a.body.x, e.body.y - a.body.y)
     val face = aitOverrideFacing(a, e, threat?.let { angleOf(it.body.x - a.body.x, it.body.y - a.body.y) } ?: idle)
@@ -618,7 +621,7 @@ internal fun VanillaSim.retreatMove(a: Agent, time: Float) {
     cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false; cmd.jetHeading = Float.NaN
     if (!a.travel && toEdge < 2000f && abs(shortestRotation(a.body.facing, edge)) <= 30f &&
         enemyWeightIn(a, a.body.x, a.body.y, edge, 60f, 2500f, null) <= 0f) a.travel = true
-    a.backingOff = false
+    a.backingOff = time < a.backingOffUntil
     if (a.travel) {
         // the travel drive: it leaves along the edge direction at its burn speed
         cmd.fwd = true

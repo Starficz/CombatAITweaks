@@ -34,13 +34,28 @@ internal class VsState(n: Int) {
     /** Per enemy: passive (only missiles that don't count as active threats). */
     val passive = BooleanArray(n)
     val listed = BooleanArray(n)
+    /** Per enemy: an entry was computed this evaluation (within 10,000; the evaluator's ÓO0000 map, listed or not). */
+    val computed = BooleanArray(n)
+    /** Per fighter (fighter list index): its entry this evaluation (computed: within 3,000), weight and passive. */
+    var fComputed = BooleanArray(0)
+    var fw = FloatArray(0)
+    var fPassive = BooleanArray(0)
+    /** Per fighter: its entry's reach (the entry's class(), as [reach]). */
+    var fReach = FloatArray(0)
+    /**
+     * The heaviest listed entry, fighters included (_c57.Ò00000(), _c57.java:277-288, RC7): a target code (agent index,
+     * -2 - fighter index), -1 none. [primary] stays the heaviest ship entry for the readers that take a ship.
+     */
+    var primaryCode = -1
+    /** [threatWeapons]' sums for the entry being built. */
+    internal val acc = ThreatAcc()
     /** Σ weight (_c57's Ö00000), and the size / local-strength norm (ÔO0000). */
     var total = 0f
     var norm = 1f
     /** Every listed entry passive: true with none (Ö00000(), the omni AI's); false with none (Ó00000, the front's). */
     var allPassiveA = true
     var allPassiveB = false
-    /** The listed entry with the highest weight (agent index, -1: none; fighters are never primary here). */
+    /** The listed ship entry with the highest weight (agent index, -1: none); with fighters: [primaryCode]. */
     var primary = -1
 
     // C.java's scans: damage per second by DamageKind ordinal, and EMP per second (index 5)
@@ -154,10 +169,11 @@ internal fun VanillaSim.threatEval(a: Agent, time: Float) {
     for (e in agents) if (!alive(e) && !e.ship.isFighter) { hulks = true; break }
     for (e in agents) {
         val k = e.index
-        vs.listed[k] = false; vs.w[k] = 0f
+        vs.listed[k] = false; vs.w[k] = 0f; vs.computed[k] = false
         if (e.owner == a.owner || e.owner !in 0..1 || !alive(e)) continue
         val d = dist(a, e)
         if (d > 10000f) continue
+        vs.computed[k] = true
         threatEntry(a, e, d, vs, time, hulks)
         if (vs.w[k] > 0f) {
             vs.listed[k] = true; any = true; total += vs.w[k]
@@ -165,12 +181,19 @@ internal fun VanillaSim.threatEval(a: Agent, time: Float) {
             if (primary < 0 || vs.w[k] > best) { primary = k; best = vs.w[k] }
         }
     }
-    val fw = fighterThreat(a, vs)
-    if (fw > 0f) { total += fw; any = true }
-    if (fw < 0f) { total -= fw; any = true; allPassive = false }
-    vs.total = total; vs.primary = primary
+    // fighters within 3,000 are entries as the ships are (the same map: the total, the all-passive test, the primary)
+    var code = primary
+    fighterEntries(a, vs, time)
+    for (fk in vs.fComputed.indices) {
+        if (!vs.fComputed[fk] || vs.fw[fk] <= 0f) continue
+        any = true; total += vs.fw[fk]
+        if (!vs.fPassive[fk]) allPassive = false
+        if (code == -1 || vs.fw[fk] > best) { code = -2 - fk; best = vs.fw[fk] }
+    }
+    vs.total = total; vs.primary = primary; vs.primaryCode = code
     vs.allPassiveA = allPassive; vs.allPassiveB = any && allPassive
     vs.norm = threatNorm(a, vs)
+    DecisionLog.out?.let { decisionThreats(a, time, vs) }
 }
 
 /** Total threat over its norm (_c57.java:233-235). */
@@ -239,21 +262,52 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
     }
     val front = a.def?.shield == ShieldKind.FRONT
     val closing = closing(e, a)
-    sysThreat(a, e, d, front, time)?.let { amt -> w += amt; ret += amt; passive = false; reach = max(reach, sysThreatRange(e) + eR) }
+    val acc = vs.acc
+    acc.w = w; acc.ret = 0f; acc.reach = 0f; acc.passive = passive
+    sysThreat(a, e, d, front, time)?.let { amt -> acc.w += amt; acc.ret += amt; acc.passive = false; acc.reach = max(acc.reach, sysThreatRange(e) + eR) }
+    threatWeapons(a, g, e.body, eR, e.ship.maxTurnRate, e.phased, false, false, d, closing, time)
+    vs.w[k] = acc.w; vs.inReach[k] = acc.ret; vs.hit[k] = acc.hit; vs.reach[k] = max(acc.reach, 300f); vs.mEta[k] = acc.mEta
+    vs.passive[k] = acc.passive
+}
+
+/** [threatWeapons]' running sums: one entry's weight, in-reach weight, hit, reach, poor missiles' ETA, passive. */
+internal class ThreatAcc {
+    var w = 0f; var ret = 0f; var hit = 0f; var reach = 0f; var mEta = 1000f; var passive = true
+}
+
+/**
+ * The weapons part of an entry (_c57.java:600-830, RC7), a ship's or a fighter's ([fighter]: range + 150, + 250 vs a
+ * front shield; a bomber facing [a] within 45 deg ([bomberAim]) makes an aimed entry active until a BOMB weapon):
+ * each weapon in reach ((range + its projectile's fade) x 1.05, beams x 1; a front shield adds twice the closing speed
+ * over the range) weighs S1 M2 L4 (+4 (ord - 1) STRIKE, x 0.25 non-STRIKE missiles); it counts when its mount can
+ * cover [a] and its barrel points there (slack 10, front shields 30, +20 phased, + turn rates x max(0, 2 - flight
+ * time)): x 0.25 when not firing, and firing off [a] (the barrel outside 2 x its angular radius + 10) as not firing
+ * x 0.5 (_c57.java:780-786). A non-missile, an ammo-heavy missile within 2,000 or one arriving within 1 s makes the
+ * entry active. Beams a free shield could dissipate weigh 80 % less. Sums into [VsState.acc] (w and passive as set).
+ */
+private fun VanillaSim.threatWeapons(a: Agent, g: VanillaSim.Gun, eb: Body, eR: Float, eTurn: Float, ePhased: Boolean,
+                                     fighter: Boolean, bomberAim: Boolean, d: Float, closing: Float, time: Float) {
+    val acc = vsOf(a).acc
+    var w = acc.w; var ret = acc.ret; var hitS = 0f; var reach = acc.reach; var mEta = 1000f; var passive = acc.passive
+    var bomber = bomberAim
+    val aR = a.ship.collisionRadius
+    val radii = aR + eR
+    val front = a.def?.shield == ShieldKind.FRONT
     val ws = g.shooter.weapons
     val shotStr = shotStrengths(g)
-    val brg = angleOf(a.body.x - e.body.x, a.body.y - e.body.y)
+    val brg = angleOf(a.body.x - eb.x, a.body.y - eb.y)
     val angR = Math.toDegrees((aR / max(1f, d)).toDouble()).toFloat()
     val bigShield = a.def?.let { it.shield != ShieldKind.NONE && Math.toRadians(it.shieldArc.toDouble()) * it.hitRadius > 250.0 } == true
     val ownSmall = a.ship.hullClass == HullClass.FRIGATE || a.ship.hullClass == HullClass.FIGHTER
+    val fExtra = if (fighter) 150f + (if (front) 250f else 0f) else 0f
     var beamW = 0f; var beamShield = 0f
     for (q in ws.indices) {
         val wp = ws[q]
         val beam = wp.mode == FireMode.BEAM || wp.mode == FireMode.BURST_BEAM
         val missile = wp.missile != null
         val poor = missile && (wp.noAim || wp.aimHint == 1)
-        // its reach: range + the projectile's fade (not beams, not poorly guided missiles) (_c57.java:688-701, RC7)
-        val r = wp.range + if (!beam && !poor && wp.fadeRange > 0f) wp.fadeRange else 0f
+        // its reach: range (+ a fighter's 150 / 400) + the projectile's fade (not beams, not poorly guided missiles)
+        val r = wp.range + fExtra + if (!beam && !poor && wp.fadeRange > 0f) wp.fadeRange else 0f
         if (!poor && !wp.bomb) reach = max(reach, r)
         var kk = if (beam) 1f else 1.05f
         if (front && !beam && closing > 0f) kk += 2f * closing / max(1f, wp.range)
@@ -263,13 +317,13 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         val strikeLike = wp.strike || wp.dangerous
         if (strikeLike) sw += 4f * (a.ord() - 1)
         var slack = if (front) 30f else 10f
-        if (e.phased) slack += 20f
+        if (ePhased) slack += 20f
         val speed = if (missile) wp.missile!!.maxSpeed else wp.speed
         if (speed > 0f) {
             val f = max(0f, 2f - d / speed)
             // the aim tracker's current rate (D.java:643: the idle 5x while not cycling, TurretRate)
             if (!wp.hardpoint && wp.arc > 10f) slack += TurretRate.now(wp.turnRate, wp.idleTurnRate, g.volley.cycling(q)) * f
-            slack += abs(e.ship.maxTurnRate) * f
+            slack += abs(eTurn) * f
         }
         if (missile && !strikeLike) sw *= 0.25f
         ret += sw
@@ -280,21 +334,26 @@ private fun VanillaSim.threatEntry(a: Agent, e: Agent, d: Float, vs: VsState, ti
         if (poor && speed > 0f) mEta = min(mEta, max(0f, (d - eR) / max(1f, speed + closing) + g.volley.cooldownLeft(q)))
         if (ownSmall && !((!missile || wp.antiFighter) && (!strikeLike || (a.ship.hullClass != HullClass.FIGHTER && wp.vsFrigates)))) continue
         val slotOk = !bigShield || wp.noAim ||
-            abs(shortestRotation(normalizeAngle(e.body.facing + wp.slotAngle), brg)) <= (wp.arc + 15f + slack) / 2f
+            abs(shortestRotation(normalizeAngle(eb.facing + wp.slotAngle), brg)) <= (wp.arc + 15f + slack) / 2f
         if (!slotOk) continue
-        if (!wp.noAim && !weaponPointsAt(g, q, e.body.facing, brg, (20f + angR + slack) / 2f)) continue
-        if (!g.volley.cycling(q)) sw *= 0.25f
+        if (!wp.noAim && !weaponPointsAt(g, q, eb.facing, brg, (20f + angR + slack) / 2f)) continue
+        // firing, but its barrel off this ship: half, then as not firing (_c57.java:780-790)
+        var firing = g.volley.cycling(q)
+        if (firing && !wp.noAim && !wp.hint(WeaponHint.GUIDED_POOR) && !weaponPointsAt(g, q, eb.facing, brg, (angR * 2f + 10f) / 2f)) {
+            firing = false; sw *= 0.5f
+        }
+        if (!firing) sw *= 0.25f
         w += sw
         val flight = (d - eR) / max(1f, speed + closing)
         val heavyMissile = missile && !wp.bomb && wp.maxAmmo >= wp.size * 10 && r * kk <= 2000f
-        if ((!missile && !wp.bomb) || heavyMissile || flight < 1f) passive = false
+        if (wp.bomb) bomber = false
+        if ((!missile && !wp.bomb) || heavyMissile || bomber || flight < 1f) passive = false
         if (beam) { beamW += sw; beamShield += wp.damage * inputs.rules.shieldMult[wp.kind.ordinal] }
     }
     val ad = a.def; val ast = a.stepper
     if (ad != null && ast != null && ad.shield != ShieldKind.NONE && !a.down() && a.flux() < 0.5f &&
         (ad.dissipation - ad.upkeep) * ad.fluxPerDamage > beamShield) w -= beamW * 0.8f
-    vs.w[k] = w; vs.inReach[k] = ret; vs.hit[k] = hitS; vs.reach[k] = max(reach, 300f); vs.mEta[k] = mEta
-    vs.passive[k] = passive
+    acc.w = w; acc.ret = ret; acc.hit = hitS; acc.reach = reach; acc.mEta = mEta; acc.passive = passive
 }
 
 /**
@@ -345,51 +404,40 @@ internal fun VanillaSim.shotStrength(w: SimWeapon): Float {
 }
 
 /**
- * Hostile fighters within 3,000 as threats to [a]: their weapons in reach (+150) pointing at it, as in [threatEntry].
- * Returns their weight, negative when one is active (a gun, not a missile).
+ * Hostile fighters within 3,000: each an entry in [a]'s evaluator as a ship is ([fighterEntry]) into
+ * [VsState.fComputed] / [VsState.fw] / [VsState.fPassive] / [VsState.fReach].
  */
-private fun VanillaSim.fighterThreat(a: Agent, vs: VsState): Float {
-    var total = 0f; var active = false
+private fun VanillaSim.fighterEntries(a: Agent, vs: VsState, time: Float) {
     val fs = fighterList
+    if (vs.fComputed.size != fs.size) {
+        vs.fComputed = BooleanArray(fs.size); vs.fw = FloatArray(fs.size); vs.fPassive = BooleanArray(fs.size); vs.fReach = FloatArray(fs.size)
+    }
     for (fk in fs.indices) {
+        vs.fComputed[fk] = false; vs.fw[fk] = 0f
         val f = fs[fk]
         if (f.dead || f.ship.owner == a.owner || f.ship.owner !in 0..1) continue
         if (length(a.body.x - f.body.x, a.body.y - f.body.y) > 3000f) continue
-        val w = fighterEntry(a, fk)
-        if (w < 0f) { total -= w; active = true } else total += w
+        val w = fighterEntry(a, fk, time)
+        vs.fComputed[fk] = true; vs.fw[fk] = abs(w); vs.fPassive[fk] = w >= 0f; vs.fReach[fk] = max(vs.acc.reach, 300f)
     }
-    return if (active) -total else total
 }
 
 /**
- * Fighter [fk]'s entry in [a]'s threat evaluator, as [fighterThreat] counts it: its weapons in reach (+150, +250 vs a
- * front shield) pointing at [a]; negative when one is active (a gun, not a missile). Also the threat its maneuvers
+ * Fighter [fk]'s entry in [a]'s threat evaluator, by the ships' rule ([threatWeapons] with a fighter's reach and a
+ * bomber's facing; no blast danger, _c57.java:536): its weight, negative when active. Also the threat its maneuvers
  * read when they fight that fighter (_c57.Õ00000(Ship), RC7).
  */
-internal fun VanillaSim.fighterEntry(a: Agent, fk: Int): Float {
+internal fun VanillaSim.fighterEntry(a: Agent, fk: Int, time: Float): Float {
     val f = fighterList[fk]
     val g = gunByFighterShip[fk] ?: return 0f
-    val dx = a.body.x - f.body.x; val dy = a.body.y - f.body.y
-    val d = length(dx, dy)
-    val brg = angleOf(dx, dy)
-    val radii = a.ship.collisionRadius + f.ship.collisionRadius
-    val front = a.def?.shield == ShieldKind.FRONT
-    val angR = Math.toDegrees((a.ship.collisionRadius / max(1f, d)).toDouble()).toFloat()
-    val ws = g.shooter.weapons
-    var total = 0f; var active = false
-    for (q in ws.indices) {
-        val wp = ws[q]
-        val missile = wp.missile != null
-        if (d > (wp.range + 150f + (if (front) 250f else 0f)) * 1.05f + radii) continue
-        if (g.volley.ammoLeft(q) == 0 && wp.ammoPerSecond <= 0f) continue
-        if (!wp.noAim && !weaponPointsAt(g, q, f.body.facing, brg, (20f + angR + (if (front) 30f else 10f)) / 2f)) continue
-        var sw = sizeWeight(wp.size)
-        if (missile && !wp.strike && !wp.dangerous) sw *= 0.25f
-        if (!g.volley.cycling(q)) sw *= 0.25f
-        total += sw
-        if (!missile && !wp.bomb) active = true
-    }
-    return if (active) -total else total
+    val d = length(a.body.x - f.body.x, a.body.y - f.body.y)
+    val acc = vsOf(a).acc
+    acc.w = 0f; acc.ret = 0f; acc.reach = 0f; acc.passive = true
+    // a bomber facing it within 45 deg (_c57.java:546-552)
+    val bomberAim = f.wing?.bomber == true &&
+        abs(shortestRotation(f.body.facing, angleOf(a.body.x - f.body.x, a.body.y - f.body.y))) <= 22.5f
+    threatWeapons(a, g, f.body, f.ship.collisionRadius, f.ship.maxTurnRate, false, true, bomberAim, d, closingOn(f.body, a), time)
+    return if (acc.passive) acc.w else -acc.w
 }
 
 /**
