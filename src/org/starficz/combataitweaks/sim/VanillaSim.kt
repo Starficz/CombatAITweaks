@@ -321,10 +321,16 @@ class VanillaSim(
         val backingHist = StatHistory(20)
         val nearestHist = StatHistory(20)
         var nextStat = 0f
-        /** The same statistics' hard-flux level and damage taken per sample (raw damage landed; rawAllSum at the last sample). */
+        /**
+         * The same statistics' hard-flux level and damage taken per sample, in vanilla's units: shield + armor + hull
+         * damage after reductions (I.java:65-70, RC7; [takenSum], its value at the last sample).
+         */
         val hardHist = StatHistory(20)
         val takenHist = StatHistory(20)
         var takenAtSample = 0f
+        var takenSum = 0f
+        /** Its statistics resumed from the capture ([VanillaInfo.stats]) or prefilled, at its first sample. */
+        var statsSeeded = false
         /**
          * The behaviour module's DO_NOT_USE_SHIELDS (hard-flux bleed): the shield stays down until then; its next
          * evaluation (N.java, RC7: every 0.25-0.75 s); whether the real ship had it at the snapshot (the start).
@@ -359,7 +365,7 @@ class VanillaSim(
         /** The vent module's high-flux limit T: U(4, 10) s, re-rolled while flux is at or under 0.7 (new.java:28, 50-54, RC7). */
         var highTLimit = 4f + 6f * phase
         /** HARASS_MOVE_IN (BasicShipAI.java:1095-1102, RC7): a harassing ship moves in to its guns' range until then. */
-        var harassMoveInUntil = -1f
+        var harassMoveInUntil = capturedFlagLeft("HARASS_MOVE_IN", 1f)
         /** The strafe's orbit-side flip latch and its 25 % roll (StrafeTargetManeuverV2.java:430-447, RC7), the approach timer. */
         var orbitFlipped = false
         var strafeRoll = false
@@ -442,7 +448,7 @@ class VanillaSim(
         /** The orbit update's next time (every 0.2-0.4 s), and the side out of an ally's line of fire (+1: it crosses on the left). */
         var orbitNext = 0f
         var allySide = 0
-        /** Damage it landed (raw, all deliveries), and the behaviour module's dealt series (N.java:93, RC7). */
+        /** Damage it dealt in the statistics' units ([takenSum]'s, all deliveries), and the behaviour module's dealt series (N.java:94, RC7). */
         var dealtAllSum = 0f
         var dealtAtSample = 0f
         val dealtHist = StatHistory(20)
@@ -500,8 +506,11 @@ class VanillaSim(
         var shieldInNow = 0f
         /** The vent / shield / phase modules' state (threat evaluator, scans, timers; sim/vanilla/ThreatEval.kt). */
         var vs: VsState? = null
-        /** SAFE_VENT from the vent module, until; shield coverage of the biggest other threat. */
-        var safeVentUntil = -1f
+        /**
+         * SAFE_VENT from the vent module, until (captured with its time left: a ship venting at the snapshot keeps the
+         * strafe's safe-vent hold, StrafeTargetManeuverV2.java:976-1023, RC7); shield coverage of the biggest other threat.
+         */
+        var safeVentUntil = capturedFlagLeft("SAFE_VENT", 1f)
         var covers = true
         var lastHull = def?.hull ?: 0f
         var lastRawAll = 0f
@@ -926,7 +935,17 @@ class VanillaSim(
                 val q = queueOf[k]
                 val hr = a.def?.hitRadius ?: a.ship.collisionRadius
                 val sk = sinkOf[a.id]
+                // the last hit handed to the stepper, and the ship's damage after reductions before it: the stepper
+                // applies each hit before asking for the next, so the next call measures it (the statistics' units)
+                var applied: Hit? = null
+                var takenBefore = 0f
                 val f: () -> Hit? = {
+                    applied?.let { p ->
+                        val d = st.damageTaken - takenBefore
+                        a.takenSum += d
+                        agentById[p.sourceId]?.let { it.dealtAllSum += d }
+                        applied = null
+                    }
                     var next: Hit? = null
                     while (q != null && q.isNotEmpty() && q.peek().time < landEnd) {
                         val h = q.poll()
@@ -941,7 +960,6 @@ class VanillaSim(
                         a.shieldInNow += st.shieldFluxOf(h)
                         a.rawAllSum += h.damage
                         if (h.delivery == Delivery.BEAM) a.beamAt = landEnd
-                        agentById[h.sourceId]?.let { it.dealtAllSum += h.damage }
                         dealtAllBy.getOrPut(h.sourceId) { FloatArray(steps) }[landStep] += h.damage
                         if (h.delivery != Delivery.BEAM) {
                             // the audit's raw / landed (Result.raw / landed: the replay alone reads them) as the trace counts it
@@ -953,6 +971,7 @@ class VanillaSim(
                             audit?.landed(h, landStep, steps, st.shieldUp, a.id)
                         }
                         next = h
+                        applied = h; takenBefore = st.damageTaken
                         break
                     }
                     next

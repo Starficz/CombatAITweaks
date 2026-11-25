@@ -8,6 +8,7 @@ import org.starficz.combataitweaks.sim.vanilla.capturedManeuverKind
 import org.starficz.combataitweaks.sim.vanilla.cornerCheese
 import org.starficz.combataitweaks.sim.vanilla.pickManeuver
 import org.starficz.combataitweaks.sim.vanilla.resumeManeuver
+import org.starficz.combataitweaks.sim.vanilla.sampleStats
 import org.starficz.combataitweaks.sim.vanilla.simManeuverKind
 import org.starficz.combataitweaks.sim.vanilla.stalledBackOff
 
@@ -18,6 +19,7 @@ internal fun motionResumeTests() {
     strafeResumeTests()
     stallWarmupTests()
     cornerSeedTests()
+    statsResumeTests()
 }
 
 private fun resumeDef(id: String, own: Int, hc: HullClass, r: Float) = SimDefense(
@@ -46,11 +48,11 @@ private fun duel(info: VanillaInfo, mr: Float? = null, fx: Float = 900f): Vanill
 }
 
 private fun info(maneuver: String = "", elapsed: Float = -1f, duration: Float = -1f, flags: List<String> = emptyList(),
-                 flagLeft: FloatArray = FloatArray(0), strafe: StrafeState? = null) = VanillaInfo(
+                 flagLeft: FloatArray = FloatArray(0), strafe: StrafeState? = null, stats: StatHistoryState? = null) = VanillaInfo(
     personality = "steady", recklessMode = false,
     weapons = listOf(WeaponInfo(0, WeaponSize.MEDIUM, WeaponKind.BALLISTIC, false, 0f, 120f, 700f, 50f, true, false, false, false, 100f)),
     threatRange = 700f, projectileSpeed = 800f, automated = false, flags = flags, flagLeft = flagLeft, strength = 10f,
-    deployedFor = 300f, maneuver = maneuver, maneuverElapsed = elapsed, maneuverDuration = duration, strafe = strafe)
+    deployedFor = 300f, maneuver = maneuver, maneuverElapsed = elapsed, maneuverDuration = duration, strafe = strafe, stats = stats)
 
 private val NAME = mapOf('s' to "StrafeTargetManeuverV2", 'P' to "super", 'e' to "EscortTargetManeuverV3", 'm' to "ExploreManeuver")
 
@@ -183,4 +185,43 @@ private fun cornerSeedTests() {
     // ... unless another ship of that side targets it without the flag (the module would have flagged it: the mark lapsed)
     val lapsed = cornerSeedScene("P")
     check(!with(lapsed) { cornerCheese(agents.first { it.id == "P" }, 0.1f) }, "corner seed: a ship on it without the flag -> lapsed")
+}
+
+/** [n] captured statistics samples of 1 s: never backing off, the nearest enemy [edge] away, [taken] damage each. */
+private fun stats(n: Int, edge: Float = 1150f, taken: Float = 0f, nextIn: Float = 0.4f, pending: Float = 0f) = StatHistoryState(
+    dur = FloatArray(n) { 1f }, backing = FloatArray(n), nearest = FloatArray(n) { edge }, flux = FloatArray(n),
+    hard = FloatArray(n), taken = FloatArray(n) { taken }, dealt = FloatArray(n), nextIn = nextIn, takenPending = pending)
+
+private fun statsResumeTests() {
+    // the captured statistics (VanillaInfo.stats, I.java:33-83, RC7) resume the histories: real samples, no prefill,
+    // the next sample when vanilla's tracker takes it, with the pending damage in it
+    val sim = duel(info(stats = stats(12, taken = 40f, pending = 30f)), fx = 1300f)
+    val a = sim.agents.first { it.id == "D" }
+    with(sim) { sampleStats(a, 0f) }
+    check(a.backingHist.size == 12 && a.takenHist.size == 12, "stats resume: the 12 captured samples, no prefill") { "${a.backingHist.size}" }
+    near(a.takenHist.mean(5f), 40f, 1e-3f, "stats resume: the captured taken series")
+    near(a.nextStat, 0.4f, 1e-4f, "stats resume: the next sample at the tracker's time left")
+    with(sim) { sampleStats(a, 0.4f) }
+    check(a.takenHist.size == 13, "stats resume: one sample at 0.4 s")
+    // the newest sample holds the damage pending at the capture (nothing landed since): 30 over its 1 s
+    near(a.takenHist.mean(0.5f), 30f, 1e-3f, "stats resume: the pending damage goes into the next sample")
+    // empty buffers (statistics not sampled yet): start empty
+    val empty = duel(info(stats = stats(0)))
+    val e = empty.agents.first { it.id == "D" }
+    with(empty) { sampleStats(e, 0f) }
+    check(e.backingHist.size == 0, "stats resume: empty captured buffers, no prefill")
+    // the stall check (N.java:100, RC7) waits for a full nearest-enemy series (20 samples), then needs no warmup
+    val full = duel(info(stats = stats(20)), fx = 1300f)
+    val f = full.agents.first { it.id == "D" }
+    with(full) { sampleStats(f, 0f); stalledBackOff(f, 1f) }
+    check(f.backOffFlagUntil >= 2f - 1e-4f, "stats resume: a full flat series stalls at once") { "until ${f.backOffFlagUntil}" }
+    val part = duel(info(stats = stats(12)), fx = 1300f)
+    val p = part.agents.first { it.id == "D" }
+    with(part) { sampleStats(p, 0f); stalledBackOff(p, 1f) }
+    check(p.backOffFlagUntil < 1f, "stats resume: 12 samples, no stall") { "until ${p.backOffFlagUntil}" }
+    // a ship venting at the capture keeps SAFE_VENT (the strafe's safe-vent hold) for its captured time left
+    val sv = duel(info(flags = listOf("SAFE_VENT", "HARASS_MOVE_IN"), flagLeft = floatArrayOf(3f, 2f)))
+    val v = sv.agents.first { it.id == "D" }
+    near(v.safeVentUntil, 3f, 1e-4f, "flag left: SAFE_VENT's captured time left")
+    near(v.harassMoveInUntil, 2f, 1e-4f, "flag left: HARASS_MOVE_IN's captured time left")
 }
