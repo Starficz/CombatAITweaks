@@ -66,6 +66,8 @@ internal class VsState(n: Int) {
     var scanEta = 1000f
     /** The longest burst left of a firing fires_one_burst weapon in the last weapon scan (C.java:931-934). */
     var oneBurst = 0f
+    /** Debug (decision log): the last fortress estimate's projectile and missile part. */
+    var dbgProj = 0f
     /** [VanillaSim.missilesInbound]'s buffer. */
     val inbound = FloatArray(5 * 48)
     /** Captured KEEP_SHIELDS_ON / OK_TO_CANCEL_SYSTEM_USE_TO_VENT, until (-1: not set). */
@@ -637,14 +639,27 @@ private fun VanillaSim.scanWeapons(a: Agent, g: VanillaSim.Gun, eR: Float, eDown
 }
 
 /**
- * C.java's projectile scan (C.java:420-684) over the hits queued for [a] ([incoming]; guided missiles still flying
- * are not in it): non-beam hits that are missiles or big for the hull (armor damage over 25 % of the hull or 5 % of
- * the max), from within the [arc] around [facing], due within [maxEta]. Returns their armor damage weighted by
- * proximity (1 - min(1, eta / 5), eta at least 1) after [armor]; adds damage / max(eta, 1 kinetic, 3 others) to
- * [VsState.dps]; the soonest into [VsState.scanEta]. [VsState.scanAny]: any counted (or a guided missile due).
+ * C.java's projectile and missile scan (C.java:420-684, RC7) for reader [who] ([SCAN_OWN] ...): every projectile and
+ * missile on the field within [range] ([incomingScan]), from within the [arc] around [facing], due within [maxEta].
+ * Returns their summed armor damage weighted by proximity; their damage per second goes into [VsState.dps], the
+ * soonest ETA into [VsState.scanEta], HAS_INCOMING_DAMAGE into [VsState.scanAny]. A reader set in
+ * [ShotScanMode.legacy] runs the older [projScanQueued] (the hits queued on the ship and its inbound missiles).
  */
 internal fun VanillaSim.projScan(a: Agent, vs: VsState, incoming: PriorityQueue<Hit>?, time: Float, facing: Float,
-                                 arc: Float, maxEta: Float, armor: Float): Float {
+                                 arc: Float, maxEta: Float, who: Int, range: Float = 2500f): Float =
+    if (ShotScanMode.legacy and who != 0) projScanQueued(a, vs, incoming, time, facing, arc, maxEta)
+    else incomingScan(a, vs, time, facing, arc, range, maxEta)
+
+/**
+ * The sim's older stand-in for C.java's scan (before the field's shots, [incomingScan]): the hits queued for [a]
+ * ([incoming]; guided missiles still flying are not in it): non-beam hits that are missiles or big for the hull (armor
+ * damage over 25 % of the hull or 5 % of the max), from within the [arc] around [facing], due within [maxEta]. Returns
+ * their armor damage weighted by proximity (1 - min(1, eta / 5), eta at least 1); adds damage / max(eta, 1 kinetic,
+ * 3 others) to [VsState.dps]; the soonest into [VsState.scanEta]. [VsState.scanAny]: any counted (or a guided missile
+ * due). Kept for the per-reader A/B ([ShotScanMode]).
+ */
+private fun VanillaSim.projScanQueued(a: Agent, vs: VsState, incoming: PriorityQueue<Hit>?, time: Float, facing: Float,
+                                      arc: Float, maxEta: Float): Float {
     var total = 0f
     var any = false
     val st = a.stepper ?: return 0f
@@ -738,9 +753,8 @@ internal fun VanillaSim.ownEval(a: Agent, time: Float, incoming: PriorityQueue<H
     vs.nextEval = time + 0.05f + 0.05f * roll01(a, time, 2)
     val st = a.stepper ?: return
     val rating = a.def?.armor?.rating ?: 0f
-    val armor = armorToward(a, 0f, 360f)
     vs.clearScan()
-    val big = projScan(a, vs, incoming, time, 0f, 360f, 1e6f, armor)
+    val big = projScan(a, vs, incoming, time, 0f, 360f, 1e6f, SCAN_OWN)
     vs.hasIncoming = vs.scanAny
     vs.evalBig = big > rating * 0.5f || big > st.hull * 0.25f
     weaponScan(a, vs, time, 0f, 360f, 2500f, 1f, assumeFiring = false, burst = false, missiles = false)

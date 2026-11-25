@@ -218,6 +218,11 @@ class FireControl(
             delivery = if (instant) Delivery.PROJECTILE else Delivery.MISSILE,
             softFlux = false, conservative = false, fromX = sx, fromY = sy, sourceId = shooter.shipId,
         )
+        // a travelling system shot is in flight on the field until it lands (counted as a missile's: no size test)
+        if (!instant && dist > 1e-3f) shots?.let { f ->
+            f.add(sx, sy, dx / dist * sys.speed, dy / dist * sys.speed, time, time + travel, shooter.owner,
+                f.srcOf(shooter.shipId), sys.damage, sys.emp, sys.kind, ShotField.FROM_MISSILE)
+        }
         if (instant) (untracedHits ?: java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Hit, Boolean>())
             .also { untracedHits = it }).add(hits[hits.size - 1])
         return true
@@ -321,6 +326,7 @@ class FireControl(
         }
         if (!onTarget) {
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null)
+            recordShot(w, shooter, time, mx, my, worldAngle, -1f)
             return
         }
         // where the shot goes (v3.5 4c): it leaves the mount along the barrel at its speed plus the ship's velocity
@@ -348,13 +354,18 @@ class FireControl(
         }
         if (chance <= 0f) {
             audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null)
+            recordShot(w, shooter, time, mx, my, worldAngle, -1f)
             return
         }
         blocking?.let { chance *= it(shooter.owner, mx, my, i) }
         rollSalt?.let { salt ->
             val u = org.starficz.combataitweaks.sim.vanilla.roll01((shooter.shipId.hashCode().toLong() shl 32) +
                 target.shipId.hashCode() * 31L + i * 7919L + rollSeq++ * 104729L, salt)
-            if (u >= chance) { audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null); return }
+            if (u >= chance) {
+                audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, false, 0f, null, null)
+                recordShot(w, shooter, time, mx, my, worldAngle, -1f)
+                return
+            }
             chance = 1f
         }
         // it reaches the rim before the closest approach
@@ -370,6 +381,26 @@ class FireControl(
             fromX = mx, fromY = my, sourceId = shooter.shipId,
         )
         audit?.shot(w, shooter, target.shipId, i, firedDamage, dist, true, chance, hits[hits.size - 1], null)
+        // in flight until it lands (an expected hit under half: it flies on, as it mostly does)
+        recordShot(w, shooter, time, mx, my, worldAngle, if (chance >= 0.5f) time + travel else -1f)
+    }
+
+    /** The field's projectiles in flight ([ShotField]); null: not kept (a sink outside the vanilla sim). */
+    internal var shots: ShotField? = null
+
+    /**
+     * Records a projectile [shoot] fired on the field ([shots]): from the mount at its speed along [worldAngle] plus the
+     * shooter's velocity, until [end] (its impact), or (-1) its range. Its damage is the weapon's, without the
+     * damage-vs-size bonus of the ship it was aimed at (vanilla applies that on the hit).
+     */
+    private fun recordShot(w: SimWeapon, shooter: SimShooter, time: Float, mx: Float, my: Float, worldAngle: Float, end: Float) {
+        val f = shots ?: return
+        if (w.speed <= 0f) return
+        val a = worldAngle * DEG_TO_RAD
+        val src = f.srcOf(shooter.shipId)
+        f.add(mx, my, cos(a) * w.speed + shooterVx, sin(a) * w.speed + shooterVy, time,
+            if (end >= 0f) end else time + ShotField.rangeLife(w.range, w.speed), shooter.owner, src, w.damage, w.emp,
+            w.kind, if (src == ShotField.FIGHTER_SRC) ShotField.NO_FF else 0)
     }
 
     /** A zeroed per-step array: from the scratch when there is one (valid for this run only). */
