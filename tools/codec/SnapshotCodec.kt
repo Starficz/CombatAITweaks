@@ -384,6 +384,8 @@ object SnapshotCodec {
         w.key("attackPlan"); x.attackPlan.let { n -> if (n == null) w.nul() else { encAttackPlan(w, n) } }
         w.key("idle"); run { w.beginArr(); for (e in x.idle) { encIdleWeapon(w, e) }; w.endArr() }
         w.key("missileGuidance"); w.num(x.missileGuidance)
+        w.key("pdIgnoresFlares"); w.num(x.pdIgnoresFlares)
+        w.key("eccmChance"); w.num(x.eccmChance)
         w.endObj()
     }
 
@@ -422,6 +424,8 @@ object SnapshotCodec {
         attackPlan = if (o.has("attackPlan")) (if (o.isNull("attackPlan")) null else decAttackPlan(o.obj("attackPlan"))) else null,
         idle = if (o.has("idle")) o.objs("idle").map { decIdleWeapon(it) } else emptyList(),
         missileGuidance = if (o.has("missileGuidance")) o.f("missileGuidance") else -1f,
+        pdIgnoresFlares = if (o.has("pdIgnoresFlares")) o.f("pdIgnoresFlares") else -1f,
+        eccmChance = if (o.has("eccmChance")) o.f("eccmChance") else -1f,
     )
 
     fun encSimWeapon(w: JsonW, x: SimWeapon) {
@@ -1344,6 +1348,7 @@ object SnapshotCodec {
         w.key("fuseRange"); w.num(x.fuseRange)
         w.key("fuseRadius"); w.num(x.fuseRadius)
         w.key("spawnType"); w.str(x.spawnType)
+        w.key("ignoresFlares"); w.int(x.ignoresFlares)
         w.endObj()
     }
 
@@ -1363,6 +1368,7 @@ object SnapshotCodec {
         fuseRange = if (o.has("fuseRange")) o.f("fuseRange") else 0f,
         fuseRadius = if (o.has("fuseRadius")) o.f("fuseRadius") else 0f,
         spawnType = if (o.has("spawnType")) o.s("spawnType") else "",
+        ignoresFlares = if (o.has("ignoresFlares")) o.i("ignoresFlares") else -1,
     )
 
     fun encVanillaInfo(w: JsonW, x: VanillaInfo) {

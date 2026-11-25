@@ -630,6 +630,16 @@ class SimShooter(
      * k = 1.5 - 0.5 g and 0.5 maxSpeed g extra (MissileAI.java:216-221, g = min(1, this)); -1: not captured.
      */
     val missileGuidance: Float = -1f,
+    /**
+     * The dynamic stat pd_ignores_flares (Integrated Point Defense AI, Terminator Core: +1): at >= 1 its PD skips flares
+     * (private.java:409-411, RC7); -1 not captured (older snapshots: [pdBestLeading] stands in).
+     */
+    val pdIgnoresFlares: Float = -1f,
+    /**
+     * Its missiles' ECCM chance (MutableShipStatsAPI.getEccmChance, Missile.getECCMChance with no bonus: ECCM Package
+     * 0.5, s-modded 1): a flare's decoy roll fails against it (FlareAI.java:62, RC7); -1 not captured.
+     */
+    val eccmChance: Float = -1f,
 ) {
     /** The farthest any weapon reaches, the system's range boost included: for the range culls. */
     val maxRange: Float = weapons.maxOfOrNull { it.range * (it.boost?.range ?: 1f) } ?: 0f

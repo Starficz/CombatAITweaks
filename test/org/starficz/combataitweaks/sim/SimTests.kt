@@ -104,6 +104,7 @@ fun main() {
     captureStatsTests()
     captureAvoidTests()
     captureFlareTests()
+    flareLureTests()
     motionResumeTests()
     shotFieldTests()
     pdShotTests()

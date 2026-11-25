@@ -46,6 +46,11 @@ class PdWeapon(
     val fuseRadius: Float = 0f,
     /** Its projectile spec's spawn type ([SimWeapon.spawnType]); "": none, or older snapshots. */
     val spawnType: String = "",
+    /**
+     * Its AI hint IGNORES_FLARES (WeaponAPI.hasAIHint): vanilla's PD skips flares for it (private.java:409-411, RC7):
+     * 1 yes, 0 no, -1 not captured (older snapshots: no vanilla weapon has it).
+     */
+    val ignoresFlares: Int = -1,
 ) {
     companion object {
         const val BEAM_SPEED = 1e6f
@@ -262,6 +267,8 @@ class PdFire(
     var tailOf: FloatArray? = null
     /** pd_ignores_flares (Integrated Point Defense AI, private.java:415-421): flares aren't its candidates. */
     var ignoresFlares = false
+    /** Per PD weapon: its AI hint IGNORES_FLARES (private.java:411, RC7): flares aren't that weapon's candidates; null none. */
+    var ignoresFlaresW: BooleanArray? = null
     /**
      * Damage fired at missiles per step (the detached runner's fire audit, as [FireControl.firedBy]: the trace counts
      * every projectile spawned, PD shots at missiles included), and each PD weapon's projectile damage (0: a beam, or no
@@ -327,7 +334,9 @@ class PdFire(
         if (field != null) {
             if (regVelStep != i) { regUx = FireControl.velocityX(timeline, i); regUy = FireControl.velocityY(timeline, i); regVelStep = i }
         }
+        val ignW = if (t.flare) ignoresFlaresW else null
         for (k in 0 until n) {
+            if (ignW != null && ignW[k]) continue
             val w = pd.weapons[k]
             val mx = sx + w.mountX * c - w.mountY * s
             val my = sy + w.mountX * s + w.mountY * c
@@ -660,7 +669,8 @@ internal fun VanillaSim.pdFireFor(a: VanillaSim.Agent, pd: PointDefense, firedBy
         // the turret where the capture found it (vanilla's one turret: the gun twin's aim)
         for (q in pd.weapons.indices) twinOf(pd.weapons[q]).let { k -> if (k >= 0) fire.startTurret(q, ws[k].angle) }
     }
-    fire.ignoresFlares = a.shooter?.pdBestLeading == true
+    fire.ignoresFlares = pdIgnoresFlares(a.shooter)
+    if (pd.weapons.any { it.ignoresFlares == 1 }) fire.ignoresFlaresW = BooleanArray(pd.weapons.size) { pd.weapons[it].ignoresFlares == 1 }
     if (Tuning.pdTail != 0f) fire.tailOf = FloatArray(pd.weapons.size) { q -> twinOf(pd.weapons[q]).let { k ->
         if (k >= 0 && ws[k].mode == FireMode.PROJECTILE && ws[k].missile == null)
             ShotTail.of(ws[k].weaponId, pd.weapons[q].speed, ws[k].projLength, ws[k].projWidth,
@@ -701,3 +711,12 @@ internal fun burstBeamWindow(w: SimWeapon): Float =
 /** [PdFire.perAmmo] of a PD weapon's gun twin [w]: 1 / ammo per second for a non-beam with regenerating ammo, else 0. */
 internal fun pdPerAmmo(w: SimWeapon): Float =
     if (w.mode != FireMode.BEAM && w.ammo >= 0 && w.ammoPerSecond > 0f) 1f / w.ammoPerSecond else 0f
+
+/**
+ * Whether [sh]'s PD skips flares (private.java:409-410, RC7): its captured pd_ignores_flares >= 1 (Integrated Point
+ * Defense AI, Terminator Core); not captured: Integrated Point Defense AI's best target leading stands in.
+ */
+internal fun pdIgnoresFlares(sh: SimShooter?): Boolean {
+    if (sh == null) return false
+    return if (sh.pdIgnoresFlares >= 0f) sh.pdIgnoresFlares >= 1f else sh.pdBestLeading
+}
