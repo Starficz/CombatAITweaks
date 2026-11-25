@@ -182,6 +182,11 @@ class DefenseResolver(
         val armorCells: FloatArray? get() = state.grid?.cells
         /** The live armor grid itself (its [ArmorGrid.version] counts its changes); null without armor. */
         val armorGrid: ArmorGrid? get() = state.grid
+        /**
+         * Damage it took after reductions so far, vanilla's ship-statistics units: shield damage (flux) + armor points
+         * + hull (ApplyDamageResult totals, combat/entities/I.java:65-70, Ship.java:4345, RC7); modules excluded.
+         */
+        val damageTaken get() = state.shieldFluxTaken + state.armorHpLost + (defense.hull - state.hull)
         /** The flux [hit] would put on the shield if the shield took it. */
         fun shieldFluxOf(hit: Hit): Float = state.shieldFluxOf(hit)
         /** Seconds the vent still needs (flux / vent rate) while venting, else 0. */

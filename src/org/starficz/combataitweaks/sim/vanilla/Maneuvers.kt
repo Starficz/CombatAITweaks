@@ -1872,12 +1872,18 @@ internal fun VanillaSim.ffDanger(a: Agent, target: Int, ex: Float, ey: Float, sp
 }
 
 /**
- * The ship statistics vanilla's strafe and behaviour module read (oooO.java; entities/I.java, RC7): sampled every ~1 s;
- * the first call prefills them.
+ * The ship statistics vanilla's strafe and behaviour module read (combat/entities/I.java, RC7): sampled every ~1 s.
+ * The first call resumes the captured sample buffers ([VanillaInfo.stats], [resumeStats]); without them (older
+ * snapshots) it prefills guesses.
  */
 internal fun VanillaSim.sampleStats(a: Agent, time: Float) {
     if (time < a.nextStat) return
-    val first = a.nextStat == 0f && a.backingHist.size == 0
+    val first = !a.statsSeeded
+    a.statsSeeded = true
+    a.info?.stats?.takeIf { first }?.let { s ->
+        resumeStats(a, s, time)
+        if (time < a.nextStat) return
+    }
     a.nextStat = time + 1f
     var near: Agent? = null; var nd = Float.MAX_VALUE
     for (e in agents) {
@@ -1887,22 +1893,42 @@ internal fun VanillaSim.sampleStats(a: Agent, time: Float) {
     }
     val edge = near?.let { max(0f, nd - 0.75f * (a.ship.collisionRadius + it.ship.collisionRadius)) } ?: 3000f
     val bo = if (a.backingOff) 1f else 0f
-    if (first) {
+    if (first && a.info?.stats == null) {
         // unknown history: the captured state held for the last 10 s, the distance on its current trend
         val rate = near?.let { e -> ((a.body.x - e.body.x) * (a.body.vx - e.body.vx) + (a.body.y - e.body.y) * (a.body.vy - e.body.vy)) / max(1f, nd) } ?: 0f
         for (k in 10 downTo 1) { a.backingHist.add(bo, 1f); a.nearestHist.add(max(0f, edge - rate * k), 1f) }
         // hard flux held flat, no damage taken (both unknown before the snapshot)
         for (k in 10 downTo 1) { a.hardHist.add(a.hard(), 1f); a.takenHist.add(0f, 1f); a.dealtHist.add(0f, 1f) }
-        a.takenAtSample = a.rawAllSum
+        a.takenAtSample = a.takenSum
         a.dealtAtSample = a.dealtAllSum
     }
     a.backingHist.add(bo, 1f)
     a.nearestHist.add(edge, 1f)
     a.hardHist.add(a.hard(), 1f)
-    a.takenHist.add(a.rawAllSum - a.takenAtSample, 1f)
-    a.takenAtSample = a.rawAllSum
+    a.takenHist.add(a.takenSum - a.takenAtSample, 1f)
+    a.takenAtSample = a.takenSum
     a.dealtHist.add(a.dealtAllSum - a.dealtAtSample, 1f)
     a.dealtAtSample = a.dealtAllSum
+}
+
+/**
+ * The captured statistics ([s]) into [a]'s histories, each sample with its real duration (I.java:33-83, RC7); the next
+ * sample when vanilla's tracker would take it, with the damage taken and dealt since the last one already pending.
+ * Empty buffers: a ship whose statistics hadn't sampled yet starts empty.
+ */
+internal fun VanillaSim.resumeStats(a: Agent, s: StatHistoryState, time: Float) {
+    fun at(v: FloatArray, k: Int) = if (k < v.size) v[k] else 0f
+    for (k in 0 until s.size) {
+        val d = s.dur[k]
+        a.backingHist.add(at(s.backing, k), d)
+        a.nearestHist.add(at(s.nearest, k), d)
+        a.hardHist.add(at(s.hard, k), d)
+        a.takenHist.add(at(s.taken, k), d)
+        a.dealtHist.add(at(s.dealt, k), d)
+    }
+    a.nextStat = time + (if (s.nextIn >= 0f) s.nextIn else 1f)
+    a.takenAtSample = a.takenSum - s.takenPending
+    a.dealtAtSample = a.dealtAllSum - s.dealtPending
 }
 
 /**
@@ -1952,13 +1978,14 @@ private fun VanillaSim.stalled(a: Agent, time: Float, h: Int, t: Tgt?) {
     // its statistics' range history full: 20 samples on a 0.75-1.25 s tick from deployment (N.java:100, ship/I.java,
     // entities/A.java, RC7); after that the sim's prefill stands for the battle before the snapshot. Hammerheads at
     // deployment backed off for 1-6 s while vanilla's charged in (vv6 seed 6)
-    if ((a.info?.deployedFor ?: Float.MAX_VALUE) + time < STAT_HISTORY_FULL) return
+    if (a.info?.stats != null) { if (a.nearestHist.size < STAT_HISTORY_SAMPLES) return }
+    else if ((a.info?.deployedFor ?: Float.MAX_VALUE) + time < STAT_HISTORY_FULL) return
     if (a.backingHist.mean(5f) >= 0.01f) return
     // until its 5 s windows hold the sim's own samples (the prefill holds the captured BACKING_OFF and the range on
     // its current trend), only renew a BACK_OFF the real ship had at the snapshot: vanilla checks every 0.25-0.75 s, so
     // a stall without the flag had failed its last check (capture13: of 117 stalls at t+0-0.5 without a captured
     // BACK_OFF, 104 had no BACK_OFF in reality within 1 s)
-    if (time < STALL_WARMUP && a.info?.flags?.contains("BACK_OFF") != true) return
+    if (time < STALL_WARMUP && a.info?.stats == null && a.info?.flags?.contains("BACK_OFF") != true) return
     val slope = a.nearestHist.slope(5f)
     if (slope <= -2f || slope >= 5f) return
     // the attack module's longest range of any weapon with ammo, missiles included (AttackAIModule.java:1767-1812,
@@ -1968,7 +1995,10 @@ private fun VanillaSim.stalled(a: Agent, time: Float, h: Int, t: Tgt?) {
     if (d > range && d < 3000f) a.backOffFlagUntil = max(a.backOffFlagUntil, time + 1f + 5f * (h * 7919 and 0xFFFF) / 65535f)
 }
 
-/** Seconds from deployment until a ship's statistics hold their 20 samples (one per ~1 s). */
+/** A ship statistics series' cap (A.java:8, I.java:17-25, RC7): the stall check waits for a full nearest-enemy series. */
+private const val STAT_HISTORY_SAMPLES = 20
+
+/** Seconds from deployment until a ship's statistics hold their 20 samples (one per ~1 s; snapshots without them). */
 private const val STAT_HISTORY_FULL = 20f
 
 /** The behaviour module's statistics window: before it passes, the stall check reads the prefill ([stalled]). */
