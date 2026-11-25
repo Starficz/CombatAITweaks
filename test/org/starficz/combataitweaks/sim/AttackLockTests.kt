@@ -5,6 +5,7 @@ package org.starficz.combataitweaks.sim
 
 import org.starficz.combataitweaks.sim.model.*
 import org.starficz.combataitweaks.sim.vanilla.AttackState
+import org.starficz.combataitweaks.sim.vanilla.fluxPerDam
 
 private fun grouped(group: Int, weaponId: String = "", range: Float = 800f, size: Int = 0) = SimWeapon(
     mountX = 0f, mountY = 0f, slotAngle = 0f, arc = 30f, turnRate = 90f, angle = 0f, range = range, mode = FireMode.PROJECTILE,
@@ -14,7 +15,20 @@ private fun grouped(group: Int, weaponId: String = "", range: Float = 800f, size
     conservative = false, noAim = false, missile = null, sustainedDps = 100f, group = group, weaponId = weaponId, size = size,
 )
 
+private fun fpdWeapon(mode: FireMode, damage: Float, burst: Int, fluxCost: Float, burstDuration: Float = 0f) = SimWeapon(
+    mountX = 0f, mountY = 0f, slotAngle = 0f, arc = 30f, turnRate = 90f, angle = 0f, range = 800f, mode = mode,
+    damage = damage, emp = 0f, kind = DamageKind.KINETIC, softFlux = false, chargeUp = 0f, burstSize = burst, burstDelay = 0.1f,
+    burstDuration = burstDuration, cooldown = 1f, fluxCost = fluxCost, phase = WeaponPhase.READY, phaseTimeLeft = 0f, shotsLeftInBurst = 0,
+    disabledFor = 0f, ammo = -1, maxAmmo = 0, ammoPerSecond = 0f, reloadSize = 0f, speed = 1000f, spread = 0f,
+    conservative = false, noAim = false, missile = null, sustainedDps = 100f,
+)
+
 internal fun attackLockTests() {
+    // the flux vote's flux per damage (WeaponSpreadsheetLoader.java:346/:362/:414): a burst's flux over its damage
+    near(fluxPerDam(fpdWeapon(FireMode.PROJECTILE, 100f, 3, 270f)), 0.9f, 1e-5f, "flux per damage: a Heavy Autocannon's burst of 3")
+    near(fluxPerDam(fpdWeapon(FireMode.PROJECTILE, 50f, 1, 40f)), 0.8f, 1e-5f, "flux per damage: a single shot")
+    near(fluxPerDam(fpdWeapon(FireMode.BEAM, 75f, 1, 60f)), 0.8f, 1e-5f, "flux per damage: a beam, per second over per second")
+    near(fluxPerDam(fpdWeapon(FireMode.BURST_BEAM, 200f, 1, 100f, 0.5f)), 1f, 1e-5f, "flux per damage: a burst beam's burst")
     // the ship's groups 1 and 3 (the attack state orders groups by index: 1 is its first, 3 its second)
     val ws = listOf(grouped(3), grouped(1), grouped(3))
     val free = AttackState(ws)
