@@ -27,6 +27,16 @@ class ShipOverride(val shipId: String, val period: Float = 0.5f) {
     internal var decide: ((VanillaSim, Agent, Float) -> Unit)? = null
     internal var index = -1
     internal var nextAt = 0f
+    /**
+     * The mimic's own command this step, read before the channels override it (an input to the controller: what
+     * vanilla would do now): thrust bits as forward / sideways (+1 forward / left), brake, the facing it wants
+     * (degrees), and whether it was read this step ([mimicAt] the time; NaN: none yet).
+     */
+    @JvmField var mimicFx = 0f
+    @JvmField var mimicSx = 0f
+    @JvmField var mimicDecel = false
+    @JvmField var mimicFacing = Float.NaN
+    @JvmField var mimicAt = Float.NaN
 
     companion object {
         const val LEAVE = -2
@@ -50,8 +60,11 @@ internal fun VanillaSim.overrideDecide(a: Agent, time: Float) {
 }
 
 /** The movement channel: replaces the maneuver's thrust with the commanded direction (the facing stays the mimic's). */
-internal fun VanillaSim.overrideMove(a: Agent, cmd: VanillaSim.Cmd, time: Float) {
+internal fun VanillaSim.overrideMove(a: Agent, cmd: VanillaSim.Cmd, time: Float, wantFacing: Float = Float.NaN) {
     val ov = overrideOf(a) ?: return
+    ov.mimicFx = (if (cmd.fwd) 1f else 0f) - (if (cmd.back) 1f else 0f)
+    ov.mimicSx = (if (cmd.left) 1f else 0f) - (if (cmd.right) 1f else 0f)
+    ov.mimicDecel = cmd.decel; ov.mimicFacing = wantFacing; ov.mimicAt = time
     overrideDecide(a, time)
     if (ov.move == ShipOverride.LEAVE) return
     cmd.fwd = false; cmd.back = false; cmd.left = false; cmd.right = false; cmd.decel = false

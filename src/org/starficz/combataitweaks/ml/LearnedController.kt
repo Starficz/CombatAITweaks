@@ -38,7 +38,8 @@ object MlActions {
      */
     val NAMES = listOf("act.move", "act.moveCos", "act.moveSin", "act.hold", "act.shield", "act.sys", "act.vent",
         "mv.relCos", "mv.relSin", "mv.vAlong") + PEERS.map { "mv.$it" } +
-        listOf("mv.inc1Toward", "mv.inc3Toward", "mv.inc3Away", "sh.inc1", "sh.inc3", "vent.inc3", "vent.enemies1000")
+        listOf("mv.inc1Toward", "mv.inc3Toward", "mv.inc3Away", "sh.inc1", "sh.inc3", "vent.inc3", "vent.enemies1000",
+            "mv.mimAgree", "mv.mimHold")
 
     private fun col(n: String) = MlFeatures.NAMES.indexOf(n).also { require(it >= 0) { "no feature $n" } }
     private val cTgtCos = col("tgt.cos"); private val cTgtSin = col("tgt.sin"); private val cTgtExists = col("tgt.exists")
@@ -46,6 +47,8 @@ object MlActions {
     private val cPeer = PEERS.map { intArrayOf(col("$it.exists"), col("$it.cos"), col("$it.sin")) }
     private val cInc1 = listOf("F", "L", "B", "R").map { col("inc.dmg1$it") }
     private val cInc3 = listOf("F", "L", "B", "R").map { col("inc.dmg3$it") }
+    private val cMimV = col("mim.valid"); private val cMimC = col("mim.moveCos"); private val cMimS = col("mim.moveSin")
+    private val cMimT = col("mim.thrust")
     private val cAll1 = col("inc.dmgAll1"); private val cAll3 = col("inc.dmgAll3"); private val cE1000 = col("inc.enemies1000")
 
     /** Writes [id]'s columns at [off]; the state is [row]'s first [off] values. */
@@ -81,6 +84,11 @@ object MlActions {
         val sh = shield(id).toFloat(); val v = vent(id).toFloat()
         row[p++] = sh * 10f + row[cAll1]; row[p++] = sh * 10f + row[cAll3]
         row[p++] = v * 10f + row[cAll3]; row[p++] = v * 10f + row[cE1000]
+        // agreement with the mimic's own thrust this step: cos of the angle between the two directions (the action's
+        // move k is 45k off the target bearing, the mimic's is in the same frame); hold against no thrust
+        val mimOk = row[cMimV] > 0.5f
+        row[p++] = if (!mimOk || hold || row[cMimT] < 0.5f) Float.NaN else row[off + 1] * row[cMimC] + row[off + 2] * row[cMimS]
+        row[p++] = if (!mimOk) Float.NaN else if (m == ShipOverride.HOLD && row[cMimT] < 0.5f) 1f else 0f
     }
 
     /**
@@ -210,5 +218,28 @@ class LearnedController(val shipId: String, val policy: MlPolicy?, val first: In
             MlActions.id(m, MlActions.shield(act), MlActions.sys(act), 0), MlActions.id(m, 0, 0, 0))
         for (c in cands) if ((0 until n).any { valid[it] == c }) return c
         return if (n > 0) valid[0] else -1
+    }
+}
+
+/**
+ * Deviate or LEAVE: the Q model's best joint action is flown only when a classifier (LightGBM binary, raw score a
+ * logit) puts its chance of beating the mimic above [p]; otherwise every channel stays the mimic's ([MlActions.LEAVE]).
+ * The floor is vanilla by construction.
+ */
+class GatedQ(val q: Gbm, val gate: Gbm, val p: Double) : MlPolicy {
+    private val row = FloatArray(MlFeatures.SIZE + MlActions.NAMES.size)
+    private val logit = Math.log(p / (1 - p))
+    override fun pick(sim: VanillaSim, a: Any, time: Float, x: FloatArray, valid: IntArray, n: Int, mem: ControlMemory): Int {
+        System.arraycopy(x, 0, row, 0, MlFeatures.SIZE)
+        var best = -1; var bv = Double.NEGATIVE_INFINITY
+        for (k in 0 until n) {
+            if (valid[k] == MlActions.LEAVE) continue
+            MlActions.encode(valid[k], row, MlFeatures.SIZE)
+            val v = q.predict(row)
+            if (v > bv) { bv = v; best = valid[k] }
+        }
+        if (best < 0) return MlActions.LEAVE
+        MlActions.encode(best, row, MlFeatures.SIZE)
+        return if (gate.predict(row) > logit) best else MlActions.LEAVE
     }
 }

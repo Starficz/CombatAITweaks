@@ -133,6 +133,11 @@ class MlFeatures {
         val INC = (listOf("F", "L", "B", "R").flatMap { s -> listOf("dmg1$s", "dmg3$s") } +
             listOf("dmgAll1", "dmgAll3", "missiles2", "missiles5", "missileDmg5", "missileEta", "threats3", "heavy",
                 "enemies1000", "enemies2000", "allies1000", "allies2000", "enemyDpsReach", "beamRecent", "lastDamage"))
+        /**
+         * The mimic's own command this step ([ShipOverride.mimicFx] ...), read before the override: its thrust direction
+         * and wanted facing relative to the bearing to the target (the move actions' frame), brake, read now or not.
+         */
+        val MIMIC = listOf("valid", "moveCos", "moveSin", "thrust", "decel", "faceCos", "faceSin", "faceVsNow")
         val MEM = listOf("move", "shield", "vent", "system", "moveSince", "shieldSince", "ventSince", "systemSince", "decisions")
         val HIST = hists.flatMap { listOf("$it.mean1", "$it.mean5", "$it.slope5") }
 
@@ -145,7 +150,7 @@ class MlFeatures {
             "tgt" to OTHER.map { "tgt.$it" }) +
             (0 until ENEMIES).map { k -> "enemy" to OTHER.map { "e$k.$it" } } +
             (0 until ALLIES).map { k -> "ally" to OTHER.map { "a$k.$it" } } +
-            listOf("inc" to INC.map { "inc.$it" }, "mem" to MEM.map { "mem.$it" })
+            listOf("inc" to INC.map { "inc.$it" }, "mem" to MEM.map { "mem.$it" }, "mimic" to MIMIC.map { "mim.$it" })
         val NAMES: List<String> = GROUP_NAMES.flatMap { it.second }
         /** Each column's group name. */
         val GROUP_OF: List<String> = GROUP_NAMES.flatMap { (g, ns) -> ns.map { g } }
@@ -183,8 +188,32 @@ class MlFeatures {
         o[p++] = mem.move.toFloat(); o[p++] = mem.shield.toFloat(); o[p++] = mem.vent.toFloat(); o[p++] = mem.system.toFloat()
         o[p++] = min(mem.moveSince, 30f); o[p++] = min(mem.shieldSince, 30f); o[p++] = min(mem.ventSince, 30f)
         o[p++] = min(mem.systemSince, 30f); o[p++] = mem.decisions.toFloat()
+        p = mimic(sim, a, time, o, p)
         check(p == SIZE) { "features: wrote $p of $SIZE" }
         return o
+    }
+
+    private fun mimic(sim: VanillaSim, a: Agent, time: Float, o: FloatArray, p0: Int): Int {
+        var p = p0
+        val ov = sim.shipOverride?.takeIf { it.shipId == a.id }
+        if (ov == null || ov.mimicAt.isNaN() || abs(ov.mimicAt - time) > 1e-3f) {
+            o[p++] = 0f; for (k in 1 until MIMIC.size) o[p++] = Float.NaN; return p
+        }
+        val brg = sim.overrideBearing(a)
+        o[p++] = 1f
+        val thrust = ov.mimicFx != 0f || ov.mimicSx != 0f
+        if (thrust) {
+            val r = Math.toRadians((a.body.facing + angleOf(ov.mimicFx, ov.mimicSx) - brg).toDouble())
+            o[p++] = cos(r).toFloat(); o[p++] = sin(r).toFloat()
+        } else { o[p++] = 0f; o[p++] = 0f }
+        o[p++] = if (thrust) 1f else 0f
+        o[p++] = if (ov.mimicDecel) 1f else 0f
+        if (ov.mimicFacing.isNaN()) { o[p++] = Float.NaN; o[p++] = Float.NaN; o[p++] = Float.NaN } else {
+            val r = Math.toRadians((ov.mimicFacing - brg).toDouble())
+            o[p++] = cos(r).toFloat(); o[p++] = sin(r).toFloat()
+            o[p++] = cos(Math.toRadians((ov.mimicFacing - a.body.facing).toDouble())).toFloat()
+        }
+        return p
     }
 
     private fun own(sim: VanillaSim, a: Agent, time: Float, o: FloatArray, p0: Int): Int {
