@@ -292,7 +292,8 @@ One value function, used by both layers:
 
 ## 8. Frame AI
 
-Unchanged in what it owns (steering, shields, vent execution, weapons each frame). Changes:
+Unchanged in what it owns (steering, shields, vent execution, weapons each frame). Its movement now goes through the
+controller seam (§8.1, `plan/Controller.kt`), the same call the sim's CAT steering makes. Changes:
 - it reads the intent (stance, target, flux, system) instead of a retreat time, a branch and rules;
 - it reads the goal for movement between fights (`TRANSIT`, `HOLD_AREA`, `ESCORT`, `RETREAT`);
 - it keeps reacting to what only it can see this frame (a missile about to hit, a shield flip).
@@ -354,6 +355,31 @@ The frame AI's low-level control becomes a learned policy instead of hand rules 
 No GPU is needed at this data size. The vanilla mimic stays the baseline to beat; v4's search keeps choosing the
 intents and parameters.
 
+**The seam, built (M2 structure, 2026-11-24; `plan/Controller.kt`):**
+- `ShipController.control(ControlInput, ControlCommands)`. In: `ControlIntent` (stance press / hold / back, target,
+  flux, system, goal code) and the ship and field state (`SteerView` + self, hold range, top speed, flux, hull,
+  shield / vent / overload / system state, time in stance). Out, per frame: desired velocity and facing, engine bits
+  (`Thrust`), turn, shield on/off and facing, vent, system, fire groups. Every channel has a "leave" value: the host's
+  own rule decides it.
+- Both hosts call it: the frame AI (`FrameAI.move`, through `Controllers.inGame`, which refuses offline-only
+  controllers) and the sim's CAT steering (`VanillaSim.CatSteering.move`). The sims pick it per run
+  (`CatPolicy.controller`, `Options.controller`).
+- **#1 `CatSteerController`:** today's press / hold / back steering (`Steer.velocity` on the host's view), engines only.
+  The shield, vent, system and weapons rules stay in their hosts for now (CAT's shield rule, the vent and mobility
+  orders, autofire); a learned policy takes them over channel by channel. Proof that the seam changes nothing: the
+  M1-config replay before and after the change gives the same numbers on every snapshot (§12 status).
+- **#2 `MimicController`, offline only:** the vanilla mimic flies the intent. The ship goes to the mimic's own AI
+  (it isn't a CAT agent in the run); its target is held as an ordered target and, under back off, vanilla's back-off
+  flag is set for the decision window (`v4Window`); the intent's vent, bleed and system are applied at t = 0; after the
+  window vanilla decides (the stand-in's continuation is vanilla). Selected by the replay's `REPLAY_V4_CTRL=mimic`;
+  never the game's.
+- **The learner's record:** `ControlRecord` (snapshot time, ship, sim time, controller, intent, the
+  `ControlFeatures.NAMES` vector, and the commands: engine bits, turn, shield, vent start, system start, fire groups).
+  The sim logs one per ship every 0.25 s behind `REPLAY_V4_CTRLLOG` (off by default; reads only). Sim commands are read
+  off the motion over the step (`Thrust.choose` from the velocity before to the one after), not given by the code:
+  the PatchLib logger will record the game's own. Not in the features yet: the planner's forecast of enemy positions
+  at +2-4 s and the mean / spread over the K salts (§8.1 noise 2); fire groups aren't recorded (-1).
+
 ## 9. Sim and capture work
 
 | Need | Where | Notes |
@@ -407,7 +433,7 @@ queues before v4 relies on them.
 |---|---|---|
 | M0 | `plan2/` package behind a switch; intents, one cluster, K salts, coordinate ascent; frame AI reads intents | Runs offline on CAT captures; regret and curse measured against v3.5 |
 | M1 | Rollout continuation (learned stand-in), acceptance rule, adaptive K, learned terminal value (§7), incoming-fire forecast and re-plan vents in the sims, budget study | Offline regret below v3.5's in both continuations; no new deaths in replays. **Status 2026-11-24:** offline regret below v3.5's in both continuations (v4 ahead of v3 under v3's own continuation in 70-78 % of snapshots, by +4,500 to +7,200); stand-in = persistence (§6.1); terminal value and v4Forecast help, adaptive K doesn't at 48 sims; the back-off share (34 %) traced to the press stance's flying (§6.1), fix proposed, not built; "no new deaths" not yet checked |
-| M2 | Fleet layer: clusters, balance of power, freeing and reassigning ships; the tactical → fleet feedback channel and its history (§5.7); per-battle bias calibration (§6.5) | Replaces safe-retarget / divert; win rate ≥ v3.5 |
+| M2 | Fleet layer: clusters, balance of power, freeing and reassigning ships; the tactical → fleet feedback channel and its history (§5.7); per-battle bias calibration (§6.5) | Replaces safe-retarget / divert; win rate ≥ v3.5  **Status 2026-11-24 (structure, offline, untuned):** the controller seam (§8.1) with CAT's steering (#1, proved identical: 539 of 539 measured p6 snapshots and every feature file unchanged) and the mimic stand-in (#2, `REPLAY_V4_CTRL=mimic`); the learner's record (`REPLAY_V4_CTRLLOG`); plan2 `Fleet.kt`: per-cluster feedback from the published intents' K draws, engagement history (25 s, followed by shared enemies), balance of power, walls (walled / won) freeing ships, reassignment as a goal target the tactical layer judges as a candidate, per-side calibration of landed damage (`REPLAY_V4_FLEET`, `REPLAY_V4_CALIB`). M1's "no new deaths": CAT deaths per fresh draw v4 0.051 against v3 0.191 (v4's continuation) and 0.062 against 0.092 (v3's); v4 has more deaths than v3 in 11 (23) of 539 snapshots. The first M2 round's calibration went NaN (fixed: a negative real loss); its rerun is pending |
 | M3 | Orders and goals | CAT ships follow assignments; breaks traced and justified |
 | M4 | Retreats (starts, values, chasing) | Vanilla-loop retreat starts within noise; escaped enemies valued |
 | M5 | Objectives (capture state, sim, value) | New capture; points contested as vanilla does |

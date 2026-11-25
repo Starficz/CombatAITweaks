@@ -263,15 +263,18 @@ class Calibration {
             val real = DoubleArray(2); val sim = DoubleArray(2)
             for ((id, v) in p.state) {
                 val n = now[id] ?: continue
-                real[v.first] += (v.second - n.second).toDouble()
-                sim[v.first] += (p.simLost[id] ?: 0f).toDouble()
+                val r = v.second - n.second; val f = p.simLost[id] ?: 0f
+                if (!r.isFinite() || !f.isFinite()) continue
+                // a ship can show more points later than before (armor or hull restored): no negative loss
+                real[v.first] += max(0f, r).toDouble()
+                sim[v.first] += f.toDouble()
             }
             for (side in 0..1) {
                 if (sim[side] < V4Tuning.v4CalMinLoss && real[side] < V4Tuning.v4CalMinLoss) continue
                 samples += floatArrayOf(p.time, side.toFloat(), real[side].toFloat(), sim[side].toFloat(), p.scale[side])
                 val ratio = (real[side] + 1.0) / (sim[side] + 1.0)
                 val l = (1 - V4Tuning.v4CalRate) * ln(scale[side].toDouble()) + V4Tuning.v4CalRate * ln(ratio)
-                scale[side] = exp(l).toFloat().coerceIn(V4Tuning.v4CalMin, V4Tuning.v4CalMax)
+                if (l.isFinite()) scale[side] = exp(l).toFloat().coerceIn(V4Tuning.v4CalMin, V4Tuning.v4CalMax)
             }
         }
         pending.removeAll(due.toSet())

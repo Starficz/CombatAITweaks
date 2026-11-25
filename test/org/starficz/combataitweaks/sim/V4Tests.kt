@@ -288,4 +288,11 @@ private fun v4FleetTests() {
     val sc = cal.before(s1, 10f)
     check(sc != null && sc[0] > 1f && sc[1] == 1f && cal.samples.size == 1, "v4 calibration: real losses over the forecast raise that side's scale") {
         "${sc?.toList()} ${cal.samples.map { it.toList() }}" }
+    // a ship showing more points later (restored) is no negative loss: the scale stays finite (a NaN scale poisoned every sim)
+    val cal2 = org.starficz.combataitweaks.plan2.Calibration()
+    cal2.after(s0, dec)
+    val s2 = Snapshot(10f, s0.ships, s0.params, emptyMap(), emptyMap(), DamageInputs(s0.inputs.shooters, emptyList(), emptyList(),
+        s0.inputs.defenses.mapValues { (id, x) -> if (id == "P") v4Defense("P", 0, false, 5000f, 100000f) else x }), setOf("P"))
+    val sc2 = cal2.before(s2, 10f)
+    check(sc2 != null && sc2[0].isFinite() && sc2[0] < 1f, "v4 calibration: restored points don't make the scale NaN") { "${sc2?.toList()}" }
 }

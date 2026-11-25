@@ -45,7 +45,13 @@ class Rollout(private val pool: ExecutorService?) {
     /** Hull and armor points each ship with a defence lost by the run's end. */
     private fun lost(r: Map<String, VanillaSim.Result>): Map<String, Float> {
         val out = HashMap<String, Float>()
-        for ((id, x) in r) { val o = x.outcome ?: continue; if (o.steps > 0) out[id] = o.hullLost[o.steps - 1] + o.armorHpLost[o.steps - 1] }
+        for ((id, x) in r) {
+            val o = x.outcome ?: continue
+            if (o.steps <= 0) continue
+            // a non-finite loss (seen on some p6 ships, 2026-11-24) is left out: it would poison the calibration's scale
+            val v = o.hullLost[o.steps - 1] + o.armorHpLost[o.steps - 1]
+            if (v.isFinite()) out[id] = v
+        }
         return out
     }
 
