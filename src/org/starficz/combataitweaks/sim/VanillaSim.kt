@@ -121,6 +121,8 @@ class VanillaSim(
                  val shieldFluxDealt: Float = 0f)
 
     internal val steps = snap.params.steps
+    /** This run's options (the offline fork sets a new roll salt on its copy). */
+    internal val params: VanillaSimParams get() = p
     internal val inputs = snap.fullInputs()
     /** Shooters whose stats or listeners act on their hits at the target ([SourceMods]); null: none. */
     internal val sourceMods = SourceMods.map(inputs.shooters)
@@ -768,6 +770,8 @@ class VanillaSim(
      * ships' policy between steps. Pure code motion from run(): the same statements in the same order.
      */
     internal inner class Run {
+        /** The sim this run belongs to (a fork's: the copied sim). */
+        internal val sim: VanillaSim get() = this@VanillaSim
         init {
             SimDebug.firedByWeapon.clear()
             if (SimDebug.ship != null) SimDebug.out("  sim: CAT vents now " +

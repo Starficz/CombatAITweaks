@@ -33,6 +33,8 @@ $sources = @((Join-Path $Project 'src\org\starficz\combataitweaks\sim'),
     (Join-Path $Project 'src\org\starficz\combataitweaks\plan'),
     (Join-Path $Project 'src\org\starficz\combataitweaks\plan2'),
     (Join-Path $Project 'tools\codec'),
+    # the sim fork (offline: reflection)
+    (Join-Path $Project 'tools\oracle'),
     (Join-Path $Project 'test')) | ForEach-Object {
     Get-ChildItem -LiteralPath $_ -Recurse -Filter *.kt -File } | ForEach-Object { $_.FullName }
 $argFile = Join-Path $OutDir 'kotlinc.args'
@@ -42,7 +44,8 @@ $ktArgs = @('-no-stdlib', '-no-reflect', '-jvm-target', '17', '-api-version', '2
 Write-Host "kotlinc sim + tests ($($sources.Count) files)"
 if (Invoke-Kotlinc $Java $KotlinHome $argFile '1g') { throw 'kotlinc failed' }
 
-& $Java -cp "$OutDir\classes;$Stdlib" org.starficz.combataitweaks.sim.SimTestsKt
+# --add-opens: the sim fork's deep copy reads java.util's fields (tools/oracle/DeepCopy.kt)
+& $Java --add-opens java.base/java.util=ALL-UNNAMED -cp "$OutDir\classes;$Stdlib" org.starficz.combataitweaks.sim.SimTestsKt
 $testsExit = $LASTEXITCODE
 # every CAT behaviour value in sim/Tuning.kt, none as a constant in the decision code (docs/v3.5-refactor-plan.md 4.4b)
 python (Join-Path $Project 'tools\check_constants.py')
