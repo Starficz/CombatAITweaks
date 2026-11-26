@@ -36,7 +36,7 @@ internal object OracleBattle {
         val ownIdx = sim.agents.filter { it.owner == side }.map { it.index }
         val backNow = HashMap<Int, Boolean>()
         val bins = java.util.TreeMap<Int, IntArray>()
-        var decisions = 0; var backN = 0; var shipN = 0; var endStep = steps; var oracleCpu = 0L; var sims = 0L
+        var decisions = 0; var backN = 0; var shipN = 0; var flownN = 0; var endStep = steps; var oracleCpu = 0L; var sims = 0L
         while (world.next < steps) {
             val i = world.next
             if (i % 20 == 0 && Battle.over(sim) != null) { endStep = i; break }
@@ -55,6 +55,8 @@ internal object OracleBattle {
                     if (!sim.alive(a)) continue
                     val back = backNow[k] ?: a.backingOff
                     shipN++; if (back) backN++
+                    // flown: vanilla's own back-off as the mimic flies it (BACK's flag, or its own rules under OWN)
+                    if (a.backingOff) flownN++
                     bins.getOrPut(((i * DT) / 30f).toInt() * 30) { IntArray(2) }.let { it[0]++; if (back) it[1]++ }
                 }
             }
@@ -68,7 +70,7 @@ internal object OracleBattle {
         return Battle.Summary(endStep * DT, winner, Battle.sideEnd(sim, res, side, endStep - 1), Battle.sideEnd(sim, res, 1 - side, endStep - 1),
             decisions, if (shipN > 0) backN.toFloat() / shipN else 0f, bins.map { (t, c) -> t to c[1].toFloat() / max(1, c[0]) }, cpu).also { s ->
             s.wallS = (System.nanoTime() - wall0) / 1e9
-            s.extra = " oracle: sims=%d cpu=%.0fs %s%s".format(sims, oracleCpu / 1e9, oracle.cfg.describe(),
+            s.extra = " flownBack=%.3f oracle: sims=%d cpu=%.0fs %s%s".format(if (shipN > 0) flownN.toFloat() / shipN else 0f, sims, oracleCpu / 1e9, oracle.cfg.describe(),
                 if (err) " noise[${cfg.noise}] bias[${cfg.bias}]" else "")
         }
     }
