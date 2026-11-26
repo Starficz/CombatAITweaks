@@ -1821,6 +1821,13 @@ class VanillaSim(
         /** [a]'s bleed held until [until] (sim time; the offline battle loop's bleed intent). */
         fun bleedUntil(a: Agent, until: Float) { rolloutBleed[a.index] = until }
 
+        /** [a]'s stance as flown now (0 press, 1 hold, 2 back off: the contingency and the stand-in included; the offline plan record). */
+        fun flownStance(a: Agent, time: Float): Int = when { mode(a, time) == SteerMode.RETREAT -> 2; standoffOf[a.index] > 0f -> 1; else -> 0 }
+        /** [a]'s stand-off now (su beyond its approach range). */
+        fun standoffNow(a: Agent): Float = standoffOf[a.index]
+        /** Until when [a]'s bleed holds its shield down (sim time; the run's bleed or the stand-in's). */
+        fun bleedUntilNow(a: Agent, runBleed: Float): Float = max(runBleed, rolloutBleed[a.index])
+
         /** Each CAT agent's diverted-off enemy ([CatPolicy.avoid]) as an agent index (-1: none). */
         private val avoidIdx = IntArray(agents.size) { k ->
             if (!agents[k].cat) -1 else policy.avoid(agents[k].id)?.let { e -> agents.indexOfFirst { it.id == e } } ?: -1

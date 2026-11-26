@@ -123,13 +123,15 @@ internal object PlanFork {
      * A planning fork of [world] at its next step: a deep copy whose CAT ships fly [policy] (times from now, as a sim of
      * a snapshot taken now reads them) from a fresh steering, its rolls under [salt], its accounting re-rooted at now.
      */
-    fun start(world: VanillaSim.Run, policy: CatPolicy, salt: Int): PlanRun {
+    fun start(world: VanillaSim.Run, policy: CatPolicy, salt: Int, prep: ((VanillaSim.Run) -> Unit)? = null): PlanRun {
         val r = SimFork.fork(world, salt)
         val sim = r.sim
         val i0 = r.next
         val t0 = i0 * DT
         val bases = HashMap<String, Base>()
         for (a in sim.agents) bases[a.id] = reroot(a, i0)
+        // the forecast's own error (the battle harness's noise and the planner's model: ForecastError.kt); none by default
+        prep?.invoke(r)
         r.newSteering(policy.shifted(t0))
         // the vent-now intents: as a sim of a snapshot vents them, at its first step's landing under the game's gate
         // (the defence's own ventNow, armed again)

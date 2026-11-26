@@ -110,4 +110,17 @@ internal fun forkTests() {
             "plan fork later: hull lost from the fork, its defence as at the fork")
         check(wr.values.any { (it.outcome?.hullLost?.get(299) ?: 0f) > 0f }, "plan fork later: the world had taken damage by then")
     } finally { SimDebug.diagnostics = diag }
+
+    // the forecast's error switches: off by default; the bias round trip leaves the planner's engines as they were
+    check(!org.starficz.combataitweaks.oracle.FcNoise.parse(null).on && !org.starficz.combataitweaks.oracle.FcBias.parse("").on,
+        "forecast error: off by default")
+    val w = SimFork.start(snap)
+    val bias = org.starficz.combataitweaks.oracle.FcBias(damage = 0.9f, engine = 0.8f)
+    val v0 = w.sim.agents[0].lim.maxSpeed
+    bias.toWorld(w)
+    check(w.sim.params.takenScale?.get(0) == 0.9f && kotlin.math.abs(w.sim.agents[0].lim.maxSpeed - 0.8f * v0) < 1e-3f, "forecast error: the world's bias on")
+    val pf = SimFork.fork(w); bias.toPlanner(pf)
+    check(pf.sim.params.takenScale == null && kotlin.math.abs(pf.sim.agents[0].lim.maxSpeed - v0) < 1e-3f, "forecast error: a planning fork back on the planner's model")
+    val nz = SimFork.fork(w); org.starficz.combataitweaks.oracle.FcNoise(pos = 10f).apply(nz, 1L)
+    check(nz.sim.agents[0].body.x != w.sim.agents[0].body.x, "forecast error: noise moves a draw's ships")
 }
