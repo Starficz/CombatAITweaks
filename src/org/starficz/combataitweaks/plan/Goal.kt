@@ -191,10 +191,13 @@ object GoalController : ShipController {
 
     /**
      * Flying round target [t] at centre distance [range] to [bearing] (deg) in the target's frame (its facing 0, left
-     * positive; NaN: holding its own bearing, straight in or out), into [out]. A velocity field in the target's frame,
+     * positive; NaN: holding its own bearing, straight in or out), into [out]. More than a strafe step (the arc
+     * [Tuning.strafeFrac] x top speed covers in [Tuning.steerLook] s) round from it: CAT's strafe round the ring the
+     * way to the bearing ([Steer.strafeGoal]). Nearer: a velocity field in the target's frame,
      * not a point on the ring (a ship chasing a ring point ahead of it spirals inside the ring): along the ring the
-     * arc still to go, across it the range error, each closed in [GoalTuning.goalArrive] s, the range first and the
-     * arc with the speed left (together at most the top speed), plus the target's own velocity; the short way round (near a tie for the rear arc, [GoalTuning.goalRearTie],
+     * arc still to go, across it the range error, each closed in [GoalTuning.goalArrive] s, the range first (within
+     * [GoalTuning.goalRingBand] of the ring at most [GoalTuning.goalRadialShare] of the top speed) and the arc with the
+     * speed left (together at most the top speed), plus the target's own velocity; the short way round (near a tie for the rear arc, [GoalTuning.goalRearTie],
      * the way it already moves). [Steer.toward] flies the point that velocity reaches in [Tuning.steerLook] s, with
      * its collision avoidance and lines of fire. Faces the target.
      */
@@ -211,13 +214,23 @@ object GoalController : ShipController {
                 d = if (vt < 0f) -abs(d) else abs(d)
             }
         }
+        val look = Tuning.steerLook
+        // far round the ring from the bearing: CAT's own strafe round the ring ([Steer.strafeGoal], as its press
+        // strafes at range: the whole top speed along the ring), the way to the bearing
+        if (abs(Math.toRadians(d.toDouble()).toFloat()) * range > Tuning.strafeFrac * maxSpeed * look) {
+            val goal = FloatArray(2)
+            Steer.strafeGoal(v, self, t, ux, uy, range, if (d > 0f) 1f else -1f, maxSpeed, goal)
+            Steer.toward(v, self, goal[0], goal[1], v.x[t], v.y[t], maxSpeed, out)
+            return
+        }
         val k = 1f / GoalTuning.goalArrive
-        // the range first (the ring is where the band holds it), the arc gets the speed left
-        val vr = ((range - r) * k).coerceIn(-maxSpeed, maxSpeed)
+        // the range first (the ring is where the band holds it), the arc gets the speed left; near the ring the range
+        // takes at most a share of the top speed, so it goes round while it closes the last of the gap
+        val cap = if (abs(range - r) <= GoalTuning.goalRingBand) GoalTuning.goalRadialShare * maxSpeed else maxSpeed
+        val vr = ((range - r) * k).coerceIn(-cap, cap)
         val left = sqrt(max(0f, maxSpeed * maxSpeed - vr * vr))
         val vt = (Math.toRadians(d.toDouble()).toFloat() * range * k).coerceIn(-left, left)
         val wx = v.vx[t] + ux * vr - uy * vt; val wy = v.vy[t] + uy * vr + ux * vt
-        val look = Tuning.steerLook
         Steer.toward(v, self, v.x[self] + wx * look, v.y[self] + wy * look, v.x[t], v.y[t], maxSpeed, out)
     }
 

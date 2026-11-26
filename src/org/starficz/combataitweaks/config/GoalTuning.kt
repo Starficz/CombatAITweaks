@@ -47,6 +47,10 @@ object GoalTuning {
      * and the range error (each at most the top speed together).
      */
     val goalArrive by knob("goalArrive", 1f, 0.25f, 5f, Group.GOAL)
+    /** Flying to a bearing: within this of the ring (su) the range correction takes at most [goalRadialShare] of the top speed. */
+    val goalRingBand by knob("goalRingBand", 500f, 0f, 3000f, Group.GOAL)
+    /** Flying to a bearing near the ring: the most of its top speed the range correction takes (the arc gets the rest). */
+    val goalRadialShare by knob("goalRadialShare", 0.7f, 0f, 1f, Group.GOAL)
     /**
      * The rear-arc goal: within this many degrees of straight in front of the target either way round is as short;
      * it keeps its own way round (tangential velocity), else goes counter-clockwise.
