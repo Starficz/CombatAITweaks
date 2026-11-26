@@ -65,6 +65,11 @@ class Options(val snap: Snapshot, val ships: Map<String, ShipOptions>, val clust
     var goalTarget: Map<String, String> = emptyMap()
     /** The per-battle calibration's damage scale on what lands on each side (plan2 Calibration, §6.5); null: none. */
     var takenScale: FloatArray? = null
+    /**
+     * Runs one draw's sim in place of a new sim of [snap] (policy, roll salt -> results from the snapshot on): the offline
+     * battle loop's planning forks of its running sim (tools/oracle); null: a sim of [snap].
+     */
+    var simRun: ((org.starficz.combataitweaks.plan.CatPolicy, Int) -> Map<String, org.starficz.combataitweaks.sim.VanillaSim.Result>)? = null
 
     /** Cluster -> its CAT ships, sorted. */
     val members: Map<Int, List<String>> = cluster.entries.groupBy({ it.value }, { it.key }).mapValues { it.value.sorted() }

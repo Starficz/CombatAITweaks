@@ -280,6 +280,7 @@ class DeepCopy(private val shared: Set<Any> = java.util.Collections.newSetFromMa
  * Returns the first difference's path, or null when equal.
  */
 class GraphCompare(private val maxDiffs: Int = 20) {
+    private companion object { val VIEWS = setOf("keySet", "values", "entrySet", "navigableKeySet", "descendingMap") }
     private val corr = IdentityHashMap<Any, Any>()
     val diffs = ArrayList<String>()
 
@@ -329,6 +330,8 @@ class GraphCompare(private val maxDiffs: Int = 20) {
                     }
                     for (i in p.fields.indices.reversed()) {
                         val f = p.fields[i]
+                        // java.util's cached views (made on first use, by this comparison too): not state
+                        if (f.declaringClass.name.startsWith("java.util.") && f.name in VIEWS) continue
                         val pc = p.prim[i]
                         if (pc == 0) stack.addLast(Triple(f.get(x), f.get(y), "$path.${f.name}"))
                         else {

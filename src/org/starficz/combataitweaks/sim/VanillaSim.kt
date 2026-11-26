@@ -91,7 +91,7 @@ class VanillaSim(
      * What CAT ships do (docs/v3-design.md §5): they move inside the loop under this policy, steered by [Steer]; the
      * default advances every CAT ship on its closest enemy all horizon.
      */
-    internal val catPolicy: CatPolicy = CatPolicy(),
+    internal var catPolicy: CatPolicy = CatPolicy(),
 ) {
 
     class Result(val owner: Int, val timeline: Timeline, val outcome: DefenseOutcome?, val maxFlux: Float,
@@ -1052,7 +1052,7 @@ class VanillaSim(
         private val catTl = Array(agents.size) { k -> if (agents[k].cat) catPaths?.get(agents[k].id) else null }
         private val oraclePath = Array(agents.size) { k -> if (agents[k].cat) null else catPaths?.get(agents[k].id) }
         private val catTargets = Array(agents.size) { k -> if (!agents[k].cat) null else arrayOfNulls<String>(steps) }
-        internal val steer = CatSteering(catPolicy, catPaths)
+        internal var steer = CatSteering(catPolicy, catPaths)
         init {
             steering = steer
         }
@@ -1542,6 +1542,22 @@ class VanillaSim(
                 a.wasVenting = st.venting
             }
         }
+        /**
+         * The offline battle loop's decision (tools/oracle): [p] (times in sim time, [CatPolicy.shifted]) is the CAT
+         * ships' policy from the next step on, flown by the same steering (its state carries on).
+         */
+        internal fun repolicy(p: CatPolicy) { catPolicy = p; steer.repolicy(p, next) }
+
+        /**
+         * A planning fork's policy (tools/oracle): [p] (times in sim time) flown from the next step on by a new steering,
+         * as a sim from a snapshot taken now starts one; its bleeds as the run's start reads them.
+         */
+        internal fun newSteering(p: CatPolicy) {
+            catPolicy = p
+            steer = CatSteering(p, catPaths, next)
+            steering = steer
+            for (k in agents.indices) catBleed[k] = if (agents[k].cat) p.bleed(agents[k].id) else 0f
+        }
         /** The next step [stepTo] runs. */
         internal var next = 0
         /** Runs the steps up to (not including) [n]. */
@@ -1714,7 +1730,17 @@ class VanillaSim(
         return out
     }
 
-    internal inner class CatSteering(val policy: CatPolicy, val catPaths: Map<String, Timeline>?) {
+    internal inner class CatSteering(policy0: CatPolicy, val catPaths: Map<String, Timeline>?,
+                                     /**
+                                      * The step its policy starts at (0: the snapshot; tools/oracle's planning fork: the
+                                      * fork's step, its policy's times shifted to sim time, [CatPolicy.shifted]).
+                                      */
+                                     private val i0: Int = 0) {
+        /** The policy it flies ([repolicy] replaces it: the offline battle loop's decisions). */
+        var policy: CatPolicy = policy0
+            private set
+        /** [i0] in sim time: the policy's own t = 0. */
+        private var t0 = i0 * DT
         /** When its post-retreat vent ended (-1: not yet); it advances again once its shield is back up. */
         val ventOver = FloatArray(agents.size) { -1f }
         val wasVenting = BooleanArray(agents.size)
@@ -1765,6 +1791,36 @@ class VanillaSim(
         val retreatAtOf = FloatArray(agents.size) { policy.retreatAt(agents[it].id) }
         val ventAtOf = FloatArray(agents.size) { policy.ventAt(agents[it].id) }
 
+        /**
+         * The offline battle loop's decision at step [i] (tools/oracle): [p] (times in sim time) replaces the policy
+         * from now on: retreat and vent times, avoids, rules, pins, stand-offs, hull floors and system orders (a changed
+         * one fires once more); the steering's own state (vents, retreats, targets, desired velocities) carries on.
+         */
+        fun repolicy(p: CatPolicy, i: Int) {
+            val old = policy
+            policy = p
+            t0 = i * DT
+            for (k in agents.indices) {
+                val a = agents[k]
+                retreatAtOf[k] = p.retreatAt(a.id); ventAtOf[k] = p.ventAt(a.id)
+                avoidIdx[k] = if (!a.cat) -1 else p.avoid(a.id)?.let { e -> agents.indexOfFirst { it.id == e } } ?: -1
+                rules[k] = if (a.cat) p.rule(a.id) else TargetRule.CLOSEST
+                pinIdx[k] = p.intents?.takeIf { a.cat }?.pinned(a.id)?.let { e -> agents.indexOfFirst { it.id == e } } ?: -1
+                standoffOf[k] = if (a.cat) p.intents?.standoff(a.id) ?: 0f else 0f
+                floorOf[k] = if (a.cat) p.intents?.hullFloor(a.id) ?: Float.NaN else Float.NaN
+                if (p.sysOrder(a.id) != old.sysOrder(a.id)) sysOrderFired[k] = false
+            }
+        }
+
+        /**
+         * Holds [a]'s stance as given (0 press, 1 hold, 2 back off; -1: the policy's retreat time again), as v4's held
+         * intents fly in the game (the frame AI retreats exactly while the intent backs off; the offline battle loop).
+         */
+        fun holdStance(a: Agent, stance: Int) { rStance[a.index] = stance }
+
+        /** [a]'s bleed held until [until] (sim time; the offline battle loop's bleed intent). */
+        fun bleedUntil(a: Agent, until: Float) { rolloutBleed[a.index] = until }
+
         /** Each CAT agent's diverted-off enemy ([CatPolicy.avoid]) as an agent index (-1: none). */
         private val avoidIdx = IntArray(agents.size) { k ->
             if (!agents[k].cat) -1 else policy.avoid(agents[k].id)?.let { e -> agents.indexOfFirst { it.id == e } } ?: -1
@@ -1787,7 +1843,7 @@ class VanillaSim(
             if (floorOf[k].isNaN()) return
             val ovl = a.overloadLeft() > 0f
             val hull = (a.stepper?.hull ?: a.def?.hull ?: 1f) / max(1f, a.def?.maxHull ?: 1f)
-            if ((ovl && !wasOvl[k] && i > 0) || hull < floorOf[k]) backedOff[k] = true
+            if ((ovl && !wasOvl[k] && i > i0) || hull < floorOf[k]) backedOff[k] = true
             wasOvl[k] = ovl
         }
         // v4's rollout continuation ([CatIntents.rollout], sim/CatRollout.kt): each CAT ship's stance as the rollout set it
@@ -1800,6 +1856,17 @@ class VanillaSim(
         private val rSince = FloatArray(agents.size) { k -> if (agents[k].cat) -(roll?.since(agents[k].id) ?: 0f) else 0f }
         val rolloutBleed = FloatArray(agents.size)
         private val rRaw = Array(agents.size) { FloatArray(ROLL_HIST) }
+        // a planning fork's steering (i0 > 0): the ring as if it had run all along (each earlier decision point's
+        // cumulative raw, from the run's own record)
+        init {
+            if (i0 > 0) for (a in agents) {
+                val d0 = i0 / RETARGET_STEPS
+                for (d in max(0, d0 - ROLL_HIST + 1) until d0) {
+                    val at = d * RETARGET_STEPS - 1
+                    rRaw[a.index][d % ROLL_HIST] = if (at >= 0) a.rawAll[at] else 0f
+                }
+            }
+        }
         private var rDps: FloatArray? = null
         /** The rollout's decision point at step [i] (every [RETARGET_STEPS] steps). */
         private fun rollout(i: Int, time: Float) {
@@ -1927,7 +1994,7 @@ class VanillaSim(
             val skip = avoidIdx[a.index]
             if (sc == null || rule == TargetRule.CLOSEST) return closestEnemy(a, skip).let { if (it >= 0) it else closestEnemy(a, -1) }
             // the previous snapshot's target at t = 0, so the live ship keeps it unless another is clearly better
-            val cur = if (i == 0) policy.previous(a.id)?.let { id -> agents.indexOfFirst { it.id == id } } ?: -1 else target[a.index]
+            val cur = if (i == i0) policy.previous(a.id)?.let { id -> agents.indexOfFirst { it.id == id } } ?: -1 else target[a.index]
             val t = sc.pick(rule, a.index, cur, skip)
             return if (t >= 0) t else closestEnemy(a, skip).let { if (it >= 0) it else closestEnemy(a, -1) }
         }
@@ -2020,7 +2087,7 @@ class VanillaSim(
             // Advancing at t = 0 (effective retreat >= retreatNow): allow reactive escape mobility once t >= retreatAt
             // (never fires when already retreating at t = 0, so active-search HOLD never procrastinates by auto-firing later)
             val futureRetreat = SystemTuning.sysFutureRetreat != 0f && retreating &&
-                retreatAtOf[a.index] >= Tuning.retreatNow && time >= retreatAtOf[a.index]
+                retreatAtOf[a.index] - t0 >= Tuning.retreatNow && time >= retreatAtOf[a.index]
             var turnForBurn = Float.NaN
             a.disp?.let { ds ->
                 if (!ds.teleporter && catMobMode >= 2f) {

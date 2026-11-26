@@ -1487,7 +1487,7 @@ class V4State : Model {
 }
 
 /** The v4 models (appended to main's list). */
-fun v4Models(): List<Model> = listOf(V4Model("v4", true), V4Model("v4-cold", false), V4Measure(), V4State(), V4LiveCheck(), ForkCheck())
+fun v4Models(): List<Model> = listOf(V4Model("v4", true), V4Model("v4-cold", false), V4Measure(), V4State(), V4LiveCheck(), ForkCheck(), PlanCheck())
 // ======================================================================== end v4 (plan2)
 
 val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)
@@ -1511,6 +1511,8 @@ private fun decideEnd(folder: String, time: Float) {
 }
 
 fun main(args: Array<String>) {
+    // the closed-loop battle harness (BattleMain.kt): its own loop over each folder's battle-start snapshot
+    if (System.getenv("REPLAY_MODELS") == "battle") { battleMain(args); return }
     // the diagnostics the replay's dumps read (detail arrays, shield audit): off in the game
     org.starficz.combataitweaks.sim.SimDebug.diagnostics = true
     // REPLAY_PERTURB=<su> (+ REPLAY_PERTURB_SEED=<k>): the chaos test, every ship nudged that far at the start (SimDebug.perturb)
@@ -1837,6 +1839,7 @@ fun main(args: Array<String>) {
     for (m in models) if (m is V4Measure) m.report()
     for (m in models) if (m is V4LiveCheck) m.report()
     for (m in models) if (m is ForkCheck) m.report()
+    for (m in models) if (m is PlanCheck) m.report()
     budget.print()
     for (m in models) if (m is ClusterSizes) m.report()
     if (closing.isNotEmpty()) {

@@ -33,7 +33,8 @@ class Rollout(private val pool: ExecutorService?) {
     /** One draw of [intents] on [opts]' snapshot under [salt] (0: the game's rolls). */
     fun draw(opts: Options, intents: Map<String, Intent>, salt: Int, policyOf: ((Map<String, Intent>) -> CatPolicy)? = null): Draw {
         val pol = policyOf?.invoke(intents) ?: opts.policy(intents)
-        val r = VanillaSim(opts.snap, VanillaSimParams(rollSalt = salt, takenScale = opts.takenScale), catPolicy = pol).run()
+        val r = opts.simRun?.invoke(pol, salt)
+            ?: VanillaSim(opts.snap, VanillaSimParams(rollSalt = salt, takenScale = opts.takenScale), catPolicy = pol).run()
         val tm = opts.terminal
         val own = opts.snap.ships.firstOrNull { it.id in opts.snap.cat }?.owner ?: 0
         val term = if (tm == null) 0.0 else tm.value(TerminalFeatures.vector(TerminalFeatures.ships(opts.snap, r), own))

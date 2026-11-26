@@ -156,4 +156,28 @@ class CatPolicy(
     fun holdForecast(id: String): CatShield.Forecast? = holdForecast[id]
     fun ventsNow(id: String): Boolean = id in ventNow
     fun sysOrder(id: String): SysOrder? = sysOrders[id]
+
+    /**
+     * This policy [dt] s later in sim time (a run that didn't start at this policy's snapshot: the offline planning
+     * fork and battle loop, tools/oracle): retreat, vent and bleed times, the window, the intents' "since" and the
+     * rollout's clock move by [dt]. The forecasts aren't moved: they must be empty.
+     */
+    fun shifted(dt: Float): CatPolicy {
+        require(incoming.isEmpty() && holdForecast.isEmpty()) { "CatPolicy.shifted: forecasts unsupported" }
+        fun sh(m: Map<String, Float>) = m.mapValues { (_, v) -> if (v >= NEVER) v else v + dt }
+        val inner = intents
+        val moved = if (inner == null) null else object : CatIntents {
+            override fun pinned(id: String) = inner.pinned(id)
+            override fun standoff(id: String) = inner.standoff(id)
+            override fun hullFloor(id: String) = inner.hullFloor(id)
+            override fun since(id: String) = inner.since(id) - dt
+            override fun rollout(id: String, s: RolloutState, out: RolloutChoice): Boolean {
+                val t = s.time
+                s.time = t - dt
+                try { return inner.rollout(id, s, out) } finally { s.time = t }
+            }
+        }
+        return CatPolicy(sh(retreatAt), sh(ventAt), bleed.mapValues { (_, v) -> if (v > 0f) v + dt else v }, rule, previous,
+            incoming, retreatLead, avoid, replan, holdForecast, ventNow, sysOrders, moved, controller, controlLog, window + dt)
+    }
 }
