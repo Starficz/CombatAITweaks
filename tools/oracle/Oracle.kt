@@ -141,13 +141,15 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
         val iv = cfg.iv
         for (d in 0 until depth) {
             val i = rr.i0 + d * iv
+            // (a world near its end: a planning fork has fewer steps left than the tree)
+            if (i >= run.sim.steps) break
             run.stepTo(i)
             for ((k, s) in st.ships.withIndex()) {
                 val a = run.sim.agents[s.agent]
                 if (run.sim.alive(a)) actuator.apply(run, a, plan[k].copyOfRange(d * nCh, d * nCh + nCh), i, i + iv)
             }
         }
-        cont.fly(run, st, rr.i0 + depth * iv, rr.i0 + cfg.h, iv)
+        cont.fly(run, st, minOf(run.sim.steps, rr.i0 + depth * iv), minOf(run.sim.steps, rr.i0 + cfg.h), iv)
         return value(st, root.snap, rr.results(cfg.h))
     }
 
