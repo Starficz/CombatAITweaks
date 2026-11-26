@@ -56,13 +56,22 @@ class FacingControl(private val ship: ShipAPI) {
     /** Vanilla has the facing this frame: no CAT heading. */
     fun release() { heading = Float.NaN }
 
+    /**
+     * The goal controller's facing inputs ([org.starficz.combataitweaks.plan.GoalFacing]): refreshed from [view] when
+     * [refresh] (its choice's cadence), else as they are (the held choice reads only its offset).
+     */
+    fun goalShip(view: FrameView, refresh: Boolean): FacingShip {
+        if (refresh) fill(view)
+        return s
+    }
+
     /** The ship's aimable non-PD weapons (as the capture reads them), shield, turning, and the fire reaching it. */
     private fun fill(view: FrameView) {
         val ws = ship.allWeapons
         if (s.slot.size < ws.size || s.threatBearing.size < view.ships.size) {
             val keep = s
             s = FacingShip(ws.size, maxOf(16, view.ships.size))
-            s.offset = keep.offset; s.forTarget = keep.forTarget
+            s.offset = keep.offset; s.forTarget = keep.forTarget; s.mode = keep.mode
         }
         s.clearWeapons()
         for (w in ws) {

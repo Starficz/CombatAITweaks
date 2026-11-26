@@ -52,6 +52,8 @@ class FacingShip(capacity: Int, threatCapacity: Int) {
     var offset = Float.NaN
     /** The target the [offset] was chosen for (-1: none): a new target drops the hysteresis. */
     var forTarget = -1
+    /** The goal facing mode the [offset] was chosen under ([GoalFacing]; -2 none yet): a new mode drops the hysteresis. */
+    var mode = -2
 
     fun clearWeapons() { n = 0; totalDps = 0f }
 
@@ -180,7 +182,7 @@ object Facing {
     }
 
     /** The dps-weighted mean bearing of the incoming fire. */
-    private fun threatCentre(s: FacingShip): Float {
+    internal fun threatCentre(s: FacingShip): Float {
         var cx = 0f; var cy = 0f
         for (k in 0 until s.nThreat) {
             val r = Math.toRadians(s.threatBearing[k].toDouble())

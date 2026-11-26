@@ -1240,8 +1240,10 @@ internal fun VanillaSim.catShield(a: Agent, time: Float, incoming: PriorityQueue
         if (k in real.indices) { st.shieldDown = !real[k]; return }
     }
     val on = !st.shieldDown
-    val up = !CatShield.bleeding(time, bleed) && (CatShield.held(on, time - a.catRaisedAt) ||
-        catThreat(a, time, CatShield.window(def.unfoldTime), incoming, shots, shotInfo))
+    // the goal's shield posture (the goal controller, docs/oracle-design.md §4.4): CAT's rule without a goal
+    val posture = steering?.shieldPosture(a) ?: org.starficz.combataitweaks.plan.TacticalGoal.SHIELD_DEFAULT
+    val up = !CatShield.bleeding(time, bleed) && (CatShield.held(on, time - a.catRaisedAt, posture) ||
+        catThreat(a, time, CatShield.window(def.unfoldTime, posture), incoming, shots, shotInfo, CatShield.pad(posture)))
     if (up && !on) a.catRaisedAt = time
     st.shieldDown = !up
     if (org.starficz.combataitweaks.sim.SimDebug.shieldWhy) catWhy(a, time, bleed, on, incoming, shots, shotInfo)
@@ -1364,14 +1366,14 @@ private fun VanillaSim.catInEnemyReach(a: Agent, window: Float): Boolean {
  *   [Tuning.threatPad] ([CatShield.shotPasses]).
  */
 private fun VanillaSim.catThreat(a: Agent, time: Float, window: Float, incoming: PriorityQueue<Hit>?,
-                                 shots: List<FloatArray>, shotInfo: List<InFlightShot>): Boolean {
+                                 shots: List<FloatArray>, shotInfo: List<InFlightShot>, pad: Float = Tuning.threatPad): Boolean {
     val sq = org.starficz.combataitweaks.sim.SimDebug.seqForecast?.invoke(a.id, time, window)
     val rf = org.starficz.combataitweaks.sim.SimDebug.realForecast?.get(a.id)
     if (sq != null) { if (sq) return true }
     else if (rf != null) { if (CatShield.Forecast(rf, 0f).fireIn(time, window) == true) return true }
     else if (!org.starficz.combataitweaks.sim.SimDebug.noForecast && catPolicy.incoming(a.id)?.fireIn(time,
             org.starficz.combataitweaks.sim.SimDebug.forecastCap.let { c -> if (c > 0f) min(window, c) else window }) == true) return true
-    return catSeenFire(a, time, window, incoming, shots, shotInfo)
+    return catSeenFire(a, time, window, incoming, shots, shotInfo, pad)
 }
 
 /**
@@ -1379,11 +1381,11 @@ private fun VanillaSim.catThreat(a: Agent, time: Float, window: Float, incoming:
  * FrameAI.threatened, its vent veto too).
  */
 private fun VanillaSim.catSeenFire(a: Agent, time: Float, window: Float, incoming: PriorityQueue<Hit>?,
-                                   shots: List<FloatArray>, shotInfo: List<InFlightShot>): Boolean {
+                                   shots: List<FloatArray>, shotInfo: List<InFlightShot>, pad: Float = Tuning.threatPad): Boolean {
     if (time - a.beamAt <= org.starficz.combataitweaks.sim.weapons.FireControl.BEAM_TICK + DT) return true
     val head = incoming?.peek()
     if (head != null && head.time < time + window) return true
-    val r = a.ship.collisionRadius + Tuning.threatPad
+    val r = a.ship.collisionRadius + pad
     if (org.starficz.combataitweaks.sim.SimDebug.strayShots && strayShot(a, time, window, r)) return true
     val ams = activeMissiles
     if (ams != null && a.owner in 0..1) {

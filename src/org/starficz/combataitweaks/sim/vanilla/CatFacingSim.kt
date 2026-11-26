@@ -48,6 +48,19 @@ internal class CatFacingSim(private val sim: VanillaSim) {
         if (s.n == 0) return Float.NaN
         val b = a.body; val tb = t.body
         if (!choose && s.forTarget == t.index) return Facing.held(s, b.x, b.y, tb.x, tb.y)
+        prepare(a, s)
+        return Facing.choose(s, b.x, b.y, b.vx, b.vy, b.facing, t.index, tb.x, tb.y, tb.vx, tb.vy, t.ship.collisionRadius)
+    }
+
+    /** [a]'s facing inputs with this step's turning and incoming fire ([prepare]): the goal controller's facing modes. */
+    fun prepared(a: Agent): FacingShip = ship(a).also { prepare(a, it) }
+
+    /** [a]'s facing inputs as they are (its last choice's hysteresis: [Facing.held]); null before the first. */
+    fun of(a: Agent): FacingShip? = ships[a.index]
+
+    /** [a]'s turning now, and the fire reaching it by bearing (front shields only: the facing's cover term). */
+    private fun prepare(a: Agent, s: FacingShip) {
+        val b = a.body
         s.maxTurnRate = a.lim.maxTurnRate; s.turnAccel = a.lim.turnAcceleration
         s.clearThreats()
         if (s.frontShield) for (e in agents) {
@@ -57,6 +70,5 @@ internal class CatFacingSim(private val sim: VanillaSim) {
             if (dx * dx + dy * dy > reach * reach) continue
             s.addThreat(angleOf(-dx, -dy), dps[e.index])
         }
-        return Facing.choose(s, b.x, b.y, b.vx, b.vy, b.facing, t.index, tb.x, tb.y, tb.vx, tb.vy, t.ship.collisionRadius)
     }
 }

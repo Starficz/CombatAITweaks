@@ -86,6 +86,11 @@ class Orders(
      */
     val v4: Map<String, org.starficz.combataitweaks.plan2.Intent> = emptyMap(),
     val v4DecisionTime: Float = -1f,
+    /**
+     * The snapshot's ships by id (the goal controller's approach range on any target, Pursuit.approachDistance; the
+     * frame AI reads it only under GoalTuning.goalController).
+     */
+    val simShips: Map<String, SimShip> = emptyMap(),
 ) {
     companion object {
         const val INCOMING_BIN = org.starficz.combataitweaks.plan.CatShield.INCOMING_BIN
@@ -438,7 +443,7 @@ class Planner private constructor() {
             ranges[id] = Pursuit.approachDistance(me, byId[t]?.collisionRadius ?: 0f)
         }
         published.set(Orders(++cycle, incoming, sims, retreat, unsaveable, search, ventOk, ventGreedy, bleed, snap.time, overloads, targets, ranges,
-            snap.cat.size, captureMs, simMs, this.search.rules(), this.search.sysOrders()))
+            snap.cat.size, captureMs, simMs, this.search.rules(), this.search.sysOrders(), simShips = byId))
     }
 
     private fun log(engine: CombatEngineAPI, now: Float) {

@@ -1324,6 +1324,7 @@ class VanillaSim(
                 if (a != null && !a.cat) g.volley.noFlux = doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)
                 a?.stepper?.let { st -> if (st.weaponsHit) weaponDamage(g, st) }
                 if (a != null) autofireState(g, a, time)
+                if (a != null && a.cat) steer.fireHold(a, g.volley, g.shooter.weapons)
                 g.volley.step(i, g.gate, stepSpan)
                 if (a != null && g.volley.hasBoostSystem) {
                     boostFlags(g, a, time, i)
@@ -1772,6 +1773,19 @@ class VanillaSim(
         val shadow = ShadowTarget(this@VanillaSim)
         /** CAT's own facing ([Tuning.catFacing], [CatFacingSim]); null: vanilla faces. */
         val facing = if (Tuning.catFacing != 0f) CatFacingSim(this@VanillaSim) else null
+        /**
+         * The goal controller's goal per agent ([CatPolicy.goal]; null: none, or a controller that flies no goals,
+         * [org.starficz.combataitweaks.plan.ShipController.flyGoals]), its last chosen facing (NaN: the host's) and the
+         * facing inputs of the goal's facing modes (made on first use).
+         */
+        private val goalOf = arrayOfNulls<org.starficz.combataitweaks.plan.TacticalGoal>(agents.size).also { fillGoals(it, policy0) }
+        private val goalFace = FloatArray(agents.size) { Float.NaN }
+        private var goalFacing: CatFacingSim? = null
+        private fun fillGoals(into: Array<org.starficz.combataitweaks.plan.TacticalGoal?>, p: CatPolicy) {
+            for (a in agents) into[a.index] = if (a.cat && p.controller.flyGoals) p.goal(a.id) else null
+        }
+        /** [a]'s goal (null: none). */
+        fun goal(a: Agent): org.starficz.combataitweaks.plan.TacticalGoal? = goalOf[a.index]
         /** CAT has [a]'s facing: [facing] on, advancing on a target (retreats keep vanilla's). */
         fun catFaces(a: Agent, time: Float) = facing != null && target[a.index] >= 0 && mode(a, time) == SteerMode.ADVANCE
         /**
@@ -1800,6 +1814,7 @@ class VanillaSim(
             val old = policy
             policy = p
             t0 = i * DT
+            fillGoals(goalOf, p)
             for (k in agents.indices) {
                 val a = agents[k]
                 retreatAtOf[k] = p.retreatAt(a.id); ventAtOf[k] = p.ventAt(a.id)
@@ -1934,9 +1949,56 @@ class VanillaSim(
                 standoffOf[a.index] > 0f -> org.starficz.combataitweaks.plan.ControlIntent.HOLD
                 else -> org.starficz.combataitweaks.plan.ControlIntent.PRESS
             }
+            if (policy.controller.flyGoals) goalInputs(a, ci)
             policy.controller.control(ci, ctlOut)
             out[0] = ctlOut.vx; out[1] = ctlOut.vy; out[2] = ctlOut.heading
+            if (policy.controller.flyGoals) goalFace[a.index] = ctlOut.facing
         }
+
+        /** The goal controller's inputs for [a]: its goal, approach range on its target, facing inputs (#3). */
+        private fun goalInputs(a: Agent, ci: org.starficz.combataitweaks.plan.ControlInput) {
+            val g = goalOf[a.index]
+            if (g == null) ci.intent.clearGoal() else g.applyTo(ci.intent)
+            val ti = target[a.index]
+            ci.approach = if (ti >= 0) Pursuit.approachDistance(a.ship, agents[ti].ship.collisionRadius) else 0f
+            ci.targetKey = ti
+            ci.chooseFacing = true
+            ci.facingShip = if (g != null && g.face != org.starficz.combataitweaks.plan.TacticalGoal.FACE_HOST && ti >= 0)
+                (goalFacing ?: CatFacingSim(this@VanillaSim).also { goalFacing = it }).prepared(a) else null
+        }
+
+        /**
+         * [a]'s goal facing this step (NaN: none, the host's): the controller's choice on a steering step, else that
+         * choice held as an offset from the target's bearing ([Facing.held]), as the frame AI holds it between choices.
+         */
+        private fun goalHeading(a: Agent): Float {
+            val g = goalOf[a.index] ?: return Float.NaN
+            val ti = target[a.index]
+            if (g.face == org.starficz.combataitweaks.plan.TacticalGoal.FACE_HOST || ti < 0) return Float.NaN
+            if (steerNow) return goalFace[a.index]
+            if (goalFace[a.index].isNaN()) return Float.NaN
+            val s = goalFacing?.of(a) ?: return Float.NaN
+            if (s.forTarget != ti || s.offset.isNaN()) return goalFace[a.index]
+            return org.starficz.combataitweaks.plan.Facing.held(s, a.body.x, a.body.y, agents[ti].body.x, agents[ti].body.y)
+        }
+
+        /**
+         * The goal's fire discipline on [a]'s guns this step ([org.starficz.combataitweaks.plan.FireHold], the frame
+         * AI's setForceNoFireOneFrame): sets or clears the volley's held weapons; nothing without a goal.
+         */
+        fun fireHold(a: Agent, v: org.starficz.combataitweaks.sim.weapons.Volley, ws: List<SimWeapon>) {
+            val g = goalOf[a.index]
+            if (g == null || g.fire == org.starficz.combataitweaks.plan.TacticalGoal.FIRE_ALL) { v.catHold = null; return }
+            val h = v.catHoldMask()
+            for (k in ws.indices) {
+                val w = ws[k]
+                h[k] = org.starficz.combataitweaks.plan.FireHold.held(g.fire, w.pd, w.fluxCost, w.specFluxPerDam)
+            }
+            v.catHold = h
+        }
+
+        /** [a]'s shield posture ([org.starficz.combataitweaks.plan.TacticalGoal.shield]; CAT's rule without a goal). */
+        fun shieldPosture(a: Agent): Int = goalOf[a.index]?.shield ?: org.starficz.combataitweaks.plan.TacticalGoal.SHIELD_DEFAULT
 
         // the offline stand-in ([org.starficz.combataitweaks.plan.MimicController]): CAT ships flown by the vanilla
         // mimic (Agent.cat false), the intent applied at t = 0 and held for the policy's window; then vanilla decides
@@ -2040,6 +2102,8 @@ class VanillaSim(
         /** Retreating from its retreat time until its post-retreat vent is over and the shield is back up, else advancing. */
         fun mode(a: Agent, time: Float): SteerMode {
             if (backedOff[a.index]) return SteerMode.RETREAT
+            goalOf[a.index]?.let { g -> if (g.band != org.starficz.combataitweaks.plan.TacticalGoal.NONE)
+                return if (org.starficz.combataitweaks.plan.GoalController.retreats(g.band)) SteerMode.RETREAT else SteerMode.ADVANCE }
             when (rStance[a.index]) { 2 -> return SteerMode.RETREAT; 0, 1 -> return SteerMode.ADVANCE }
             if (time < retreatAtOf[a.index]) return SteerMode.ADVANCE
             val over = ventOver[a.index]
@@ -2086,7 +2150,9 @@ class VanillaSim(
             if (vt != target[a.index]) shadowStrafe(a, vt, time)?.let { face = it[2] }
             // CAT's facing (the frame AI's: [CatFacingSim]) turns the body instead when on; vanilla's system AIs still
             // read their own maneuver's facing ([face])
-            val body = if (catFaces(a, time)) facing!!.heading(a, agents[target[a.index]], steerNow) else Float.NaN
+            // a goal's facing mode first (the goal controller; NaN without one), as the frame AI turns to it
+            val gh = goalHeading(a)
+            val body = if (!gh.isNaN()) gh else if (catFaces(a, time)) facing!!.heading(a, agents[target[a.index]], steerNow) else Float.NaN
             val tIdx = target[a.index]
             val selfV = viewIdx[a.index]
             val tgtV = if (tIdx >= 0) viewIdx[tIdx] else -1

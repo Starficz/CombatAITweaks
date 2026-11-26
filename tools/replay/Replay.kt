@@ -58,7 +58,13 @@ interface Model {
 private val oracleIds = System.getenv("REPLAY_ORACLE_IDS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
 
 class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), override val name: String = "vanilla",
-              private val oracle: Boolean = false, private val oracleAll: Boolean = false) : Model {
+              private val oracle: Boolean = false, private val oracleAll: Boolean = false,
+              /**
+               * The parity test's model (vanilla-goal, E4): from GoalTuning.goalFrom on, a snapshot of a game that flew
+               * the test goal (GoalTuning.goalController 1 in its captured tuning) has every CAT ship fly that goal by the
+               * goal controller, as the frame AI did; otherwise CAT's steering as [Vanilla].
+               */
+              private val goal: Boolean = false) : Model {
     var reality: Reality? = null
     /** The per-shot fire audit's CSV writer (REPLAY_AUDIT), and the trace folder being replayed. */
     var auditOut: AuditWriter? = null
@@ -81,7 +87,12 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         val paths = if (!oracle && !oracleAll) null
             else reality?.let { r -> ids.mapNotNull { id -> r.path(id, s.time, s.params.steps)?.let { id to it } }.toMap() }
         val audit = auditOut?.let { FireAudit() }
-        val sim = VanillaSim(s, params, paths, audit = audit)
+        val sim = if (goal && org.starficz.combataitweaks.config.GoalTuning.goalController != 0f &&
+                s.time >= org.starficz.combataitweaks.config.GoalTuning.goalFrom) {
+            val g = org.starficz.combataitweaks.plan.TacticalGoal.fromTuning()
+            VanillaSim(s, params, paths, audit = audit, catPolicy = org.starficz.combataitweaks.plan.CatPolicy(
+                controller = org.starficz.combataitweaks.plan.GoalController, goals = s.cat.associateWith { g }))
+        } else VanillaSim(s, params, paths, audit = audit)
         val results = sim.run()
         if (audit != null) auditOut!!.write(folder, s, audit, results)
         // REPLAY_OBJDUMP=<file>: the objectives' forecast ownership changes per snapshot (Objectives.kt)
@@ -1513,6 +1524,8 @@ private fun decideEnd(folder: String, time: Float) {
 fun main(args: Array<String>) {
     // the closed-loop battle harness (BattleMain.kt): its own loop over each folder's battle-start snapshot
     if (System.getenv("REPLAY_MODELS") == "battle") { battleMain(args); return }
+    // the goal controller's offline check (GoalCheck.kt): each goal flown from sampled snapshots, achieved vs commanded
+    if (System.getenv("REPLAY_MODELS") == "goal-check") { goalCheckMain(args); return }
     // the diagnostics the replay's dumps read (detail arrays, shield audit): off in the game
     org.starficz.combataitweaks.sim.SimDebug.diagnostics = true
     // REPLAY_PERTURB=<su> (+ REPLAY_PERTURB_SEED=<k>): the chaos test, every ship nudged that far at the start (SimDebug.perturb)
@@ -1545,7 +1558,10 @@ fun main(args: Array<String>) {
         V3Plan("v3plan12-resim", maxSims = 12, resims = 3),
         // the sim-budget study (BudgetStudy), shipped settings, the reference last
         V3Plan("v3plan12s", maxSims = 12, study = budget), V3Plan("v3plan24s", maxSims = 24, study = budget),
-        V3Plan("v3plan48s", maxSims = 48, study = budget), V3Plan("v3plan96s", maxSims = 96, study = budget)) + v4Models()
+        V3Plan("v3plan48s", maxSims = 48, study = budget), V3Plan("v3plan96s", maxSims = 96, study = budget)) + v4Models() +
+        // the goal controller's parity model (E4), only when asked for by name (REPLAY_MODELS)
+        (if (System.getenv("REPLAY_MODELS")?.split(',')?.any { it.trim() == "vanilla-goal" } == true)
+            listOf(Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "vanilla-goal", goal = true)) else emptyList())
     // REPLAY_MODELS=name,name runs only those models
     val only = System.getenv("REPLAY_MODELS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
     val models = if (only == null) allModels else allModels.filter { it.name in only }

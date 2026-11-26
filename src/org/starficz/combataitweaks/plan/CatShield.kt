@@ -3,6 +3,7 @@ package org.starficz.combataitweaks.plan
 // Pure: no game API (docs/v3-design.md §14 "The CAT shield rule shared"). The frame AI (FrameAI.shields) and the sim
 // (VanillaSim.catShield, CAT ships) both call it, as both steer with Steer.
 
+import org.starficz.combataitweaks.config.GoalTuning
 import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.sim.model.DT
 import kotlin.math.min
@@ -25,6 +26,30 @@ object CatShield {
 
     /** Seconds ahead the rule looks for fire: the shield's raise time + [Tuning.shieldMargin]. */
     fun window(unfoldTime: Float): Float = unfoldTime + Tuning.shieldMargin
+
+    // the goal's shield posture (docs/oracle-design.md §4.4, [TacticalGoal.shield]): the rule's three parameters, CAT's for
+    // [TacticalGoal.SHIELD_DEFAULT] (the forms above), GoalTuning's aggressive / conservative ones otherwise
+
+    /** [window] under [posture]. */
+    fun window(unfoldTime: Float, posture: Int): Float = when (posture) {
+        TacticalGoal.SHIELD_AGGRESSIVE -> unfoldTime + GoalTuning.goalShieldAggMargin
+        TacticalGoal.SHIELD_CONSERVATIVE -> unfoldTime + GoalTuning.goalShieldConsMargin
+        else -> window(unfoldTime)
+    }
+
+    /** [held] under [posture]. */
+    fun held(on: Boolean, sinceRaised: Float, posture: Int): Boolean = when (posture) {
+        TacticalGoal.SHIELD_AGGRESSIVE -> on && sinceRaised < GoalTuning.goalShieldAggMinUp
+        TacticalGoal.SHIELD_CONSERVATIVE -> on && sinceRaised < GoalTuning.goalShieldConsMinUp
+        else -> held(on, sinceRaised)
+    }
+
+    /** The pad on the ship's radius a seen shot must pass within ([shotPasses], [missileNear]) under [posture]. */
+    fun pad(posture: Int): Float = when (posture) {
+        TacticalGoal.SHIELD_AGGRESSIVE -> GoalTuning.goalShieldAggPad
+        TacticalGoal.SHIELD_CONSERVATIVE -> GoalTuning.goalShieldConsPad
+        else -> Tuning.threatPad
+    }
 
     /** A bleed branch's drop: [sincePlan] s after the plan's snapshot, with its duration [bleed] (0: none). */
     fun bleeding(sincePlan: Float, bleed: Float): Boolean = bleed > 0f && sincePlan >= 0f && sincePlan < bleed

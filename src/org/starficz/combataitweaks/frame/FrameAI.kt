@@ -17,6 +17,7 @@ import org.starficz.combataitweaks.capture.SystemAiType
 import org.starficz.combataitweaks.capture.SystemEffects
 import org.starficz.combataitweaks.capture.toKind
 import org.starficz.combataitweaks.sim.model.NEVER
+import org.starficz.combataitweaks.config.GoalTuning
 import org.starficz.combataitweaks.config.SystemTuning
 import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.plan.CatShield
@@ -130,9 +131,38 @@ class FrameAI(val ship: ShipAPI) {
         if (engine.isUIAutopilotOn && engine.playerShip === ship) return
         lastRun = engine.getTotalElapsedTime(false)
         traceVent = ""
+        goalNow = if (GoalTuning.goalController != 0f && lastRun >= GoalTuning.goalFrom) TacticalGoal.fromTuning() else null
         shields(engine)
         move(engine)
         vent(engine)
+        goalNow?.let { fireHolds(it) }
+    }
+
+    /**
+     * The goal it flies this frame (the goal controller, #3, docs/oracle-design.md §4.10; GoalTuning.goalController:
+     * the parity test's goal); null: CAT's steering, CAT's shield rule, everything fires.
+     */
+    private var goalNow: TacticalGoal? = null
+    /** Game time the goal's facing is chosen again (between: held as an offset from the target's bearing). */
+    private var goalFaceAt = -1f
+
+    /**
+     * The goal's fire discipline ([FireHold], §4.3): each held weapon starts no shot this frame. The flag is read and
+     * cleared by the weapon's own advance, which runs after the ship AIs in the frame (CombatEngine: "Advancing entity
+     * AI", then "Advancing entities", Ship.advance, WeaponGroup.advanceAuto, beam / projectile weapon advance; RC4
+     * translation of obfuscated code), so setting it here holds this frame's fire whatever autofire or the ship AI
+     * chose. Vanilla's own use: LidarArrayStats (api/impl/combat). PD weapons and those that use no flux keep firing.
+     */
+    private fun fireHolds(goal: TacticalGoal) {
+        if (goal.fire == TacticalGoal.FIRE_ALL || !ship.isAlive || ship.isHulk) return
+        for (w in ship.allWeapons) {
+            if (w.isDecorative || w.slot.isDecorative || w.slot.isSystemSlot || w.type == WeaponAPI.WeaponType.SYSTEM) continue
+            // the capture's PD flag (DamageCapture: PD or PD_ONLY, not PD_ALSO or STRIKE), its spec flux per damage
+            val pd = (w.hasAIHint(WeaponAPI.AIHints.PD) || w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)) &&
+                !w.hasAIHint(WeaponAPI.AIHints.PD_ALSO) && !w.hasAIHint(WeaponAPI.AIHints.STRIKE)
+            val fpd = runCatching { w.spec.derivedStats.fluxPerDam }.getOrNull() ?: -1f
+            if (FireHold.held(goal.fire, pd, w.fluxCostToFire, fpd)) w.setForceNoFireOneFrame(true)
+        }
     }
 
     /**
@@ -269,9 +299,9 @@ class FrameAI(val ship: ShipAPI) {
      * The fire [threatened] sees, by kind (the trace's letters, [traceShield]): `b` a hostile beam on the ship, `m` a
      * hostile missile near (`f` a flare), `s` a shot passing within its radius + [Tuning.threatPad]; [NO_THREAT] none.
      */
-    private fun threatKind(engine: CombatEngineAPI, window: Float): Char {
+    private fun threatKind(engine: CombatEngineAPI, window: Float, pad: Float = Tuning.threatPad): Char {
         val sx = ship.location.x; val sy = ship.location.y
-        val r = ship.collisionRadius + Tuning.threatPad
+        val r = ship.collisionRadius + pad
         for (b in engine.beams) if (b.damageTarget === ship && (b.source?.owner ?: ship.owner) != ship.owner) return 'b'
         for (p in engine.projectiles) {
             if (p.owner == ship.owner || p.owner !in 0..1 || p.isFading || p.didDamage() || p.isExpired) continue
@@ -299,6 +329,7 @@ class FrameAI(val ship: ShipAPI) {
         }
         val view = FrameView.of(engine, now)
         val self = view.index(ship.id) ?: run { sentUseLastFrame = false; return }
+        goalNow?.let { moveGoal(engine, orders, view, self, now, it); return }
         var t = orders.target[ship.id]?.let { view.index(it) } ?: -1
         if (t < 0) t = view.closestEnemy(self)
         if (t < 0) { sentUseLastFrame = false; return }
@@ -350,6 +381,56 @@ class FrameAI(val ship: ShipAPI) {
         ci.intent.stance = if (retreat) org.starficz.combataitweaks.plan.ControlIntent.BACK else org.starficz.combataitweaks.plan.ControlIntent.PRESS
         controller.control(ci, ctlOut)
         out[0] = ctlOut.vx; out[1] = ctlOut.vy; out[2] = ctlOut.heading
+    }
+
+    /**
+     * [move] under a goal ([goalNow]): the goal controller flies it on the frame's view (the same call the sim's CAT
+     * steering makes), at the goal's target (GoalTuning.goalTestTarget: the closest enemy, the sim's default pick, or
+     * the planner's); the goal's band says whether it retreats; the mobility system and pursuit flags as [move] at its
+     * approach range; the facing the goal's (a facing mode), else as [move].
+     */
+    private fun moveGoal(engine: CombatEngineAPI, orders: Orders, view: FrameView, self: Int, now: Float, goal: TacticalGoal) {
+        var t = if (GoalTuning.goalTestTarget != 0f) view.closestEnemy(self) else orders.target[ship.id]?.let { view.index(it) } ?: -1
+        if (t < 0) t = view.closestEnemy(self)
+        if (t < 0) { sentUseLastFrame = false; return }
+        val tgt = view.ships[t]
+        val approach = orders.simShips[ship.id]?.let { org.starficz.combataitweaks.sim.motion.Pursuit.approachDistance(it, tgt.collisionRadius) }
+            ?: orders.range[ship.id] ?: run { sentUseLastFrame = false; return }
+        val retreat = GoalController.retreats(goal.band)
+        val mode = if (retreat) SteerMode.RETREAT else SteerMode.ADVANCE
+        retreatingNow = retreat
+        view.view.retreating[self] = retreat
+        view.view.target[self] = t
+        val ci = ctlIn
+        ci.view = view.view; ci.self = self; ci.range = approach; ci.maxSpeed = ship.maxSpeed; ci.time = now
+        ci.intent.target = t
+        ci.intent.stance = if (retreat) org.starficz.combataitweaks.plan.ControlIntent.BACK else org.starficz.combataitweaks.plan.ControlIntent.PRESS
+        goal.applyTo(ci.intent)
+        ci.approach = approach
+        ci.targetKey = tgt.hashCode()
+        val choose = now >= goalFaceAt
+        if (choose) goalFaceAt = now + STEER_STEPS * DT
+        ci.chooseFacing = choose
+        ci.facingShip = if (goal.face != TacticalGoal.FACE_HOST) facing.goalShip(view, choose) else null
+        GoalController.control(ci, ctlOut)
+        out[0] = ctlOut.vx; out[1] = ctlOut.vy; out[2] = ctlOut.heading
+        ship.shipTarget = tgt
+        Drive.toward(ship, out[0], out[1])
+        val turningForBurn = when {
+            SystemTuning.catMobility >= 2f -> mobilitySearch(engine, orders, view, self, t, tgt, mode, approach, out[0], out[1])
+            SystemTuning.catMobility >= 1f -> { mobility(engine, view, self, t, tgt, mode, approach, out[0], out[1]); false }
+            else -> { sentUseLastFrame = false; false }
+        }
+        if (!turningForBurn) {
+            if (!ctlOut.facing.isNaN()) facing.turnTo(ctlOut.facing)
+            else if (Tuning.catFacing != 0f && !retreat) facing.turn(now, tgt, view)
+        }
+        val dist = kotlin.math.hypot(tgt.location.x - ship.location.x, tgt.location.y - ship.location.y)
+        pursuitFlags(Steer.pursuing(!retreat, dist, view.view.reach[self], tgt.collisionRadius))
+        if (!CatDevHooks.tracing) return
+        traceMove = (if (retreat) "R" else "A") + " goal " + goal.code + " " +
+            "@%s r%.0f d%.0f v%.0f,%.0f".format(tgt.id.take(8), approach, dist, out[0], out[1]) +
+            if (facing.heading.isNaN()) "" else " h%.0f".format(facing.heading)
     }
 
     private var mobKindInit = false
@@ -634,12 +715,14 @@ class FrameAI(val ship: ShipAPI) {
         if (ship.system?.let { it.isOn && !it.specAPI.isShieldAllowed } == true) return
         ship.blockCommandForOneFrame(ShipCommand.TOGGLE_SHIELD_OR_PHASE_CLOAK)
         val now = engine.getTotalElapsedTime(false)
-        val window = CatShield.window(shield.unfoldTime)
+        // the goal's shield posture (the goal controller, §4.4); CAT's rule without one
+        val posture = goalNow?.shield ?: TacticalGoal.SHIELD_DEFAULT
+        val window = CatShield.window(shield.unfoldTime, posture)
         val bleed = bleeding(engine, now)
         // the same tests in the same order as before; the kind of fire only names the raise for the trace
         var why = NO_THREAT
-        val up = !bleed && (CatShield.held(shield.isOn, now - raisedAt) ||
-            threatKind(engine, window).also { why = it } != NO_THREAT ||
+        val up = !bleed && (CatShield.held(shield.isOn, now - raisedAt, posture) ||
+            threatKind(engine, window, CatShield.pad(posture)).also { why = it } != NO_THREAT ||
             predictedFire(engine, window).also { if (it) why = 'p' })
         val tracing = CatDevHooks.tracing
         if (bleed && tracing) traceVent += "B"

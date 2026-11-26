@@ -177,6 +177,15 @@ class Volley(
     var phased = false
     /** A hostile missile threatens the ship (V2 :89 `var3`, the collision module's missile danger): PD groups stay on. */
     var missileNear = false
+    /**
+     * Weapons a CAT ship's goal holds this step (the goal controller's fire discipline, [org.starficz.combataitweaks.plan.FireHold];
+     * the game's WeaponAPI.setForceNoFireOneFrame): no shot starts, whatever autofire, the attack module or a forced
+     * volley says; null: none.
+     */
+    var catHold: BooleanArray? = null
+    private var catHoldBuf: BooleanArray? = null
+    /** [catHold]'s reusable mask (one per volley). */
+    fun catHoldMask(): BooleanArray = catHoldBuf ?: BooleanArray(weapons.size).also { catHoldBuf = it }
     private val merged = BooleanArray(weapons.size)
     private val inBurst = BooleanArray(weapons.size)
 
@@ -194,9 +203,10 @@ class Volley(
         val h = hold
         val f = force
         val b = blocked
+        val ch = catHold
         var anyHulk = false
         for (k in weapons.indices) if (hulkBlocked[k]) { anyHulk = true; break }
-        if (h == null && f == null && b == null && !anyHulk) gunnery.stepDirect(i, gate, current, targets, enabled, null, stepSpan)
+        if (h == null && f == null && b == null && ch == null && !anyHulk) gunnery.stepDirect(i, gate, current, targets, enabled, null, stepSpan)
         else {
             val aim = aimAt
             for (k in weapons.indices) {
@@ -208,7 +218,8 @@ class Volley(
                 // every collision class but the *_NO_FF / fighter-only ones checks the line, beams (RAY) included
                 // (private.java:500-529, RC7); the sim used to exempt beams
                 val lineBlocked = (b != null && current[k] >= 0 && b[current[k]] && w.friendlyFire) || hulkBlocked[k]
-                merged[k] = (f != null && f[k] && !lineBlocked) || ((enabled?.get(k) ?: true) && !(h != null && h[k]) && !lineBlocked)
+                merged[k] = !(ch != null && ch[k]) &&
+                    ((f != null && f[k] && !lineBlocked) || ((enabled?.get(k) ?: true) && !(h != null && h[k]) && !lineBlocked))
             }
             gunnery.stepDirect(i, gate, current, targets, merged, f, stepSpan)
         }

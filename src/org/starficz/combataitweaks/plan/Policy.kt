@@ -145,6 +145,11 @@ class CatPolicy(
     val controlLog: ((ControlRecord) -> Unit)? = null,
     /** Seconds since the snapshot the intents are flown before the continuation ([MimicController]'s window). */
     val window: Float = 0f,
+    /**
+     * Each CAT ship's tactical goal ([TacticalGoal], docs/oracle-design.md §4.1-4.4), flown when [controller] flies goals
+     * ([ShipController.flyGoals], [GoalController]); absent: none (the ship flies its stance as CAT's steering).
+     */
+    val goals: Map<String, TacticalGoal> = emptyMap(),
 ) {
     fun retreatAt(id: String): Float = (retreatAt[id] ?: NEVER).let { if (it >= NEVER) it else it - retreatLead }
     fun ventAt(id: String): Float = ventAt[id] ?: NEVER
@@ -156,6 +161,7 @@ class CatPolicy(
     fun holdForecast(id: String): CatShield.Forecast? = holdForecast[id]
     fun ventsNow(id: String): Boolean = id in ventNow
     fun sysOrder(id: String): SysOrder? = sysOrders[id]
+    fun goal(id: String): TacticalGoal? = goals[id]
 
     /**
      * This policy [dt] s later in sim time (a run that didn't start at this policy's snapshot: the offline planning
@@ -178,6 +184,6 @@ class CatPolicy(
             }
         }
         return CatPolicy(sh(retreatAt), sh(ventAt), bleed.mapValues { (_, v) -> if (v > 0f) v + dt else v }, rule, previous,
-            incoming, retreatLead, avoid, replan, holdForecast, ventNow, sysOrders, moved, controller, controlLog, window + dt)
+            incoming, retreatLead, avoid, replan, holdForecast, ventNow, sysOrders, moved, controller, controlLog, window + dt, goals)
     }
 }

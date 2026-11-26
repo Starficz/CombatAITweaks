@@ -16,6 +16,21 @@ class ControlIntent {
     var sys = false
     /** The fleet layer's goal code (plan2 Goal.code; 0: ENGAGE / none). */
     var goal = 0
+    // the tactical goal (#3 [GoalController], [TacticalGoal]; docs/oracle-design.md §4.1-4.4): the defaults are "none", and
+    // the other controllers read none of it
+    /** [TacticalGoal.band]; [TacticalGoal.NONE]: fly [stance] at [ControlInput.range]. */
+    var band = TacticalGoal.NONE
+    var side = TacticalGoal.DIRECT
+    var disengage = TacticalGoal.ALLIES
+    var face = TacticalGoal.FACE_HOST
+    var fire = TacticalGoal.FIRE_ALL
+    var shieldPosture = TacticalGoal.SHIELD_DEFAULT
+
+    /** No goal: the goal fields back to their defaults. */
+    fun clearGoal() {
+        band = TacticalGoal.NONE; side = TacticalGoal.DIRECT; disengage = TacticalGoal.ALLIES; face = TacticalGoal.FACE_HOST; fire = TacticalGoal.FIRE_ALL
+        shieldPosture = TacticalGoal.SHIELD_DEFAULT
+    }
 
     companion object {
         const val PRESS = 0
@@ -43,6 +58,15 @@ class ControlInput {
     var shieldUp = false; var venting = false; var overloaded = false; var sysReady = false
     /** The controllers' scratch (one input per host and thread). */
     val scratch = FloatArray(4)
+    // the goal controller's extra inputs ([GoalController]; the others ignore them)
+    /** Its approach range on the target (centre distance, Pursuit.approachDistance), without any stand-off. */
+    var approach = 0f
+    /** Its CAT facing inputs (weapons, front shield, incoming fire) for the facing modes; null: none. */
+    var facingShip: FacingShip? = null
+    /** The target's stable key for the facing's hysteresis ([FacingShip.forTarget]): the sim's agent index, the game's hash. */
+    var targetKey = -1
+    /** Re-choose the facing now (the steering's cadence); else hold the last choice's offset from the target's bearing. */
+    var chooseFacing = true
 }
 
 /**
@@ -68,10 +92,17 @@ class ControlCommands {
     var system = LEAVE
     /** Fire groups allowed to fire (bit per group; [LEAVE]: autofire as the host runs it). */
     var groups = LEAVE
+    /** A facing the controller owns (degrees; NaN: the host's, vanilla's or catFacing): the host turns the ship to it. */
+    var facing = Float.NaN
+    /** Fire discipline ([TacticalGoal.FIRE_ALL]..: [FireHold] per weapon); [LEAVE]: everything fires as the host runs it. */
+    var fire = LEAVE
+    /** The shield rule's posture ([TacticalGoal.SHIELD_DEFAULT]..: [CatShield]'s posture forms); [LEAVE]: CAT's rule. */
+    var shieldPosture = LEAVE
 
     fun reset() {
         vx = Float.NaN; vy = Float.NaN; heading = Float.NaN; thrust = -1; turn = LEAVE; shield = LEAVE
-        shieldFacing = Float.NaN; vent = LEAVE; system = LEAVE; groups = LEAVE
+        shieldFacing = Float.NaN; vent = LEAVE; system = LEAVE; groups = LEAVE; facing = Float.NaN; fire = LEAVE
+        shieldPosture = LEAVE
     }
 
     companion object { const val LEAVE = -2 }
@@ -87,6 +118,8 @@ interface ShipController {
      * vanilla mimic. Only a host that has a vanilla AI to hand the ship to supports it (the sim).
      */
     val hostFlown: Boolean get() = false
+    /** It flies the tactical goal ([ControlIntent]'s goal fields, [GoalController]): the hosts fill them and its inputs. */
+    val flyGoals: Boolean get() = false
     /** Fills [out] (reset first) for [inp]. */
     fun control(inp: ControlInput, out: ControlCommands)
 }
@@ -123,7 +156,7 @@ object MimicController : ShipController {
 
 object Controllers {
     /** Every controller by name (the replay's REPLAY_V4_CTRL). */
-    val all: List<ShipController> = listOf(CatSteerController, MimicController)
+    val all: List<ShipController> = listOf(CatSteerController, MimicController, GoalController)
     fun byName(name: String?): ShipController = all.firstOrNull { it.name == name } ?: CatSteerController
     /** The frame AI's controller: never an offline-only one. */
     fun inGame(c: ShipController): ShipController = if (c.offlineOnly) CatSteerController else c

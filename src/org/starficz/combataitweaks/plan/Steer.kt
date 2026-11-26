@@ -281,6 +281,24 @@ object Steer {
     }
 
     /**
+     * The desired velocity for ship [self] toward the goal point ([gx], [gy]) into [out] (vx, vy, facing at ([faceX],
+     * [faceY]) in degrees): [velocity]'s candidate scoring (collisions, lines of fire, lanes, a retreating ally's path)
+     * and its slow-down near the goal, for a goal the caller chose (the goal controller's orbit, [GoalController.orbit]).
+     */
+    fun toward(v: SteerView, self: Int, gx: Float, gy: Float, faceX: Float, faceY: Float, maxSpeed: Float, out: FloatArray) {
+        val sx = v.x[self]; val sy = v.y[self]
+        val pick = FloatArray(4)
+        best(v, self, gx, gy, false, maxSpeed, pick)
+        var bvx = pick[0]; var bvy = pick[1]
+        val gdx = gx - sx; val gdy = gy - sy
+        val gd = sqrt(gdx * gdx + gdy * gdy)
+        val bs = sqrt(bvx * bvx + bvy * bvy)
+        if (pick[3] >= -gd - 1f && bs > gd && bs > 1f) { bvx *= gd / bs; bvy *= gd / bs }
+        out[0] = bvx; out[1] = bvy
+        out[2] = Math.toDegrees(atan2((faceY - sy).toDouble(), (faceX - sx).toDouble())).toFloat()
+    }
+
+    /**
      * The best candidate toward goal (gx, gy) into [out]: its vx, vy, score, and standing still's score. Candidates:
      * standing still, then each heading at full and half speed. [Tuning.steerInterp] 1 (2026-11-20) refines a moving
      * best between the samples: a parabola through its heading's and its two neighbours' scores (same speed) gives a

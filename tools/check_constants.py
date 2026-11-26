@@ -29,6 +29,9 @@ ALLOWED = {
     "Controller.kt": {"PRESS": "stance code", "HOLD": "stance code", "BACK": "stance code",
                       "LEAVE": "the 'host decides' sentinel"},
     "Fleet.kt": {"ENGAGE": "goal code", "HUNT": "goal code"},
+    "Goal.kt": {n: "goal channel code (the oracle's action space, docs/oracle-design.md 4.1-4.4)" for n in (
+        "NONE", "APPROACH", "MID", "EDGE", "OUT", "DIRECT", "L45", "R45", "L90", "R90", "REAR", "ALLIES",
+        "AWAY", "FACE_HOST", "NOSE", "SHIELD", "BROAD_L", "BROAD_R", "FIRE_ALL", "FIRE_HOLD_FLUX", "FIRE_HOLD", "SHIELD_DEFAULT", "SHIELD_AGGRESSIVE", "SHIELD_CONSERVATIVE")},
     "CatShield.kt": {"INCOMING_BIN": "the orders' forecast bin (data layout) the sim mirrors"},
     "Planner.kt": {"INCOMING_BIN": "the orders' forecast bin (data layout)",
                    "INCOMING_SECONDS": "the orders' forecast length (data layout)",
