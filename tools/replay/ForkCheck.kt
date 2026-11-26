@@ -114,3 +114,56 @@ class PlanCheck : Model {
             tot[0], tot[1], tot[2], tot[3], tot[4], tot[5]))
     }
 }
+
+/**
+ * The fork's and the sim's cost (model "fork-bench", one thread's CPU): on every REPLAY_FORK_EVERY-th snapshot, after a
+ * warm-up, REPLAY_BENCH_N (10) each of: a 10 s sim of the snapshot with CAT steering (the default policy), a fork of
+ * that sim at 5 s, a planning fork of a 600 s world at its step 0 and run 10 s, and a fork of the world after 100 s.
+ */
+class ForkBench : Model {
+    override val name = "fork-bench"
+    private val every = System.getenv("REPLAY_FORK_EVERY")?.toIntOrNull() ?: 8
+    private val reps = System.getenv("REPLAY_BENCH_N")?.toIntOrNull() ?: 10
+    private var n = 0
+    private val tm = java.lang.management.ManagementFactory.getThreadMXBean()
+    private val acc = HashMap<String, ArrayList<Double>>()
+
+    private fun cpu(name: String, f: () -> Unit) {
+        // wall time of this thread's work (Windows' thread CPU clock ticks in 15.6 ms); the CPU's total in the report
+        val c0 = tm.currentThreadCpuTime; val t0 = System.nanoTime(); f()
+        acc.getOrPut(name) { ArrayList() } += (System.nanoTime() - t0) / 1e6
+        acc.getOrPut("cpu:$name") { ArrayList() } += (tm.currentThreadCpuTime - c0) / 1e6
+    }
+
+    override fun run(s: Snapshot): Map<String, ShipForecast> {
+        if (n++ % every != 0) return emptyMap()
+        val diag = org.starficz.combataitweaks.sim.SimDebug.diagnostics
+        org.starficz.combataitweaks.sim.SimDebug.diagnostics = false
+        try {
+            val world = SimFork.start(org.starficz.combataitweaks.oracle.Battle.worldSnapshot(s, 12000, s.cat, dropParked = true), VanillaSimParams(), CatPolicy())
+            SimFork.shared(world.sim.snap)
+            for (warm in 0..1) for (r in 0 until reps) {
+                val tag = if (warm == 0) "warm-" else ""
+                cpu("${tag}sim10") { org.starficz.combataitweaks.sim.VanillaSim(s, VanillaSimParams(), catPolicy = CatPolicy()).run() }
+                val a = SimFork.start(s); a.stepTo(100)
+                cpu("${tag}fork@5s") { SimFork.fork(a) }
+                cpu("${tag}planfork+10s@0") { org.starficz.combataitweaks.oracle.PlanFork.start(world, CatPolicy(), 1).results(200) }
+            }
+            world.stepTo(2000)
+            for (r in 0 until reps) {
+                cpu("worldfork@100s") { SimFork.fork(world) }
+                cpu("planfork+10s@100s") { org.starficz.combataitweaks.oracle.PlanFork.start(world, CatPolicy(), 1).results(200) }
+            }
+            System.err.println("forkbench %.2f: ships %d, fork objects %d".format(s.time, s.ships.size, SimFork.lastCopied.get()))
+        } finally { org.starficz.combataitweaks.sim.SimDebug.diagnostics = diag }
+        return emptyMap()
+    }
+
+    fun report() {
+        for ((k, v) in acc.toSortedMap()) if (!k.contains("warm") && !k.startsWith("cpu:")) {
+            val s = v.sorted()
+            System.err.println("fork-bench %s: n %d, ms mean %.1f p50 %.1f p90 %.1f (thread CPU mean %.1f)".format(k, s.size, s.average(), s[s.size / 2],
+                s[(s.size * 9) / 10], acc["cpu:$k"]!!.average()))
+        }
+    }
+}

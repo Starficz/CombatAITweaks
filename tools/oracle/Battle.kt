@@ -32,13 +32,16 @@ import org.starficz.combataitweaks.sim.model.Snapshot
 import org.starficz.combataitweaks.sim.motion.Pursuit
 
 internal object Battle {
+    /** Beyond this on both axes a ship is the harness's parked placeholder (as the replay's PARKED). */
+    const val PARKED = 8500f
+
     class Config(
         val arm: String,
         /** Seconds between decisions (and the v4 orders' re-publication). */
         val every: Float = 0.5f,
         /** Seconds from a decision's state to its intents taking effect. */
         val latency: Float = 0f,
-        /** The battle's end in game time (the tuning harness: 600 s). */
+        /** The battle's length cap in seconds from its start (the tuning harness: 600 s). */
         val maxTime: Float = 600f,
         val salt: Int = 0,
         /** The side the decision maker flies (owner); -1: CAT's ships' side, else 0. */
@@ -53,20 +56,23 @@ internal object Battle {
 
     class Summary(val time: Float, val winner: String, val own: SideEnd, val enemy: SideEnd, val decisions: Int,
                   val backShare: Float, val backBins: List<Pair<Int, Float>>, val cpuS: Double) {
+        var wallS = 0.0
         fun line(tag: String) = ("BATTLE %s time=%.0f winner=%s own=%d ships lost=%d ships hull=%.3f armor=%.3f enemy=%d ships lost=%d ships " +
-            "hull=%.3f armor=%.3f decisions=%d back=%.3f cpu=%.0fs").format(tag, time, winner, own.ships, own.lost, own.hull, own.armor,
-            enemy.ships, enemy.lost, enemy.hull, enemy.armor, decisions, backShare, cpuS)
+            "hull=%.3f armor=%.3f decisions=%d back=%.3f maincpu=%.0fs wall=%.0fs").format(tag, time, winner, own.ships, own.lost, own.hull, own.armor,
+            enemy.ships, enemy.lost, enemy.hull, enemy.armor, decisions, backShare, cpuS, wallS)
     }
 
     /** The battle from [snap0] under [cfg]; per-decision lines to [log] ("d time ship code back"). */
     fun run(snap0: Snapshot, cfg: Config, log: PrintWriter?): Summary {
         val cpu0 = java.lang.management.ManagementFactory.getThreadMXBean().currentThreadCpuTime
-        val steps = max(1, ((cfg.maxTime - snap0.time) / DT).roundToInt())
+        val wall0 = System.nanoTime()
+        val steps = max(1, (cfg.maxTime / DT).roundToInt())
         val v4 = cfg.arm == "v4"
         require(v4 || cfg.arm == "mimic") { "battle arm ${cfg.arm}: mimic or v4" }
         val side = if (cfg.side >= 0) cfg.side else snap0.ships.firstOrNull { it.id in snap0.cat }?.owner ?: 0
         // the world: the whole battle's steps; the mimic arm's ships all vanilla's
-        val worldSnap = worldSnapshot(snap0, steps, if (v4) snap0.cat else emptySet())
+        // the tuning harness's parked placeholder ships (one per side at the map's corner, never in the fight) left out
+        val worldSnap = worldSnapshot(snap0, steps, if (v4) snap0.cat else emptySet(), dropParked = true)
         val world = SimFork.start(worldSnap, VanillaSimParams(rollSalt = cfg.salt), CatPolicy())
         val sim = world.sim
         SimFork.shared(worldSnap)
@@ -100,8 +106,8 @@ internal object Battle {
                         backNow.clear()
                         for ((id, o) in lo.ships) {
                             backNow[id] = o.back
-                            log?.println("d %.2f %s %s %d %.2f".format(snap0.time + i * DT, id.take(8), o.intent.code(), if (o.back) 1 else 0,
-                                snap0.time + decStep * DT))
+                            log?.println("d %.2f %s %s %d %.2f".format(i * DT, id.take(8), o.intent.code(), if (o.back) 1 else 0,
+                                decStep * DT))
                         }
                     }
                 }
@@ -120,8 +126,8 @@ internal object Battle {
                 // the v4 arm: the published back-off; the mimic: vanilla's own (BACKING_OFF)
                 val back = if (v4) backNow[a.id] ?: continue else a.backingOff
                 shipN++; if (back) backN++
-                bins.getOrPut(((snap0.time + i * DT) / 30f).toInt() * 30) { IntArray(2) }.let { it[0]++; if (back) it[1]++ }
-                if (!v4) log?.println("d %.2f %s mimic %d".format(snap0.time + i * DT, a.id.take(8), if (back) 1 else 0))
+                bins.getOrPut(((i * DT) / 30f).toInt() * 30) { IntArray(2) }.let { it[0]++; if (back) it[1]++ }
+                if (!v4) log?.println("d %.2f %s mimic %d".format(i * DT, a.id.take(8), if (back) 1 else 0))
             }
             world.stepTo(i + 1)
         }
@@ -130,12 +136,15 @@ internal object Battle {
         val winner = when (loser) { null -> "none"; side -> "enemy"; else -> "player" }
         val res = world.results()
         val cpu = (java.lang.management.ManagementFactory.getThreadMXBean().currentThreadCpuTime - cpu0) / 1e9
-        return Summary(snap0.time + endStep * DT, winner, sideEnd(sim, res, side), sideEnd(sim, res, 1 - side), decisions,
+        return Summary(endStep * DT, winner, sideEnd(sim, res, side, endStep - 1), sideEnd(sim, res, 1 - side, endStep - 1), decisions,
             if (shipN > 0) backN.toFloat() / shipN else 0f, bins.map { (t, c) -> t to c[1].toFloat() / max(1, c[0]) }, cpu)
+            .also { it.wallS = (System.nanoTime() - wall0) / 1e9 }
     }
 
     /** [snap0] with [steps] steps and [cat] as CAT's ships (the world's snapshot). */
-    fun worldSnapshot(snap0: Snapshot, steps: Int, cat: Set<String>) = Snapshot(snap0.time, snap0.ships, SimParams(steps),
+    fun worldSnapshot(snap0: Snapshot, steps: Int, cat: Set<String>, dropParked: Boolean = false) = Snapshot(snap0.time,
+        if (!dropParked) snap0.ships else snap0.ships.filter { s -> !(kotlin.math.abs(s.x) > PARKED && kotlin.math.abs(s.y) > PARKED) },
+        SimParams(steps),
         snap0.targetingRadius, snap0.ownTargetRadius, snap0.inputs, cat, snap0.extraDefenses, snap0.extraPointDefense,
         snap0.settings, snap0.vanilla, snap0.mapHalfW, snap0.mapHalfH, snap0.obstacles, snap0.avoid0, snap0.avoid1,
         snap0.aitSettings, snap0.objectives)
@@ -146,13 +155,13 @@ internal object Battle {
         return null
     }
 
-    private fun sideEnd(sim: VanillaSim, r: Map<String, VanillaSim.Result>, owner: Int): SideEnd {
+    private fun sideEnd(sim: VanillaSim, r: Map<String, VanillaSim.Result>, owner: Int, last: Int): SideEnd {
         val ships = sim.agents.filter { it.owner == owner }
         var hull0 = 0f; var hullL = 0f; var arm0 = 0f; var armL = 0f
         for (a in ships) {
             val d = a.def ?: continue
             val o = r[a.id]?.outcome ?: continue
-            val e = o.steps - 1
+            val e = last
             hull0 += d.hull; hullL += o.hullLost[e].coerceIn(0f, d.hull)
             d.armor?.let { arm -> val s = arm.cells.sum(); arm0 += s; armL += o.armorHpLost[e].coerceIn(0f, s) }
         }

@@ -40,7 +40,8 @@ internal class Tgt(@JvmField var agent: Agent?, @JvmField var fighter: Fighter?,
     fun down(): Boolean = agent?.down() ?: false
     fun disabled(ovl: Float, vent: Float): Boolean = agent?.disabled(ovl, vent) ?: false
     fun threatRange(): Float = agent?.threatRange() ?: sim.fighterReach(viewer, fighter!!.index)
-    val shooter get() = agent?.shooter ?: sim.inputs.shooterById[fighter!!.ship.id]
+    // (an unarmed ship has no shooter: before 2026-11-25 this fell through to the fighter's and threw, a crash only)
+    val shooter get() = agent.let { if (it != null) it.shooter else sim.inputs.shooterById[fighter!!.ship.id] }
 }
 
 /** [a]'s maneuver target now (a ship or a fighter), or null. Reuses [Agent.tgtView] (zero allocation). */

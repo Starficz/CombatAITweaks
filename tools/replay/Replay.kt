@@ -1487,7 +1487,7 @@ class V4State : Model {
 }
 
 /** The v4 models (appended to main's list). */
-fun v4Models(): List<Model> = listOf(V4Model("v4", true), V4Model("v4-cold", false), V4Measure(), V4State(), V4LiveCheck(), ForkCheck(), PlanCheck())
+fun v4Models(): List<Model> = listOf(V4Model("v4", true), V4Model("v4-cold", false), V4Measure(), V4State(), V4LiveCheck(), ForkCheck(), PlanCheck(), ForkBench())
 // ======================================================================== end v4 (plan2)
 
 val HORIZONS = floatArrayOf(2.5f, 5f, 7.5f, 10f, 15f, 20f)
@@ -1840,6 +1840,7 @@ fun main(args: Array<String>) {
     for (m in models) if (m is V4LiveCheck) m.report()
     for (m in models) if (m is ForkCheck) m.report()
     for (m in models) if (m is PlanCheck) m.report()
+    for (m in models) if (m is ForkBench) m.report()
     budget.print()
     for (m in models) if (m is ClusterSizes) m.report()
     if (closing.isNotEmpty()) {
