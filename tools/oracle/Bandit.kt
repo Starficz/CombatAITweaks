@@ -16,9 +16,9 @@ class BanditConfig(
     val k0: Int = 2,
     val widen: Float = 0.5f,
     /** Salts two arms must share before the race may drop one (§5.3). */
-    val minSalts: Int = 4,
+    val minSalts: Int = 8,
     /** The race's one-sided bound in standard errors. */
-    val z: Float = 2f,
+    val z: Float = 3f,
     /** The upper-confidence bonus's weight (ties within a salt only). */
     val ucb: Float = 1f,
 )

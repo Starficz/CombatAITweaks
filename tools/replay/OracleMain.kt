@@ -43,7 +43,7 @@ import org.starficz.combataitweaks.sim.model.Snapshot
  *   REPLAY_ORACLE_OUT);
  * - bench: sim costs at the first study state (stderr).
  * Search knobs: REPLAY_ORACLE_SIMS (2000), _WAVE (16), _DEPTH (3), _INTERVAL (1.5), _HORIZON (10), _GROUPS
- * ("st,tg,fx,sy"), _K0 (2), _WIDEN (0.5), _MINSALTS (4), _Z (2), _UCB (1), _TARGETS (6); REPLAY_ORACLE_ASCAT=<owner>:
+ * ("st,tg,fx,sy"), _K0 (2), _WIDEN (0.5), _MINSALTS (8), _Z (3), _UCB (1), _TARGETS (6); REPLAY_ORACLE_ASCAT=<owner>:
  * a vanilla-vs-vanilla capture with that side as CAT's (default 0 when the capture has no CAT ships); REPLAY_WORKERS:
  * threads; REPLAY_V4_TERMINAL: the terminal model (default the shipped one; "none": no terminal value).
  */
@@ -76,7 +76,7 @@ internal fun oracleConfig(): OracleConfig {
     fun i(k: String, d: Int) = System.getenv("REPLAY_ORACLE_$k")?.toIntOrNull() ?: d
     OracleSpace.maxTargets = i("TARGETS", 6)
     return OracleConfig(i("DEPTH", 3), f("INTERVAL", 1.5f), f("HORIZON", 10f), i("SIMS", 2000), i("WAVE", 16),
-        BanditConfig(i("K0", 2), f("WIDEN", 0.5f), i("MINSALTS", 4), f("Z", 2f), f("UCB", 1f)), OGroup.parse(System.getenv("REPLAY_ORACLE_GROUPS")))
+        BanditConfig(i("K0", 2), f("WIDEN", 0.5f), i("MINSALTS", 8), f("Z", 3f), f("UCB", 1f)), OGroup.parse(System.getenv("REPLAY_ORACLE_GROUPS")))
 }
 
 internal fun oracleTerminal(): TerminalModel? {
@@ -131,7 +131,9 @@ private fun study(oracle: Oracle, cfg: OracleConfig, snaps: List<Snapshot>, tag:
         val root = SnapRoot(s, cfg.h)
         val a = oracle.decide(root, 10_000, budgets)
         val b = oracle.decide(root, 20_000, budgets)
-        w?.let { x -> for (d in a) OracleOut.write(x, tag, s.time, "A", d); for (d in b) OracleOut.write(x, tag, s.time, "B", d) }
+        w?.let { x -> for (d in a) OracleOut.write(x, tag, s.time, "A", d); for (d in b) OracleOut.write(x, tag, s.time, "B", d); x.flush() }
+        // REPLAY_ORACLE_ONLY_AB=1: the budget study alone (no self-consistency, no v4, no evaluation)
+        if (System.getenv("REPLAY_ORACLE_ONLY_AB") == "1") { System.err.println("study %s t=%.1f AB wall %.0fs".format(tag, s.time, (System.nanoTime() - t0) / 1e9)); continue }
         // (b) self-consistency: the world flown one interval under A's decision at each self-consistency budget, fresh searches there
         for (sb in scBudgets) {
             val dA = a.firstOrNull { it.sims >= sb } ?: a.last()
