@@ -161,25 +161,32 @@ The oracle will also exploit quirks of the mimic. That's fine where the mimic ma
 ## 6. Continuation and targets
 
 **6.1 Beyond the tree's last decision point** (to the 10 s horizon), by policy iteration:
-- **Iteration 0: the vanilla mimic flies every CAT ship** (`MimicController`, #2, offline), with its exits (vanilla's own back-off, flux and vent logic), but with the target held (6.2).
+- **Iteration 0: the vanilla mimic flies every CAT ship** (`MimicController`, #2, offline), with its exits (vanilla's own back-off, flux and vent logic) and its own target picks (6.2).
   - The labels answer "the best decisions for the next 3-5 s, given competent vanilla-like flying afterwards".
   - bd5 showed vanilla-flown ships did far better than CAT's frozen press: dFleet −1,235 vs −9,170.
 - **Iteration k ≥ 1: the distilled policy k−1 flies every CAT ship,** re-deciding at each decision point.
 - Stop when the policy's closed-loop result (E8) stops improving.
 
-**6.2 Targets are held.**
-- In the tree and the continuation, a ship keeps its chosen target until:
-  - the target dies;
-  - it becomes unreachable (beyond a reach-plus-travel limit for longer than a hold time); or
-  - a decision (tree node or policy) changes it.
-- Today's `MimicController` releases the target to vanilla after the 1 s window: it must be changed to keep it as an ordered target.
-- The unreachable limit and hold time are set from measured target persistence:
-  - vanilla ships in the decision log (`tg` records);
-  - CAT ships in the g1-v4 traces;
-  - how long real ships keep a target and why they change.
-- The same measurement checks that the continuation isn't more stubborn than reality.
+**6.2 Targets: held inside the tree, vanilla's re-pick beyond it.**
+- Measured 2026-11-25 (scratchpad/target-persist/REPORT.md; capture16 / capture16obj decision logs, g1-v4 traces).
+  - Real vanilla ships do not hold a target until it dies or is out of reach.
+  - They re-pick about every 2 s (median 2.03 s, IQR 1.6-2.5) and take the nearest enemy (97 % of picks).
+  - They keep the current target when it's still the nearest (it changes in 1.1 % of those picks).
+  - When a nearer enemy exists, they switch in 43 % of picks.
+  - When the target dies, they re-pick at once.
+  - Holds: median 5.4 s without objectives and 6.7 s with them (p90 28-35 s); frigates 4-6 s, cruisers and capitals 8-10 s.
+  - Change reasons: nearer or more vulnerable enemy 45-58 %, target died 11-21 %, order or maneuver 4-15 %, out of reach only 5-7 %.
+  - No hard reach limit fits (best rule: 30-42 % of drops at 6-24 % precision).
+  - CAT v4 switched about as often, but flip-flopped more (34 % back to the previous target within 10 s, vs 22-24 %).
+- **Inside the tree** (the first 3-5 s): the chosen target is held between decision points and re-chosen at each node. That is how non-nearest choices (focus fire, a vulnerable target) are valued. A target that dies is replaced by the nearest at once, until the next node.
+- **Beyond the tree** (continuation):
+  - Iteration 0: the mimic's own targeting, i.e. the ~2 s nearest re-pick.
+  - Iteration k: the policy's own target choice at each of its decision points.
+  - Holding a target "until dead" there would be far more stubborn than any real ship.
+- `MimicController` keeps the tree's target as an ordered target until the tree's last decision point, then releases it to vanilla. Today it releases after the 1 s window.
+- **Check (part of E5):** the continuation's targeting in sims matches the measured pattern: re-pick interval, nearest share, switch probability and hold durations by size.
 
-**6.3** Every other channel (movement goal, facing, fire, shield posture) is held the same way until the next decision.
+**6.3** Every other channel (movement goal, facing, fire, shield posture) is held between decision points inside the tree. Beyond it, the continuation decides them.
 
 ## 7. Training the tactical policy
 
@@ -278,7 +285,7 @@ Candidate generation can reuse plan2 `Fleet.kt`'s structure (clusters, walls, fr
 |---|---|
 | O0 | Sim fork / export + round-trip test; battle loop; summaries; sim cost measured. E1-E3. |
 | O1 | `GoalController` (#3) in sim and game; parity test. E4. |
-| O2 | Target persistence measured (decision logs, g1-v4); `MimicController` holds targets; tactical oracle (forked tree, racing, decoupled bandits, clusters); budget study; channel ablation. E5. |
+| O2 | Target persistence (measured 2026-11-25, §6.2); `MimicController` holds the tree's target until the tree's last decision point; tactical oracle (forked tree, racing, decoupled bandits, clusters); budget study; channel ablation. E5. |
 | O3 | Oracle closed-loop battles at reduced budget; spot check against real outcomes. E6. |
 | O4 | Round-0 dataset, first fit, offline regret. E7. |
 | O5 | DAgger rounds: the policy plays closed-loop battles; the oracle labels its states (continuation = the policy from iteration 1); retrain. E8 each round. |
