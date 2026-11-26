@@ -41,11 +41,16 @@ internal class OracleConfig(
     val wave: Int = 16,
     val bandit: BanditConfig = BanditConfig(),
     val groups: List<OGroup> = OGroup.parse(null),
+    /**
+     * The search's objective: false, v4's loss-weighted value (§5.6, the default); true, the symmetric team value
+     * (enemies' cost less own cost, REPLAY_ORACLE_VALUE=team). The other is kept as the second label either way.
+     */
+    val team: Boolean = false,
 ) {
     val iv: Int get() = (interval / DT).roundToInt()
     val h: Int get() = (horizon / DT).roundToInt()
     fun describe() = "depth=$depth interval=$interval horizon=$horizon sims=$sims wave=$wave groups=${groups.joinToString(",") { it.key }} " +
-        "k0=${bandit.k0} widen=${bandit.widen} minSalts=${bandit.minSalts} z=${bandit.z} ucb=${bandit.ucb}"
+        "k0=${bandit.k0} widen=${bandit.widen} minSalts=${bandit.minSalts} z=${bandit.z} ucb=${bandit.ucb}" + if (team) " value=team" else ""
 }
 
 /** A run of the root under one salt at the root's step, and its results from the root on ([h] steps). */
@@ -75,11 +80,15 @@ internal class SnapRoot(snap0: Snapshot, horizon: Int) : OracleRoot {
     override fun probe(): VanillaSim.Run = VanillaSim(snap, VanillaSimParams(), catPolicy = MIMIC_POLICY).Run()
 }
 
-/** The battle harness's world now as the root: a planning fork of it per sample ([PlanFork]; the world mimic-flown). */
-internal class WorldRoot(private val world: VanillaSim.Run, override val snap: Snapshot) : OracleRoot {
+/**
+ * The battle harness's world now as the root: a planning fork of it per sample ([PlanFork]; the world mimic-flown);
+ * [prep]: the fork's forecast error under its salt (the harness's noise and bias, ForecastError.kt; null: none).
+ */
+internal class WorldRoot(private val world: VanillaSim.Run, override val snap: Snapshot,
+                         private val prep: ((VanillaSim.Run, Int) -> Unit)? = null) : OracleRoot {
     override val cat: Set<String> = snap.cat
     override fun start(salt: Int): RootRun {
-        val p = PlanFork.start(world, MIMIC_POLICY, salt)
+        val p = PlanFork.start(world, MIMIC_POLICY, salt, prep?.let { f -> { r: VanillaSim.Run -> f(r, salt) } })
         return RootRun(p.run, p.i0) { h -> p.results(h) }
     }
     override fun probe(): VanillaSim.Run = world
@@ -229,7 +238,8 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
             cpu += c
             for (j in 0 until w) for (s in st.ships.indices) {
                 val cl = st.ships[s].cluster
-                val v = vals[j][cl]; val t = vals[j][st.clusters + cl]
+                // the objective first (the race and the decision run on it), the other value as the second label
+                val v = vals[j][if (cfg.team) st.clusters + cl else cl]; val t = vals[j][if (cfg.team) cl else st.clusters + cl]
                 for (g in groups.indices) for (d in 0 until cfg.depth) paths[j][s][g][d]!!.record(arms[j][s][g][d], salt, v, t)
             }
             for (s in st.ships.indices) for (g in groups.indices) trees[s][g].walk { it.race(cfg.bandit) }

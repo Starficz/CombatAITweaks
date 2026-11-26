@@ -125,6 +125,18 @@ private fun treeTests() {
     check(kotlin.math.abs(own.gain + 50.0) < 10.0 && own.salts >= 4, "oracle tree: the paired gain of own on back near -50") {
         "gain ${own.gain} se ${own.gainSe} salts ${own.salts}" }
     check(p.groups[0].nodes.size == 2 && p.groups[0].nodes[1].depth == 1, "oracle tree: the label holds the chosen branch's later node")
+
+    // the team-value objective (REPLAY_ORACLE_VALUE=team): the search runs on the second value; off, on the first
+    val split = { _: OracleRoot, _: OracleState, salt: Int, plan: Array<IntArray> ->
+        val base = 1000.0 * (salt % 5)
+        doubleArrayOf(base + if (plan[0][0] == OCode.PRESS) 40.0 else 0.0, base + if (plan[0][0] == OCode.BACK) 40.0 else 0.0) }
+    val c1 = OracleConfig(depth = 1, sims = 480, wave = 16, bandit = BanditConfig(k0 = 3, minSalts = 4, z = 2f))
+    val net = Oracle(c1, null, null, sampler = split).decide(NoRoot, 7, intArrayOf(480), st).last()
+    val c2 = OracleConfig(depth = 1, sims = 480, wave = 16, bandit = BanditConfig(k0 = 3, minSalts = 4, z = 2f), team = true)
+    val team = Oracle(c2, null, null, sampler = split).decide(NoRoot, 7, intArrayOf(480), st).last()
+    check(net.ships[0].action[0] == OCode.PRESS && team.ships[0].action[0] == OCode.BACK,
+        "oracle objective: the loss-weighted value by default, the team value under the switch") {
+        "net ${net.ships[0].action.toList()} team ${team.ships[0].action.toList()}" }
 }
 
 private fun mimicHoldTests() {

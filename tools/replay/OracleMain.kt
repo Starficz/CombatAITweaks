@@ -45,7 +45,8 @@ import org.starficz.combataitweaks.sim.model.Snapshot
  * Search knobs: REPLAY_ORACLE_SIMS (2000), _WAVE (16), _DEPTH (3), _INTERVAL (1.5), _HORIZON (10), _GROUPS
  * ("st,tg,fx,sy"), _K0 (2), _WIDEN (0.5), _MINSALTS (8), _Z (3), _UCB (1), _TARGETS (6); REPLAY_ORACLE_ASCAT=<owner>:
  * a vanilla-vs-vanilla capture with that side as CAT's (default 0 when the capture has no CAT ships); REPLAY_WORKERS:
- * threads; REPLAY_V4_TERMINAL: the terminal model (default the shipped one; "none": no terminal value).
+ * threads; REPLAY_ORACLE_VALUE=team: the symmetric team value as the search's objective (default v4's loss-weighted
+ * value); REPLAY_V4_TERMINAL: the terminal model (default the shipped one; "none": no terminal value).
  */
 fun oracleMain(args: Array<String>) {
     org.starficz.combataitweaks.sim.SimDebug.diagnostics = false
@@ -76,7 +77,8 @@ internal fun oracleConfig(): OracleConfig {
     fun i(k: String, d: Int) = System.getenv("REPLAY_ORACLE_$k")?.toIntOrNull() ?: d
     OracleSpace.maxTargets = i("TARGETS", 6)
     return OracleConfig(i("DEPTH", 3), f("INTERVAL", 1.5f), f("HORIZON", 10f), i("SIMS", 2000), i("WAVE", 16),
-        BanditConfig(i("K0", 2), f("WIDEN", 0.5f), i("MINSALTS", 8), f("Z", 3f), f("UCB", 1f)), OGroup.parse(System.getenv("REPLAY_ORACLE_GROUPS")))
+        BanditConfig(i("K0", 2), f("WIDEN", 0.5f), i("MINSALTS", 8), f("Z", 3f), f("UCB", 1f)), OGroup.parse(System.getenv("REPLAY_ORACLE_GROUPS")),
+        team = System.getenv("REPLAY_ORACLE_VALUE") == "team")
 }
 
 internal fun oracleTerminal(): TerminalModel? {

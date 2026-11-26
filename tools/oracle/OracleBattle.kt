@@ -26,6 +26,12 @@ internal object OracleBattle {
         val world = SimFork.start(worldSnap, VanillaSimParams(rollSalt = cfg.salt), MIMIC_POLICY)
         val sim = world.sim
         SimFork.shared(worldSnap)
+        // the forecast's own error (Battle's: the world's bias, each planning fork's bias and noise seeded by the world's
+        // salt, the sample's salt and the decision step: every sample of a wave meets the same noise); none by default
+        cfg.bias.toWorld(world)
+        val err = cfg.noise.on || cfg.bias.on
+        val prep: ((org.starficz.combataitweaks.sim.VanillaSim.Run, Int) -> Unit)? = if (!err) null else { r, salt ->
+            cfg.bias.toPlanner(r); cfg.noise.apply(r, (cfg.salt * 7919L + salt) * 1_000_003L + r.next) }
         val every = max(1, (cfg.every / DT).roundToInt())
         val ownIdx = sim.agents.filter { it.owner == side }.map { it.index }
         val backNow = HashMap<Int, Boolean>()
@@ -35,7 +41,7 @@ internal object OracleBattle {
             val i = world.next
             if (i % 20 == 0 && Battle.over(sim) != null) { endStep = i; break }
             if (i % every == 0) {
-                val d = oracle.decide(WorldRoot(world, worldSnap), SALTS).last()
+                val d = oracle.decide(WorldRoot(world, worldSnap, prep), SALTS).last()
                 decisions++; oracleCpu += d.cpuNs; sims += d.sims
                 backNow.clear()
                 for (s in d.ships) {
@@ -62,7 +68,8 @@ internal object OracleBattle {
         return Battle.Summary(endStep * DT, winner, Battle.sideEnd(sim, res, side, endStep - 1), Battle.sideEnd(sim, res, 1 - side, endStep - 1),
             decisions, if (shipN > 0) backN.toFloat() / shipN else 0f, bins.map { (t, c) -> t to c[1].toFloat() / max(1, c[0]) }, cpu).also { s ->
             s.wallS = (System.nanoTime() - wall0) / 1e9
-            s.extra = " oracle: sims=%d cpu=%.0fs %s".format(sims, oracleCpu / 1e9, oracle.cfg.describe())
+            s.extra = " oracle: sims=%d cpu=%.0fs %s%s".format(sims, oracleCpu / 1e9, oracle.cfg.describe(),
+                if (err) " noise[${cfg.noise}] bias[${cfg.bias}]" else "")
         }
     }
 }
