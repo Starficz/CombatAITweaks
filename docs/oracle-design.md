@@ -14,7 +14,7 @@ Find out, offline and with as much compute as it takes, what each CAT ship (and 
 of real battles. Then train cheap policies that reproduce those choices in game.
 
 - The vanilla-mimic sim is the ground truth for "what happens next".
-- The oracle (a pruned tree search on it) is the ground truth for "what is best".
+- The oracle (a pruned tree search on it) is the ground truth for "what is best", at every level: the tactical intents, the fleet's assignments, and the tuning of the rules underneath.
 - The learned policies are compressions of the oracle.
 
 ## 2. Why: what v4 and the ML lane taught us
@@ -265,7 +265,7 @@ Candidate generation can reuse plan2 `Fleet.kt`'s structure (clusters, walls, fr
 | E2 | Harness balanced | Mimic vs mimic mirrors near even (win rate, hull lost per side) |
 | E3 | Harness predicts reality | v4 vs mimic in sim shows the g1-v4 failure (back-off near 40 %, the same seeds lost) |
 | E4 | Controller parity | `GoalController` goals flown in sim and in a hot-reload game from the same state match |
-| E5 | Oracle labels stable | Two disjoint salt sets agree (rank correlation, gap-weighted best-action agreement) at the chosen budget; channel ablation done |
+| E5 | Oracle labels stable and self-consistent | (a) Two disjoint salt sets agree (rank correlation, gap-weighted best-action agreement) at the chosen budget. (b) Self-consistency: the oracle's planned choice at its later tree nodes (t + 1.5, t + 3 s, along the branch taken) matches its fresh decision when the world reaches that time, beyond its noise floor (the same state re-run on other salts). v4 failed this badly: about 1 % planned stance change, 22 % actual 2 s later. (c) Channel ablation done |
 | E6 | Oracle good, and real | Oracle vs mimic in closed-loop sim battles wins clearly; on real captured states its preferences agree in sign with real outcomes more often than v4's |
 | E7 | Policy learns the oracle | Held-out regret vs oracle well below the mimic's and v4's |
 | E8 | Policy plays well | Policy (or policy + small search) vs mimic in closed-loop sim battles close to the oracle's result |
