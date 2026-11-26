@@ -57,6 +57,8 @@ internal object Battle {
         /** The planning draws' noise and the world's bias (ForecastError.kt; none by default: the planner's model is the world). */
         val noise: FcNoise = FcNoise(),
         val bias: FcBias = FcBias(),
+        /** The "oracle" arm's search (tools/oracle Oracle.kt; its decisions every [every] s, each held until the next). */
+        val oracle: Oracle? = null,
     )
 
     /** One side's end state: ships at the start, lost, hull lost share (of the start's hull), armor lost share. */
@@ -76,8 +78,9 @@ internal object Battle {
         val cpu0 = java.lang.management.ManagementFactory.getThreadMXBean().currentThreadCpuTime
         val wall0 = System.nanoTime()
         val steps = max(1, (cfg.maxTime / DT).roundToInt())
+        if (cfg.arm == "oracle") return OracleBattle.run(snap0, cfg, log)
         val v4 = cfg.arm == "v4"
-        require(v4 || cfg.arm == "mimic") { "battle arm ${cfg.arm}: mimic or v4" }
+        require(v4 || cfg.arm == "mimic") { "battle arm ${cfg.arm}: mimic, v4 or oracle" }
         val side = if (cfg.side >= 0) cfg.side else snap0.ships.firstOrNull { it.id in snap0.cat }?.owner ?: 0
         // the world: the whole battle's steps; the mimic arm's ships all vanilla's
         // the tuning harness's parked placeholder ships (one per side at the map's corner, never in the fight) left out
@@ -205,7 +208,7 @@ internal object Battle {
         return null
     }
 
-    private fun sideEnd(sim: VanillaSim, r: Map<String, VanillaSim.Result>, owner: Int, last: Int): SideEnd {
+    internal fun sideEnd(sim: VanillaSim, r: Map<String, VanillaSim.Result>, owner: Int, last: Int): SideEnd {
         val ships = sim.agents.filter { it.owner == owner }
         var hull0 = 0f; var hullL = 0f; var arm0 = 0f; var armL = 0f
         for (a in ships) {
