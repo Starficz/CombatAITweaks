@@ -1,0 +1,297 @@
+# Offline oracle and distilled policy: design (draft 2 for review, 2026-11-25)
+
+Status: proposal. No code yet. Draft 2 adds four things:
+- a pruned tree search as the oracle;
+- target-relative movement goals and new channels instead of stances;
+- targets held through the continuation;
+- a fleet layer.
+
+It builds on the vanilla-mimic sim (vv-sim), v4's plan2 machinery (vv-v4) and the ML lane's tooling (vv-ml).
+
+## 1. Goal
+
+Find out, offline and with as much compute as it takes, what each CAT ship (and the fleet) should do at each point
+of real battles. Then train cheap policies that reproduce those choices in game.
+
+- The vanilla-mimic sim is the ground truth for "what happens next".
+- The oracle (a pruned tree search on it) is the ground truth for "what is best".
+- The learned policies are compressions of the oracle.
+
+## 2. Why: what v4 and the ML lane taught us
+
+1. **v4's continuation was a copy of itself.**
+   - The rollout stand-in imitated v4's own noisy 48-sim, 3-salt decisions (about 42 % of stances flip under other salts) and learned "keep the stance".
+   - Every candidate was valued as a 10 s commitment. The only exit was a late, permanent hull-floor or overload contingency.
+   - The stand-in also re-picked the target after 1 s, so target choices were judged on 1 s of a 10 s run.
+2. **Warm start, a tiny per-ship budget and trouble-first ordering made a ratchet.**
+   - About 14 candidates per decision for 12-16 ships.
+   - Back-offs were rarely re-tested: offline, cold 9.6 % back-off, warm 36-40 %; in game 40 %.
+3. **Every v4 measurement was open-loop and self-referential.**
+   - Decisions on captured v3.5 states, scored against v4's own reference search.
+   - Nothing played v4 forward into the states it creates.
+4. **The ML lane:**
+   - reliable rollout labels (0.995 correlation under fresh salts);
+   - a weak learned Q model (held-out R² 0.13-0.19, no better than the mimic);
+   - a plain short rollout search over random candidates beat the mimic (+790 at +10 s, deaths 0.03 → 0.01-0.02).
+5. **Stances were v3's shortcut,** sized for a small search. Strafing, flanking, kiting and facing were fixed rules, never choices.
+
+**Design rules taken from these:**
+- the oracle is strong by construction;
+- later decisions are searched, not guessed;
+- targets and other choices are held for as long as they would really be held;
+- the action space comes from what the oracle finds valuable, not from v3's vocabulary;
+- everything is evaluated closed-loop over whole battles;
+- labels keep values, not only argmaxes.
+
+## 3. Two levels
+
+| Level | Decides | Cadence | Scored over |
+|---|---|---|---|
+| Tactical (§4-§7) | Each ship's movement goal, facing, fire, shield posture, flux, system, target | 1-1.5 s | A tree of 2-3 decision points (~3-5 s), then a continuation to 10 s, plus terminal value |
+| Fleet (§8) | Which fight, group or goal each ship is assigned to; concentrate, regroup, disengage | ~5 s | Long paired rollouts (30-60 s) or the rest of the battle, flown by the tactical policy |
+
+Tactical comes first: a fleet choice is only as good as the fighting under it, and the fleet's rollouts need a cheap tactical flier.
+
+## 4. Tactical actions
+
+**4.1 Movement: a goal relative to the target, not a stance.**
+- **Range band:**
+  - approach range;
+  - mid (between approach range and gun reach);
+  - the edge of own gun reach;
+  - out of the target's reach (kite or disengage).
+- **Bearing / side:**
+  - straight in;
+  - orbit left or right at ±45°;
+  - orbit left or right at ±90° (strafe or flank);
+  - toward the target's rear arc.
+- **Disengage direction** (only for the out-of-reach band): toward allies, or directly away from the threat.
+- This gives about 26-30 goals per ship. Press, hold, back off, strafe, flank and kite are points in this space.
+- The timing of changes ("press now, pull out at 3 s") comes from the tree's later decision points (§5.2), not from timed variants.
+
+**4.2 Facing:** nose on target, shield toward the main threat, broadside left/right. Broadside only for ships with side-arc weapons.
+
+**4.3 Fire discipline:** fire everything; hold flux-expensive weapons; hold fire to drain flux.
+
+**4.4 Shield posture:** a parameter of the reactive shield rule (CAT's rule as default, a more aggressive and a more conservative setting), not per-frame raises.
+
+**4.5 Flux:** normal, bleed, vent (as now).
+
+**4.6 System:** use or hold (CAT-controlled mobility systems; others stay with their AI).
+
+**4.7 Target:**
+- Candidates are every enemy within reach plus a short travel window, capped at about 6: nearest first, then by threat and vulnerability.
+- No longer the 4 rule picks.
+- **Targets are held** (§6.2).
+
+**4.8 What stays a rule:** anything faster than a decision:
+- per-shot shield raises;
+- dodging and collision avoidance;
+- aiming;
+- point defense;
+- the low-level engine commands.
+
+The oracle chooses their parameters (4.3, 4.4), not their frames.
+
+**4.9 Channel ablation decides the final action set.**
+- On a sample of states, run the oracle with each channel fixed (CAT's or vanilla's current rule) and with it free; compare the value.
+- Channels that add nothing are dropped.
+- Pairs that couple (movement × facing, flux × shield posture) are searched jointly if the ablation shows their joint choice beats the separate ones.
+
+**4.10 The controller has to fly all of it, identically in sim and game.**
+- A new controller (#3 `GoalController`) behind the existing seam (`plan/Controller.kt`).
+- In: target, range band, bearing or side, disengage direction, facing mode, fire discipline, shield posture.
+- Out: the same commands as today.
+- New abilities:
+  - flying to a bearing and range relative to the target (today: range only);
+  - facing modes;
+  - weapon holds;
+  - a shield-rule parameter.
+- **Parity test:** the same goal flown in the sim and in a hot-reload game from the same state gives matching paths, as the CAT-steering parity check did.
+- Whether the game side can hold individual weapon groups cleanly has to be checked before 4.3 is in.
+
+## 5. The tactical oracle (search)
+
+**5.1 Not minimax.** The enemy is a fixed, known policy (the vanilla mimic), so this is planning in a stochastic simulator, not adversarial search. Alpha-beta doesn't apply.
+
+The oracle will also exploit quirks of the mimic. That's fine where the mimic matches vanilla, and the reason for the E6 spot check against real outcomes.
+
+**5.2 A forked tree over decision points.**
+- From a state, the search branches at decision points t = 0, 1.5, 3 s (depth 2-3, set by the budget study).
+- Sims share their common prefix: a running sim is forked at each decision point rather than re-run from the snapshot. This needs the sim fork / state export (§9).
+- After the last decision point, the continuation (§6) flies to 10 s, and the terminal value scores the end state.
+- So "press now, then pull out at 1.5 or 3 s" is a pair of real decisions inside the tree.
+- **Search:**
+  - MCTS with progressive widening: the action set at each node widens in prior order (§5.5) as visits grow;
+  - nodes are open-loop over the salts: each visit samples a salt;
+  - sibling comparisons use the same salts (common random numbers).
+
+**5.3 Racing over salts at every node.**
+- Every candidate first runs on 2-4 salts.
+- Candidates whose paired gain over the node's best is clearly negative (a one-sided bound) are dropped.
+- Survivors get more salts, repeated (successive halving).
+- Most alternatives are clear losers after a few salts; only near-ties get 16-32.
+- This replaces v4's fixed 3-salt acceptance rule.
+
+**5.4 Splitting across ships.**
+- Ships in separate engagement clusters don't interact within the horizon: each cluster is searched on its own (v4's cluster rule).
+- Within a cluster, each ship keeps its own bandit at each node over its own actions, and joint actions are sampled from them ("decoupled UCT", as in simultaneous-move games).
+- No joint enumeration, and coordinated moves (two ships swapping targets, both flanking) can still be found, unlike one-at-a-time coordinate ascent.
+- Coupled channels (4.9) form one bandit.
+
+**5.5 Priors and ordering.**
+- Round 0: a hand order (current target and nearest first; movement goals near the ship's current motion first).
+- From round 1: the distilled policy ranks the candidates (AlphaZero loop), so each round's oracle gets cheaper and stronger.
+
+**5.6 Value of one run.**
+- Same as v4 by default: per CAT ship `Judge.net` (dealt minus own cost: armor cheap, hull 4× ramping up, death 3× worth), summed over the cluster.
+- Plus the learned terminal value at 10 s.
+- The symmetric team value (enemy cost minus own cost) is logged as a second label (Q1).
+
+**5.7 Output per (state, ship):**
+- the oracle's final joint action;
+- per explored action: its paired mean value, standard error, visit count and depth.
+
+**5.8 Cost (to be measured in O0/O1).**
+- A 10 s sim with CAT steering is roughly 20 ms of CPU on Java 28. Forked tree sims are shorter because prefixes are shared.
+- Assumed budget: 5,000-10,000 sims per fleet decision with racing, about 2-4 CPU-min.
+- A battle at one decision per 2 s over ~400 s: 200 decisions ≈ 7-13 CPU-h ≈ 30-50 min on 16 cores. Six seeds: about 3-5 h per data round.
+- The budget study sets the real number.
+
+## 6. Continuation and targets
+
+**6.1 Beyond the tree's last decision point** (to the 10 s horizon), by policy iteration:
+- **Iteration 0: the vanilla mimic flies every CAT ship** (`MimicController`, #2, offline), with its exits (vanilla's own back-off, flux and vent logic), but with the target held (6.2).
+  - The labels answer "the best decisions for the next 3-5 s, given competent vanilla-like flying afterwards".
+  - bd5 showed vanilla-flown ships did far better than CAT's frozen press: dFleet −1,235 vs −9,170.
+- **Iteration k ≥ 1: the distilled policy k−1 flies every CAT ship,** re-deciding at each decision point.
+- Stop when the policy's closed-loop result (E8) stops improving.
+
+**6.2 Targets are held.**
+- In the tree and the continuation, a ship keeps its chosen target until:
+  - the target dies;
+  - it becomes unreachable (beyond a reach-plus-travel limit for longer than a hold time); or
+  - a decision (tree node or policy) changes it.
+- Today's `MimicController` releases the target to vanilla after the 1 s window: it must be changed to keep it as an ordered target.
+- The unreachable limit and hold time are set from measured target persistence:
+  - vanilla ships in the decision log (`tg` records);
+  - CAT ships in the g1-v4 traces;
+  - how long real ships keep a target and why they change.
+- The same measurement checks that the continuation isn't more stubborn than reality.
+
+**6.3** Every other channel (movement goal, facing, fire, shield posture) is held the same way until the next decision.
+
+## 7. Training the tactical policy
+
+**7.1 States.**
+- Round 0: captured states from past battles: the 6 mirror seeds of the vanilla-vs-vanilla captures (capture16obj, all new fields) with the player side treated as CAT, plus g1-v4.
+- Later rounds: states visited by the learned policy in closed-loop battles (DAgger, §9).
+
+**7.2 Targets.**
+- Per ship, per explored action: the oracle's paired value relative to the ship's best action (an advantage, ≤ 0), weighted by its confidence (visits, standard error).
+- Trained as advantage regression (LightGBM as in the ML lane: wide state features, action × state crosses).
+- The policy is the argmax, so near-ties stay near-ties and large gaps dominate the loss.
+- One head per channel; the coupled pairs (4.9) are one head.
+
+**7.3 Features.**
+- The ML lane's wide extractor (`ml/Features.kt`: own ship, target and nearest enemies and allies, incoming-damage scan by sector and time, missiles), adapted to intent level.
+- Plus: the cluster's balance (own vs enemy worth, dps and flux in reach), time in current goal, target persistence.
+
+**7.4 Metrics on held-out seeds** (group CV by seed):
+- regret against the oracle (the oracle's value of its best action minus its value of the policy's choice);
+- gap-weighted agreement;
+- R².
+- Regret is what counts.
+
+**7.5 Fallback if regret stays high:** the policy proposes the top 3-4 actions per channel, and a small in-game search (racing over a few salts, no tree) picks among them, with the policy as continuation. That's the AlphaZero shape: a learned prior plus a small search.
+
+## 8. Fleet level
+
+**8.1 Actions per ship:**
+- stay in its current cluster;
+- join cluster j (reinforce);
+- engage enemy group g;
+- regroup toward allies or a point;
+- disengage to the map edge;
+- an objective o, if objectives are on.
+
+Candidate generation can reuse plan2 `Fleet.kt`'s structure (clusters, walls, freeing and reassigning ships). Decided every ~5 s.
+
+**8.2 Value:**
+- the user's pooling design: allies' dealt damage pooled per cluster and returned once;
+- fleet value = enemy cost minus own cost with that attribution, under the agreed loss weighting.
+
+**8.3 Search:**
+- racing over assignments (few, slow actions), coordinate ascent over ships and groups, CRN;
+- scored by long paired rollouts (30-60 s) or the rest of the battle, with the distilled tactical policy flying every ship and the mimic the enemies.
+- Paired comparisons cancel most long-run sim drift.
+
+**8.4 Distillation:** same as 7.2, a fleet policy over assignments.
+
+**8.5 Order:** after the tactical policy exists (it's the cheap flier the fleet rollouts need). Until then, CAT's current safe-retarget and divert rules stay.
+
+## 9. The closed-loop battle harness and the sim fork (needed before anything else)
+
+**9.1 Sim fork / state export.**
+- A running VanillaSim must be forkable at any step (a deep copy), or exportable to a `Snapshot`, including the mimic's hidden state (maneuver, strafe, statistics histories, flags, collision avoidance and the rest) in the capture's fields.
+- **Proof test:** fork (or export + reload) and continue gives bit-identical results to running on.
+- The fork serves both the oracle's tree (5.2) and the battle loop.
+
+**9.2 Battle loop in `tools/replay`.**
+- Start from a captured battle-start snapshot.
+- Every decision interval, a decision maker (mimic, v4, oracle, policy, policy + small search; fleet policy on top) sets the CAT ships' intents from the current sim state.
+- Run on with vanilla-mimic enemies, up to 600 s or until one side is gone.
+- Per-decision logs; an end-of-battle summary in the same format as the real games (`results.txt` / battle_stats).
+
+**9.3 Arms on the 6 mirror seeds:**
+- mimic vs mimic (the sim's mirror balance);
+- v4 (cd71cb0 config) vs mimic;
+- later the oracle and the policies.
+
+**First check:** does v4 vs mimic in the sim reproduce the real g1-v4 result (about 40 % back-off, losses on seeds 1/5/8)?
+
+## 10. Evaluation ladder
+
+| Step | Question | Pass when |
+|---|---|---|
+| E1 | Fork sound | Fork / export round-trip bit-identical |
+| E2 | Harness balanced | Mimic vs mimic mirrors near even (win rate, hull lost per side) |
+| E3 | Harness predicts reality | v4 vs mimic in sim shows the g1-v4 failure (back-off near 40 %, the same seeds lost) |
+| E4 | Controller parity | `GoalController` goals flown in sim and in a hot-reload game from the same state match |
+| E5 | Oracle labels stable | Two disjoint salt sets agree (rank correlation, gap-weighted best-action agreement) at the chosen budget; channel ablation done |
+| E6 | Oracle good, and real | Oracle vs mimic in closed-loop sim battles wins clearly; on real captured states its preferences agree in sign with real outcomes more often than v4's |
+| E7 | Policy learns the oracle | Held-out regret vs oracle well below the mimic's and v4's |
+| E8 | Policy plays well | Policy (or policy + small search) vs mimic in closed-loop sim battles close to the oracle's result |
+| E9 | Fleet layer helps | Fleet policy + tactical policy beats the tactical policy alone in closed-loop sim battles |
+| E10 | Real games | Only after E8 (E9 for the fleet layer): CAT vs vanilla, mirror seeds |
+
+## 11. In the game
+
+- The tactical policy runs per ship on the planner thread from each snapshot: features plus LightGBM, about 0.4 ms per ship-decision (ML lane). The whole fleet re-decides every snapshot, without v4's 1-4.5 s decision latency.
+- The fleet policy runs every ~5 s.
+- The optional small search uses the plan2 machinery with the policy as continuation and prior.
+- v3.5's in-game safety nets are restored for the new path: the vent test (`ventOk`), unsaveable and overload times. v4 published them empty.
+
+## 12. Milestones
+
+| Step | Content |
+|---|---|
+| O0 | Sim fork / export + round-trip test; battle loop; summaries; sim cost measured. E1-E3. |
+| O1 | `GoalController` (#3) in sim and game; parity test. E4. |
+| O2 | Target persistence measured (decision logs, g1-v4); `MimicController` holds targets; tactical oracle (forked tree, racing, decoupled bandits, clusters); budget study; channel ablation. E5. |
+| O3 | Oracle closed-loop battles at reduced budget; spot check against real outcomes. E6. |
+| O4 | Round-0 dataset, first fit, offline regret. E7. |
+| O5 | DAgger rounds: the policy plays closed-loop battles; the oracle labels its states (continuation = the policy from iteration 1); retrain. E8 each round. |
+| O6 | Optional small-search hybrid. |
+| F1 | Fleet oracle (assignments, pooled value, long paired rollouts flown by the tactical policy). |
+| F2 | Fleet policy distilled. E9. |
+| G | In-game path, then E10. |
+
+## 13. Open questions for the user
+
+1. **Value:** keep `Judge.net`'s loss weighting (own hull 4-8×, death 3× + 0.5× risk) for the tactical oracle, with the symmetric team value logged alongside? (Recommended.) The fleet level uses the pooling design.
+2. **Tree depth and horizon:** decision points at 0 / 1.5 / 3 s, continuation to 10 s, plus terminal value as the starting point, with a study of depth 2-4 and horizon 5 / 10 / 20 s in O2?
+3. **Captures:** the vanilla-vs-vanilla mirrors (capture16obj) as round-0 states, objectives on as in the default capture? Objective actions then belong in the fleet level (8.1).
+4. **Compute:** whole-machine overnight runs are fine? A data round is about 3-5 h; oracle closed-loop battles are longer.
+5. **Iteration-0 continuation:** the vanilla mimic with held targets? (Recommended.)
+6. **Fire discipline:** include it, if the game side can hold weapon groups cleanly (to check in O1)?
