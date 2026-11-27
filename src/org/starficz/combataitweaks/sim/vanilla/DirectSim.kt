@@ -48,48 +48,16 @@ internal class DirectSim(private val sim: VanillaSim, policy: CatPolicy, steers:
     private fun build(a: Agent, action: DirectAction, t0: Float) {
         val d = DirectShip(a.id)
         val ws = a.shooter?.weapons ?: emptyList()
-        val n = ws.size
-        val ang = FloatArray(n); val arc = FloatArray(n); val dps = FloatArray(n)
-        var range = 0f
-        for (k in 0 until n) {
-            val w = ws[k]
-            if (w.pd || w.missile != null) continue
-            ang[k] = w.slotAngle; arc[k] = w.arc; dps[k] = w.sustainedDps
-            if (w.range > range) range = w.range
-        }
-        val b = BestDps.of(n, ang, arc, dps)
-        d.offset = b.offset; d.dpsWidth = b.width; d.gunRange = range
-        val fleet = fleetShield(a)
-        d.roles = Array(n) { k -> roleOf(ws[k], fleet) }
+        val defs = agents.filter { e -> e.owner != a.owner && e.owner in 0..1 && sim.alive(e) }.mapNotNull { it.def }
+        val s = DirectSetup.of(ws, defs, sim.inputs.rules.shieldMult)
+        d.offset = s.best.offset; d.dpsWidth = s.best.width; d.gunRange = s.gunRange
+        d.roles = s.roles
         d.ensure(agents.size)
         d.set(action, t0)
         ships[a.index] = d
         slotIdx[a.index] = ws.withIndex().associate { (k, w) -> w.slotId to k }
-        aim[a.index] = IntArray(n) { -1 }
-        enabled[a.index] = BooleanArray(n)
-    }
-
-    /** The enemy fleet's mean shield ([FleetShield]) for [a]: every live, shielded enemy at the run's start. */
-    private fun fleetShield(a: Agent): FleetShield {
-        val f = FleetShield()
-        val km = FloatArray(FleetShield.KINDS)
-        for (e in agents) {
-            if (e.owner == a.owner || e.owner !in 0..1 || !sim.alive(e)) continue
-            val d = e.def ?: continue
-            if (d.shield == ShieldKind.NONE) continue
-            for (k in 0 until FleetShield.KINDS) km[k] = sim.inputs.rules.shieldMult[k] * d.shieldKindMult[k]
-            f.add(km, d.shieldDeliveryMult, d.shieldDamageTakenMult, d.fluxPerDamage)
-        }
-        return f
-    }
-
-    private fun roleOf(w: SimWeapon, fleet: FleetShield): FireRole {
-        val del = when {
-            w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM -> FleetShield.BEAM
-            w.missile != null -> FleetShield.MISSILE
-            else -> FleetShield.PROJECTILE
-        }
-        return FireRoles.of(w.pd, w.missile != null, w.fluxCost, w.specFluxPerDam, w.kind.ordinal, del, fleet)
+        aim[a.index] = IntArray(ws.size) { -1 }
+        enabled[a.index] = BooleanArray(ws.size)
     }
 
     fun flies(a: Agent): Boolean = ships[a.index] != null
@@ -193,5 +161,45 @@ internal class DirectSim(private val sim: VanillaSim, policy: CatPolicy, steers:
         }
         v.force = if (any) f else null
         v.aimAt = if (any) am else null
+    }
+}
+
+/**
+ * The executor's per-battle setup of one ship, shared by the sim ([DirectSim]) and the game (frame/DirectFrame: from the
+ * capture's own conversion of the live ship, so both read the same weapons and defences): the best-dps angle over its
+ * non-PD, non-missile weapons ([BestDps]: sustained dps, slot arcs), its gun range (their longest), the enemy fleet's
+ * mean shield over the shielded [enemies] ([FleetShield]; [shieldMult]: the damage types' shield multipliers), and each
+ * weapon's [FireRole].
+ */
+object DirectSetup {
+    class Result(val best: BestDps.Result, val gunRange: Float, val fleet: FleetShield, val roles: Array<FireRole>)
+
+    fun of(ws: List<SimWeapon>, enemies: List<org.starficz.combataitweaks.sim.model.SimDefense>, shieldMult: FloatArray): Result {
+        val n = ws.size
+        val ang = FloatArray(n); val arc = FloatArray(n); val dps = FloatArray(n)
+        var range = 0f
+        for (k in 0 until n) {
+            val w = ws[k]
+            if (w.pd || w.missile != null) continue
+            ang[k] = w.slotAngle; arc[k] = w.arc; dps[k] = w.sustainedDps
+            if (w.range > range) range = w.range
+        }
+        val fleet = FleetShield()
+        val km = FloatArray(FleetShield.KINDS)
+        for (d in enemies) {
+            if (d.shield == ShieldKind.NONE) continue
+            for (k in 0 until FleetShield.KINDS) km[k] = shieldMult[k] * d.shieldKindMult[k]
+            fleet.add(km, d.shieldDeliveryMult, d.shieldDamageTakenMult, d.fluxPerDamage)
+        }
+        return Result(BestDps.of(n, ang, arc, dps), range, fleet, Array(n) { k -> roleOf(ws[k], fleet) })
+    }
+
+    fun roleOf(w: SimWeapon, fleet: FleetShield): FireRole {
+        val del = when {
+            w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM -> FleetShield.BEAM
+            w.missile != null -> FleetShield.MISSILE
+            else -> FleetShield.PROJECTILE
+        }
+        return FireRoles.of(w.pd, w.missile != null, w.fluxCost, w.specFluxPerDam, w.kind.ordinal, del, fleet)
     }
 }
