@@ -46,11 +46,17 @@ internal class OracleConfig(
      * (enemies' cost less own cost, REPLAY_ORACLE_VALUE=team). The other is kept as the second label either way.
      */
     val team: Boolean = false,
+    /**
+     * The search's objective is the Lanchester strength-ratio value (§5.6 draft 3, REPLAY_ORACLE_VALUE=lanchester:
+     * Lanchester.kt), per cluster; the team value and the loss-weighted value are then both kept as second labels.
+     */
+    val lanchester: Boolean = false,
 ) {
     val iv: Int get() = (interval / DT).roundToInt()
     val h: Int get() = (horizon / DT).roundToInt()
     fun describe() = "depth=$depth interval=$interval horizon=$horizon sims=$sims wave=$wave groups=${groups.joinToString(",") { it.key }} " +
-        "k0=${bandit.k0} widen=${bandit.widen} minSalts=${bandit.minSalts} z=${bandit.z} ucb=${bandit.ucb}" + if (team) " value=team" else ""
+        "k0=${bandit.k0} widen=${bandit.widen} minSalts=${bandit.minSalts} z=${bandit.z} ucb=${bandit.ucb}" + (if (bandit.scaleFloor != 1.0) " scaleFloor=${bandit.scaleFloor}" else "") + (if (team) " value=team" else "") +
+        (if (lanchester) " value=lanchester" else "")
 }
 
 /** A run of the root under one salt at the root's step, and its results from the root on ([h] steps). */
@@ -117,9 +123,13 @@ internal class PolicyContinuation(private val policy: (VanillaSim.Run, ShipSpace
     }
 }
 
-/** One explored arm at one node: its channel codes, visits, salts, mean value, paired advantage and gain on the node's best. */
+/**
+ * One explored arm at one node: its channel codes, visits, salts, mean value, paired advantage and gain on the node's
+ * best; the second label's mean and gain; under the Lanchester value ([third]) also the loss-weighted value's.
+ */
 internal class ArmLabel(val codes: IntArray, val n: Int, val salts: Int, val mean: Double, val adv: Double, val advSe: Double,
-               val gain: Double, val gainSe: Double, val team: Double, val teamGain: Double, val alive: Boolean, val dropped: Int)
+               val gain: Double, val gainSe: Double, val team: Double, val teamGain: Double, val alive: Boolean, val dropped: Int,
+               val third: Boolean = false, val net: Double = Double.NaN, val netGain: Double = Double.NaN)
 
 /** One node's bandit: its depth, visits, best arm, explored arms. */
 internal class NodeLabel(val depth: Int, val visits: Int, val best: Int, val arms: List<ArmLabel>) {
@@ -143,10 +153,16 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
              private val sampler: ((OracleRoot, OracleState, Int, Array<IntArray>) -> DoubleArray)? = null) {
     private val nCh = OChannel.entries.size
 
-    /** One sample: [plan] (per ship of [st]: depth x channels codes) flown from [root] under [salt]; per cluster value then team value. */
+    /**
+     * One sample: [plan] (per ship of [st]: depth x channels codes) flown from [root] under [salt]; per cluster value
+     * then team value (then, under [OracleConfig.lanchester], the Lanchester value).
+     */
     fun sample(root: OracleRoot, st: OracleState, salt: Int, plan: Array<IntArray>, depth: Int = cfg.depth): DoubleArray {
         val rr = root.start(salt)
         val run = rr.run
+        // the Lanchester value's sides at the run's start (its root step, before anything is flown)
+        val dps = if (cfg.lanchester) Lanchester.dpsOf(root.snap, st.ids) else null
+        val s0 = dps?.let { Lanchester.clusters(run, st, it) }
         val iv = cfg.iv
         for (d in 0 until depth) {
             val i = rr.i0 + d * iv
@@ -159,7 +175,10 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
             }
         }
         cont.fly(run, st, minOf(run.sim.steps, rr.i0 + depth * iv), minOf(run.sim.steps, rr.i0 + cfg.h), iv)
-        return value(st, root.snap, rr.results(cfg.h))
+        val v = value(st, root.snap, rr.results(cfg.h))
+        if (dps == null || s0 == null) return v
+        // the run at the horizon now (results stepped it there)
+        return v + Lanchester.deltas(s0, Lanchester.clusters(run, st, dps))
     }
 
     /** Per cluster: its CAT ships' v4 value plus its part of the terminal value; then per cluster the team value. */
@@ -239,8 +258,12 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
             for (j in 0 until w) for (s in st.ships.indices) {
                 val cl = st.ships[s].cluster
                 // the objective first (the race and the decision run on it), the other value as the second label
-                val v = vals[j][if (cfg.team) st.clusters + cl else cl]; val t = vals[j][if (cfg.team) cl else st.clusters + cl]
-                for (g in groups.indices) for (d in 0 until cfg.depth) paths[j][s][g][d]!!.record(arms[j][s][g][d], salt, v, t)
+                // (Lanchester: the team value second, the loss-weighted value third)
+                val nc = st.clusters
+                val v = vals[j][if (cfg.lanchester) 2 * nc + cl else if (cfg.team) nc + cl else cl]
+                val t = vals[j][if (cfg.lanchester) nc + cl else if (cfg.team) cl else nc + cl]
+                val t2 = if (cfg.lanchester) vals[j][cl] else 0.0
+                for (g in groups.indices) for (d in 0 until cfg.depth) paths[j][s][g][d]!!.record(arms[j][s][g][d], salt, v, t, t2)
             }
             for (s in st.ships.indices) for (g in groups.indices) trees[s][g].walk { it.race(cfg.bandit) }
             sims += w; wave++
@@ -251,8 +274,10 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
 
     private fun armLabel(b: OBandit, a: Int, best: Int): ArmLabel {
         val adv = b.advantage(a); val g = b.gain(a, best); val tg = b.teamGain(a, best)
-        return ArmLabel(b.arms[a], b.n[a], b.bySalt[a].size, b.mean(a), adv.mean, adv.se, g.mean, g.se, b.teamMean(a), tg.mean,
+        if (!cfg.lanchester) return ArmLabel(b.arms[a], b.n[a], b.bySalt[a].size, b.mean(a), adv.mean, adv.se, g.mean, g.se, b.teamMean(a), tg.mean,
             b.alive[a], b.droppedAt[a])
+        return ArmLabel(b.arms[a], b.n[a], b.bySalt[a].size, b.mean(a), adv.mean, adv.se, g.mean, g.se, b.teamMean(a), tg.mean,
+            b.alive[a], b.droppedAt[a], true, b.thirdMean(a), b.thirdGain(a, best).mean)
     }
 
     private fun nodeLabel(b: OBandit): NodeLabel {
