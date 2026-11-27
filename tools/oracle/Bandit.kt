@@ -21,6 +21,12 @@ class BanditConfig(
     val z: Float = 3f,
     /** The upper-confidence bonus's weight (ties within a salt only). */
     val ucb: Float = 1f,
+    /**
+     * The floor on the bonus's scale (the node's spread of values, [OBandit.scale]): 1, an absolute floor in damage
+     * units (the loss-weighted and team values); 0, none, the scale purely relative to the node's values (the
+     * Lanchester value in nats, REPLAY_ORACLE_VALUE=lanchester).
+     */
+    val scaleFloor: Double = 1.0,
 )
 
 /** An arm's sums on one salt. */
@@ -72,7 +78,7 @@ class OBandit(
         widen(c)
         if (size == 0) return -1
         var best = -1; var bestCount = Int.MAX_VALUE; var bestU = Double.NEGATIVE_INFINITY
-        val scale = scale()
+        val scale = scale(c.scaleFloor)
         val lnN = ln(visits + 1.0)
         for (a in 0 until added) {
             if (!alive[a]) continue
@@ -96,11 +102,11 @@ class OBandit(
         visits++; nodeSum += v; nodeSum2 += v * v
     }
 
-    /** The node's spread of values (the upper bound's scale); 1 before two visits. */
-    fun scale(): Double {
+    /** The node's spread of values (the upper bound's scale), at least [floor]; 1 before two visits. */
+    fun scale(floor: Double = 1.0): Double {
         if (visits < 2) return 1.0
         val m = nodeSum / visits
-        return sqrt(maxOf(0.0, nodeSum2 / visits - m * m)).coerceAtLeast(1.0)
+        return sqrt(maxOf(0.0, nodeSum2 / visits - m * m)).coerceAtLeast(floor)
     }
 
     fun mean(a: Int): Double = if (n[a] == 0) Double.NaN else sum[a] / n[a]

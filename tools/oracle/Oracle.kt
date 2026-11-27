@@ -55,7 +55,7 @@ internal class OracleConfig(
     val iv: Int get() = (interval / DT).roundToInt()
     val h: Int get() = (horizon / DT).roundToInt()
     fun describe() = "depth=$depth interval=$interval horizon=$horizon sims=$sims wave=$wave groups=${groups.joinToString(",") { it.key }} " +
-        "k0=${bandit.k0} widen=${bandit.widen} minSalts=${bandit.minSalts} z=${bandit.z} ucb=${bandit.ucb}" + (if (team) " value=team" else "") +
+        "k0=${bandit.k0} widen=${bandit.widen} minSalts=${bandit.minSalts} z=${bandit.z} ucb=${bandit.ucb}" + (if (bandit.scaleFloor != 1.0) " scaleFloor=${bandit.scaleFloor}" else "") + (if (team) " value=team" else "") +
         (if (lanchester) " value=lanchester" else "")
 }
 

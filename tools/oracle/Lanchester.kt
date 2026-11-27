@@ -5,9 +5,12 @@ package org.starficz.combataitweaks.oracle
 // - Ships: owner 0/1, no fighters, no modules (the sim's agents), alive (hull > 0). Own: the CAT side.
 // - dps: a ship's summed sustainedDps of its non-PD weapons, as plan2's Options.scene reads it off the snapshot's
 //   shooters; constant over a run, a dead ship's 0.
-// - Effective HP: TargetScene.effectiveHp with the target picker's inputs (Options.scene): hull, the armor rating,
-//   shielded, down (overloaded or venting), flux headroom (max flux - flux), flux per damage x the shield damage-taken
-//   mult; read off the run's live defence state when V is evaluated.
+// - Effective HP: TargetScene.effectiveHp(hull, armor left, shielded, down, max flux, flux per damage x the shield
+//   damage-taken mult), read off the run's live defence state when V is evaluated (user, 2026-11-27):
+//   - armor left: the sum of the ship's live armor cells (the armor points DefenseOutcome.armorHpLost counts, the
+//     game's totalDamageToArmor unit; TerminalFeatures.armorLevel's sum, not its level); modules excluded;
+//   - shield: its full capacity (max flux / flux per damage) while it is usable, 0 while overloaded or venting (down)
+//     or without a shield; the current flux doesn't enter.
 // - A run's value: V at the horizon - V at the root, each side's S floored at [FLOOR_SHARE] x its S at the root (a
 //   wiped-out side: a large but finite drop). Per engagement cluster in the oracle (its CAT ships vs its enemies: the
 //   bandits record their cluster's value). A side without strength at the root (no ships, or no non-PD dps) stays
@@ -33,10 +36,16 @@ internal object Lanchester {
     /** [dpsById] in the order of [ids] (a run's agent order), 0 for a ship without shooters. */
     fun dpsOf(snap: Snapshot, ids: List<String>): FloatArray { val m = dpsById(snap); return FloatArray(ids.size) { m[ids[it]] ?: 0f } }
 
-    /** A ship's effective hit points (TargetScene.effectiveHp, the target picker's inputs) at [hull] and [flux]. */
-    fun effHp(d: SimDefense, hull: Float, flux: Float, down: Boolean): Float =
-        TargetScene.effectiveHp(hull, d.armor?.rating ?: 0f, d.shield != ShieldKind.NONE, down, d.maxFlux - flux,
+    /**
+     * A ship's effective hit points (TargetScene.effectiveHp) at [hull] and [armorLeft] (its armor cells' sum): the
+     * shield's full capacity unless [down].
+     */
+    fun effHp(d: SimDefense, hull: Float, armorLeft: Float, down: Boolean): Float =
+        TargetScene.effectiveHp(hull, armorLeft, d.shield != ShieldKind.NONE, down, d.maxFlux,
             d.fluxPerDamage * d.shieldDamageTakenMult)
+
+    /** The sum of an armor grid's cells (0 without armor). */
+    fun cellSum(cells: FloatArray?): Float { if (cells == null) return 0f; var t = 0f; for (c in cells) t += c; return t }
 
     /** Strength (sum dps x sum effective HP) of the live ships among [agents] of [run], [dps] by agent index. */
     fun strength(run: VanillaSim.Run, agents: IntArray, dps: FloatArray): Double {
@@ -55,7 +64,7 @@ internal object Lanchester {
     fun agentHp(a: VanillaSim.Agent): Float {
         val d = a.def ?: return 1f
         val st = a.stepper ?: return 1f
-        return effHp(d, st.hull, st.flux, st.overloadLeft > 0f || st.venting)
+        return effHp(d, st.hull, cellSum(st.armorCells), st.overloadLeft > 0f || st.venting)
     }
 
     /** One side's strength from per-ship values: [alive], [dps], [hp] (the pure form the tests and the snapshot reader use). */
@@ -110,9 +119,9 @@ internal object Lanchester {
             val df = defs[s.id]
             alive[k] = df == null || df.hull > 0f
             d[k] = dps[s.id] ?: 0f
-            hp[k] = if (df == null) 1f else effHp(df, df.hull, df.flux, df.isVenting || df.overloadLeft > 0f)
+            armor[k] = cellSum(df?.armor?.cells)
+            hp[k] = if (df == null) 1f else effHp(df, df.hull, armor[k], df.isVenting || df.overloadLeft > 0f)
             hull[k] = df?.hull ?: 0f
-            armor[k] = df?.armor?.cells?.sum() ?: 0f
         }
         return SnapSides(ships.map { it.id }, IntArray(n) { ships[it].owner }, alive, d, hp, hull, armor)
     }

@@ -46,7 +46,9 @@ import org.starficz.combataitweaks.sim.model.Snapshot
  * ("st,tg,fx,sy"), _K0 (2), _WIDEN (0.5), _MINSALTS (8), _Z (3), _UCB (1), _TARGETS (6); REPLAY_ORACLE_ASCAT=<owner>:
  * a vanilla-vs-vanilla capture with that side as CAT's (default 0 when the capture has no CAT ships); REPLAY_WORKERS:
  * threads; REPLAY_ORACLE_VALUE=team: the symmetric team value as the search's objective (default v4's loss-weighted
- * value), =lanchester: the Lanchester strength-ratio value (tools/oracle/Lanchester.kt, §5.6 draft 3); REPLAY_V4_TERMINAL: the terminal model (default the shipped one; "none": no terminal value).
+ * value), =lanchester: the Lanchester strength-ratio value (tools/oracle/Lanchester.kt, §5.6 draft 3; the bandits'
+ * bonus scale then without its absolute floor); REPLAY_V4_TERMINAL: the terminal model (default the shipped one;
+ * "none": no terminal value).
  */
 fun oracleMain(args: Array<String>) {
     org.starficz.combataitweaks.sim.SimDebug.diagnostics = false
@@ -76,9 +78,12 @@ internal fun oracleConfig(): OracleConfig {
     fun f(k: String, d: Float) = System.getenv("REPLAY_ORACLE_$k")?.toFloatOrNull() ?: d
     fun i(k: String, d: Int) = System.getenv("REPLAY_ORACLE_$k")?.toIntOrNull() ?: d
     OracleSpace.maxTargets = i("TARGETS", 6)
+    val lanchester = System.getenv("REPLAY_ORACLE_VALUE") == "lanchester"
+    // the Lanchester value (nats): the bonus's scale relative to the node's values, no absolute floor
     return OracleConfig(i("DEPTH", 3), f("INTERVAL", 1.5f), f("HORIZON", 10f), i("SIMS", 2000), i("WAVE", 16),
-        BanditConfig(i("K0", 2), f("WIDEN", 0.5f), i("MINSALTS", 8), f("Z", 3f), f("UCB", 1f)), OGroup.parse(System.getenv("REPLAY_ORACLE_GROUPS")),
-        team = System.getenv("REPLAY_ORACLE_VALUE") == "team", lanchester = System.getenv("REPLAY_ORACLE_VALUE") == "lanchester")
+        BanditConfig(i("K0", 2), f("WIDEN", 0.5f), i("MINSALTS", 8), f("Z", 3f), f("UCB", 1f), scaleFloor = if (lanchester) 0.0 else 1.0),
+        OGroup.parse(System.getenv("REPLAY_ORACLE_GROUPS")),
+        team = System.getenv("REPLAY_ORACLE_VALUE") == "team", lanchester = lanchester)
 }
 
 internal fun oracleTerminal(): TerminalModel? {

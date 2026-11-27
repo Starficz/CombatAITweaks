@@ -66,6 +66,11 @@ private fun banditTests() {
     for (s in 0 until 3) q.record(1, s, 50.0, 0.0)
     for (s in 0 until 4) q.record(0, s, 10.0, 0.0)
     check(q.best(c) == 0, "oracle bandit: the best needs minSalts salts")
+    // the bonus's scale: the node's spread, at least 1 by default; relative (no floor) when asked (the Lanchester value)
+    val sc = OBandit(arms(2), 0)
+    for (s in 0 until 4) { sc.record(0, s, 0.01 * s, 0.0); sc.record(1, s, 0.02 * s, 0.0) }
+    check(sc.scale() == 1.0 && sc.scale(0.0) > 0.0 && sc.scale(0.0) < 0.05, "oracle bandit: scale floored at 1 by default, relative without the floor") {
+        "${sc.scale()} ${sc.scale(0.0)}" }
 }
 
 private fun groupTests() {
@@ -154,24 +159,30 @@ private fun treeTests() {
         "teamGain back ${laBack.teamGain} netGain press ${laPress.netGain}" }
 }
 
-/** The Lanchester strength-ratio value (Lanchester.kt, docs/oracle-design.md section 5.6 draft 3). */
+/** The Lanchester strength-ratio value (Lanchester.kt, docs/oracle-design.md section 5.6 draft 3; armor left, full shield). */
 private fun lanchesterTests() {
     val eps = 1e-9
-    fun def(id: String, owner: Int, shield: ShieldKind = ShieldKind.OMNI) = SimDefense(shipId = id, hullClass = HullClass.FRIGATE, isDrone = false,
+    fun armor(cell: Float) = ArmorInfo(2, 2, FloatArray(4) { cell }, 60f, 0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f, Bonus.NONE, 0.05f, 0.85f, 1f)
+    fun def(id: String, owner: Int, shield: ShieldKind = ShieldKind.OMNI, armorCell: Float = -1f) = SimDefense(shipId = id,
+        hullClass = HullClass.FRIGATE, isDrone = false,
         collisionRadius = 50f, hitRadius = 50f, timeMult = 1f, shield = shield, shieldArc = 360f, shieldOffset = 0f, shieldOn = false,
         shieldActiveArc = 0f, unfoldTime = 0.5f, upkeep = 0f, fluxPerDamage = 0.8f, shieldDamageTakenMult = 0.5f,
         shieldKindMult = FloatArray(5) { 1f }, shieldDeliveryMult = FloatArray(3) { 1f }, flux = 0f, hardFlux = 0f, maxFlux = 1000f,
         dissipation = 50f, hardFluxDissipationFraction = 0f, ventRate = 500f, isVenting = false, overloadLeft = 0f,
-        overloadTimeMod = Bonus.NONE, kindMult = FloatArray(5) { 1f }, deliveryMult = FloatArray(3) { 1f }, armor = null,
+        overloadTimeMod = Bonus.NONE, kindMult = FloatArray(5) { 1f }, deliveryMult = FloatArray(3) { 1f },
+        armor = if (armorCell >= 0f) armor(armorCell) else null,
         rayCells = IntArray(SimDefense.RAYS) { -1 }, hull = 1000f, maxHull = 1000f, modules = emptyList(), owner = owner, system = null)
-    // effective HP: hull + armor rating + free flux / (flux per damage x shield damage-taken mult); no shield term when down or unshielded
+    // effective HP: hull + armor left (the cells' sum) + the shield's full capacity (max flux / (flux per damage x the
+    // shield damage-taken mult)); no shield term when down or unshielded
     val d = def("A", 0)
-    near(Lanchester.effHp(d, 1000f, 0f, false), 1000f + 1000f / 0.4f, 1e-2f, "lanchester: effective HP = hull + shield capacity (headroom / flux per damage)")
-    near(Lanchester.effHp(d, 1000f, 600f, false), 1000f + 400f / 0.4f, 1e-2f, "lanchester: flux build-up lowers effective HP")
+    val cap = 1000f / 0.4f
+    near(Lanchester.effHp(d, 1000f, 0f, false), 1000f + cap, 1e-2f, "lanchester: effective HP = hull + the shield's full capacity")
+    near(Lanchester.effHp(d, 1000f, 300f, false), 1300f + cap, 1e-2f, "lanchester: armor left adds to effective HP")
     near(Lanchester.effHp(d, 1000f, 0f, true), 1000f, 1e-3f, "lanchester: no shield term while overloaded or venting")
     near(Lanchester.effHp(def("B", 0, ShieldKind.NONE), 700f, 0f, false), 700f, 1e-3f, "lanchester: no shield term without a shield")
+    near(Lanchester.cellSum(floatArrayOf(10f, 20f, 5f)), 35f, 1e-4f, "lanchester: armor left is the cells' sum")
 
-    // pure sides: equal sides V = 0; a kill on the enemy raises V; own flux lowers own S; S = sum dps x sum HP
+    // pure sides: equal sides V = 0; a kill on the enemy raises V; lower own effective HP lowers own S; S = sum dps x sum HP
     val alive = booleanArrayOf(true, true, true, true)
     val dps = floatArrayOf(100f, 50f, 100f, 50f)
     val hp = floatArrayOf(2000f, 1000f, 2000f, 1000f)
@@ -184,9 +195,9 @@ private fun lanchesterTests() {
     val se1 = Lanchester.strength(killed, dps, hp, enemy)
     check(Lanchester.v(so, se1) > 0.0 && Lanchester.delta(so, se, so, se1) > 0.0, "lanchester: a kill on the enemy raises V") { "${Lanchester.v(so, se1)}" }
     check(kotlin.math.abs(Lanchester.delta(so, se, so, se1) - kotlin.math.ln(2.25)) < 1e-9, "lanchester: the kill value ln(150 x 3000 / (100 x 2000))")
-    val fluxed = floatArrayOf(1200f, 1000f, 2000f, 1000f)
-    val so1 = Lanchester.strength(alive, dps, fluxed, own)
-    check(so1 < so && Lanchester.delta(so, se, so1, se) < 0.0, "lanchester: own flux build-up lowers own S and V")
+    val hurt = floatArrayOf(1200f, 1000f, 2000f, 1000f)
+    val so1 = Lanchester.strength(alive, dps, hurt, own)
+    check(so1 < so && Lanchester.delta(so, se, so1, se) < 0.0, "lanchester: lower own effective HP lowers own S and V")
     // the floor: a wiped-out side's drop is ln(1e-3), large but finite; a side without strength at the start adds 0
     val wiped = Lanchester.delta(so, se, 0.0, se)
     check(kotlin.math.abs(wiped - kotlin.math.ln(Lanchester.FLOOR_SHARE)) < 1e-9 && wiped.isFinite(), "lanchester: the floor bounds a wipe-out at ln(1e-3)") { "$wiped" }
@@ -194,9 +205,9 @@ private fun lanchesterTests() {
     check(Lanchester.v(0.0, se, so, se).isFinite(), "lanchester: V floored at 1e-3 x the start, finite")
     check(Lanchester.term(0.0, 0.0) == 0.0, "lanchester: a side without strength at the start adds nothing")
 
-    // the live reader: a run's clusters, a kill and a flux build-up read off the defence state
+    // the live reader: a run's clusters; a kill, armor lost and an overload move V, flux build-up doesn't
     val ships = listOf(ship("P", 0, x = 0f, y = 0f), ship("E1", 1, x = 3000f, y = 0f), ship("E2", 1, x = 3500f, y = 0f))
-    val defs = mapOf("P" to def("P", 0), "E1" to def("E1", 1), "E2" to def("E2", 1))
+    val defs = mapOf("P" to def("P", 0, armorCell = 50f), "E1" to def("E1", 1), "E2" to def("E2", 1))
     val snap = Snapshot(0f, ships, SimParams(100), emptyMap(), emptyMap(), DamageInputs(emptyList(), emptyList(), emptyList(), defs), setOf("P"))
     val run = VanillaSim(snap, VanillaSimParams(), catPolicy = MIMIC_POLICY).Run()
     val sim = run.sim
@@ -206,15 +217,20 @@ private fun lanchesterTests() {
     val st = OracleState(emptyList(), 1, listOf(intArrayOf(p)), listOf(intArrayOf(e1, e2)), ids, 0f)
     val dp = FloatArray(ids.size) { 100f }
     val s0 = Lanchester.clusters(run, st, dp)
-    val hp0 = 1000.0 + 1000.0 / 0.4
-    check(kotlin.math.abs(s0[0] - 100.0 * hp0) < 1e-3 && kotlin.math.abs(s0[1] - 200.0 * 2 * hp0) < 1e-3,
-        "lanchester: a cluster's sides read off the run (own, then its enemies)") { s0.toList().toString() }
+    val hpE = 1000.0 + 1000.0 / 0.4; val hpP = hpE + 200.0
+    check(kotlin.math.abs(s0[0] - 100.0 * hpP) < 1e-3 && kotlin.math.abs(s0[1] - 200.0 * 2 * hpE) < 1e-3,
+        "lanchester: a cluster's sides read off the run (own with its armor cells, then its enemies)") { s0.toList().toString() }
+    val stP = Fields.get(sim.agents[p].stepper!!, "state")!!
+    Fields.setFloat(stP, "flux", 600f)
+    check(kotlin.math.abs(Lanchester.clusters(run, st, dp)[0] - s0[0]) < 1e-6, "lanchester: own flux build-up doesn't change own S")
     Fields.setFloat(Fields.get(sim.agents[e1].stepper!!, "state")!!, "hull", 0f)
-    Fields.setFloat(Fields.get(sim.agents[p].stepper!!, "state")!!, "flux", 600f)
+    Fields.set(sim.agents[p].stepper!!.armorGrid!!, "cells", floatArrayOf(50f, 0f, 20f, 50f))
     val s1 = Lanchester.clusters(run, st, dp)
     val dv = Lanchester.deltas(s0, s1)[0]
-    val want = kotlin.math.ln((1000.0 + 400.0 / 0.4) / hp0) - kotlin.math.ln(100.0 * hp0 / (200.0 * 2 * hp0))
-    check(kotlin.math.abs(dv - want) < 1e-6, "lanchester: the run's value from a dead enemy and own flux on the live state") { "$dv vs $want" }
+    val want = kotlin.math.ln((hpP - 80.0) / hpP) - kotlin.math.ln(100.0 * hpE / (200.0 * 2 * hpE))
+    check(kotlin.math.abs(dv - want) < 1e-6, "lanchester: the run's value from a dead enemy and own armor lost on the live state") { "$dv vs $want" }
+    Fields.setFloat(stP, "overloadLeft", 2f)
+    near(Lanchester.agentHp(sim.agents[p]), 1120f, 1e-2f, "lanchester: an overloaded ship's shield term 0")
 }
 
 private fun mimicHoldTests() {
