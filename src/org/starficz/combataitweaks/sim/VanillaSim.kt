@@ -2021,10 +2021,45 @@ class VanillaSim(
         fun mimicShields(time: Float) {
             if (hostFlown) for (a in agents) if (mimic[a.index] && time < mimicBleed[a.index]) a.stepper?.shieldDown = true
         }
-        /** At the window's end the pinned target is no longer an order: the ship's own orders again. */
+        /**
+         * Each agent's hold end (step): when its ordered target stops being an order ([mimicWindow]); the policy's window
+         * by default, the offline oracle's tree end when it holds a target ([mimicHold], tools/oracle).
+         */
+        private val mimicHoldEnd = IntArray(agents.size) { mimicEnd }
+        /** Ships whose held target, dying before the hold end, is replaced by the nearest enemy at once (the oracle's tree). */
+        private val mimicNearest = BooleanArray(agents.size)
+        /** At the hold's end the pinned target is no longer an order: the ship's own orders again. */
         private fun mimicWindow(i: Int) {
-            if (hostFlown && i == mimicEnd) for (a in agents) if (mimic[a.index]) a.orderTarget = -2
+            if (!hostFlown) return
+            for (a in agents) {
+                val k = a.index
+                if (!mimic[k]) continue
+                if (i == mimicHoldEnd[k]) { a.orderTarget = -2; mimicNearest[k] = false }
+                else if (mimicNearest[k] && i < mimicHoldEnd[k] && a.orderTarget >= 0 && !alive(agents[a.orderTarget])) {
+                    val e = closestEnemy(a)
+                    if (e >= 0) { a.orderTarget = e; org.starficz.combataitweaks.sim.vanilla.setTgtCode(a, e) }
+                }
+            }
         }
+        /** [a] is flown by the vanilla mimic as a CAT ship ([org.starficz.combataitweaks.plan.MimicController]). */
+        fun mimicFlown(a: Agent): Boolean = mimic[a.index]
+        /**
+         * The offline oracle's held target (tools/oracle, docs/oracle-design.md §6.2): [a] (mimic-flown) fires on and
+         * flies at [target] (agent index; -1: its own pick) as an ordered target until step [endStep], then its own
+         * orders again; [nearest]: a held target that is dead (now or before then) is replaced by the nearest enemy at once.
+         */
+        fun mimicHold(a: Agent, target: Int, endStep: Int, nearest: Boolean) {
+            val k = a.index
+            val t = if (nearest && target >= 0 && !alive(agents[target])) closestEnemy(a) else target
+            mimicHoldEnd[k] = endStep
+            mimicNearest[k] = nearest && t >= 0
+            a.orderTarget = if (t >= 0) t else -2
+            if (t >= 0) org.starficz.combataitweaks.sim.vanilla.setTgtCode(a, t)
+        }
+        /** [a]'s shield held down until [until] (sim time) by its bleed ([mimicShields]; the offline oracle's bleed). */
+        fun mimicBleedUntil(a: Agent, until: Float) { mimicBleed[a.index] = until }
+        /** [a]'s mobility system on now when it can be ([useSystem]; the offline oracle's system use). */
+        fun mimicUseSystem(a: Agent, time: Float) = useSystem(a, time)
         /** The rules' view of the ships, only when some steered ship flies a rule other than closest. */
         private val scene = if (agents.any { steers(it) && rules[it.index] != TargetRule.CLOSEST }) TargetScene(agents.size) else null
         /** Sustained dps of each agent's non-PD weapons (the rules' damage rate; constant over the run). */

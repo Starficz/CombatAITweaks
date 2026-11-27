@@ -1526,6 +1526,8 @@ fun main(args: Array<String>) {
     if (System.getenv("REPLAY_MODELS") == "battle") { battleMain(args); return }
     // the goal controller's offline check (GoalCheck.kt): each goal flown from sampled snapshots, achieved vs commanded
     if (System.getenv("REPLAY_MODELS") == "goal-check") { goalCheckMain(args); return }
+    // the tactical oracle (OracleMain.kt): labels and its E5 study
+    if (System.getenv("REPLAY_MODELS") == "oracle") { oracleMain(args); return }
     // the diagnostics the replay's dumps read (detail arrays, shield audit): off in the game
     org.starficz.combataitweaks.sim.SimDebug.diagnostics = true
     // REPLAY_PERTURB=<su> (+ REPLAY_PERTURB_SEED=<k>): the chaos test, every ship nudged that far at the start (SimDebug.perturb)

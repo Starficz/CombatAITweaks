@@ -111,6 +111,7 @@ fun main() {
     pdShotTests()
     forkTests()
     goalTests()
+    oracleTests()
     println()
     println("UNIT TESTS: $passed ok, $failed failed")
     if (failed > 0) kotlin.system.exitProcess(1)

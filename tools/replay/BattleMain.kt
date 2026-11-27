@@ -8,7 +8,8 @@ import org.starficz.combataitweaks.plan2.ModelJson
 /**
  * REPLAY_MODELS=battle: the closed-loop battle harness (tools/oracle Battle.kt, docs/oracle-design.md §9.2) on each
  * trace folder's battle-start snapshot (its earliest). Switches:
- * - REPLAY_BATTLE_ARM: mimic (default) or v4;
+ * - REPLAY_BATTLE_ARM: mimic (default), v4 or oracle (the tactical oracle, OracleMain.kt's REPLAY_ORACLE_* knobs; its
+ *   decisions every REPLAY_BATTLE_EVERY s, planned on forks of the world, flown by the mimic held until the next);
  * - REPLAY_BATTLE_EVERY (s, 0.5), REPLAY_BATTLE_LATENCY (s, 0), REPLAY_BATTLE_MAXT (game s, 600), REPLAY_SALT;
  * - REPLAY_BATTLE_SIDE: the side the decision maker flies (owner; default CAT's, else 0);
  * - REPLAY_BATTLE_LOG: the per-decision log file (default none);
@@ -40,7 +41,8 @@ fun battleMain(args: Array<String>) {
             if (arm == "v4") ModelJson.terminal(tFile.readText(), tFile.name) else null, v4Pool,
             timeline = System.getenv("REPLAY_BATTLE_TIMELINE") == "1",
             noise = org.starficz.combataitweaks.oracle.FcNoise.parse(System.getenv("REPLAY_BATTLE_NOISE")),
-            bias = org.starficz.combataitweaks.oracle.FcBias.parse(System.getenv("REPLAY_BATTLE_BIAS")))
+            bias = org.starficz.combataitweaks.oracle.FcBias.parse(System.getenv("REPLAY_BATTLE_BIAS")),
+            oracle = if (arm == "oracle") org.starficz.combataitweaks.oracle.Oracle(oracleConfig(), v4Pool, oracleTerminal()) else null)
         if (System.getenv("REPLAY_BATTLE_CALIB") == "1") { calib(folder, s0, cfg); continue }
         System.err.println("battle %s: start %.2f, %d ships, cat %d, arm %s, every %.2f, latency %.2f, salt %d, timeline %s, models %s".format(folder.name,
             s0.time, s0.ships.count { !it.isFighter && !it.isModule }, s0.cat.size, arm, cfg.every, cfg.latency, cfg.salt, cfg.timeline,
