@@ -178,11 +178,12 @@ The oracle will also exploit quirks of the mimic. That's fine where the mimic ma
 Fights (v4's cluster rule: shared enemies within gun reach plus 2 s of closing) are recomputed at each decision, fixed within one tree, and searched independently.
 
 At every tree node:
-1. **Focus assignment (the default plan).** A subset of the fight's enemies, with every CAT ship assigned to one enemy in it.
-   - **Reachability:** ship i reaches enemy j if it can get j within its gun reach in T = 3 s at top speed.
-   - **Valid subsets:** every enemy in the subset is reachable by at least one CAT ship, and every CAT ship reaches at least one enemy in it.
-   - **Split within a subset,** greedy: give the next ship to the reachable target with the longest remaining kill time (effective HP ÷ dps already assigned); ties go to the nearest.
-   - **Candidates:** subsets from size 1 up to the number of CAT ships, enumerated fully up to about 14 enemies, else capped at size 4. They're scored by the slowest kill time, and the best K = 8 enter the search.
+1. **Focus assignment (the default plan; revised 2026-11-27).**
+   - **Start time** of ship i on enemy j = max(0, gap − weapon range) ÷ top speed, plus the turn to its best-dps angle ÷ max turn rate.
+   - **Value** of i on j = dps_i × max(0, 10 s − start), capped by j's effective HP still left after the ships already assigned to j.
+   - **Clear winners first:** the unassigned ship with the largest gap between its best and second-best value is assigned to its best enemy; then recompute and repeat.
+   - No hard reach window; every ship always gets a target.
+   - **Candidates (K = 8):** this greedy, plus the greedy restricted to the 1, 2 or 3 enemies the fleet could kill fastest.
 2. **Every assigned ship attacks:** its target is the assigned enemy, and its movement is limited to the 5 closing or sideways directions.
 3. **Release pass:** one ship at a time, most endangered first. "Most endangered" = damage taken in the all-attack rollout ÷ its effective HP.
    - A released ship gets all 8 directions at every remaining node; the others stay attacking.
@@ -198,11 +199,11 @@ At every tree node:
 5. **Fire, flux and system** stay per-ship bandits per node (§5.3).
 6. **Leaving a bad fight: back away toward other enemies** (user, 2026-11-27; replaces a separate fleet level for moving between fights).
    - A released ship's back-off directions are ordered toward the nearest enemies outside its current fight, not merely away from the threat. The aggressive-first search tries those first among its back-off options.
-   - Backing out of a bad fight therefore moves the ship toward other targets. Once they come within the normal 3 s reach, ordinary focus assignment picks them, and the bad fight's enemies fall out of reach on their own.
+   - Backing out of a bad fight therefore moves the ship toward other targets. As they come closer, ordinary focus assignment prefers them (their start time shrinks), and the bad fight's enemies fall out of reach on their own.
    - With no enemies outside the fight, back-off directions are ordered away from the dps-weighted centre of the threat.
    - The danger probes and the collision and ally-firing-line vetoes still apply.
    - Deliberately not built: avoid lists, transit holds, graded reach extension, engagement-weighted dps.
-7. **Every ship always has a target.** A ship with no enemy within the 3 s reach gets its reach extended step by step until it has at least one, usually the nearest fight, so it is never outside every fight.
+7. **Every ship always has a target** (the assignment value is never empty: any enemy gives some value).
 
 **5.5 Priors and ordering.**
 - Round 0: a hand order (current target and nearest first; movement goals near the ship's current motion first).
