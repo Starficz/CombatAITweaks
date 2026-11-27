@@ -162,7 +162,7 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
         val run = rr.run
         // the Lanchester value's sides at the run's start (its root step, before anything is flown)
         val dps = if (cfg.lanchester) Lanchester.dpsOf(root.snap, st.ids) else null
-        val s0 = dps?.let { Lanchester.clusters(run, st, it, cfg.horizon) }
+        val s0 = dps?.let { Lanchester.clusters(run, st, it) }
         val iv = cfg.iv
         for (d in 0 until depth) {
             val i = rr.i0 + d * iv
@@ -178,7 +178,7 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
         val v = value(st, root.snap, rr.results(cfg.h))
         if (dps == null || s0 == null) return v
         // the run at the horizon now (results stepped it there)
-        return v + Lanchester.deltas(s0, Lanchester.clusters(run, st, dps, cfg.horizon))
+        return v + Lanchester.deltas(s0, Lanchester.clusters(run, st, dps))
     }
 
     /** Per cluster: its CAT ships' v4 value plus its part of the terminal value; then per cluster the team value. */
