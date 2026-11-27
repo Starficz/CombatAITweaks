@@ -58,7 +58,7 @@ Tactical comes first: a fleet choice is only as good as the fighting under it, a
 
 **4.1 Movement: 8 pure thrust directions relative to the ship's facing.**
 - Forward, back, left, right and the 4 diagonals.
-- Open question: "no thrust" as a ninth option.
+- No "no thrust" option (user, 2026-11-27): movement is a resource, and a ship should always be moving, even side to side or front to back, rather than sitting still.
 - No range bands, orbits or flank goals: positioning emerges from direction choices over the tree's decision points.
 - Draft 2's bands, strafes and ally flank are dropped; O1 built them on vv-goal and that code is now superseded for the oracle.
 
