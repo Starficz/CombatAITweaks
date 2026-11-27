@@ -176,10 +176,15 @@ private fun lanchesterTests() {
     // shield damage-taken mult)); no shield term when down or unshielded
     val d = def("A", 0)
     val cap = 1000f / 0.4f
-    near(Lanchester.effHp(d, 1000f, 0f, false), 1000f + cap, 1e-2f, "lanchester: effective HP = hull + the shield's full capacity")
-    near(Lanchester.effHp(d, 1000f, 300f, false), 1300f + cap, 1e-2f, "lanchester: armor left adds to effective HP")
-    near(Lanchester.effHp(d, 1000f, 0f, true), 1000f, 1e-3f, "lanchester: no shield term while overloaded or venting")
-    near(Lanchester.effHp(def("B", 0, ShieldKind.NONE), 700f, 0f, false), 700f, 1e-3f, "lanchester: no shield term without a shield")
+    near(Lanchester.effHp(d, 1000f, 0f, 0f, 10f), 1000f + cap, 1e-2f, "lanchester: effective HP = hull + the shield's full capacity")
+    near(Lanchester.effHp(d, 1000f, 300f, 0f, 10f), 1300f + cap, 1e-2f, "lanchester: armor left adds to effective HP")
+    near(Lanchester.effHp(d, 1000f, 0f, 4f, 10f), 1000f + 0.6f * cap, 1e-2f, "lanchester: down 4 s of a 10 s horizon, the shield term x 0.6")
+    near(Lanchester.effHp(d, 1000f, 0f, 12f, 10f), 1000f, 1e-3f, "lanchester: down past the horizon, no shield term")
+    near(Lanchester.effHp(def("B", 0, ShieldKind.NONE), 700f, 0f, 0f, 10f), 700f, 1e-3f, "lanchester: no shield term without a shield")
+    near(Lanchester.shieldWeight(0f, 10f), 1f, 1e-6f, "lanchester: not down, shield weight 1")
+    near(Lanchester.downLeft(d, 3f, false, 0f), 3f, 1e-6f, "lanchester: overloaded, down for the overload's time left")
+    near(Lanchester.downLeft(d, 0f, true, 2f), 2.5f, 1e-6f, "lanchester: venting, down for the vent's time left plus the raise time")
+    near(Lanchester.downLeft(d, 0f, false, 0f), 0f, 1e-6f, "lanchester: not down, 0")
     near(Lanchester.cellSum(floatArrayOf(10f, 20f, 5f)), 35f, 1e-4f, "lanchester: armor left is the cells' sum")
 
     // pure sides: equal sides V = 0; a kill on the enemy raises V; lower own effective HP lowers own S; S = sum dps x sum HP
@@ -216,21 +221,27 @@ private fun lanchesterTests() {
     check(Lanchester.dpsOf(snap, ids).all { it == 0f }, "lanchester: no shooters, no dps")
     val st = OracleState(emptyList(), 1, listOf(intArrayOf(p)), listOf(intArrayOf(e1, e2)), ids, 0f)
     val dp = FloatArray(ids.size) { 100f }
-    val s0 = Lanchester.clusters(run, st, dp)
+    val s0 = Lanchester.clusters(run, st, dp, 10f)
     val hpE = 1000.0 + 1000.0 / 0.4; val hpP = hpE + 200.0
     check(kotlin.math.abs(s0[0] - 100.0 * hpP) < 1e-3 && kotlin.math.abs(s0[1] - 200.0 * 2 * hpE) < 1e-3,
         "lanchester: a cluster's sides read off the run (own with its armor cells, then its enemies)") { s0.toList().toString() }
     val stP = Fields.get(sim.agents[p].stepper!!, "state")!!
     Fields.setFloat(stP, "flux", 600f)
-    check(kotlin.math.abs(Lanchester.clusters(run, st, dp)[0] - s0[0]) < 1e-6, "lanchester: own flux build-up doesn't change own S")
+    check(kotlin.math.abs(Lanchester.clusters(run, st, dp, 10f)[0] - s0[0]) < 1e-6, "lanchester: own flux build-up doesn't change own S")
     Fields.setFloat(Fields.get(sim.agents[e1].stepper!!, "state")!!, "hull", 0f)
     Fields.set(sim.agents[p].stepper!!.armorGrid!!, "cells", floatArrayOf(50f, 0f, 20f, 50f))
-    val s1 = Lanchester.clusters(run, st, dp)
+    val s1 = Lanchester.clusters(run, st, dp, 10f)
     val dv = Lanchester.deltas(s0, s1)[0]
     val want = kotlin.math.ln((hpP - 80.0) / hpP) - kotlin.math.ln(100.0 * hpE / (200.0 * 2 * hpE))
     check(kotlin.math.abs(dv - want) < 1e-6, "lanchester: the run's value from a dead enemy and own armor lost on the live state") { "$dv vs $want" }
     Fields.setFloat(stP, "overloadLeft", 2f)
-    near(Lanchester.agentHp(sim.agents[p]), 1120f, 1e-2f, "lanchester: an overloaded ship's shield term 0")
+    near(Lanchester.agentHp(sim.agents[p], 10f), 1120f + 0.8f * 2500f, 1e-1f, "lanchester: overloaded 2 s more, the shield term x 0.8 (live timer)")
+    Fields.setFloat(stP, "overloadLeft", 12f)
+    near(Lanchester.agentHp(sim.agents[p], 10f), 1120f, 1e-2f, "lanchester: overloaded past the horizon, no shield term")
+    Fields.setFloat(stP, "overloadLeft", 0f)
+    Fields.setBool(stP, "venting", true)
+    // flux 600 at vent rate 500: 1.2 s of venting + 0.5 s raise time
+    near(Lanchester.agentHp(sim.agents[p], 10f), 1120f + (1f - 1.7f / 10f) * 2500f, 1e-1f, "lanchester: venting, the shield term weighted by the vent's time left (live timer)")
 }
 
 private fun mimicHoldTests() {
