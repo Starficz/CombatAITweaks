@@ -18,6 +18,7 @@ internal fun directTests() {
         directThrustTests()
         directRoleTests()
         directLaunchTests()
+        directScheduleTests()
         directCollisionTests()
         directSimTests()
     } finally {
@@ -143,6 +144,19 @@ private fun directLaunchTests() {
     check(abs(o[0] - 1000f) < 0.01f && abs(o[1] - 200f) < 0.01f, "direct launch: first-order lead")
 }
 
+private fun directScheduleTests() {
+    Tuning.set("directTestLaunchEvery", 5f)
+    check(DirectAction.testLaunchTick(100f, 104.9f, 105.05f) == 105f && DirectAction.testLaunchTick(100f, 105.05f, 105.1f).isNaN() &&
+        DirectAction.testLaunchTick(100f, 99f, 100.05f).isNaN(), "direct schedule: a launch tick every 5 s from the start, once each")
+    Tuning.set("directTestEvery", 10f); Tuning.set("directTestTurn", 2f)
+    check(DirectAction.testMove(MoveDir.FORWARD, 9f) == MoveDir.FORWARD && DirectAction.testMove(MoveDir.FORWARD, 10f) == MoveDir.LEFT &&
+        DirectAction.testMove(MoveDir.RIGHT, 25f) == MoveDir.LEFT, "direct schedule: the test direction turns 90 every 10 s")
+    Tuning.reset()
+    val d = DirectShip("x"); d.set(DirectAction(), 0f)
+    d.addLaunch(MissileLaunch("M", 1f, "E")); d.addLaunch(MissileLaunch("N", 2f, "E"))
+    check(d.launchState.size == 2 && d.launchFiredAt.all { it.isNaN() } && d.action.launches.size == 2, "direct schedule: launches added to the action under way")
+}
+
 private fun directCollisionTests() {
     near(CollisionGuard.contact(0f, 0f, 100f, 0f, 50f, 300f, 0f, 0f, 0f, 50f), 2f, 0.01f, "direct collide: head-on contact time")
     check(CollisionGuard.contact(0f, 0f, -100f, 0f, 50f, 300f, 0f, 0f, 0f, 50f).isInfinite(), "direct collide: moving apart, never")
@@ -252,5 +266,15 @@ private fun directSimTests() {
         val longBusy = directSnap(listOf(directMissile(phase = WeaponPhase.COOLDOWN, left = 3f)))
         val rd = run(longBusy, act { move = MoveDir.LEFT; launches += MissileLaunch("M", 2f, "E1") })
         check(dealt(rd) == 0f && lines.any { it.startsWith("drop") }, "direct sim: not ready within 0.5 s: dropped and logged") { lines.joinToString(" | ") }
+        // the parity test's schedule: a launch tick 2 s after its start (the snapshot at 100 s, the test from 98 s, every 4 s)
+        lines.clear()
+        Tuning.set("directTestLaunchEvery", 4f)
+        val base = directSnap(listOf(directMissile()))
+        val at100 = Snapshot(100f, base.ships, base.params, emptyMap(), emptyMap(), base.inputs, base.cat)
+        val act = DirectAction().also { it.move = MoveDir.LEFT; it.testFrom = 98f; it.testBase = MoveDir.LEFT }
+        run(at100, act)
+        val tf = lines.firstOrNull { it.startsWith("fire") }
+        check(tf != null && tf.contains("planned 2.00") && tf.contains("late 0.00"), "direct sim: the test schedule's launch tick fires on time") { lines.joinToString(" | ") }
+        Tuning.reset()
     } finally { SimDebug.directLog = null }
 }

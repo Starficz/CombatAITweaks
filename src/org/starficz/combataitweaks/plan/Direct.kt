@@ -353,6 +353,12 @@ class DirectShip(val id: String) {
         ex = FloatArray(cap); ey = FloatArray(cap); inRange = BooleanArray(cap)
     }
 
+    /** Adds a launch to the action under way (the parity test's scheduled launches). */
+    fun addLaunch(l: MissileLaunch) {
+        action.launches += l
+        launchState = launchState.copyOf(action.launches.size); launchFiredAt = launchFiredAt.copyOf(action.launches.size).also { it[it.size - 1] = Float.NaN }
+    }
+
     /** A new action from the search at host time [time]: resets the modulation and the launches. */
     fun set(a: DirectAction, time: Float) {
         action = a; since = time; fresh = true

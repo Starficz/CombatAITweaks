@@ -87,6 +87,9 @@ internal class DirectSim(private val sim: VanillaSim, policy: CatPolicy, steers:
     fun control(a: Agent, time: Float): ControlCommands {
         val d = ships[a.index]!!
         val b = a.body
+        // the parity test's schedule (absolute time: the snapshot's plus sim time), as the frame AI flies it
+        val tf = d.action.testFrom
+        if (!tf.isNaN()) d.action.move = DirectAction.testMove(d.action.testBase, sim.snap.time + time - tf)
         var n = 0
         var cMin = Float.POSITIVE_INFINITY; var cx = 0f; var cy = 0f
         val r = a.ship.collisionRadius
@@ -113,7 +116,20 @@ internal class DirectSim(private val sim: VanillaSim, policy: CatPolicy, steers:
         val before = d.overrides
         DirectController.control(ci, out)
         if (d.overrides != before) log?.invoke("override t %.2f %s contact %.2f s -> %s".format(time, a.id, cMin, d.flown))
+        org.starficz.combataitweaks.sim.SimDebug.directStep?.invoke(a.id, time, b.facing, out.heading, d.flown.angle, b.vx, b.vy, a.lim.maxSpeed)
         return out
+    }
+
+    /** The parity test's launches: at each tick every missile weapon at the focus target (sim time). */
+    private fun testLaunches(a: Agent, d: DirectShip, time: Float) {
+        val tf = d.action.testFrom
+        if (tf.isNaN()) return
+        val abs = sim.snap.time + time
+        val tick = DirectAction.testLaunchTick(tf, abs - DT, abs)
+        if (tick.isNaN()) return
+        val t = tgt[a.index].takeIf { it >= 0 }?.let { agents[it].id } ?: return
+        for (w in a.shooter?.weapons ?: emptyList()) if (w.missile != null && w.slotId.isNotEmpty())
+            d.addLaunch(org.starficz.combataitweaks.plan.MissileLaunch(w.slotId, tick - sim.snap.time, t))
     }
 
     /** The step's world acceleration for [a]'s duty into the returned array. */
@@ -131,6 +147,7 @@ internal class DirectSim(private val sim: VanillaSim, policy: CatPolicy, steers:
     fun fire(g: VanillaSim.Gun, a: Agent, time: Float, targetIndex: IntArray) {
         val d = ships[a.index] ?: return
         val roles = d.roles ?: return
+        testLaunches(a, d, time)
         val en = enabled[a.index]!!
         val stance = d.action.fire
         for (k in en.indices) en[k] = roles[k].on(stance)

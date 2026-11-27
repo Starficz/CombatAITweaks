@@ -102,8 +102,11 @@ class DirectFrame private constructor(private val ship: ShipAPI, val d: DirectSh
     /** One frame of the action (after vanilla's AI). [frame]: the ship's frame AI (its shield rule, facing, mobility test). */
     fun frame(engine: CombatEngineAPI, frame: FrameAI) {
         val now = engine.getTotalElapsedTime(false)
-        if (start.isNaN()) { start = now; d.set(d.action, now) }
+        // the parity test's schedule from directFrom (the sim replays it from the same anchor)
+        if (start.isNaN()) { start = DirectTuning.directFrom; d.set(d.action, now); d.action.testFrom = start; d.action.testBase = base }
         d.action.move = DirectAction.testMove(base, now - start)
+        val tick = DirectAction.testLaunchTick(start, lastNow, now)
+        lastNow = now
         val view = FrameView.of(engine, now)
         val self = view.index(ship.id) ?: return
         val act = d.action
@@ -132,9 +135,12 @@ class DirectFrame private constructor(private val ship: ShipAPI, val d: DirectSh
             lastOverrides = d.overrides
             log.info("CAT direct override t %.2f %s contact %.2f s -> %s".format(now, ship.id, ci.contact, d.flown))
         }
+        if (!tick.isNaN() && tgt != null) for (w in weapons) if (w.spec?.projectileSpec is MissileSpecAPI)
+            d.addLaunch(org.starficz.combataitweaks.plan.MissileLaunch(w.slot.id, tick, tgt.id))
         fire(engine, now, view)
     }
     private var lastOverrides = 0
+    private var lastNow = Float.NEGATIVE_INFINITY
 
     private fun cmd(chosen: Int, bit: Int, command: ShipCommand) {
         if (chosen and bit != 0) ship.giveCommand(command, null, 0) else ship.blockCommandForOneFrame(command)

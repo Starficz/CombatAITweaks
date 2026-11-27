@@ -43,6 +43,11 @@ object DirectTuning {
     /** Test action: switch the direction every this many seconds by [directTestTurn] steps of 45 (0: never). */
     val directTestEvery by knob("directTestEvery", 0f, 0f, 60f, Group.DIRECT)
     val directTestTurn by knob("directTestTurn", 2f, 1f, 7f, Group.DIRECT)
+    /**
+     * Test action: every this many seconds from [directFrom] (0: never) every missile weapon of every CAT ship is told
+     * to launch at that tick at its focus target (the parity test's timed launches).
+     */
+    val directTestLaunchEvery by knob("directTestLaunchEvery", 0f, 0f, 120f, Group.DIRECT)
 
     internal fun ensureRegistered() {}
 }

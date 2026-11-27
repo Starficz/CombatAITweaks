@@ -52,6 +52,13 @@ class DirectAction {
     var target: String? = null
     /** Launches to fly, in any order. */
     val launches = ArrayList<MissileLaunch>()
+    /**
+     * The parity test's schedule (host absolute time; NaN: none, the search's actions): from [testFrom] the direction
+     * turns by the test knobs from [testBase] ([testMove]), and every missile weapon launches at each launch tick
+     * ([testLaunchTick]) at the focus target.
+     */
+    var testFrom = Float.NaN
+    var testBase = MoveDir.FORWARD
 
     /** A compact code for logs: move, cover, fire, flux, system, then the launch count. */
     fun code(): String = "m${move.ordinal}c${cover.ordinal}f${fire.ordinal}x${flux.ordinal}s${if (system) 1 else 0}l${launches.size}"
@@ -59,6 +66,7 @@ class DirectAction {
     fun copy(): DirectAction = DirectAction().also { c ->
         c.move = move; c.cover = cover; c.fire = fire; c.flux = flux; c.system = system; c.target = target
         c.launches.addAll(launches)
+        c.testFrom = testFrom; c.testBase = testBase
     }
 
     companion object {
@@ -69,6 +77,18 @@ class DirectAction {
             a.cover = Cover.entries[t.directTestCover.toInt().coerceIn(0, 2)]
             a.fire = FireStance.entries[t.directTestFire.toInt().coerceIn(0, 2)]
             a.flux = FluxMode.entries[t.directTestFlux.toInt().coerceIn(0, 2)]
+        }
+
+        /**
+         * The test launch tick in (prev, now] (absolute times; [from] the test's start), NaN: none
+         * ([org.starficz.combataitweaks.config.DirectTuning.directTestLaunchEvery]).
+         */
+        fun testLaunchTick(from: Float, prev: Float, now: Float): Float {
+            val e = org.starficz.combataitweaks.config.DirectTuning.directTestLaunchEvery
+            if (e <= 0f || from.isNaN() || now < from) return Float.NaN
+            val k = kotlin.math.floor((now - from) / e)
+            val tick = from + k * e
+            return if (tick > prev && k >= 1f) tick else Float.NaN
         }
 
         /** The test action's direction at [sinceStart] s after it began ([org.starficz.combataitweaks.config.DirectTuning.directTestEvery]). */

@@ -17,6 +17,12 @@ object SimDebug {
      * (late ones with their delay), dropped, and per emergency override; null: off. Tools and tests set it.
      */
     @Volatile @JvmField var directLog: ((String) -> Unit)? = null
+    /**
+     * The executor's per-step record for the offline checks (tools/replay/DirectCheck.kt): ship id, sim time, facing,
+     * the commanded heading (NaN: none), the direction flown (degrees off the facing), velocity, this step's top speed;
+     * null: off.
+     */
+    @Volatile @JvmField var directStep: ((String, Float, Float, Float, Float, Float, Float, Float) -> Unit)? = null
     /** Id prefix of the ship whose weapons are printed, or null (off). */
     @Volatile @JvmField var ship: String? = null
     /** Per weapon of the debug ship: [shots, damage] fired in the current sim run (thread-confined: one replay thread). */

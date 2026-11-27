@@ -1961,6 +1961,7 @@ class VanillaSim(
             val face = c.heading
             val run = a.mob
             if (run != null && run.forward) {
+                ds.log?.invoke("burn t %.2f %s %s: its system thrusts forward".format(time, a.id, run.kind))
                 val f = Math.toRadians(a.body.facing.toDouble())
                 Motion.steerToVelocity(a.body, a.lim, (cos(f) * a.lim.maxSpeed).toFloat(), (sin(f) * a.lim.maxSpeed).toFloat(), DT)
                 if (run.noTurn || face.isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, face, DT)
