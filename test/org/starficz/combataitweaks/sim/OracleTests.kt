@@ -304,4 +304,5 @@ internal fun oracleTests() {
     treeTests()
     mimicHoldTests()
     lanchesterTests()
+    searchTests()
 }
