@@ -133,6 +133,19 @@ private fun checkSnapshot(s: Snapshot, ships: Map<String, SimShip>, salt: Int, a
         val got = frameAngle(dir, sh.acceleration, sh.deceleration, sh.hullClass.strafeFactor, sh.maxSpeed)
         acc.add("thrust.frames.err.${hullName(sh.hullClass)}", abs(shortestRotation(got, dir.angle)).toDouble())
     }
+    // regrouping: the role groups each ship needs against the weapon groups it has (the capture's, non-empty ones)
+    for (id in s.cat) {
+        val sh = s.inputs.shooterById[id] ?: continue
+        val defs = s.ships.filter { it.owner != ships[id]!!.owner && it.owner in 0..1 && !it.isFighter && !it.isModule }
+            .mapNotNull { s.inputs.defenses[it.id] ?: s.extraDefenses[it.id] }
+        val setup = org.starficz.combataitweaks.sim.vanilla.DirectSetup.of(sh.weapons, defs, s.inputs.rules.shieldMult)
+        val need = setup.roles.toSet().size
+        val have = sh.weapons.map { it.group }.filter { it >= 0 }.toSet().size
+        val h = hullName(ships[id]!!.hullClass)
+        acc.add("regroup.lacksGroups.$h", if (have < need) 1.0 else 0.0)
+        acc.add("regroup.groupsToAdd.$h", maxOf(0, need - have).toDouble())
+        for (r in org.starficz.combataitweaks.plan.FireRole.entries) acc.add("regroup.role.${r.name}.$h", setup.roles.count { it == r }.toDouble())
+    }
     // fire per stance
     val fired = HashMap<FireStance, Map<String, DoubleArray>>()
     for (st in FireStance.entries) {

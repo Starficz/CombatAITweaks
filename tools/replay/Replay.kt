@@ -89,7 +89,10 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
             else reality?.let { r -> ids.mapNotNull { id -> r.path(id, s.time, s.params.steps)?.let { id to it } }.toMap() }
         val audit = auditOut?.let { FireAudit() }
         val dt = org.starficz.combataitweaks.config.DirectTuning
-        val sim = if (direct && dt.directController != 0f && s.time >= dt.directFrom) {
+        val directOn = direct && dt.directController != 0f && s.time >= dt.directFrom
+        val dlog = directLogOut
+        if (directOn && dlog != null) org.starficz.combataitweaks.sim.SimDebug.directLog = { l -> synchronized(dlog) { dlog.println("$folder ${s.time} $l"); dlog.flush() } }
+        val sim = if (directOn) {
             val base = org.starficz.combataitweaks.plan.DirectAction.fromTuning()
             VanillaSim(s, params, paths, audit = audit, catPolicy = org.starficz.combataitweaks.plan.CatPolicy(
                 controller = org.starficz.combataitweaks.plan.DirectController,
@@ -973,6 +976,8 @@ fun loadSnapshots(folder: File): List<Snapshot> {
     }
 }
 
+/** REPLAY_DIRECTLOG=<file>: the executor's sim log (launches fired / late / dropped, overrides) per snapshot, vanilla-direct. */
+private val directLogOut = System.getenv("REPLAY_DIRECTLOG")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
 private val objDump = System.getenv("REPLAY_OBJDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
 private val dumpIds = System.getenv("REPLAY_SHIPDUMP_IDS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
 

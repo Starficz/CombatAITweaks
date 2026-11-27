@@ -209,8 +209,9 @@ class DirectFrame private constructor(private val ship: ShipAPI, val d: DirectSh
      * Missile launches: from the aim lead before its time the ship's mouse target (the point non-autofired turrets aim
      * at, WeaponGroup.java:315-327) is the launch's lead point, the shield's aim kept by a shield target override (vanilla's
      * omni shield AI aims through the mouse target too, J.java:230-257); at its time, the first frame the weapon is ready
-     * it is force-fired with the ship target swapped to the launch's (a guided missile takes the ship target at spawn,
-     * MissileAI.java:47), held through its burst; not ready within the late window: dropped. Late fires and drops logged.
+     * it is force-fired with the ship target swapped to the launch's for that frame (a guided missile takes the ship
+     * target at spawn, MissileAI.java:47), and again on each frame of its burst; not ready within the late window:
+     * dropped. Fires (with their delay) and drops are logged.
      */
     private fun launches(now: Float, view: FrameView) {
         val ls = d.action.launches
@@ -223,7 +224,7 @@ class DirectFrame private constructor(private val ship: ShipAPI, val d: DirectSh
             val (w, j) = it.next()
             val tg = view.index(ls[j].target)?.let { view.ships[it] }
             if (!w.isInBurst || tg == null) { it.remove(); continue }
-            hold(w, tg, mt); aimSet = true
+            hold(w, tg, mt, true); aimSet = true
         }
         for (j in ls.indices) {
             if (st[j] != 0) continue
@@ -233,9 +234,9 @@ class DirectFrame private constructor(private val ship: ShipAPI, val d: DirectSh
             if (w == null || tg == null) { st[j] = 2; log.info("CAT direct drop t %.2f %s %s: %s".format(now, ship.id, l.slotId, if (w == null) "no weapon" else "no target")); continue }
             val ready = !w.isDisabled && !w.isFiring && (!w.usesAmmo() || w.ammo > 0)
             when (Launches.decide(now, l.time, ready)) {
-                Launches.AIM -> if (!aimSet) { hold(w, tg, mt); aimSet = true }
+                Launches.AIM -> if (!aimSet) { hold(w, tg, mt, false); aimSet = true }
                 Launches.FIRE -> {
-                    hold(w, tg, mt); aimSet = true
+                    hold(w, tg, mt, true); aimSet = true
                     w.setForceFireOneFrame(true)
                     st[j] = 1; d.launchFiredAt[j] = now
                     bursting[w] = j
@@ -247,12 +248,15 @@ class DirectFrame private constructor(private val ship: ShipAPI, val d: DirectSh
         }
     }
 
-    /** The launch's aim point on [tg] as the mouse target (the shield's aim kept), and the ship target swapped to it. */
-    private fun hold(w: WeaponAPI, tg: ShipAPI, mt: org.lwjgl.util.vector.Vector2f) {
+    /**
+     * The launch's aim point on [tg] as the mouse target (the shield's aim kept); [swap]: a fire or burst frame, the ship
+     * target swapped to [tg] for it (restored before vanilla's next pass).
+     */
+    private fun hold(w: WeaponAPI, tg: ShipAPI, mt: org.lwjgl.util.vector.Vector2f, swap: Boolean) {
         ship.setShieldTargetOverride(mt.x, mt.y)
         Launches.lead(w.location.x, w.location.y, tg.location.x, tg.location.y, tg.velocity.x, tg.velocity.y, w.projectileSpeed, aim)
         mt.set(aim[0], aim[1])
-        if (ship.shipTarget !== tg) {
+        if (swap && ship.shipTarget !== tg) {
             if (!swapped) { savedTarget = ship.shipTarget; swapped = true }
             ship.shipTarget = tg
         }
