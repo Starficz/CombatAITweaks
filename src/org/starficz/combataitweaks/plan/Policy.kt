@@ -145,6 +145,13 @@ class CatPolicy(
     val controlLog: ((ControlRecord) -> Unit)? = null,
     /** Seconds since the snapshot the intents are flown before the continuation ([MimicController]'s window). */
     val window: Float = 0f,
+    /**
+     * Each CAT ship's executor action at the run's start ([DirectAction], docs/oracle-design.md §4 draft 3), flown when
+     * [controller] flies them ([ShipController.flyDirect], [DirectController]); launch times are sim time. Absent: the
+     * action's defaults (forward, efficient, CAT's shield, the closest enemy). The search sets later ones on the running
+     * sim (VanillaSim.CatSteering.setDirect).
+     */
+    val direct: Map<String, DirectAction> = emptyMap(),
 ) {
     fun retreatAt(id: String): Float = (retreatAt[id] ?: NEVER).let { if (it >= NEVER) it else it - retreatLead }
     fun ventAt(id: String): Float = ventAt[id] ?: NEVER
@@ -156,6 +163,7 @@ class CatPolicy(
     fun holdForecast(id: String): CatShield.Forecast? = holdForecast[id]
     fun ventsNow(id: String): Boolean = id in ventNow
     fun sysOrder(id: String): SysOrder? = sysOrders[id]
+    fun direct(id: String): DirectAction? = direct[id]
 
     /**
      * This policy [dt] s later in sim time (a run that didn't start at this policy's snapshot: the offline planning
@@ -178,6 +186,7 @@ class CatPolicy(
             }
         }
         return CatPolicy(sh(retreatAt), sh(ventAt), bleed.mapValues { (_, v) -> if (v > 0f) v + dt else v }, rule, previous,
-            incoming, retreatLead, avoid, replan, holdForecast, ventNow, sysOrders, moved, controller, controlLog, window + dt)
+            incoming, retreatLead, avoid, replan, holdForecast, ventNow, sysOrders, moved, controller, controlLog, window + dt,
+            direct.mapValues { (_, a) -> a.copy().also { c -> c.launches.clear(); a.launches.mapTo(c.launches) { MissileLaunch(it.slotId, it.time + dt, it.target) } } })
     }
 }

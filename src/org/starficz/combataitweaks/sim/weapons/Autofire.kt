@@ -134,7 +134,14 @@ class Volley(
     fun debugWeapon(k: Int): String = "ang %.0f %s".format(gunnery.angle(k), gunnery.debugState(k))
 
     /** Whether the fire discipline has weapon [k] on autofire (true without a discipline). */
-    fun autofireOn(k: Int): Boolean = enabled?.get(k) ?: true
+    fun autofireOn(k: Int): Boolean = catEnabled?.get(k) ?: enabled?.get(k) ?: true
+
+    /**
+     * A CAT executor ship's autofire per weapon (its stance's fire roles, the game's regrouped autofire groups,
+     * [org.starficz.combataitweaks.plan.FireRole]): replaces the fire discipline's groups (vanilla's AutofireManagerV2
+     * is blocked on those ships); null: the discipline's.
+     */
+    var catEnabled: BooleanArray? = null
 
     /** Weapons held off ships this step (the vanilla sim: PD busy with missiles); null: none. */
     var hold: BooleanArray? = null
@@ -183,7 +190,8 @@ class Volley(
     fun step(i: Int, gate: FluxGate, stepSpan: Int = 1) {
         retarget(i, aimPending); aimPending = false
         gunnery.shipSink = if (shipTarget >= 0) targets[shipTarget] else null
-        if (discipline != null && i % FireDiscipline.EVERY_STEPS < stepSpan) {
+        val ce = catEnabled
+        if (ce == null && discipline != null && i % FireDiscipline.EVERY_STEPS < stepSpan) {
             val t = if (shipTarget >= 0) targets[shipTarget].target.hullClass else null
             for (k in weapons.indices) inBurst[k] = if (discipline.fighter) gunnery.firing(k) else gunnery.inBurst(k)
             if (discipline.vanillaRule) eligibility(i)
@@ -196,7 +204,8 @@ class Volley(
         val b = blocked
         var anyHulk = false
         for (k in weapons.indices) if (hulkBlocked[k]) { anyHulk = true; break }
-        if (h == null && f == null && b == null && !anyHulk) gunnery.stepDirect(i, gate, current, targets, enabled, null, stepSpan)
+        val en = ce ?: enabled
+        if (h == null && f == null && b == null && !anyHulk) gunnery.stepDirect(i, gate, current, targets, en, null, stepSpan)
         else {
             val aim = aimAt
             for (k in weapons.indices) {
@@ -208,7 +217,7 @@ class Volley(
                 // every collision class but the *_NO_FF / fighter-only ones checks the line, beams (RAY) included
                 // (private.java:500-529, RC7); the sim used to exempt beams
                 val lineBlocked = (b != null && current[k] >= 0 && b[current[k]] && w.friendlyFire) || hulkBlocked[k]
-                merged[k] = (f != null && f[k] && !lineBlocked) || ((enabled?.get(k) ?: true) && !(h != null && h[k]) && !lineBlocked)
+                merged[k] = (f != null && f[k] && !lineBlocked) || ((en?.get(k) ?: true) && !(h != null && h[k]) && !lineBlocked)
             }
             gunnery.stepDirect(i, gate, current, targets, merged, f, stepSpan)
         }

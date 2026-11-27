@@ -43,6 +43,19 @@ class ControlInput {
     var shieldUp = false; var venting = false; var overloaded = false; var sysReady = false
     /** The controllers' scratch (one input per host and thread). */
     val scratch = FloatArray(4)
+    // the executor's inputs ([DirectController]; the others ignore them)
+    /** The ship's executor state (its action, roles, modulation, the enemies the host filled); null: not flown by it. */
+    var direct: DirectShip? = null
+    var selfX = 0f; var selfY = 0f; var facing = 0f
+    /** The focus target's position (NaN: none). */
+    var focusX = Float.NaN; var focusY = Float.NaN
+    /** The facing rule's spread arc: the front shield's arc, else the best-dps arc's width (the user). */
+    var spreadArc = 0f
+    var accel = 0f; var decel = 0f; var strafe = 1f
+    /** This call's frame time (s; the game's frame, the sim's step). */
+    var dt = 0f
+    /** Seconds to the nearest straight-line collision (+inf: none) and that obstacle's position. */
+    var contact = Float.POSITIVE_INFINITY; var contactX = 0f; var contactY = 0f
 }
 
 /**
@@ -87,6 +100,8 @@ interface ShipController {
      * vanilla mimic. Only a host that has a vanilla AI to hand the ship to supports it (the sim).
      */
     val hostFlown: Boolean get() = false
+    /** It flies [DirectAction]s ([DirectController]): the hosts fill [ControlInput.direct] and its inputs. */
+    val flyDirect: Boolean get() = false
     /** Fills [out] (reset first) for [inp]. */
     fun control(inp: ControlInput, out: ControlCommands)
 }
@@ -123,7 +138,7 @@ object MimicController : ShipController {
 
 object Controllers {
     /** Every controller by name (the replay's REPLAY_V4_CTRL). */
-    val all: List<ShipController> = listOf(CatSteerController, MimicController)
+    val all: List<ShipController> = listOf(CatSteerController, MimicController, DirectController)
     fun byName(name: String?): ShipController = all.firstOrNull { it.name == name } ?: CatSteerController
     /** The frame AI's controller: never an offline-only one. */
     fun inGame(c: ShipController): ShipController = if (c.offlineOnly) CatSteerController else c

@@ -1306,13 +1306,18 @@ class VanillaSim(
                 // the attack module (one plan: a missile volley or switched-off guns), forced on for the plan it
                 // chooses; missiles the ship AI fires itself are held off autofire otherwise
                 // the missiles the ship AI fires itself: AutofireManagerV2's live group vote (Volley.manualNow)
-                if (a != null && a.aiOn) g.volley.manualNow(i)?.let { g.manual = it }
-                val msl = a != null && g.manual.isNotEmpty()
-                val gunsOn = a != null && a.aiOn
-                if (a != null && (msl || gunsOn)) {
-                    attackModule(g, a, time, i, msl, gunsOn, fireDt)
-                    if (msl) { for (k in g.manual) { g.hold[k] = !g.force[k] }; g.volley.hold = g.hold }
-                    g.volley.force = if (g.atk.forceDirty) g.force else null
+                // the executor's ships: the stance's roles and the launch commands; vanilla's manual fire is blocked
+                val dsim = steer.direct
+                if (a != null && dsim != null && dsim.flies(a)) dsim.fire(g, a, time, gunIndex[gk])
+                else {
+                    if (a != null && a.aiOn) g.volley.manualNow(i)?.let { g.manual = it }
+                    val msl = a != null && g.manual.isNotEmpty()
+                    val gunsOn = a != null && a.aiOn
+                    if (a != null && (msl || gunsOn)) {
+                        attackModule(g, a, time, i, msl, gunsOn, fireDt)
+                        if (msl) { for (k in g.manual) { g.hold[k] = !g.force[k] }; g.volley.hold = g.hold }
+                        g.volley.force = if (g.atk.forceDirty) g.force else null
+                    }
                 }
                 if (g.regen.isNotEmpty() && (fireStride > 1 || i == 0 || ((i + gk) and 1) == 0)) regenHolds(g, gf?.body ?: a?.body, i, agentById)
                 if (a != null) {
@@ -1778,7 +1783,8 @@ class VanillaSim(
          * The target [a]'s guns prefer at [time]: CAT's when CAT faces it, else vanilla's own ([ShadowTarget]: vanilla
          * faces that one, and the guns follow the facing).
          */
-        fun gunTarget(a: Agent, time: Float): Int = if (catFaces(a, time)) target[a.index] else shadow.of(a, time, target[a.index])
+        fun gunTarget(a: Agent, time: Float): Int = if (direct?.flies(a) == true) target[a.index]
+            else if (catFaces(a, time)) target[a.index] else shadow.of(a, time, target[a.index])
 
         fun targetId(a: Agent): String? = target[a.index].takeIf { it >= 0 }?.let { agents[it].id }
         /** [targetId] as an agent index (-1: none). */
@@ -1919,6 +1925,61 @@ class VanillaSim(
                 if (run.info.fluxPerUse > 0f) st?.addFlux(run.info.fluxPerUse)
                 run.use(); a.sysStarts += time
             }
+        }
+
+        // the executor (controller #4, [org.starficz.combataitweaks.plan.DirectController], docs/oracle-design.md §4
+        // draft 3): its sim host, when the policy's controller flies direct actions; null otherwise (nothing else changes)
+        /** The executor's ships ([DirectSim]); null unless the controller flies direct actions. */
+        val direct: DirectSim? = if (!policy0.controller.flyDirect) null
+            else DirectSim(this@VanillaSim, policy0, { steers(it) }, i0 * DT).also { ds ->
+                for (a in agents) ds.ships[a.index]?.let { d -> directFlux(a, d.action) }
+            }
+        /**
+         * The search's next action for [a] from sim time [time] on (between steps, on a running or forked sim): its
+         * thrust modulation and launches start over; a bleed holds the shield down until the next action, a vent
+         * starts at once, the system is used at once.
+         */
+        fun setDirect(a: Agent, action: org.starficz.combataitweaks.plan.DirectAction, time: Float) {
+            val ds = direct ?: return
+            if (!ds.flies(a)) return
+            ds.set(a, action, time)
+            directFlux(a, action)
+        }
+        private fun directFlux(a: Agent, action: org.starficz.combataitweaks.plan.DirectAction) {
+            rolloutBleed[a.index] = if (action.flux == org.starficz.combataitweaks.plan.FluxMode.BLEED) Float.MAX_VALUE else 0f
+        }
+        /** [a] flown by the executor this step: the action's facing, modulated thrust, vent and system ([DirectSim]). */
+        private fun moveDirect(a: Agent, time: Float) {
+            val ds = direct!!
+            a.backingOff = false
+            val c = ds.control(a, time)
+            target[a.index] = ds.tgt[a.index]
+            val st = a.stepper
+            if (c.vent == 1 && st != null && a.def?.canVent == true && !a.down()) st.vent()
+            if (c.system == 1) { useSystem(a, time); a.disp?.let { useDisplacer(a, it, time) } }
+            if (a.overloadLeft() > 0f) { Motion.step(a.body, a.lim, 0f, 0f, false, DT); Motion.damp(a.body, a.lim, DT); return }
+            val face = c.heading
+            val run = a.mob
+            if (run != null && run.forward) {
+                val f = Math.toRadians(a.body.facing.toDouble())
+                Motion.steerToVelocity(a.body, a.lim, (cos(f) * a.lim.maxSpeed).toFloat(), (sin(f) * a.lim.maxSpeed).toFloat(), DT)
+                if (run.noTurn || face.isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, face, DT)
+                return
+            }
+            val acc = ds.accel(a)
+            Motion.step(a.body, a.lim, acc[0], acc[1], false, DT)
+            if (face.isNaN()) Motion.damp(a.body, a.lim, DT) else Motion.turnToward(a.body, a.lim, face, DT)
+        }
+        /** A displacer (not a teleporter) used now when ready and its flux allows, along the ship's motion ([catDisplacerOrder]'s jump). */
+        private fun useDisplacer(a: Agent, ds: Displacer, time: Float) {
+            if (ds.teleporter) return
+            val st = a.stepper
+            if (!ds.ready(time) || a.down() || (ds.fluxPerUse > 0f && st != null && st.flux + ds.fluxPerUse > st.maxFlux)) return
+            val moveDir = if (a.body.speed > 5f) angleOf(a.body.vx, a.body.vy) else a.body.facing
+            val mr = Math.toRadians(moveDir.toDouble())
+            if (ds.fluxPerUse > 0f) st?.addFlux(ds.fluxPerUse)
+            ds.use(time, a.tm(), a.body.x + cos(mr).toFloat() * ds.range, a.body.y + sin(mr).toFloat() * ds.range)
+            a.sysStarts += time
         }
 
         // the controller seam ([ShipController], docs/v4-design.md §8.1): its input and output (one sim, one thread)
@@ -2074,6 +2135,7 @@ class VanillaSim(
 
         /** Retreating from its retreat time until its post-retreat vent is over and the shield is back up, else advancing. */
         fun mode(a: Agent, time: Float): SteerMode {
+            if (direct?.flies(a) == true) return SteerMode.ADVANCE
             if (backedOff[a.index]) return SteerMode.RETREAT
             when (rStance[a.index]) { 2 -> return SteerMode.RETREAT; 0, 1 -> return SteerMode.ADVANCE }
             if (time < retreatAtOf[a.index]) return SteerMode.ADVANCE
@@ -2083,6 +2145,7 @@ class VanillaSim(
 
         fun move(a: Agent, i: Int, time: Float) {
             if (!alive(a)) { Motion.step(a.body, a.lim, 0f, 0f, true, DT); return }
+            if (direct?.flies(a) == true) { moveDirect(a, time); return }
             contingency(a, i)
             val venting = a.venting()
             val pastRetreat = time >= retreatAtOf[a.index]

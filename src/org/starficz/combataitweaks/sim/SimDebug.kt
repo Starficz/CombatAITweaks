@@ -12,6 +12,11 @@ object SimDebug {
      * shield-raise audit tallies. Neither feeds a decision. Not volatile: set once, before the sims' threads start.
      */
     @JvmField var diagnostics = false
+    /**
+     * The executor's sim log ([org.starficz.combataitweaks.sim.vanilla.DirectSim]): one line per missile launch fired
+     * (late ones with their delay), dropped, and per emergency override; null: off. Tools and tests set it.
+     */
+    @Volatile @JvmField var directLog: ((String) -> Unit)? = null
     /** Id prefix of the ship whose weapons are printed, or null (off). */
     @Volatile @JvmField var ship: String? = null
     /** Per weapon of the debug ship: [shots, damage] fired in the current sim run (thread-confined: one replay thread). */

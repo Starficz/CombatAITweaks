@@ -1,24 +1,20 @@
 package org.starficz.combataitweaks.plan
 
 // Pure: no game API. The actuator interface between the oracle's search (vv-search) and the executor, controller #4
-// DirectController (docs/oracle-design.md §4 draft 3, §4.3b, §5.4; brief A). The search fills one [DirectAction] per
+// [DirectController] (docs/oracle-design.md §4 draft 3, §4.3b, §5.4; brief A). The search fills one [DirectAction] per
 // CAT ship at each decision point; both hosts (the sim's CatSteering and the game's FrameAI) fly it until the next one.
-// Only the interface lives here so far: the controller itself waits on the F1-F4 questions (scratchpad exec/STATE.md).
 
 /**
  * Movement (§4.1): one of 8 thrust directions relative to the ship's facing at each frame (the direction turns with the
- * ship). [thrust] is the engine command set as [Thrust] bits; the diagonals give both commands. Always thrusting: there
- * is no "none".
+ * ship), at [angle] = ordinal x 45 degrees counter-clockwise from the nose (the user: true angles, not the
+ * hull-dependent sum of two commands). The controller holds the angle by pulse-width modulating the engine commands
+ * ([ThrustPwm]). Always thrusting: there is no "none".
  */
-enum class MoveDir(val thrust: Int) {
-    FORWARD(Thrust.ACCELERATE),
-    FORWARD_LEFT(Thrust.ACCELERATE or Thrust.LEFT),
-    LEFT(Thrust.LEFT),
-    BACK_LEFT(Thrust.BACKWARDS or Thrust.LEFT),
-    BACK(Thrust.BACKWARDS),
-    BACK_RIGHT(Thrust.BACKWARDS or Thrust.RIGHT),
-    RIGHT(Thrust.RIGHT),
-    FORWARD_RIGHT(Thrust.ACCELERATE or Thrust.RIGHT),
+enum class MoveDir {
+    FORWARD, FORWARD_LEFT, LEFT, BACK_LEFT, BACK, BACK_RIGHT, RIGHT, FORWARD_RIGHT;
+
+    /** Degrees counter-clockwise from the nose (left of the nose is +90). */
+    val angle: Float get() = ordinal * 45f
 }
 
 /**
@@ -27,7 +23,10 @@ enum class MoveDir(val thrust: Int) {
  */
 enum class Cover { LEFT, MIDDLE, RIGHT }
 
-/** Fire discipline (§4.3), by autofire groups. Missiles are never on autofire; point defense fires in every stance. */
+/**
+ * Fire discipline (§4.3), by autofire groups only (the user, 2026-11-27): the ship's weapons are regrouped once into
+ * [FireRole] groups; ALL autofires roles 1-3, EFFICIENT roles 1-2, HOLD role 1. Missiles (role 4) never autofire.
+ */
 enum class FireStance { ALL, EFFICIENT, HOLD }
 
 /** Flux (§4.5, brief assumption 5): for the whole step the shield is up (CAT's shield rule) or down (bleed); or vent now. */
@@ -36,6 +35,8 @@ enum class FluxMode { SHIELD, BLEED, VENT }
 /**
  * One missile launch on command (§4.3b): the weapon in slot [slotId] fires at [time] (host time: seconds since the
  * snapshot in the sim, combat time in the game) at the ship [target] (ship id), so a time-on-target salvo can be flown.
+ * Not ready then: it fires at the first frame it can within [org.starficz.combataitweaks.config.DirectTuning.directLateWindow],
+ * else it is dropped (both logged).
  */
 class MissileLaunch(val slotId: String, val time: Float, val target: String)
 
@@ -45,13 +46,37 @@ class DirectAction {
     var cover = Cover.MIDDLE
     var fire = FireStance.EFFICIENT
     var flux = FluxMode.SHIELD
-    /** Use the mobility system now (a no-op when it isn't ready); false: hold it. */
+    /** Use the mobility system at the action's start (a no-op when it isn't ready); false: hold it. */
     var system = false
-    /** Focus target (ship id): movement, facing and the efficiency test are judged on it. */
+    /** Focus target (ship id): movement, facing and the efficiency test are judged on it; null: the closest enemy. */
     var target: String? = null
-    /** Launches still to fly, in time order; the controller drops each once fired. */
+    /** Launches to fly, in any order. */
     val launches = ArrayList<MissileLaunch>()
 
     /** A compact code for logs: move, cover, fire, flux, system, then the launch count. */
     fun code(): String = "m${move.ordinal}c${cover.ordinal}f${fire.ordinal}x${flux.ordinal}s${if (system) 1 else 0}l${launches.size}"
+
+    fun copy(): DirectAction = DirectAction().also { c ->
+        c.move = move; c.cover = cover; c.fire = fire; c.flux = flux; c.system = system; c.target = target
+        c.launches.addAll(launches)
+    }
+
+    companion object {
+        /** The parity test's action from [org.starficz.combataitweaks.config.DirectTuning]'s test knobs (target: the closest enemy). */
+        fun fromTuning(): DirectAction = DirectAction().also { a ->
+            val t = org.starficz.combataitweaks.config.DirectTuning
+            a.move = MoveDir.entries[t.directTestMove.toInt().coerceIn(0, 7)]
+            a.cover = Cover.entries[t.directTestCover.toInt().coerceIn(0, 2)]
+            a.fire = FireStance.entries[t.directTestFire.toInt().coerceIn(0, 2)]
+            a.flux = FluxMode.entries[t.directTestFlux.toInt().coerceIn(0, 2)]
+        }
+
+        /** The test action's direction at [sinceStart] s after it began ([org.starficz.combataitweaks.config.DirectTuning.directTestEvery]). */
+        fun testMove(base: MoveDir, sinceStart: Float): MoveDir {
+            val t = org.starficz.combataitweaks.config.DirectTuning
+            if (t.directTestEvery <= 0f || sinceStart < 0f) return base
+            val k = (sinceStart / t.directTestEvery).toInt()
+            return MoveDir.entries[(base.ordinal + k * t.directTestTurn.toInt()) % 8]
+        }
+    }
 }
