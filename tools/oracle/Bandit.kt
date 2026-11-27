@@ -24,7 +24,7 @@ class BanditConfig(
 )
 
 /** An arm's sums on one salt. */
-class SaltAcc { var n = 0; var v = 0.0; var t = 0.0; val mean get() = v / n }
+class SaltAcc { var n = 0; var v = 0.0; var t = 0.0; var t2 = 0.0; val mean get() = v / n }
 
 /** A paired comparison's mean, standard error and number of salts. */
 class Paired(val mean: Double, val se: Double, val n: Int)
@@ -45,6 +45,7 @@ class OBandit(
     val sum = DoubleArray(size)
     val sum2 = DoubleArray(size)
     val sumT = DoubleArray(size)
+    val sumT2 = DoubleArray(size)
     val bySalt = Array(size) { HashMap<Int, SaltAcc>() }
     /** Every visit's value per salt (the node's own mean per salt: the advantage's baseline). */
     val node = HashMap<Int, SaltAcc>()
@@ -84,11 +85,14 @@ class OBandit(
         return best
     }
 
-    /** One visit of arm [a] under [salt]: its value [v] and its symmetric team value [t] (the second label). */
-    fun record(a: Int, salt: Int, v: Double, t: Double) {
-        n[a]++; sum[a] += v; sum2[a] += v * v; sumT[a] += t
-        bySalt[a].getOrPut(salt) { SaltAcc() }.let { it.n++; it.v += v; it.t += t }
-        node.getOrPut(salt) { SaltAcc() }.let { it.n++; it.v += v; it.t += t }
+    /**
+     * One visit of arm [a] under [salt]: its value [v] and its symmetric team value [t] (the second label); [t2] a third
+     * label (the loss-weighted value under the Lanchester objective; 0 otherwise).
+     */
+    fun record(a: Int, salt: Int, v: Double, t: Double, t2: Double = 0.0) {
+        n[a]++; sum[a] += v; sum2[a] += v * v; sumT[a] += t; sumT2[a] += t2
+        bySalt[a].getOrPut(salt) { SaltAcc() }.let { it.n++; it.v += v; it.t += t; it.t2 += t2 }
+        node.getOrPut(salt) { SaltAcc() }.let { it.n++; it.v += v; it.t += t; it.t2 += t2 }
         visits++; nodeSum += v; nodeSum2 += v * v
     }
 
@@ -101,6 +105,7 @@ class OBandit(
 
     fun mean(a: Int): Double = if (n[a] == 0) Double.NaN else sum[a] / n[a]
     fun teamMean(a: Int): Double = if (n[a] == 0) Double.NaN else sumT[a] / n[a]
+    fun thirdMean(a: Int): Double = if (n[a] == 0) Double.NaN else sumT2[a] / n[a]
 
     /** Arm [a]'s paired advantage over the node: per salt its mean less the node's mean, over the salts it has. */
     fun advantage(a: Int): Paired = pairedOver(bySalt[a].keys) { s -> bySalt[a][s]!!.mean - node[s]!!.mean }
@@ -115,6 +120,12 @@ class OBandit(
     fun teamGain(a: Int, b: Int): Paired {
         val common = bySalt[a].keys.filter { it in bySalt[b] }
         return pairedOver(common) { s -> bySalt[a][s]!!.t / bySalt[a][s]!!.n - bySalt[b][s]!!.t / bySalt[b][s]!!.n }
+    }
+
+    /** The same for the third label. */
+    fun thirdGain(a: Int, b: Int): Paired {
+        val common = bySalt[a].keys.filter { it in bySalt[b] }
+        return pairedOver(common) { s -> bySalt[a][s]!!.t2 / bySalt[a][s]!!.n - bySalt[b][s]!!.t2 / bySalt[b][s]!!.n }
     }
 
     private inline fun pairedOver(salts: Collection<Int>, d: (Int) -> Double): Paired {

@@ -7,6 +7,7 @@ package org.starficz.combataitweaks.sim
 
 import org.starficz.combataitweaks.oracle.BanditConfig
 import org.starficz.combataitweaks.oracle.Fields
+import org.starficz.combataitweaks.oracle.Lanchester
 import org.starficz.combataitweaks.oracle.MIMIC_POLICY
 import org.starficz.combataitweaks.oracle.MimicActuator
 import org.starficz.combataitweaks.oracle.OBandit
@@ -137,6 +138,83 @@ private fun treeTests() {
     check(net.ships[0].action[0] == OCode.PRESS && team.ships[0].action[0] == OCode.BACK,
         "oracle objective: the loss-weighted value by default, the team value under the switch") {
         "net ${net.ships[0].action.toList()} team ${team.ships[0].action.toList()}" }
+    // the Lanchester objective (REPLAY_ORACLE_VALUE=lanchester): the search on the third value block, the team value
+    // second and the loss-weighted value third in the labels
+    val split3 = { _: OracleRoot, _: OracleState, salt: Int, plan: Array<IntArray> ->
+        val base = 1000.0 * (salt % 5)
+        doubleArrayOf(base + if (plan[0][0] == OCode.PRESS) 40.0 else 0.0, base + if (plan[0][0] == OCode.BACK) 40.0 else 0.0,
+            0.1 * (salt % 5) + if (plan[0][0] == OCode.OWN) 0.04 else 0.0) }
+    val c3 = OracleConfig(depth = 1, sims = 480, wave = 16, bandit = BanditConfig(k0 = 3, minSalts = 4, z = 2f), lanchester = true)
+    val lan = Oracle(c3, null, null, sampler = split3).decide(NoRoot, 7, intArrayOf(480), st).last()
+    check(lan.ships[0].action[0] == OCode.OWN, "oracle objective: the Lanchester value under its switch") { lan.ships[0].action.toList().toString() }
+    val la = lan.ships[0].groups[0].nodes[0].arms
+    val laBack = la.first { it.codes[0] == OCode.BACK }; val laPress = la.first { it.codes[0] == OCode.PRESS }
+    check(la.all { it.third } && kotlin.math.abs(laBack.teamGain - 40.0) < 1e-6 && kotlin.math.abs(laPress.netGain - 40.0) < 1e-6 &&
+        laPress.net.isFinite(), "oracle objective: under Lanchester the team value second, the loss-weighted value third (paired gains on the best)") {
+        "teamGain back ${laBack.teamGain} netGain press ${laPress.netGain}" }
+}
+
+/** The Lanchester strength-ratio value (Lanchester.kt, docs/oracle-design.md section 5.6 draft 3). */
+private fun lanchesterTests() {
+    val eps = 1e-9
+    fun def(id: String, owner: Int, shield: ShieldKind = ShieldKind.OMNI) = SimDefense(shipId = id, hullClass = HullClass.FRIGATE, isDrone = false,
+        collisionRadius = 50f, hitRadius = 50f, timeMult = 1f, shield = shield, shieldArc = 360f, shieldOffset = 0f, shieldOn = false,
+        shieldActiveArc = 0f, unfoldTime = 0.5f, upkeep = 0f, fluxPerDamage = 0.8f, shieldDamageTakenMult = 0.5f,
+        shieldKindMult = FloatArray(5) { 1f }, shieldDeliveryMult = FloatArray(3) { 1f }, flux = 0f, hardFlux = 0f, maxFlux = 1000f,
+        dissipation = 50f, hardFluxDissipationFraction = 0f, ventRate = 500f, isVenting = false, overloadLeft = 0f,
+        overloadTimeMod = Bonus.NONE, kindMult = FloatArray(5) { 1f }, deliveryMult = FloatArray(3) { 1f }, armor = null,
+        rayCells = IntArray(SimDefense.RAYS) { -1 }, hull = 1000f, maxHull = 1000f, modules = emptyList(), owner = owner, system = null)
+    // effective HP: hull + armor rating + free flux / (flux per damage x shield damage-taken mult); no shield term when down or unshielded
+    val d = def("A", 0)
+    near(Lanchester.effHp(d, 1000f, 0f, false), 1000f + 1000f / 0.4f, 1e-2f, "lanchester: effective HP = hull + shield capacity (headroom / flux per damage)")
+    near(Lanchester.effHp(d, 1000f, 600f, false), 1000f + 400f / 0.4f, 1e-2f, "lanchester: flux build-up lowers effective HP")
+    near(Lanchester.effHp(d, 1000f, 0f, true), 1000f, 1e-3f, "lanchester: no shield term while overloaded or venting")
+    near(Lanchester.effHp(def("B", 0, ShieldKind.NONE), 700f, 0f, false), 700f, 1e-3f, "lanchester: no shield term without a shield")
+
+    // pure sides: equal sides V = 0; a kill on the enemy raises V; own flux lowers own S; S = sum dps x sum HP
+    val alive = booleanArrayOf(true, true, true, true)
+    val dps = floatArrayOf(100f, 50f, 100f, 50f)
+    val hp = floatArrayOf(2000f, 1000f, 2000f, 1000f)
+    val own = intArrayOf(0, 1); val enemy = intArrayOf(2, 3)
+    val so = Lanchester.strength(alive, dps, hp, own); val se = Lanchester.strength(alive, dps, hp, enemy)
+    check(kotlin.math.abs(so - 150.0 * 3000.0) < eps, "lanchester: S = sum dps x sum effective HP") { "$so" }
+    check(kotlin.math.abs(Lanchester.v(so, se)) < eps, "lanchester: equal sides, V = 0")
+    check(kotlin.math.abs(Lanchester.delta(so, se, so, se)) < eps, "lanchester: nothing changed, a run's value 0")
+    val killed = booleanArrayOf(true, true, true, false)
+    val se1 = Lanchester.strength(killed, dps, hp, enemy)
+    check(Lanchester.v(so, se1) > 0.0 && Lanchester.delta(so, se, so, se1) > 0.0, "lanchester: a kill on the enemy raises V") { "${Lanchester.v(so, se1)}" }
+    check(kotlin.math.abs(Lanchester.delta(so, se, so, se1) - kotlin.math.ln(2.25)) < 1e-9, "lanchester: the kill value ln(150 x 3000 / (100 x 2000))")
+    val fluxed = floatArrayOf(1200f, 1000f, 2000f, 1000f)
+    val so1 = Lanchester.strength(alive, dps, fluxed, own)
+    check(so1 < so && Lanchester.delta(so, se, so1, se) < 0.0, "lanchester: own flux build-up lowers own S and V")
+    // the floor: a wiped-out side's drop is ln(1e-3), large but finite; a side without strength at the start adds 0
+    val wiped = Lanchester.delta(so, se, 0.0, se)
+    check(kotlin.math.abs(wiped - kotlin.math.ln(Lanchester.FLOOR_SHARE)) < 1e-9 && wiped.isFinite(), "lanchester: the floor bounds a wipe-out at ln(1e-3)") { "$wiped" }
+    check(kotlin.math.abs(Lanchester.delta(so, se, so, 0.0) + kotlin.math.ln(Lanchester.FLOOR_SHARE)) < 1e-9, "lanchester: the enemy wiped out, +ln(1000)")
+    check(Lanchester.v(0.0, se, so, se).isFinite(), "lanchester: V floored at 1e-3 x the start, finite")
+    check(Lanchester.term(0.0, 0.0) == 0.0, "lanchester: a side without strength at the start adds nothing")
+
+    // the live reader: a run's clusters, a kill and a flux build-up read off the defence state
+    val ships = listOf(ship("P", 0, x = 0f, y = 0f), ship("E1", 1, x = 3000f, y = 0f), ship("E2", 1, x = 3500f, y = 0f))
+    val defs = mapOf("P" to def("P", 0), "E1" to def("E1", 1), "E2" to def("E2", 1))
+    val snap = Snapshot(0f, ships, SimParams(100), emptyMap(), emptyMap(), DamageInputs(emptyList(), emptyList(), emptyList(), defs), setOf("P"))
+    val run = VanillaSim(snap, VanillaSimParams(), catPolicy = MIMIC_POLICY).Run()
+    val sim = run.sim
+    val ids = sim.agents.map { it.id }
+    val p = ids.indexOf("P"); val e1 = ids.indexOf("E1"); val e2 = ids.indexOf("E2")
+    check(Lanchester.dpsOf(snap, ids).all { it == 0f }, "lanchester: no shooters, no dps")
+    val st = OracleState(emptyList(), 1, listOf(intArrayOf(p)), listOf(intArrayOf(e1, e2)), ids, 0f)
+    val dp = FloatArray(ids.size) { 100f }
+    val s0 = Lanchester.clusters(run, st, dp)
+    val hp0 = 1000.0 + 1000.0 / 0.4
+    check(kotlin.math.abs(s0[0] - 100.0 * hp0) < 1e-3 && kotlin.math.abs(s0[1] - 200.0 * 2 * hp0) < 1e-3,
+        "lanchester: a cluster's sides read off the run (own, then its enemies)") { s0.toList().toString() }
+    Fields.setFloat(Fields.get(sim.agents[e1].stepper!!, "state")!!, "hull", 0f)
+    Fields.setFloat(Fields.get(sim.agents[p].stepper!!, "state")!!, "flux", 600f)
+    val s1 = Lanchester.clusters(run, st, dp)
+    val dv = Lanchester.deltas(s0, s1)[0]
+    val want = kotlin.math.ln((1000.0 + 400.0 / 0.4) / hp0) - kotlin.math.ln(100.0 * hp0 / (200.0 * 2 * hp0))
+    check(kotlin.math.abs(dv - want) < 1e-6, "lanchester: the run's value from a dead enemy and own flux on the live state") { "$dv vs $want" }
 }
 
 private fun mimicHoldTests() {
@@ -180,4 +258,5 @@ internal fun oracleTests() {
     groupTests()
     treeTests()
     mimicHoldTests()
+    lanchesterTests()
 }
