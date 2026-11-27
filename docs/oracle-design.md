@@ -196,6 +196,13 @@ At every tree node:
    - **First line:** the most aggressive allowed direction at every node, to 10 s.
    - **Backtracking:** from the earliest node (0 s) first. Try the next direction there, race it against the incumbent line (paired, shared salts), and replace the incumbent only by a clear margin (about 3 SE), so ties go to attacking. Stop when the ship's budget is spent.
 5. **Fire, flux and system** stay per-ship bandits per node (§5.3).
+6. **Leaving a bad fight: back away toward other enemies** (user, 2026-11-27; replaces a separate fleet level for moving between fights).
+   - A released ship's back-off directions are ordered toward the nearest enemies outside its current fight, not merely away from the threat. The aggressive-first search tries those first among its back-off options.
+   - Backing out of a bad fight therefore moves the ship toward other targets. Once they come within the normal 3 s reach, ordinary focus assignment picks them, and the bad fight's enemies fall out of reach on their own.
+   - With no enemies outside the fight, back-off directions are ordered away from the dps-weighted centre of the threat.
+   - The danger probes and the collision and ally-firing-line vetoes still apply.
+   - Deliberately not built: avoid lists, transit holds, graded reach extension, engagement-weighted dps.
+7. **Every ship always has a target.** A ship with no enemy within the 3 s reach gets its reach extended step by step until it has at least one, usually the nearest fight, so it is never outside every fight.
 
 **5.5 Priors and ordering.**
 - Round 0: a hand order (current target and nearest first; movement goals near the ship's current motion first).
@@ -279,7 +286,7 @@ At every tree node:
 
 **7.5 Fallback if regret stays high:** the policy proposes the top 3-4 actions per channel, and a small in-game search (racing over a few salts, no tree) picks among them, with the policy as continuation. That's the AlphaZero shape: a learned prior plus a small search.
 
-## 8. Fleet level
+## 8. Fleet level (superseded 2026-11-27: moving between fights is handled by §5.4.6-7; regrouping and objectives are not covered yet)
 
 **8.1 Actions per ship:**
 - stay in its current cluster;
