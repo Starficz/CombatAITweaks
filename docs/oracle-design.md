@@ -148,11 +148,28 @@ The oracle will also exploit quirks of the mimic. That's fine where the mimic ma
 - Most alternatives are clear losers after a few salts; only near-ties get 16-32.
 - This replaces v4's fixed 3-salt acceptance rule.
 
-**5.4 Splitting across ships.**
-- Ships in separate engagement clusters don't interact within the horizon: each cluster is searched on its own (v4's cluster rule).
-- Within a cluster, each ship keeps its own bandit at each node over its own actions, and joint actions are sampled from them ("decoupled UCT", as in simultaneous-move games).
-- No joint enumeration, and coordinated moves (two ships swapping targets, both flanking) can still be found, unlike one-at-a-time coordinate ascent.
-- Coupled channels (4.9) form one bandit.
+**5.4 Coordination: attack by default, release one ship at a time (draft 3, user 2026-11-27).**
+Fights (v4's cluster rule: shared enemies within gun reach plus 2 s of closing) are recomputed at each decision, fixed within one tree, and searched independently.
+
+At every tree node:
+1. **Focus assignment (the default plan).** A subset of the fight's enemies, with every CAT ship assigned to one enemy in it.
+   - **Reachability:** ship i reaches enemy j if it can get j within its gun reach in T = 3 s at top speed.
+   - **Valid subsets:** every enemy in the subset is reachable by at least one CAT ship, and every CAT ship reaches at least one enemy in it.
+   - **Split within a subset,** greedy: give the next ship to the reachable target with the longest remaining kill time (effective HP ÷ dps already assigned); ties go to the nearest.
+   - **Candidates:** subsets from size 1 up to the number of CAT ships, enumerated fully up to about 14 enemies, else capped at size 4. They're scored by the slowest kill time, and the best K = 8 enter the search.
+2. **Every assigned ship attacks:** its target is the assigned enemy, and its movement is limited to the 5 closing or sideways directions.
+3. **Release pass:** one ship at a time, most endangered first. "Most endangered" = damage taken in the all-attack rollout ÷ its effective HP.
+   - A released ship gets all 8 directions at every remaining node; the others stay attacking.
+   - It keeps its assigned target. The others aren't reassigned until the next decision.
+   - The release is kept only if its best line beats "keep attacking" on the fleet's Lanchester value by more than about 3 SE on at least 8 shared salts.
+   - One at a time, because releasing everyone at once brings back the "nobody presses" coordination failure.
+   - Releases last one decision: the next decision starts everyone constrained again.
+4. **Movement search, for attacking and released ships alike: aggressive-first depth-first.**
+   - **Order** at each node, by how directly the direction closes on the assigned target: straight at it, the forward diagonals, sideways; then, for released ships only, the back diagonals and straight back.
+   - **Vetoes** before any sim: a direction is dropped at a node if, within that step, it collides with a ship or asteroid (straight-line prediction) or flies into an ally's line of fire (user: allies' only).
+   - **First line:** the most aggressive allowed direction at every node, to 10 s.
+   - **Backtracking:** from the earliest node (0 s) first. Try the next direction there, race it against the incumbent line (paired, shared salts), and replace the incumbent only by a clear margin (about 3 SE), so ties go to attacking. Stop when the ship's budget is spent.
+5. **Fire, flux and system** stay per-ship bandits per node (§5.3).
 
 **5.5 Priors and ordering.**
 - Round 0: a hand order (current target and nearest first; movement goals near the ship's current motion first).
