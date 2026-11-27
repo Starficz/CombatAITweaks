@@ -60,18 +60,29 @@ Tactical comes first: a fleet choice is only as good as the fighting under it, a
   - mid (between approach range and gun reach);
   - the edge of own gun reach;
   - out of the target's reach (kite or disengage).
-- **Bearing / side:**
-  - straight in;
-  - orbit left or right at ±45°;
-  - orbit left or right at ±90° (strafe or flank);
-  - toward the target's rear arc.
+- **Lateral motion (strafe), for dodging shots:** none; strafe left; strafe right (around the target at the band's range).
+  - Its purpose is to make incoming shots miss, not to reach a bearing.
+  - It's a direction of lateral motion, not a target position. Ships turn faster than they strafe, so a lone ship can't get round a target's nose (user, 2026-11-27; O1 measured targets turning ~30° per 10 s to follow).
+- **Flank with an ally (coordinated):** take a position about 90° around the target from a named ally's bearing to it (left or right of that ally's line).
+  - Flanking only pays when an ally exploits it: the target turns to face one ship and shows its side or rear to the other.
+  - So it's always relative to an ally, never to the target's facing.
+  - The ally candidates are the ship's cluster mates engaging the same target, at most 2.
+  - The per-ship bandits (§5.4) value it jointly with what the ally does.
 - **Disengage direction** (only for the out-of-reach band): toward allies, or directly away from the threat.
-- This gives about 26-30 goals per ship. Press, hold, back off, strafe, flank and kite are points in this space.
+- About 4 bands × 3 lateral motions, plus flank options and disengage directions: about 16-20 goals per ship. Press, hold, back off, strafe, kite and a coordinated flank are points in this space.
+- The "orbit to a bearing" and "toward the rear" goals of draft 2 are dropped.
 - The timing of changes ("press now, pull out at 3 s") comes from the tree's later decision points (§5.2), not from timed variants.
 
 **4.2 Facing:** nose on target, shield toward the main threat, broadside left/right. Broadside only for ships with side-arc weapons.
 
-**4.3 Fire discipline:** fire everything; hold flux-expensive weapons; hold fire to drain flux.
+**4.3 Fire discipline: three stances** (user, 2026-11-27):
+- **All fire.**
+- **Efficient only:** a flux-using weapon fires only while it raises more enemy flux than it costs.
+  - Against a shield: damage × type modifier × the target's shield flux per damage, over the weapon's flux per shot.
+  - Against hull or armor (shield down or facing away, overloaded, venting): damage dealt per own flux spent, at a threshold.
+  - Evaluated per weapon against its current target, every decision step.
+- **Hold fire:** no flux-using weapon fires (to drain flux).
+- In every stance, flux-free weapons (most missiles) and point defense keep firing.
 
 **4.4 Shield posture:** a parameter of the reactive shield rule (CAT's rule as default, a more aggressive and a more conservative setting), not per-frame raises.
 
