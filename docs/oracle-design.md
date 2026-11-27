@@ -77,6 +77,32 @@ Tactical comes first: a fleet choice is only as good as the fighting under it, a
 - **Implementation (user):** missiles are kept off autofire always. The stances are done by switching autofire groups on and off, not by per-frame weapon blocks.
 - Open question: who fires the missiles.
 
+**4.3b Missiles: a schedule, debt, and coordinated time-on-target salvos (user, 2026-11-27).**
+All missile weapons are off autofire (4.3) and fired only by this logic. Regenerating weapons are folded into the same schedule.
+
+- **Budget per ship and weapon:**
+  - Usable ammo = ammo left + regeneration rate × the expected rest of the battle.
+  - Fire time = how long it could fire every time its cooldown is ready before running dry (usable ammo × refire interval, bursts counted).
+  - Schedule: usable ammo spread over the expected rest of the battle, giving how often this weapon "should" fire a salvo.
+  - Debt = salvos fired ahead of schedule. Banked = salvos behind schedule.
+  - A regenerating weapon at full ammo counts as banked, because regeneration it can't store is wasted.
+- **The salvo test, every 5 s:**
+  - Who fires: every CAT ship with missiles that reach a candidate target (from any fight), as long as firing keeps it within 1 salvo of debt per weapon.
+  - Timing: launches are offset so that all missiles arrive together (time on target).
+  - The next sim runs with and without the salvo under shared salts, and the gain is measured on the Lanchester value.
+  - Candidate targets: the current focus assignment's targets, at most 3, each tested.
+  - Arrival timing: flight times from distance and missile speed, then checked in the sim; offsets are corrected from the sim's own flight times if arrivals spread by more than about 0.5 s.
+- **Fire when** either:
+  - the gain is a spike: above the mean + 2 SD of the last 10 tests' gains;
+  - or banked missiles pile up (at least 3 ships, or ships holding a third of the fleet's missile damage, each with at least 1 salvo banked) and the gain is positive.
+- **Expected rest of the battle:** the slowest kill time of the current focus assignment, capped at 600 s minus the elapsed time.
+- **Logging for tuning** (user: "track actual spikes with logs so we can tune it"). Every salvo test is logged, fired or not:
+  - time, fight, target, participating ships with their debt and bank, and the planned launch offsets;
+  - the forecast gain ± SE, the running baseline (mean and SD of the last 10 tests), and the decision with its reason (spike / bank / no);
+  - for fired salvos, the actual arrival spread and the realised Lanchester change over the next 10 s (closed-loop harness, later the game), against the forecast;
+  - for tests that didn't fire, the same forecast fields, so missed spikes can be found.
+  The spike rule's parameters (2 SD, the window of 10 tests, the 5 s interval, the debt limit, the bank threshold) are tuning knobs, set from these logs.
+
 **4.4 Shield posture:** dropped (it barely changed anything in O1's checks).
 
 **4.5 Flux:** normal, bleed, vent (as now).
