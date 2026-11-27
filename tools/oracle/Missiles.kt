@@ -35,6 +35,8 @@ internal class MissileWeapon(
     val salvoDamage: Float,
     /** Its missile's flight: launch speed, top speed, acceleration, and the range it reaches (su). */
     val launchSpeed: Float, val maxSpeed: Float, val accel: Float, val range: Float,
+    /** Its slot id (the executor's MissileLaunch.slotId) and its ship's id. */
+    val slotId: String = "", val shipId: String = "",
 )
 
 internal object MissileMath {
@@ -94,8 +96,8 @@ internal object MissileMath {
 
 /**
  * The schedule's books: per weapon its balance in salvos (positive: banked, behind schedule; negative: debt, ahead of
- * it). Each update accrues the schedule's rate over the time passed; each salvo fired takes one off (OPEN QUESTION Q-S1:
- * this accounting of "salvos fired ahead of / behind schedule").
+ * it). Each update accrues the schedule's rate over the time passed; each salvo fired takes one off (decision S1;
+ * accrual from the battle's start).
  */
 internal class MissileLedger(private val debtLimit: Double) {
     private val bal = HashMap<Long, Double>()
@@ -133,8 +135,8 @@ internal object SalvoRule {
 
     /**
      * The bank rule's counts over the fleet's missile [weapons]: ships with at least 1 salvo banked on some weapon, the
-     * salvo damage of those ships' banked weapons (OPEN QUESTION Q-S3: "ships holding a third of the fleet's missile
-     * damage" read as their banked weapons' salvo damage over every weapon's), and the fleet's.
+     * salvo damage of those ships' banked weapons (decision S3: "ships holding a third of the fleet's missile
+     * damage" as their banked weapons' salvo damage over every weapon's), and the fleet's.
      */
     fun bank(weapons: List<MissileWeapon>, ledger: MissileLedger): Triple<Int, Double, Double> {
         val banked = weapons.filter { ledger.banked(it) >= 1.0 }
@@ -151,8 +153,8 @@ internal object SalvoRule {
     }
 
     /**
-     * The call on [gain]: a spike over the baseline of [history] (OPEN QUESTION Q-S2: with fewer than [window] tests
-     * the baseline is over what there is; none with fewer than 2), else banked missiles piling up and the gain
+     * The call on [gain]: a spike over the baseline of [history] (decision S2: one entry per test, that test's best
+     * target's gain, fleet-wide; with fewer than [window] tests the baseline is over what there is, none with fewer than 2), else banked missiles piling up and the gain
      * positive: [bankedShips] (ships with at least 1 salvo banked) at least [minShips], or their missile damage
      * [bankedDamage] at least [share] of the fleet's [fleetDamage].
      */

@@ -5,9 +5,11 @@ package org.starficz.combataitweaks.oracle
 //   [SearchConfig.replaceZ] SE on at least [SearchConfig.replaceMinSalts] shared salts (ties go to the incumbent,
 //   attacking); clearly worse ones stop early; undecided at [SearchConfig.raceMaxSalts] salts, the incumbent stays;
 // - one ship's line: a direction per decision point, as a rank in that node's order of allowed directions (rank 0 the
-//   most aggressive allowed one; OPEN QUESTION Q-L1: lines as ranks, resolved in each sim at each node);
+//   most aggressive allowed one, resolved in each sim at each node, a rank past the allowed ones clamped to the last:
+//   decisions L1, L3);
 // - aggressive-first depth-first: the first line is rank 0 at every node; backtracking from the earliest node first,
-//   each next rank there raced against the incumbent;
+//   each other rank there (most aggressive first) raced against the incumbent, the challenger keeping the incumbent's
+//   later ranks (decision L2); a sweep tries every node's every other rank once (the passes repeat sweeps, L4);
 // - the release pass's order (most endangered first) and its acceptance test.
 // Nothing here runs a sim: the caller feeds the paired values.
 
@@ -64,22 +66,25 @@ internal class PairedRace(val minSalts: Int, val replaceZ: Double, val dropZ: Do
 internal class LineRace(val node: Int, val rank: Int, val end: RaceEnd, val gain: Double, val se: Double, val salts: Int, val sims: Int)
 
 /**
- * One ship's aggressive-first depth-first line search over [depth] decision points with [options] ranks open at each
- * (the size of its direction set there: attacking or released; a rank past a node's allowed ones resolves in the sim,
- * OPEN QUESTION Q-L3). A challenger is the incumbent up to the node tried, the rank tried there, then rank 0 below it
- * ([incumbentSuffix] false: OPEN QUESTION Q-L2) or the incumbent's own ranks below it ([incumbentSuffix] true).
+ * One sweep of a ship's aggressive-first depth-first line search over [depth] decision points with [options] ranks open
+ * at each (the size of its direction set: attacking or released), from the incumbent [start] (null: rank 0 everywhere,
+ * the first line). A challenger is the incumbent up to the node tried, the rank tried there, then the incumbent's own
+ * ranks below it ([incumbentSuffix], decision L2) or rank 0 below it.
  */
-internal class LineSearch(val depth: Int, private val options: IntArray, private val incumbentSuffix: Boolean = false) {
-    /** The incumbent: rank per node (the first line: 0 everywhere). */
-    var incumbent = IntArray(depth)
+internal class LineSearch(val depth: Int, private val options: IntArray, private val incumbentSuffix: Boolean = true,
+                          start: IntArray? = null) {
+    /** The incumbent: rank per node. */
+    var incumbent = start?.copyOf() ?: IntArray(depth)
         private set
     val races = ArrayList<LineRace>()
     private var node = 0
-    private var rank = 1
+    private var rank = 0
 
-    /** The next challenger line, or null when every node's every rank has been tried. */
+    /** The next challenger line (ranks other than the incumbent's at the node tried), or null when the sweep is done. */
     fun next(): IntArray? {
-        while (node < depth && rank >= options[node]) { node++; rank = 1 }
+        while (node < depth && (rank >= options[node] || rank == incumbent[node])) {
+            if (rank >= options[node]) { node++; rank = 0 } else rank++
+        }
         if (node >= depth) return null
         val c = IntArray(depth)
         for (d in 0 until node) c[d] = incumbent[d]
@@ -106,7 +111,7 @@ internal class LineSearch(val depth: Int, private val options: IntArray, private
 internal object Release {
     /**
      * Most endangered first: damage taken in the all-attack rollout ([taken], per ship) over its effective HP ([hp]);
-     * ties by index (OPEN QUESTION Q-R3: which damage measure). Returns ship indices.
+     * ties by index (decision R3). Returns ship indices.
      */
     fun order(taken: DoubleArray, hp: DoubleArray): IntArray =
         taken.indices.sortedWith(compareBy<Int>({ -(taken[it] / maxOf(1e-9, hp[it])) }, { it })).toIntArray()

@@ -4,7 +4,9 @@ package org.starficz.combataitweaks.oracle
 // - per ship, its allowed directions flown [SearchConfig.probeSeconds] s with defaults (focus target, efficient fire,
 //   normal flux, the facing rule);
 // - each probe sim gives every controlled ship a different direction, rotated over [SearchConfig.probeSims] sims per
-//   salt, so a round costs probeSims x salts sims, not directions x ships x salts;
+//   salt, so a round costs probeSims x salts sims, not directions x ships x salts; all 8 directions not vetoed at the
+//   root, plus one all-attack baseline sim per salt (decision P1: 8 + 1 = 9 sims, 4 salts, 10 s);
+// - a ship's probe value is its danger: minus its own effective HP lost, and a death flag (decision P2);
 // - a direction is vetoed when catastrophic by a wide margin against that ship's best probe direction: its value more
 //   than [SearchConfig.probeZ] SE below the best's (paired over salts), or a death in more than
 //   [SearchConfig.probeDeathShare] of the probe salts where the best direction has none. Probes never pick the winner.
@@ -15,12 +17,12 @@ internal object Probes {
     /**
      * The schedule: per probe sim (of one salt), per ship, the direction it flies: ship s in sim k flies
      * dirs[s][(k + s) mod size] (a Latin-square rotation: ships with the same set fly different directions in one sim,
-     * each ship covers its set; with more sims than directions some repeat; OPEN QUESTION Q-P1).
+     * each ship covers its set; a smaller set repeats; decision P1).
      */
     fun schedule(dirs: List<IntArray>, sims: Int): Array<IntArray> =
         Array(sims) { k -> IntArray(dirs.size) { s -> val d = dirs[s]; if (d.isEmpty()) -1 else d[(k + s) % d.size] } }
 
-    /** One ship's probe outcomes: per direction, per salt, the values and deaths of its runs (OPEN QUESTION Q-P2: the value read off per ship). */
+    /** One ship's probe outcomes: per direction, per salt, the values and deaths of its runs (minus its own effective HP lost, decision P2). */
     class ShipProbes {
         private val v = HashMap<Int, HashMap<Int, SaltAcc>>()
         private val died = HashMap<Int, HashMap<Int, Boolean>>()

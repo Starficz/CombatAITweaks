@@ -12,6 +12,11 @@ import org.starficz.combataitweaks.oracle.CpuSplit
 import org.starficz.combataitweaks.oracle.DecisionLog
 import org.starficz.combataitweaks.oracle.Dir
 import org.starficz.combataitweaks.oracle.Fight
+import org.starficz.combataitweaks.oracle.FightPlan
+import org.starficz.combataitweaks.oracle.FightSetup
+import org.starficz.combataitweaks.oracle.PassSearch
+import org.starficz.combataitweaks.oracle.SimOut
+import org.starficz.combataitweaks.plan.FireStance
 import org.starficz.combataitweaks.oracle.Fights
 import org.starficz.combataitweaks.oracle.LineLog
 import org.starficz.combataitweaks.oracle.LineSearch
@@ -101,6 +106,20 @@ private fun moveTests() {
     check(o.toList().take(5) == listOf(Dir.F, Dir.FL, Dir.FR, Dir.L, Dir.R), "search moves: closing order straight at it, forward diagonals, sideways") {
         o.map { Dir.NAMES[it] }.toString() }
     check(Moves.attackOrder(a, t, 5).size == 5, "search moves: an attacking ship has the 5 most closing directions")
+    // target 22.5 deg off the nose: the 5th most closing direction opens the range, so only 4 (cos >= 0, decision M1)
+    val t22 = sv(9, 1, 1000f * kotlin.math.cos(Math.toRadians(22.5)).toFloat(), 1000f * kotlin.math.sin(Math.toRadians(22.5)).toFloat())
+    check(Moves.attackOrder(a, t22, 5).toSet() == setOf(Dir.F, Dir.FL, Dir.FR, Dir.L), "search moves: only closing or sideways directions attack") {
+        Moves.attackOrder(a, t22, 5).map { Dir.NAMES[it] }.toString() }
+    // a true 45-degree diagonal (the executor's PWM)
+    val pd = Moves.path(sv(0, 0, 0f, 0f, speed = 1000f), Dir.FL, 1f, 0.25f)
+    check(abs(pd[0].last() - pd[1].last()) < 1e-3 && pd[0].last() > 0f, "search moves: diagonals fly at true 45 degrees") { "${pd[0].last()} ${pd[1].last()}" }
+    // padding: a ship whose surface is 120 su ahead clears without the pad and is vetoed with 50 su
+    val vp = SearchView(0f, listOf(sv(0, 0, 0f, 0f, accel = 0f), sv(1, 0, 220f, 0f, ctl = false)))
+    check(Moves.veto(vp, vp.ship(0), Dir.F, 1.5f, 0.25f, 0f) { -1 } == Veto.NONE && Moves.veto(vp, vp.ship(0), Dir.F, 1.5f, 0.25f, 50f) { -1 } == Veto.NONE,
+        "search moves: a stationary ship 120 su clear is not vetoed")
+    val vp2 = SearchView(0f, listOf(sv(0, 0, 0f, 0f, accel = 0f), sv(1, 0, 140f, 0f, ctl = false)))
+    check(Moves.veto(vp2, vp2.ship(0), Dir.F, 1.5f, 0.25f, 0f) { -1 } == Veto.NONE && Moves.veto(vp2, vp2.ship(0), Dir.F, 1.5f, 0.25f, 50f) { -1 } == Veto.SHIP,
+        "search moves: the 50 su padding")
     // a target off the nose at the best-dps angle: the order turns with the bearing
     val o2 = Moves.closingOrder(sv(0, 0, 0f, 0f, facing = -90f), t)
     check(o2[0] == Dir.L, "search moves: the order is relative to the facing") { o2.map { Dir.NAMES[it] }.toString() }
@@ -121,20 +140,20 @@ private fun moveTests() {
     // collision veto with a ship ahead
     val vc = SearchView(0f, listOf(sv(0, 0, 0f, 0f, vx = 50f), sv(1, 0, 180f, 0f, ctl = false)))
     val me = vc.ship(0)
-    check(Moves.veto(vc, me, Dir.F, 1.5f, 0.25f) { -1 } == Veto.SHIP && Moves.veto(vc, me, Dir.B, 1.5f, 0.25f) { -1 } == Veto.NONE,
+    check(Moves.veto(vc, me, Dir.F, 1.5f, 0.25f, 50f) { -1 } == Veto.SHIP && Moves.veto(vc, me, Dir.B, 1.5f, 0.25f, 50f) { -1 } == Veto.NONE,
         "search moves: a direction into a ship vetoed, away allowed")
     val vo = SearchView(0f, listOf(sv(0, 0, 0f, 0f, vx = 50f)), listOf(ObstacleView(180f, 0f, 0f, 0f, 60f)))
-    check(Moves.veto(vo, vo.ship(0), Dir.F, 1.5f, 0.25f) { -1 } == Veto.OBSTACLE, "search moves: a direction into an obstacle vetoed")
+    check(Moves.veto(vo, vo.ship(0), Dir.F, 1.5f, 0.25f, 50f) { -1 } == Veto.OBSTACLE, "search moves: a direction into an obstacle vetoed")
     // an ally's line of fire (ally below aiming up through x = 0); the ship to the left moving right
     val vf = SearchView(0f, listOf(sv(0, 0, -200f, 0f, vx = 100f, speed = 200f), sv(1, 0, 0f, -500f, ctl = false, reach = 800f, target = 2),
         sv(2, 1, 0f, 500f)))
     val tg = { s: ShipView -> s.target }
-    check(Moves.veto(vf, vf.ship(0), Dir.F, 1.5f, 0.25f, tg) == Veto.FIRE_LINE, "search moves: entering an ally's line of fire vetoed")
-    check(Moves.veto(vf, vf.ship(0), Dir.B, 1.5f, 0.25f, tg) == Veto.NONE, "search moves: staying out of it allowed")
+    check(Moves.veto(vf, vf.ship(0), Dir.F, 1.5f, 0.25f, 50f, tg) == Veto.FIRE_LINE, "search moves: entering an ally's line of fire vetoed")
+    check(Moves.veto(vf, vf.ship(0), Dir.B, 1.5f, 0.25f, 50f, tg) == Veto.NONE, "search moves: staying out of it allowed")
     val vfFar = SearchView(0f, listOf(sv(0, 0, -200f, 0f, vx = 100f, speed = 200f), sv(1, 0, 0f, -500f, ctl = false, reach = 100f, target = 2),
         sv(2, 1, 0f, 500f)))
-    check(Moves.veto(vfFar, vfFar.ship(0), Dir.F, 1.5f, 0.25f, tg) == Veto.NONE, "search moves: the line only within the ally's weapon reach")
-    val al = Moves.allowed(vc, me, intArrayOf(Dir.F, Dir.B), 1.5f, 0.25f, { -1 })
+    check(Moves.veto(vfFar, vfFar.ship(0), Dir.F, 1.5f, 0.25f, 50f, tg) == Veto.NONE, "search moves: the line only within the ally's weapon reach")
+    val al = Moves.allowed(vc, me, intArrayOf(Dir.F, Dir.B), 1.5f, 0.25f, 50f, { -1 })
     check(al.allowed.toList() == listOf(Dir.B) && !al.allVetoed && al.vetoes[Dir.F] == Veto.SHIP, "search moves: allowed directions in order with vetoes")
 }
 
@@ -158,6 +177,20 @@ private fun raceTests() {
     check(race(1.0, 5.0, 10).first == RaceEnd.BUDGET, "search race: budget out with the winner uncertain")
     check(race(2.0, 1.0, 40).first == RaceEnd.WON && race(0.1, 1.0, 40).first != RaceEnd.WON, "search race: only more than 3 SE replaces")
 
+    // the rule's false-accept rate on a null difference (Gaussian noise, checked after every salt from 8 to 32): printed
+    val rng = java.util.Random(7)
+    var falseWins = 0
+    val nNull = 4000
+    repeat(nNull) {
+        val r = PairedRace(c)
+        var s = 0
+        while (r.verdict() == RaceEnd.RUNNING) { r.addIncumbent(s, rng.nextGaussian()); r.addChallenger(s, rng.nextGaussian()); s++ }
+        if (r.verdict() == RaceEnd.WON) falseWins++
+    }
+    println("  search race: null false-accept rate %.4f (%d of %d races, replace at 3 SE on >= 8 salts, looks every salt to 32)".format(
+        falseWins.toDouble() / nNull, falseWins, nNull))
+    check(falseWins < nNull / 10, "search race: null false accepts rare")
+
     // the line search: aggressive first, earliest node first, each rank against the current incumbent
     val ls = LineSearch(2, intArrayOf(3, 2))
     check(ls.incumbent.toList() == listOf(0, 0), "search line: the first line is the most aggressive at every node")
@@ -173,9 +206,14 @@ private fun raceTests() {
     ls.resolve(c3, RaceEnd.TIE, Paired(0.0, 1.0, 32), 64)
     check(ls.next() == null && ls.done && ls.races.size == 3 && ls.incumbent.toList() == listOf(2, 0),
         "search line: done after every rank of every node; a tie keeps the incumbent")
-    val ls2 = LineSearch(3, intArrayOf(2, 2, 2), incumbentSuffix = true)
-    val d1 = ls2.next()!!; ls2.resolve(d1, RaceEnd.LOST, Paired(-1.0, 0.1, 8), 8)
-    check(ls2.next()!!.toList() == listOf(0, 1, 0), "search line: the incumbent-suffix variant")
+    // from a later incumbent: every other rank (rank 0 first), the challenger keeping the incumbent's later ranks (L2)
+    val ls2 = LineSearch(3, intArrayOf(3, 2, 2), start = intArrayOf(1, 1, 0))
+    val d1 = ls2.next()!!
+    check(d1.toList() == listOf(0, 1, 0), "search line: a sweep from the incumbent tries rank 0 first, keeping its later ranks") { d1.toList().toString() }
+    ls2.resolve(d1, RaceEnd.LOST, Paired(-1.0, 0.1, 8), 8)
+    check(ls2.next()!!.toList() == listOf(2, 1, 0), "search line: the incumbent's own rank skipped")
+    val ls3 = LineSearch(2, intArrayOf(2, 2), incumbentSuffix = false, start = intArrayOf(0, 1))
+    check(ls3.next()!!.toList() == listOf(1, 0), "search line: the rank-0-suffix variant")
 
     // release pass
     check(Release.order(doubleArrayOf(100.0, 900.0, 300.0), doubleArrayOf(1000.0, 3000.0, 600.0)).toList() == listOf(2, 1, 0),
@@ -243,6 +281,65 @@ private fun missileTests() {
         "search missiles: the salvo log line") { js }
 }
 
+private fun passTests() {
+    // a known value function: a big salt effect (paired away), a small per-sim wobble, and
+    //   fight 0: assignment 1 +0.5; ship a's node-0 rank 1 +0.3 only under assignment 1 (a later choice changes what an
+    //   earlier one is worth); ship b released with node-0 rank 4 +0.4; ship a's node-0 fire ALL +0.2;
+    //   fight 1 (ship c): its assignment 1 +0.6.
+    val cfg = SearchConfig(raceMaxSalts = 12)
+    val nodes = cfg.nodes.size
+    fun opts(fireAlts: Boolean) = Array(nodes) { arrayOf(if (fireAlts) intArrayOf(1, 0, 2) else intArrayOf(1), intArrayOf(0), intArrayOf(0), intArrayOf(1)) }
+    val f0 = FightSetup(0, listOf("a", "b"), intArrayOf(0, 1), 2, listOf("greedy", "fast1"), intArrayOf(3, 3), intArrayOf(5, 5),
+        arrayOf(opts(true), opts(false)))
+    val f1 = FightSetup(1, listOf("c"), intArrayOf(2), 1, listOf("greedy", "fast1"), intArrayOf(2), intArrayOf(2), arrayOf(opts(false)))
+    var calls = 0
+    fun mix(x0: Long): Long { var x = x0 + -0x61c8864680b583ebL; x = (x xor (x ushr 30)) * -0x40a7b892e31b1a47L
+        x = (x xor (x ushr 27)) * -0x6b2fb644ecceee15L; return x xor (x ushr 31) }
+    fun wobble(salt: Int, key: String): Double = (mix(key.hashCode() * 1_000_003L + salt) ushr 11) * (1.0 / (1L shl 53)) * 0.1 - 0.05
+    fun v0(p: FightPlan): Double {
+        val a = p.ships[0]; val b = p.ships[1]
+        var v = 0.0
+        if (p.assign == 1) v += 0.5
+        if (p.assign == 1 && a.ranks[0] == 1) v += 0.3
+        if (b.released && b.ranks[0] == 4) v += 0.4
+        if (a.fire[0] == FireStance.ALL) v += 0.2
+        return v
+    }
+    fun key(p: FightPlan) = p.assign.toString() + p.ships.joinToString("|") { s -> s.ranks.joinToString("") + s.released + s.fire.joinToString("") { it.name } }
+    val sampler = { salt: Int, ps: Array<FightPlan> ->
+        calls++
+        val base = 10.0 * (salt % 5)
+        SimOut(doubleArrayOf(base + v0(ps[0]) + wobble(salt, key(ps[0])), base + (if (ps[1].assign == 1) 0.6 else 0.0) + wobble(salt, key(ps[1]))),
+            0.0, doubleArrayOf(100.0, 100.0, 100.0), doubleArrayOf(10.0, 50.0, 5.0), BooleanArray(3))
+    }
+    val ps = PassSearch(cfg, listOf(f0, f1), 200_000, sampler)
+    val procs = ps.run(100, listOf(doubleArrayOf(0.1, 0.5), doubleArrayOf(0.05)))
+    val p0 = procs[0]; val p1 = procs[1]
+    val pl = p0.plan
+    check(pl.assign == 1 && p1.plan.assign == 1, "search passes: the better assignment accepted in each fight (fights share sims)") {
+        "${pl.assign} ${p1.plan.assign}" }
+    check(pl.ships[0].ranks[0] == 1 && !pl.ships[0].released, "search passes: a line change that only pays under the new assignment found") {
+        pl.ships[0].ranks.toList().toString() + " " + p0.passes.map { it.changes } }
+    check(pl.ships[1].released && pl.ships[1].ranks[0] == 4, "search passes: a release kept when it beats attacking by 3 SE") {
+        "${pl.ships[1].released} ${pl.ships[1].ranks.toList()} ${p0.releases.map { it.ship + " " + it.end + " " + it.gain }}" }
+    // (only node 0's fire is checked: under the race rule a null item is accepted now and then, see the printed rate)
+    check(pl.ships[0].fire[0] == FireStance.ALL, "search passes: a channel change raced against the full incumbent") { pl.ships[0].fire.toList().toString() }
+    check(p0.stop == "converged" && p0.passes.last().changes.isEmpty() && p0.passes.size >= 2,
+        "search passes: repeated until a full pass changes nothing") { "${p0.stop} ${p0.passes.map { it.changes }}" }
+    check(p0.passes[0].changes.first() == "assign fast1" && p0.passes[1].dirty.contains("line a") && !p0.passes[1].dirty.contains("release a"),
+        "search passes: the dirty items logged per pass; each release tested once") { p0.passes.map { it.dirty }.toString() }
+    check(p0.releases.map { it.ship } == listOf("b", "a"), "search passes: most endangered first") { p0.releases.map { it.ship }.toString() }
+    check(p0.stops.isNotEmpty() && p0.stops.all { it.end != RaceEnd.BUDGET && it.end != RaceEnd.RUNNING } && ps.sims == calls,
+        "search passes: every race's stop logged; sims counted") { "${ps.sims} $calls" }
+    check(p0.value().n > 0, "search passes: the incumbent's value logged")
+    // the budget: stops mid-pass, the incumbent kept as it stands
+    val small = PassSearch(cfg, listOf(f0, f1), 60, sampler).run(100, null)
+    check(small.all { it.stop == "budget" } && small[0].stops.any { it.end == RaceEnd.BUDGET }, "search passes: the budget out mid-race logged as such") {
+        small.map { it.stop }.toString() }
+    val races = p0.stops.size; val wins = p0.stops.count { it.end == RaceEnd.WON }
+    println("  search passes: ${ps.sims} sims, fight 0: $races race arms, $wins won (4 real effects); passes ${p0.passes.map { it.changes }}")
+}
+
 private fun logTests() {
     val inp = AssignInput(doubleArrayOf(100.0), doubleArrayOf(500.0), arrayOf(doubleArrayOf(0.0)))
     val a = Assign.greedy(inp, 10.0)
@@ -262,6 +359,7 @@ internal fun searchTests() {
     fightTests()
     moveTests()
     raceTests()
+    passTests()
     probeTests()
     missileTests()
     logTests()

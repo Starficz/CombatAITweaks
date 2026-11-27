@@ -3,12 +3,13 @@ package org.starficz.combataitweaks.oracle
 // Offline only, pure. Movement options at one decision point (docs/oracle-design.md §4.1, §5.4.2-6; brief B scope 3-6):
 // - order: by how directly a direction closes on the assigned target (the cosine between its world direction and the
 //   bearing to the target): straight at it, the forward diagonals, sideways;
-// - an attacking ship has the [SearchConfig.attackDirs] most closing directions; a released ship all 8: those first,
+// - an attacking ship has the closing or sideways directions (cosine >= 0, at most [SearchConfig.attackDirs]: decision
+//   M1); a released ship all 8: those first,
 //   then its back-off directions ordered toward the nearest enemy outside its fight, else away from the dps-weighted
 //   centre of the threat;
 // - vetoes: a direction is dropped if, within the step, its straight-line path collides with a ship or an obstacle,
 //   or enters an ally's line of fire (the segment from the ally to its target, padded by the ship's radius, within the
-//   ally's weapon reach).
+//   ally's weapon reach); every test padded by [SearchConfig.vetoPad] (decision M2); enemies, the target included, count.
 
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -46,8 +47,11 @@ internal object Moves {
 
     private fun round6(x: Double) = Math.round(x * 1e6) / 1e6
 
-    /** An attacking ship's directions in order: the [n] most closing. */
-    fun attackOrder(a: ShipView, t: ShipView, n: Int): IntArray = closingOrder(a, t).copyOf(min(n, Dir.N))
+    /** An attacking ship's directions in order: the closing or sideways ones (cosine >= 0), at most [n] (decision M1). */
+    fun attackOrder(a: ShipView, t: ShipView, n: Int): IntArray {
+        val o = closingOrder(a, t).filter { round6(closing(a, it, t.x, t.y)) >= 0.0 }
+        return o.take(min(n, Dir.N)).toIntArray()
+    }
 
     /**
      * A released ship's directions in order (§5.4.4, §5.4.6): its [n] attack directions, then the others ordered by
@@ -62,8 +66,7 @@ internal object Moves {
     }
 
     /**
-     * Where a released ship backs off toward (§5.4.6): the nearest live enemy outside its fight (OPEN QUESTION Q-M3:
-     * "the nearest enemies" read as the nearest one); with none, the point opposite the dps-weighted centre of its
+     * Where a released ship backs off toward (§5.4.6): the nearest live enemy outside its fight (decision M3); with none, the point opposite the dps-weighted centre of its
      * fight's enemies (one unit away from the ship, the direction is all that counts).
      */
     fun backOffPoint(v: SearchView, a: ShipView, fight: Fight): Pair<Float, Float> {
@@ -82,18 +85,20 @@ internal object Moves {
     }
 
     /**
-     * [a]'s straight-line path under direction [code] for [seconds]: its facing held, each command's acceleration at its
-     * limit (forward or back, plus strafe: vanilla's engine adds both at once), speed held to its top speed; positions
-     * every [dt] s (index 0: now).
+     * [a]'s straight-line path under direction [code] for [seconds]: its facing held, thrust along the true 45-degree
+     * direction (the executor's PWM) at the most the engines give that way (Motion.maxAccelToward's split: forward or
+     * back, and strafe, each at its limit), speed held to its top speed; positions every [dt] s (index 0: now).
      */
     fun path(a: ShipView, code: Int, seconds: Float, dt: Float): Array<FloatArray> {
         val n = max(1, Math.round(seconds / dt))
-        val f = rad(a.facing)
-        val fx = cos(f).toFloat(); val fy = sin(f).toFloat()
-        val fw = Dir.forward(code); val lt = Dir.lateral(code)
-        val af = if (fw > 0) a.accel else if (fw < 0) -a.decel else 0f
-        val al = lt * a.accel * a.strafe
-        val ax = af * fx - al * fy; val ay = af * fy + al * fx
+        val w = rad(world(a, code))
+        val ux = cos(w).toFloat(); val uy = sin(w).toFloat()
+        val rel = rad(Dir.rel(code))
+        val fw = cos(rel).toFloat(); val lt = sin(rel).toFloat()
+        val byF = if (kotlin.math.abs(fw) > 1e-4f) (if (fw > 0f) a.accel else a.decel) / kotlin.math.abs(fw) else Float.MAX_VALUE
+        val byL = if (kotlin.math.abs(lt) > 1e-4f) a.accel * a.strafe / kotlin.math.abs(lt) else Float.MAX_VALUE
+        val acc = min(byF, byL)
+        val ax = ux * acc; val ay = uy * acc
         val xs = FloatArray(n + 1); val ys = FloatArray(n + 1)
         var x = a.x; var y = a.y; var vx = a.vx; var vy = a.vy
         xs[0] = x; ys[0] = y
@@ -112,7 +117,7 @@ internal object Moves {
      * The veto on [code] for [a] over a step of [seconds] ([dt] sample spacing), every other ship and obstacle on its
      * straight line at its velocity; allies' targets from [targetOf] (agent -> its target agent, -1 none).
      */
-    fun veto(v: SearchView, a: ShipView, code: Int, seconds: Float, dt: Float, targetOf: (ShipView) -> Int): Veto {
+    fun veto(v: SearchView, a: ShipView, code: Int, seconds: Float, dt: Float, pad: Float, targetOf: (ShipView) -> Int): Veto {
         val p = path(a, code, seconds, dt)
         val n = p[0].size - 1
         val h = seconds / n
@@ -120,21 +125,21 @@ internal object Moves {
             if (o.agent == a.agent || !o.alive) continue
             for (k in 1..n) {
                 val t = k * h
-                if (hypot(p[0][k] - (o.x + o.vx * t), p[1][k] - (o.y + o.vy * t)) < a.radius + o.radius) return Veto.SHIP
+                if (hypot(p[0][k] - (o.x + o.vx * t), p[1][k] - (o.y + o.vy * t)) < a.radius + o.radius + pad) return Veto.SHIP
             }
         }
         for (o in v.obstacles) for (k in 1..n) {
             val t = k * h
-            if (hypot(p[0][k] - (o.x + o.vx * t), p[1][k] - (o.y + o.vy * t)) < a.radius + o.r) return Veto.OBSTACLE
+            if (hypot(p[0][k] - (o.x + o.vx * t), p[1][k] - (o.y + o.vy * t)) < a.radius + o.r + pad) return Veto.OBSTACLE
         }
         for (al in v.allies(a)) {
             val tg = targetOf(al)
             if (tg < 0 || !v.has(tg)) continue
             val e = v.ship(tg)
             if (!e.alive || e.owner == al.owner) continue
-            // already in this ally's line now: not an entry (OPEN QUESTION Q-M4)
-            if (inLine(al, e, 0f, p[0][0], p[1][0], a.radius)) continue
-            for (k in 1..n) if (inLine(al, e, k * h, p[0][k], p[1][k], a.radius)) return Veto.FIRE_LINE
+            // already in this ally's line now: not an entry (decision M4)
+            if (inLine(al, e, 0f, p[0][0], p[1][0], a.radius + pad)) continue
+            for (k in 1..n) if (inLine(al, e, k * h, p[0][k], p[1][k], a.radius + pad)) return Veto.FIRE_LINE
         }
         return Veto.NONE
     }
@@ -159,14 +164,14 @@ internal object Moves {
 
     /**
      * The allowed directions of [order] (in order) and every direction's veto. If every one is vetoed, all of [order]
-     * stay allowed and the result says so (OPEN QUESTION Q-M5: the design has no rule for it; the ship must move).
+     * stay allowed and the result says so, for the log (decision M5).
      */
     class Allowed(val order: IntArray, val allowed: IntArray, val vetoes: Array<Veto>, val allVetoed: Boolean)
 
-    fun allowed(v: SearchView, a: ShipView, order: IntArray, seconds: Float, dt: Float, targetOf: (ShipView) -> Int,
+    fun allowed(v: SearchView, a: ShipView, order: IntArray, seconds: Float, dt: Float, pad: Float, targetOf: (ShipView) -> Int,
                 extra: (Int) -> Veto = { Veto.NONE }): Allowed {
         val vetoes = Array(Dir.N) { Veto.NONE }
-        for (c in order) { val x = extra(c); vetoes[c] = if (x != Veto.NONE) x else veto(v, a, c, seconds, dt, targetOf) }
+        for (c in order) { val x = extra(c); vetoes[c] = if (x != Veto.NONE) x else veto(v, a, c, seconds, dt, pad, targetOf) }
         val ok = order.filter { vetoes[it] == Veto.NONE }.toIntArray()
         return if (ok.isEmpty()) Allowed(order, order.copyOf(), vetoes, true) else Allowed(order, ok, vetoes, false)
     }

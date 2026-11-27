@@ -10,8 +10,8 @@ internal class Fight(val ships: IntArray, val enemies: IntArray)
 
 internal object Fights {
     /**
-     * The fights of [v]'s controlled ships, with [links] (per controlled ship agent, its assigned enemies' agent
-     * indices: the union over the assignments given; OPEN QUESTION Q-F1 which assignments link at the root).
+     * The fights of [v]'s controlled ships, with [links] (per controlled ship agent, its assigned enemy's agent index:
+     * the root greedy's, decision F1).
      */
     fun of(v: SearchView, time: Float, links: Map<Int, Collection<Int>> = emptyMap()): List<Fight> {
         val ships = v.controlled

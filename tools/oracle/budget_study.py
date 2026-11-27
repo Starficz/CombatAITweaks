@@ -8,6 +8,7 @@ A decision is one choice with valued arms, keyed by (time, fight, ship, what):
 - "ch:<channel>@<node>": a bandit node (the arms' mean values; chosen = its best);
 - "release": attack (0) or release (its paired gain on attacking; chosen = kept or not);
 - "line": the ship's final ranks (chosen only: valued when the gold raced the same line, else counted unvalued).
+Convergence: per budget the share of fight decisions whose passes converged (vs ran out of budget) and mean passes.
 Per budget: regret = the gold value of the gold choice - the gold value of this budget's choice (decisions the gold
 valued both for), gap-weighted agreement with the gold (weight: the gold's best - second-best gap), and counts.
 The noise floor is the same for two gold runs on disjoint salts. Stops: the share of races that ran out of budget
@@ -35,12 +36,13 @@ def lines(path):
 
 
 def decisions(path):
-    """{key: (arms {arm: value}, chosen)} and the stops."""
-    out, stops = {}, []
+    """{key: (arms {arm: value}, chosen)}, the stops, and per fight decision (its stop, its passes)."""
+    out, stops, conv = {}, [], []
     for d in lines(path):
         base = (round(d["t"], 2), d["fight"])
         for b in d.get("bandits", []):
-            arms = {a[0]: a[3] for a in b["arms"] if a[3] is not None}
+            # the draft-3 passes log each arm's paired gain on the incumbent (mean null): valued by the gain
+            arms = {a[0]: (a[3] if a[3] is not None else a[6]) for a in b["arms"] if (a[3] if a[3] is not None else a[6]) is not None}
             out[base + (b["id"], "ch:%s@%d" % (b["ch"], b["node"]))] = (arms, b["best"])
         for r in d.get("release", []):
             arms = {"attack": 0.0}
@@ -51,7 +53,18 @@ def decisions(path):
             out[base + (l["id"], "line")] = ({}, ",".join(str(x) for x in l["ranks"]))
         for s in d.get("diag", {}).get("stops", []):
             stops.append(s)
-    return out, stops
+        conv.append((d.get("stop", ""), len(d.get("passes", []))))
+    return out, stops, conv
+
+
+def conv_row(conv):
+    """Convergence of the passes: the share of fight decisions converged, by budget, and mean passes."""
+    if not conv:
+        return "convergence: no pass logs"
+    c = Counter(s for s, _ in conv)
+    return "convergence: %d fight decisions, converged %.1f %%, budget %.1f %%, pass cap %.1f %%, mean passes %.2f" % (
+        len(conv), 100.0 * c["converged"] / len(conv), 100.0 * c["budget"] / len(conv), 100.0 * c["passes"] / len(conv),
+        sum(n for _, n in conv) / len(conv))
 
 
 def compare(gold, other):
@@ -115,16 +128,17 @@ def main():
         return 0
     if not a.gold:
         ap.error("--gold or --estimate")
-    gold, gstops = decisions(a.gold)
+    gold, gstops, gconv = decisions(a.gold)
     rows = []
     if a.gold2:
-        g2, _ = decisions(a.gold2)
+        g2, _, _ = decisions(a.gold2)
         f = compare(gold, g2)
         rows.append(("floor", f))
     for spec in a.run:
         b, p = spec.split("=", 1)
-        d, st = decisions(p)
+        d, st, cv = decisions(p)
         rows.append((b, compare(gold, d)))
+        print("[%s] %s" % (b, conv_row(cv)))
         for r in stop_table(st):
             print("[%s] %s" % (b, r))
     print("%-8s %6s %7s %7s %10s %7s %8s" % ("budget", "n", "agree", "gapW", "regret", "valued", "unvalued"))
@@ -132,6 +146,7 @@ def main():
         print("%-8s %6d %7.3f %7.3f %10.4f %7d %8d" % (b, r["n"], r["agree"], r["gapW"], r["regret"], r["valued"], r["unvalued"]))
     for r in stop_table(gstops):
         print("[gold] %s" % r)
+    print("[gold] %s" % conv_row(gconv))
     if a.out:
         os.makedirs(a.out, exist_ok=True)
         with open(os.path.join(a.out, "regret.json"), "w") as f:

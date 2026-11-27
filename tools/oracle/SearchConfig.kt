@@ -28,6 +28,8 @@ internal class SearchConfig(
     val attackDirs: Int = 5,
     /** The vetoes' path prediction: sample spacing, seconds. */
     val vetoDt: Float = 0.25f,
+    /** The vetoes' padding, su (decision M2). */
+    val vetoPad: Float = 50f,
 
     // races (§5.3, §5.4.3-4)
     /** A challenger line (or a release) replaces the incumbent only by more than [replaceZ] SE ... */
@@ -38,6 +40,8 @@ internal class SearchConfig(
     val dropZ: Double = 3.0,
     /** A race still undecided at this many salts keeps the incumbent (a tie goes to attacking). */
     val raceMaxSalts: Int = 32,
+    /** Most passes over a fight's plan (a guard; converging or the budget normally stops them first). */
+    val maxPasses: Int = 20,
 
     // danger probes (§5.3a.2)
     /** Probe sims per salt (each ship's directions rotated over them). */
@@ -54,8 +58,10 @@ internal class SearchConfig(
     // missiles (§4.3b)
     /** Seconds between salvo tests. */
     val salvoEvery: Float = 5f,
-    /** Most focus targets tested per salvo test. */
+    /** Most focus targets tested per salvo test (the ones with the most assigned gun dps, decision S4). */
     val salvoTargets: Int = 3,
+    /** Salts of each salvo test's paired with / without comparison. */
+    val salvoSalts: Int = 8,
     /** The spike rule: the gain above the mean + [spikeSd] SD of the last [spikeWindow] tests' gains. */
     val spikeWindow: Int = 10,
     val spikeSd: Double = 2.0,
@@ -74,9 +80,9 @@ internal class SearchConfig(
     fun stepLength(node: Int): Float = (if (node + 1 < nodes.size) nodes[node + 1] else horizon) - nodes[node]
 
     fun describe(): String = "nodes=${nodes.joinToString("/")} horizon=$horizon sims=$sims assignH=$assignHorizon k=$k " +
-        "fastest=${fastest.joinToString("/")} clusterTime=$clusterTime attackDirs=$attackDirs vetoDt=$vetoDt " +
-        "replaceZ=$replaceZ replaceMinSalts=$replaceMinSalts dropZ=$dropZ raceMaxSalts=$raceMaxSalts " +
+        "fastest=${fastest.joinToString("/")} clusterTime=$clusterTime attackDirs=$attackDirs vetoDt=$vetoDt vetoPad=$vetoPad " +
+        "replaceZ=$replaceZ replaceMinSalts=$replaceMinSalts dropZ=$dropZ raceMaxSalts=$raceMaxSalts maxPasses=$maxPasses " +
         "probeSims=$probeSims probeSalts=$probeSalts probeSeconds=$probeSeconds probeZ=$probeZ probeDeathShare=$probeDeathShare " +
-        "salvoEvery=$salvoEvery salvoTargets=$salvoTargets spikeWindow=$spikeWindow spikeSd=$spikeSd bankShips=$bankShips " +
+        "salvoEvery=$salvoEvery salvoTargets=$salvoTargets salvoSalts=$salvoSalts spikeWindow=$spikeWindow spikeSd=$spikeSd bankShips=$bankShips " +
         "bankShare=$bankShare debtLimit=$debtLimit totSpread=$totSpread battleCap=$battleCap"
 }

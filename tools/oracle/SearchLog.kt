@@ -10,6 +10,7 @@ package org.starficz.combataitweaks.oracle
 //    "bandits":[{"id":ship,"node":d,"ch":channel,"best":arm,"arms":[[arm,n,salts,mean,adv,advSe,gain,gainSe],...]}...],
 //    "probes":[{"id":ship,"dirs":[[dir,mean,gain,se,salts,deathShare,vetoed,why],...]}...],
 //    "value":[mean,se,salts],
+//    "passes":[{"n":pass,"dirty":[items dirty at its start],"changes":[accepted changes]},...],"stop":converged|budget|passes,
 //    "diag":{"sims":n,"cpu":{"fork":s,"sim":s,"value":s,"book":s},"stops":[[what,end,margin,se,salts,state],...]}}
 // Every race's stop (clear winner, clearly worse, tie, or the budget out with the winner uncertain: margin ± SE, the
 // channel and the state type) is in "diag.stops", always on. Salvo tests are their own lines ([SalvoLog]).
@@ -44,6 +45,8 @@ internal class DecisionLog(
     val cands: List<Pair<Assignment, Pair<List<String>, List<String>>>>, val chosen: String,
     val releases: List<ReleaseLog>, val lines: List<LineLog>, val bandits: List<BanditLog>, val probes: List<ProbeLog>,
     val value: Paired, val sims: Int, val cpu: CpuSplit, val stops: List<Stop>,
+    /** The passes: each one's dirty items at its start and its accepted changes; the fight's stop (converged / budget / passes). */
+    val passes: List<PassLog> = emptyList(), val stop: String = "",
 ) {
     fun json(): String {
         val sb = StringBuilder(4096)
@@ -77,6 +80,9 @@ internal class DecisionLog(
             "\"," + SearchLog.r(r.mean, 4) + "," + SearchLog.r(r.gain, 4) + "," + SearchLog.r(r.se, 4) + "," + r.salts + "," +
             SearchLog.r(r.deathShare, 2) + "," + (if (r.vetoed) 1 else 0) + ",\"" + r.why + "\"]" } + "]}" }
         sb.append("],\"value\":[").append(SearchLog.r(value.mean, 4)).append(",").append(SearchLog.r(value.se, 4)).append(",").append(value.n).append("]")
+        sb.append(",\"passes\":[")
+        passes.joinTo(sb, ",") { p -> "{\"n\":" + p.pass + ",\"dirty\":" + SearchLog.ids(p.dirty) + ",\"changes\":" + SearchLog.ids(p.changes) + "}" }
+        sb.append("],\"stop\":").append(SearchLog.q(stop))
         sb.append(",\"diag\":{\"sims\":").append(sims).append(",\"cpu\":{\"fork\":").append(SearchLog.r(cpu.fork / 1e9, 3))
             .append(",\"sim\":").append(SearchLog.r(cpu.sim / 1e9, 3)).append(",\"value\":").append(SearchLog.r(cpu.value / 1e9, 3))
             .append(",\"book\":").append(SearchLog.r(cpu.book / 1e9, 3)).append("},\"stops\":[")
@@ -112,4 +118,35 @@ internal object SearchLog {
     }
 
     fun write(w: Writer, line: String) { w.write(line); w.write("\n") }
+}
+
+/**
+ * The training labels (decision O1): the O2 label line per (state, ship) plus the new fields. One JSON line each:
+ *   {"k":"label","t":time,"cl":fight,"sims":n,"id":ship,"a":[move,target,cover,fire,flux,system],
+ *    "plan":[[rank,cover,fire,flux,system] per later node],"ranks":[...],"released":0|1,
+ *    "line":[[node,rank,end,gain,se,salts,sims],...],"ch":[{"n":node,"c":channel,"cur":value,"arms":[[value,end,gain,se,salts],...]},...]}
+ */
+internal object SearchLabels {
+    fun lines(t: Float, s: FightSetup, p: FightProc, actions: Map<String, org.starficz.combataitweaks.plan.DirectAction>, sims: Int): List<String> =
+        s.ids.indices.map { k ->
+            val id = s.ids[k]; val sp = p.plan.ships[k]; val x = actions[id]
+            val sb = StringBuilder(512)
+            sb.append("{\"k\":\"label\",\"t\":").append(t).append(",\"cl\":").append(s.index).append(",\"sims\":").append(sims)
+                .append(",\"id\":").append(SearchLog.q(id)).append(",\"a\":")
+            if (x == null) sb.append("null") else sb.append("[\"").append(x.move.name).append("\",").append(SearchLog.q(x.target ?: "-")).append(",\"")
+                .append(x.cover.name).append("\",\"").append(x.fire.name).append("\",\"").append(x.flux.name).append("\",").append(if (x.system) 1 else 0).append("]")
+            sb.append(",\"plan\":[")
+            (1 until sp.nodes).joinTo(sb, ",") { d -> "[" + sp.ranks[d] + ",\"" + sp.cover[d].name + "\",\"" + sp.fire[d].name + "\",\"" + sp.flux[d].name + "\"," +
+                (if (sp.sys[d]) 1 else 0) + "]" }
+            sb.append("],\"ranks\":").append(sp.ranks.joinToString(",", "[", "]")).append(",\"released\":").append(if (sp.released) 1 else 0)
+            sb.append(",\"line\":[")
+            p.lineRaces[k].joinTo(sb, ",") { r -> "[" + r.node + "," + r.rank + ",\"" + r.end.key + "\"," + SearchLog.r(r.gain, 4) + "," + SearchLog.r(r.se, 4) + "," +
+                r.salts + "," + r.sims + "]" }
+            sb.append("],\"ch\":[")
+            p.chanRaces.filter { it.ship == k }.joinTo(sb, ",") { c -> "{\"n\":" + c.node + ",\"c\":\"" + c.chan.key + "\",\"cur\":\"" + c.chan.name(c.current) +
+                "\",\"arms\":[" + c.alts.indices.joinToString(",") { j -> "[\"" + c.chan.name(c.alts[j]) + "\",\"" + c.ends[j].key + "\"," +
+                SearchLog.r(c.gains[j].mean, 4) + "," + SearchLog.r(c.gains[j].se, 4) + "," + c.gains[j].n + "]" } + "]}" }
+            sb.append("]}")
+            sb.toString()
+        }
 }

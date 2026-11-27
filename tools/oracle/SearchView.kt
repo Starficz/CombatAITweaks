@@ -27,7 +27,7 @@ internal class ShipView(
     val accel: Float = 0f, val decel: Float = 0f, val strafe: Float = 0f,
     /** Longest non-missile weapon range that can fire at ships (SimShip.gunReach). */
     val gunReach: Float,
-    /** Non-PD sustained dps (the Lanchester value's, [Lanchester.dpsById]). */
+    /** Gun dps: non-PD, non-missile sustained (the assignment's, decision A1; [SearchDrive.gunDps]). */
     val dps: Float,
     /** Effective hit points now (the Lanchester value's, [Lanchester.agentHp]). */
     val effHp: Float,
@@ -35,6 +35,8 @@ internal class ShipView(
     val bestDps: Float = 0f,
     /** Its ship target now (agent index, -1 none): vanilla's for ships the search doesn't fly. */
     val target: Int = -1,
+    /** Base top speed, without its mobility system (the assignment's start time, decision A5). */
+    val baseSpeed: Float = maxSpeed,
 )
 
 /** A hulk or asteroid: position, velocity, radius. */
@@ -63,8 +65,8 @@ internal class SearchView(val time: Float, val ships: List<ShipView>, val obstac
             gap(a, e) <= max(a.gunReach, e.gunReach) + (a.maxSpeed + e.maxSpeed) * time
 
         /**
-         * [run]'s state now: its ships ([VanillaSim.agents]) with [dps] by agent index (Lanchester.dpsOf), [controls]
-         * and [bestDps] from the executor; the field's hulks as obstacles.
+         * [run]'s state now: its ships ([VanillaSim.agents]) with [dps] by agent index (guns only), [controls] and
+         * [bestDps] from the executor; the field's hulks as obstacles (no asteroids in the sim: decision M6).
          */
         fun of(run: VanillaSim.Run, dps: FloatArray, controls: (VanillaSim.Agent) -> Boolean, bestDps: (VanillaSim.Agent) -> Float): SearchView {
             val sim = run.sim
@@ -74,7 +76,8 @@ internal class SearchView(val time: Float, val ships: List<ShipView>, val obstac
                 val t = if (run.next == 0) sim.liveTarget(a) ?: -1 else a.target
                 ShipView(a.index, a.id, a.owner, ctl, sim.alive(a) && a.info?.nonCombat != true, b.x, b.y, b.vx, b.vy, b.facing,
                     a.ship.collisionRadius, a.lim.maxSpeed, a.lim.maxTurnRate, a.lim.acceleration, a.lim.deceleration,
-                    a.lim.strafeFactor, a.ship.gunReach, dps[a.index], Lanchester.agentHp(run, a), if (ctl) bestDps(a) else 0f, t)
+                    a.lim.strafeFactor, a.ship.gunReach, dps[a.index], Lanchester.agentHp(run, a), if (ctl) bestDps(a) else 0f, t,
+                    a.baseLim.maxSpeed)
             }
             val f = sim.field
             val obs = (0 until f.n).map { ObstacleView(f.x[it], f.y[it], f.vx[it], f.vy[it], f.r[it]) }

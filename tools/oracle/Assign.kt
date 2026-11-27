@@ -2,8 +2,8 @@ package org.starficz.combataitweaks.oracle
 
 // Offline only, pure. Focus assignment, the default plan at every tree node (docs/oracle-design.md §5.4.1, user
 // 2026-11-27; brief B scope 2):
-// - start time of ship i on enemy j = max(0, gap - weapon range) / top speed + the turn to its best-dps angle on j /
-//   max turn rate;
+// - start time of ship i on enemy j = max(0, distance - the executor's "in range") / base top speed + the turn to its
+//   best-dps angle on j / max turn rate (decision A5);
 // - value of i on j = useful damage within the horizon, dps_i x max(0, H - start), capped by j's effective HP still
 //   left after the ships already assigned to j;
 // - clear winners first: for each unassigned ship, gap = best value - second-best value; the ship with the largest gap
@@ -42,17 +42,21 @@ internal object Assign {
         return abs(wrap(bearing - a.bestDps - a.facing))
     }
 
-    /** Start time of [a] on [e], seconds (§5.4.1). */
-    fun startTime(a: ShipView, e: ShipView): Double {
-        val close = max(0f, SearchView.gap(a, e) - a.gunReach) / max(1f, a.maxSpeed)
+    /** The pure tests' "in range": gun reach plus both radii, centre to centre (the sim's is the executor's). */
+    val reachRange: (ShipView, ShipView) -> Float = { a, e -> a.gunReach + a.radius + e.radius }
+
+    /** Start time of [a] on [e], seconds (§5.4.1): [range] the in-range centre distance (decision A5). */
+    fun startTime(a: ShipView, e: ShipView, range: Float = reachRange(a, e)): Double {
+        val d = kotlin.math.hypot(a.x - e.x, a.y - e.y)
+        val close = max(0f, d - range) / max(1f, a.baseSpeed)
         val turn = turnTo(a, e) / max(1f, a.maxTurnRate)
         return (close + turn).toDouble()
     }
 
     /** The inputs for [ships] on [enemies] of [v]. */
-    fun input(ships: List<ShipView>, enemies: List<ShipView>): AssignInput = AssignInput(
+    fun input(ships: List<ShipView>, enemies: List<ShipView>, range: (ShipView, ShipView) -> Float = reachRange): AssignInput = AssignInput(
         DoubleArray(ships.size) { ships[it].dps.toDouble() }, DoubleArray(enemies.size) { enemies[it].effHp.toDouble() },
-        Array(ships.size) { i -> DoubleArray(enemies.size) { j -> startTime(ships[i], enemies[j]) } })
+        Array(ships.size) { i -> DoubleArray(enemies.size) { j -> startTime(ships[i], enemies[j], range(ships[i], enemies[j])) } })
 
     /** Useful damage of ship [i] on enemy [j] within [h], uncapped. */
     fun useful(inp: AssignInput, i: Int, j: Int, h: Double): Double = inp.dps[i] * max(0.0, h - inp.start[i][j])
@@ -60,7 +64,7 @@ internal object Assign {
     /**
      * The clear-winners-first greedy over the enemies [allowed] (null: all). A ship whose every value is 0 (every
      * allowed enemy already covered, or out of the horizon) takes the allowed enemy with the largest uncapped useful
-     * damage, then the earliest start (OPEN QUESTION Q-A3: the design leaves this case open).
+     * damage, then the earliest start (decision A3).
      */
     fun greedy(inp: AssignInput, h: Double, allowed: BooleanArray? = null, label: String = "greedy"): Assignment {
         val n = inp.ships; val m = inp.enemies
@@ -101,8 +105,7 @@ internal object Assign {
 
     /**
      * Seconds the whole fleet ([inp]'s ships, each from its start time at its dps) needs to kill enemy [j]: the least
-     * T with sum dps_i x max(0, T - start_ij) >= hp_j (OPEN QUESTION Q-A2: the brief's "could kill fastest" read this
-     * way). Infinite without dps.
+     * T with sum dps_i x max(0, T - start_ij) >= hp_j (decision A2). Infinite without dps.
      */
     fun killTime(inp: AssignInput, j: Int, ships: IntArray? = null): Double {
         val idx = (ships ?: IntArray(inp.ships) { it }).filter { inp.dps[it] > 0.0 }.sortedBy { inp.start[it][j] }
