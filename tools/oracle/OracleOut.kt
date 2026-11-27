@@ -58,5 +58,46 @@ internal object OracleOut {
         for (s in d.ships) { sb.setLength(0); ship(sb, folder, time, tag, d, s); w.write(sb.toString()); w.write("\n") }
     }
 
+    /**
+     * The decision's diagnostics (oracle-speed, OracleDiag) as one JSON line: {"f","t","run","sims","cpu" (sample thread
+     * CPU s),"proc" (process CPU s),"gc" (GC s),"wall","stop" (budget | settled),"waves","ph":{phase: wall s summed over
+     * threads, "n": samples},"bk":{bookkeeping: wall s},"sw": samples' wall s,"ships":[{"id","cl","g":[{"k","arms":[names],
+     * "size","added","alive","dropped","rev","frz" (sims when frozen, -1),"deep" (nodes below),"deepV","n":[visits per arm],
+     * "drop":[visits at the drop per arm],"b":label best,"tr":[per wave [best, live, explored, [[arm, gain on best, se, salts],...]]]}]}]}
+     */
+    fun diag(w: Writer, folder: String, time: Float, tag: String, d: OracleDecision) {
+        val x = d.diag ?: return
+        val sb = StringBuilder(1 shl 16)
+        fun s(ns: Long) = r2(ns / 1e9)
+        sb.append("{\"f\":").append(q(folder)).append(",\"t\":").append(time).append(",\"run\":").append(q(tag))
+            .append(",\"sims\":").append(d.sims).append(",\"cpu\":").append(s(d.cpuNs)).append(",\"proc\":").append(s(x.procCpu))
+            .append(",\"gc\":").append(r2(x.gcMs / 1e3)).append(",\"wall\":").append(s(x.wall)).append(",\"stop\":").append(q(x.stopped))
+            .append(",\"waves\":").append(x.waves).append(",\"clusters\":").append(d.state.clusters).append(",\"ph\":{")
+        OracleDiag.PHASES.forEachIndexed { i, n -> sb.append(q(n)).append(':').append(s(x.phases[i])).append(',') }
+        sb.append("\"n\":").append(x.phases[OracleDiag.PHASES.size]).append("},\"bk\":{")
+        sb.append(OracleDiag.BOOK.indices.joinToString(",") { q(OracleDiag.BOOK[it]) + ":" + s(x.book[it]) }).append("},\"sw\":").append(s(x.sampleWall))
+        sb.append(",\"ships\":[")
+        val byShip = x.nodes.groupBy { it.ship }
+        for ((si, sl) in d.ships.withIndex()) {
+            if (si > 0) sb.append(',')
+            val sp = sl.space
+            sb.append("{\"id\":").append(q(sp.id)).append(",\"cl\":").append(sp.cluster).append(",\"g\":[")
+            byShip[si].orEmpty().forEachIndexed { k, n ->
+                if (k > 0) sb.append(',')
+                val gl = sl.groups[n.group]
+                val names = gl.nodes[0].arms.map { a -> gl.group.channels.indices.joinToString("|") { name(sp, gl.group.channels[it], a.codes[it]) } }
+                sb.append("{\"k\":").append(q(gl.group.key)).append(",\"arms\":").append(names.joinToString(",", "[", "]") { q(it) })
+                    .append(",\"size\":").append(n.size).append(",\"added\":").append(n.added).append(",\"alive\":").append(n.alive)
+                    .append(",\"dropped\":").append(n.dropped).append(",\"rev\":").append(n.revived).append(",\"frz\":").append(n.frozenAt)
+                    .append(",\"deep\":").append(n.deepNodes).append(",\"deepV\":").append(n.deepVisits)
+                    .append(",\"n\":").append(n.n.joinToString(",", "[", "]")).append(",\"drop\":").append(n.droppedAt.joinToString(",", "[", "]"))
+                    .append(",\"b\":").append(gl.nodes[0].best).append(",\"tr\":[").append(n.trace).append("]}")
+            }
+            sb.append("]}")
+        }
+        sb.append("]}\n")
+        w.write(sb.toString())
+    }
+
     fun gzip(file: java.io.File): Writer = java.io.OutputStreamWriter(java.util.zip.GZIPOutputStream(java.io.FileOutputStream(file, true)), Charsets.UTF_8)
 }

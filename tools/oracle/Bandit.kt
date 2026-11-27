@@ -21,6 +21,11 @@ class BanditConfig(
     val z: Float = 3f,
     /** The upper-confidence bonus's weight (ties within a salt only). */
     val ucb: Float = 1f,
+    /**
+     * Second chance for dropped arms (oracle-speed, off by default): at every race a dropped arm whose paired gain on
+     * the node's best now (on the salts they share) is no longer clearly negative at [z] comes back live.
+     */
+    val revive: Boolean = false,
 )
 
 /** An arm's sums on one salt. */
@@ -56,6 +61,8 @@ class OBandit(
     val children = HashMap<Int, OBandit>()
     private var waveSalt = Int.MIN_VALUE
     private val waveCount = IntArray(size)
+    /** The arm every visit takes from now on (oracle-speed: a settled node frozen; -1: not frozen). */
+    var frozen = -1
 
     fun liveCount(): Int = alive.count { it }
 
@@ -68,6 +75,7 @@ class OBandit(
     /** The arm for one more visit under [salt] in this wave: fewest on this salt, then the upper bound, then prior order. */
     fun select(salt: Int, c: BanditConfig): Int {
         if (salt != waveSalt) { waveSalt = salt; waveCount.fill(0) }
+        if (frozen >= 0) { waveCount[frozen]++; return frozen }
         widen(c)
         if (size == 0) return -1
         var best = -1; var bestCount = Int.MAX_VALUE; var bestU = Double.NEGATIVE_INFINITY
@@ -129,6 +137,7 @@ class OBandit(
 
     /** The best live arm: the highest paired advantage among those on at least minSalts salts, else the first live one. */
     fun best(c: BanditConfig): Int {
+        if (frozen >= 0) return frozen
         var best = -1; var bestM = Double.NEGATIVE_INFINITY
         for (a in 0 until added) {
             if (!alive[a] || bySalt[a].size < c.minSalts) continue
@@ -152,7 +161,36 @@ class OBandit(
             val bound = if (g.se.isNaN()) g.mean else g.mean + c.z * g.se
             if (bound < 0.0) { alive[a] = false; droppedAt[a] = visits; dropped++ }
         }
+        if (c.revive) for (a in 0 until added) {
+            if (a == b || alive[a]) continue
+            val g = gain(a, b)
+            if (g.n < c.minSalts || g.se.isNaN()) continue
+            if (g.mean + c.z * g.se >= 0.0) { alive[a] = true; droppedAt[a] = -1; revived++ }
+        }
         return dropped
+    }
+
+    /** Arms brought back by [BanditConfig.revive] (diagnostics). */
+    var revived = 0
+        private set
+
+    /**
+     * Whether the node is settled (oracle-speed's stopping rule): every arm tried, and every live arm but the best within
+     * [eps] of it at [z] standard errors (paired, on at least minSalts shared salts). Returns the arm to keep (the best;
+     * with [preferDefault], the prior's first arm when it is live and so within [eps]), or -1: not settled.
+     */
+    fun settled(c: BanditConfig, eps: Double, z: Double, preferDefault: Boolean): Int {
+        if (frozen >= 0) return frozen
+        if (size <= 1) return if (size == 1) 0 else -1
+        if (added < size) return -1
+        val b = best(c)
+        if (b < 0 || bySalt[b].size < c.minSalts) return -1
+        for (a in 0 until added) {
+            if (a == b || !alive[a]) continue
+            val g = gain(a, b)
+            if (g.n < c.minSalts || g.se.isNaN() || g.mean + z * g.se >= eps) return -1
+        }
+        return if (preferDefault && alive[0]) 0 else b
     }
 
     /** The next decision point's bandit under arm [a] (made on first use with [arms] in prior order). */

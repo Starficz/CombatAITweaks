@@ -1,6 +1,7 @@
 package org.starficz.combataitweaks.replay
 
 import java.io.File
+import kotlin.math.roundToInt
 import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.oracle.BanditConfig
 import org.starficz.combataitweaks.oracle.MIMIC_POLICY
@@ -16,6 +17,7 @@ import org.starficz.combataitweaks.oracle.OracleSpace
 import org.starficz.combataitweaks.oracle.OracleState
 import org.starficz.combataitweaks.oracle.SimFork
 import org.starficz.combataitweaks.oracle.SnapRoot
+import org.starficz.combataitweaks.oracle.SpeedConfig
 import org.starficz.combataitweaks.oracle.WorldRoot
 import org.starficz.combataitweaks.plan2.FluxUse
 import org.starficz.combataitweaks.plan2.Intent
@@ -67,18 +69,67 @@ fun oracleMain(args: Array<String>) {
             "study" -> study(oracle, cfg, snaps, tag, out)
             "target" -> targeting(cfg, snaps, tag, out)
             "bench" -> bench(cfg, snaps)
+            "e6" -> e6(oracle, cfg, snaps, folder, out)
             else -> error("REPLAY_ORACLE_MODE $mode")
         }
     }
+    oracleDiagOut?.close()
+}
+
+/** REPLAY_ORACLE_DIAG=<file>: the search's per-decision diagnostics (OracleOut.diag lines, gzip, appended); null: off. */
+internal val oracleDiagOut: java.io.Writer? by lazy { System.getenv("REPLAY_ORACLE_DIAG")?.takeIf { it.isNotBlank() }?.let { OracleOut.gzip(File(it)) } }
+
+private fun writeDiag(tag: String, time: Float, run: String, d: OracleDecision) {
+    val w = oracleDiagOut ?: return
+    synchronized(w) { OracleOut.diag(w, tag, time, run, d); w.flush() }
+}
+
+/**
+ * e6 mode: mid-battle states of an E6 oracle battle (exact forecast) rebuilt from its decision log
+ * (REPLAY_ORACLE_E6DEC; world salt REPLAY_SALT as the battle's, value REPLAY_ORACLE_VALUE as its): at each battle time of
+ * REPLAY_ORACLE_E6AT (s, comma list; rounded to the 1.5 s decisions) the A search (the battle's own planning salts,
+ * OracleBattle.SALTS: its final decision must be the logged one, "E6-CHECK") and a B search (20000..) at the budgets of
+ * REPLAY_ORACLE_BUDGETS; labels to REPLAY_ORACLE_OUT, diagnostics to REPLAY_ORACLE_DIAG.
+ */
+private fun e6(oracle: Oracle, cfg: OracleConfig, snaps: List<Snapshot>, folder: File, out: File?) {
+    val dec = File(System.getenv("REPLAY_ORACLE_E6DEC") ?: error("REPLAY_ORACLE_E6DEC"))
+    val every = 1.5f
+    val ev = (every / DT).roundToInt()
+    val at = (System.getenv("REPLAY_ORACLE_E6AT") ?: "30,90,150,240").split(',').map { ((it.trim().toFloat() / every).roundToInt() * ev) }.toSet()
+    val budgets = (System.getenv("REPLAY_ORACLE_BUDGETS") ?: "256,512,1008,2000").split(',').map { it.trim().toInt() }.toIntArray()
+    val salt = worldSalt(System.getenv("REPLAY_SALT")?.toIntOrNull() ?: 0)
+    val s0 = snaps.minByOrNull { it.time }!!
+    val tag = "e6-" + dec.name.removeSuffix(".dec")
+    val w = out?.let { OracleOut.gzip(it) }
+    val end = org.starficz.combataitweaks.oracle.E6States.replay(s0, salt, dec, every, 600f, at) { world, ws, logged, i ->
+        val t0 = System.nanoTime()
+        val root = WorldRoot(world, ws)
+        val a = oracle.decide(root, org.starficz.combataitweaks.oracle.OracleBattle.SALTS, budgets)
+        val b = oracle.decide(root, 20_000, budgets)
+        val mine = a.last().action()
+        val same = logged.count { (k, act) -> mine[k]?.contentEquals(act) == true }
+        println("E6-CHECK %s t=%.1f same %d/%d (decided %d)".format(tag, i * DT, same, logged.size, mine.size))
+        w?.let { x -> for (d in a) OracleOut.write(x, tag, i * DT, "A", d); for (d in b) OracleOut.write(x, tag, i * DT, "B", d); x.flush() }
+        writeDiag(tag, i * DT, "A", a.last()); writeDiag(tag, i * DT, "B", b.last())
+        System.err.println("e6 %s t=%.1f ships %d clusters %d sims %d/%d wall %.0fs cpuA %.0fs".format(tag, i * DT, a.last().ships.size,
+            a.last().state.clusters, a.last().sims, b.last().sims, (System.nanoTime() - t0) / 1e9, a.last().cpuNs / 1e9))
+    }
+    w?.close()
+    println("ORACLE-E6 $tag done end %.1f".format(end * DT))
 }
 
 internal fun oracleConfig(): OracleConfig {
     fun f(k: String, d: Float) = System.getenv("REPLAY_ORACLE_$k")?.toFloatOrNull() ?: d
     fun i(k: String, d: Int) = System.getenv("REPLAY_ORACLE_$k")?.toIntOrNull() ?: d
     OracleSpace.maxTargets = i("TARGETS", 6)
+    // oracle-speed switches: REPLAY_ORACLE_STOP="eps,z,minSims" (the stopping rule), _FREEZE=1, _PREFDEF=1, _REVIVE=1
+    val stop = System.getenv("REPLAY_ORACLE_STOP")?.takeIf { it.isNotBlank() }?.split(',')?.map { it.trim() }
+    val speed = SpeedConfig(stop?.getOrNull(0)?.toDouble() ?: -1.0, stop?.getOrNull(1)?.toDouble() ?: 2.0, stop?.getOrNull(2)?.toInt() ?: 0,
+        System.getenv("REPLAY_ORACLE_FREEZE") == "1", System.getenv("REPLAY_ORACLE_PREFDEF") == "1")
     return OracleConfig(i("DEPTH", 3), f("INTERVAL", 1.5f), f("HORIZON", 10f), i("SIMS", 2000), i("WAVE", 16),
-        BanditConfig(i("K0", 2), f("WIDEN", 0.5f), i("MINSALTS", 8), f("Z", 3f), f("UCB", 1f)), OGroup.parse(System.getenv("REPLAY_ORACLE_GROUPS")),
-        team = System.getenv("REPLAY_ORACLE_VALUE") == "team")
+        BanditConfig(i("K0", 2), f("WIDEN", 0.5f), i("MINSALTS", 8), f("Z", 3f), f("UCB", 1f), System.getenv("REPLAY_ORACLE_REVIVE") == "1"),
+        OGroup.parse(System.getenv("REPLAY_ORACLE_GROUPS")),
+        team = System.getenv("REPLAY_ORACLE_VALUE") == "team", diag = !System.getenv("REPLAY_ORACLE_DIAG").isNullOrBlank(), speed = speed)
 }
 
 internal fun oracleTerminal(): TerminalModel? {
@@ -134,6 +185,7 @@ private fun study(oracle: Oracle, cfg: OracleConfig, snaps: List<Snapshot>, tag:
         val a = oracle.decide(root, 10_000, budgets)
         val b = oracle.decide(root, 20_000, budgets)
         w?.let { x -> for (d in a) OracleOut.write(x, tag, s.time, "A", d); for (d in b) OracleOut.write(x, tag, s.time, "B", d); x.flush() }
+        writeDiag(tag, s.time, "A", a.last()); writeDiag(tag, s.time, "B", b.last())
         // REPLAY_ORACLE_ONLY_AB=1: the budget study alone (no self-consistency, no v4, no evaluation)
         if (System.getenv("REPLAY_ORACLE_ONLY_AB") == "1") { System.err.println("study %s t=%.1f AB wall %.0fs".format(tag, s.time, (System.nanoTime() - t0) / 1e9)); continue }
         // (b) self-consistency: the world flown one interval under A's decision at each self-consistency budget, fresh searches there

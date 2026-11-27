@@ -46,11 +46,30 @@ internal class OracleConfig(
      * (enemies' cost less own cost, REPLAY_ORACLE_VALUE=team). The other is kept as the second label either way.
      */
     val team: Boolean = false,
+    /** Per-decision diagnostics (oracle-speed, REPLAY_ORACLE_DIAG): CPU split, per-wave root traces ([OracleDiag]). */
+    val diag: Boolean = false,
+    /** The search's speed-ups (oracle-speed; all off by default: the search as before). */
+    val speed: SpeedConfig = SpeedConfig(),
 ) {
     val iv: Int get() = (interval / DT).roundToInt()
     val h: Int get() = (horizon / DT).roundToInt()
     fun describe() = "depth=$depth interval=$interval horizon=$horizon sims=$sims wave=$wave groups=${groups.joinToString(",") { it.key }} " +
-        "k0=${bandit.k0} widen=${bandit.widen} minSalts=${bandit.minSalts} z=${bandit.z} ucb=${bandit.ucb}" + if (team) " value=team" else ""
+        "k0=${bandit.k0} widen=${bandit.widen} minSalts=${bandit.minSalts} z=${bandit.z} ucb=${bandit.ucb}" + (if (team) " value=team" else "") +
+        (if (bandit.revive) " revive" else "") + speed.describe()
+}
+
+/**
+ * The oracle's pruning switches (oracle-speed; defaults: none):
+ * - [stopEps] >= 0: stop the search once every root node is settled ([OBandit.settled]: every live arm within [stopEps]
+ *   of the node's best at [stopZ] standard errors), checked after every wave from [stopMin] samples on;
+ * - [freeze]: a settled root node takes its kept arm on every later visit (its ship's choice no longer varies: less
+ *   noise for its cluster's other ships), [preferDefault]: the kept arm is the prior's first when it is within [stopEps].
+ */
+internal class SpeedConfig(val stopEps: Double = -1.0, val stopZ: Double = 2.0, val stopMin: Int = 0,
+                           val freeze: Boolean = false, val preferDefault: Boolean = false) {
+    val stop: Boolean get() = stopEps >= 0.0
+    fun describe(): String = (if (stop) " stop=eps$stopEps,z$stopZ,min$stopMin" else "") + (if (freeze) " freeze" else "") +
+        (if (preferDefault) " preferDefault" else "")
 }
 
 /** A run of the root under one salt at the root's step, and its results from the root on ([h] steps). */
@@ -135,6 +154,8 @@ internal class ShipLabel(val space: ShipSpace, val action: IntArray, val plan: L
 /** A fleet decision at one budget. */
 internal class OracleDecision(val sims: Int, val cpuNs: Long, val wallNs: Long, val ships: List<ShipLabel>, val state: OracleState) {
     fun action(): Map<Int, IntArray> = ships.associate { it.space.agent to it.action }
+    /** The search's diagnostics at this budget (OracleConfig.diag; null: off). */
+    var diag: OracleDiag.Snap? = null
 }
 
 internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?, private val terminal: TerminalModel?,
@@ -145,6 +166,8 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
 
     /** One sample: [plan] (per ship of [st]: depth x channels codes) flown from [root] under [salt]; per cluster value then team value. */
     fun sample(root: OracleRoot, st: OracleState, salt: Int, plan: Array<IntArray>, depth: Int = cfg.depth): DoubleArray {
+        val pf = prof
+        if (pf != null) return profiledSample(pf, root, st, salt, plan, depth)
         val rr = root.start(salt)
         val run = rr.run
         val iv = cfg.iv
@@ -160,6 +183,41 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
         }
         cont.fly(run, st, minOf(run.sim.steps, rr.i0 + depth * iv), minOf(run.sim.steps, rr.i0 + cfg.h), iv)
         return value(st, root.snap, rr.results(cfg.h))
+    }
+
+    /** The diagnostics' phase clocks of the decision under way (null: off). */
+    @Volatile private var prof: java.util.concurrent.atomic.AtomicLongArray? = null
+
+    /** [sample] with its phases timed into [pf] (wall ns: [OracleDiag.PHASES]); the same steps in the same order. */
+    private fun profiledSample(pf: java.util.concurrent.atomic.AtomicLongArray, root: OracleRoot, st: OracleState, salt: Int,
+                               plan: Array<IntArray>, depth: Int): DoubleArray {
+        var t = System.nanoTime()
+        fun lap(k: Int) { val n = System.nanoTime(); pf.addAndGet(k, n - t); t = n }
+        val rr = root.start(salt)
+        lap(0)
+        val run = rr.run
+        val iv = cfg.iv
+        for (d in 0 until depth) {
+            val i = rr.i0 + d * iv
+            if (i >= run.sim.steps) break
+            run.stepTo(i)
+            for ((k, s) in st.ships.withIndex()) {
+                val a = run.sim.agents[s.agent]
+                if (run.sim.alive(a)) actuator.apply(run, a, plan[k].copyOfRange(d * nCh, d * nCh + nCh), i, i + iv)
+            }
+        }
+        val treeEnd = minOf(run.sim.steps, rr.i0 + depth * iv)
+        run.stepTo(treeEnd)
+        lap(1)
+        cont.fly(run, st, treeEnd, minOf(run.sim.steps, rr.i0 + cfg.h), iv)
+        run.stepTo(minOf(run.sim.steps, rr.i0 + cfg.h))
+        lap(2)
+        val res = rr.results(cfg.h)
+        lap(3)
+        val v = value(st, root.snap, res)
+        lap(4)
+        pf.incrementAndGet(5)
+        return v
     }
 
     /** Per cluster: its CAT ships' v4 value plus its part of the terminal value; then per cluster the team value. */
@@ -216,8 +274,12 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
         val cps = checkpoints.sorted()
         val out = ArrayList<OracleDecision>()
         if (st.ships.isEmpty()) return cps.map { OracleDecision(0, 0L, 0L, emptyList(), st) }
+        val dg = if (cfg.diag) OracleDiag(st.ships.size, groups.size) else null
+        prof = dg?.phases
+        val sp = cfg.speed
         var sims = 0; var wave = 0; var cpu = 0L; var ci = 0
         while (ci < cps.size) {
+            val tb = dg?.let { System.nanoTime() }
             val salt = saltBase + wave
             val w = cfg.wave
             val plans = Array(w) { Array(st.ships.size) { IntArray(cfg.depth * nCh) } }
@@ -234,18 +296,43 @@ internal class Oracle(val cfg: OracleConfig, private val pool: ExecutorService?,
                 }
             }
             val smp = sampler
+            val tr = dg?.let { System.nanoTime().also { n -> it.book[0] += n - tb!! } }
             val (vals, c) = runAll(plans.map { p -> { if (smp != null) smp(root, st, salt, p) else sample(root, st, salt, p) } })
             cpu += c
+            val tc = dg?.let { System.nanoTime().also { n -> it.sampleWall += n - tr!! } }
             for (j in 0 until w) for (s in st.ships.indices) {
                 val cl = st.ships[s].cluster
                 // the objective first (the race and the decision run on it), the other value as the second label
                 val v = vals[j][if (cfg.team) st.clusters + cl else cl]; val t = vals[j][if (cfg.team) cl else st.clusters + cl]
                 for (g in groups.indices) for (d in 0 until cfg.depth) paths[j][s][g][d]!!.record(arms[j][s][g][d], salt, v, t)
             }
+            val td = dg?.let { System.nanoTime().also { n -> it.book[1] += n - tc!! } }
             for (s in st.ships.indices) for (g in groups.indices) trees[s][g].walk { it.race(cfg.bandit) }
             sims += w; wave++
-            while (ci < cps.size && sims >= cps[ci]) { out += label(st, trees, sims, cpu, System.nanoTime() - wall0); ci++ }
+            val te = dg?.let { System.nanoTime().also { n -> it.book[2] += n - td!! } }
+            // the stopping rule (and freezing): every root node settled ends the search; settled nodes keep their arm
+            var stop = false
+            if (sp.stop || sp.freeze) {
+                var all = true
+                for (s in st.ships.indices) for (g in groups.indices) {
+                    val b = trees[s][g]
+                    val k = if (sims >= sp.stopMin) b.settled(cfg.bandit, maxOf(0.0, sp.stopEps), sp.stopZ, sp.preferDefault) else -1
+                    if (k < 0) all = false else if (sp.freeze && b.frozen < 0) { b.frozen = k; dg?.frozenAt?.set(s * groups.size + g, sims) }
+                }
+                stop = sp.stop && all
+                if (stop) for (s in st.ships.indices) for (g in groups.indices) trees[s][g].let { b ->
+                    if (b.frozen < 0) b.frozen = b.settled(cfg.bandit, maxOf(0.0, sp.stopEps), sp.stopZ, sp.preferDefault) }
+            }
+            if (dg != null) { dg.wave(trees, cfg.bandit); dg.book[3] += System.nanoTime() - te!! }
+            if (stop) dg?.stopped = "settled"
+            while (ci < cps.size && (sims >= cps[ci] || stop)) {
+                val tl = System.nanoTime()
+                out += label(st, trees, sims, cpu, System.nanoTime() - wall0).also { it.diag = dg?.snapshot(sims, trees) }
+                dg?.let { it.book[4] += System.nanoTime() - tl }
+                ci++
+            }
         }
+        prof = null
         return out
     }
 
