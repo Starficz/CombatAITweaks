@@ -12,16 +12,17 @@ The same goal flown from the same state in the sim and in a live game (docs/orac
   carries the goal, so its CAT ships fly the same goal by the same controller (VanillaSim.CatSteering). The model
   `vanilla` (CAT's steering from the same state) runs alongside as a control: how far the goal moves the path.
 
-## Goals (scratch `oracle-O1/parity/goals.txt`, 13 rounds per seed, seeds 2 and 6)
+## Goals (scratch `oracle-O1/parity/goals.txt`, 15 rounds per seed, seeds 2 and 6)
 
 | label | goal | channel |
 |---|---|---|
-| o1p-press | approach, straight in | baseline: today's press |
+| o1p-press | approach, CAT's own strafe rule | baseline: today's press |
 | o1p-edge | gun-reach edge | range band |
-| o1p-l90, o1p-r45mid, o1p-rear | orbit left 90 at approach, right 45 at mid, rear arc | bearing |
+| o1p-still, o1p-strl, o1p-strr | no lateral motion; strafe left at approach; strafe right at edge | lateral motion (§4.1) |
+| o1p-flankl, o1p-flankr | flank left at approach, right at edge, with the nearest CAT ship on the same target | flank (§4.1) |
 | o1p-away, o1p-allies | out of reach away / toward allies | disengage |
 | o1p-broadl, o1p-nose | broadside left at edge, nose at mid | facing |
-| o1p-hold, o1p-fluxy | hold fire, hold flux-expensive | fire |
+| o1p-hold, o1p-eff | hold fire, efficient only | fire (§4.3) |
 | o1p-aggr, o1p-cons | aggressive / conservative shield | shield posture |
 
 ## Steps
@@ -40,8 +41,8 @@ The same goal flown from the same state in the sim and in a live game (docs/orac
 
 - Position error |sim - real| at +1, +2.5, +5 s (median and mean), for `vanilla-goal` and the `vanilla` control.
 - Facing error at +2.5 s.
-- Geometry at +5 s against the sim's target: the real path's range vs the sim's (relative), and the bearing in the
-  target's frame (real ship and real target vs sim ship and sim target).
+- Geometry against the sim's target: the real path's range at +5 s vs the sim's (relative), and the lateral speed
+  round it over 0-5 s (real vs sim).
 - Fired (sim vs real, ship dump `fF` / `fR`) and shield-up share (`upF` / `upR`).
 
 ## Pass criteria (proposed)
@@ -52,19 +53,19 @@ The reference is the press round: the goal controller flying today's press, i.e.
   motion error; capture16obj vanilla ships are at 70.7 su at +2.5 s.)
 - `vanilla-goal` closer to the real path than the `vanilla` control for every goal but press (else the game isn't
   flying the goal, or the sim isn't).
-- Geometry at +5 s: median range difference under 10 %, bearing difference under 15 deg.
+- Geometry: median range difference at +5 s under 10 %; strafes: the lateral speed the same sign in both, its median
+  difference no wider than the press round's.
 - Facing goals: median facing error at +2.5 s under 15 deg.
-- Fire: hold fire's real fired under 5 % of the press round's; hold flux-expensive between the two; sim and real
-  agree within the press round's fired error.
+- Fire: hold fire's real fired (flux-using weapons) near nothing; efficient between hold and all; sim and real agree
+  within the press round's fired error.
 - Shield posture: up share ordered aggressive < press < conservative in both; sim - real gap no wider than press's.
 
-## Bearings: what to expect
+## Lateral motion and flanks: what to compare
 
-Bearings are in the target's frame (its facing 0, left positive), as §4.1 reads. Offline, on capture16obj and g1-v4
-states, the orbit goals go round the ring the commanded way (17-32 deg over 20 s, as fast as CAT's own strafing) but
-almost never reach the bearing: vanilla targets keep their nose on their target and move about as fast as the CAT
-ship, so the bearing error stays at the commanded offset. Compare the bearing in the game against the sim's, not
-against the commanded bearing (parity, not attainment).
+Strafes are a direction, not a position (§4.1, 2026-11-27): compare the lateral speed round the target (sim vs game),
+not a bearing. Flanks are relative to the ally's line: compare the angle target-to-ship against target-to-ally (sim vs
+game), mainly where the ally roughly holds position. In the parity rounds every CAT ship flies the same goal, so
+allies flank each other; the offline check (GoalCheck) pairs a flanker with a pressing anchor instead.
 
 ## Known differences between the hosts (expected, small)
 

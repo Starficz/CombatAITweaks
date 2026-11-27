@@ -168,8 +168,11 @@ object Steer {
      * The desired velocity for ship [self] in [v], into [out] (vx, vy, facing in degrees).
      * @param target the ship it advances on (index into [v]), or -1.
      * @param range centre-to-centre distance it holds from [target] when advancing.
+     * @param side the goal controller's strafe (advancing on a target): +1 counter-clockwise, -1 clockwise, always on and
+     * never flipped; 0 (default): CAT's own rule ([strafeSide] near the ring, the other way round when blocked).
      */
-    fun velocity(v: SteerView, self: Int, mode: SteerMode, target: Int, range: Float, maxSpeed: Float, out: FloatArray) {
+    fun velocity(v: SteerView, self: Int, mode: SteerMode, target: Int, range: Float, maxSpeed: Float, out: FloatArray,
+                 side: Float = 0f) {
         val sx = v.x[self]; val sy = v.y[self]
         // the goal point
         var gx = sx; var gy = sy
@@ -224,9 +227,9 @@ object Steer {
             val len = Tuning.strafeFrac * maxSpeed * tLook
             val rdx = sx - (tx + v.vx[target] * tLook); val rdy = sy - (ty + v.vy[target] * tLook)
             val rd = sqrt(rdx * rdx + rdy * rdy)
-            val w = max(strafeWeight(d, range), if (len > 0f && abs(rd - range) < len) 1f else 0f)
+            val w = if (side != 0f) 1f else max(strafeWeight(d, range), if (len > 0f && abs(rd - range) < len) 1f else 0f)
             if (w > 0f) {
-                strafe = strafeSide(v, self, target, dx, dy)
+                strafe = if (side != 0f) side else strafeSide(v, self, target, dx, dy)
                 strafeGoal(v, self, target, dx, dy, range, w * strafe, maxSpeed, goal)
                 gx = goal[0]; gy = goal[1]
                 strafeW = w; sdx = dx; sdy = dy
@@ -252,7 +255,7 @@ object Steer {
         val pick = FloatArray(4)
         best(v, self, gx, gy, field, maxSpeed, pick, retreatSafe)
         // strafing into a collision, line of fire, lane, safety pit, or forced slow-down: try the other way round the ring
-        if (strafe != 0f) {
+        if (strafe != 0f && side == 0f) {
             val tLook = Tuning.steerLook
             val gdNow = sqrt(sq(gx - v.x[self]) + sq(gy - v.y[self]))
             val pSpd = sqrt(pick[0] * pick[0] + pick[1] * pick[1])

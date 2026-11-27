@@ -135,7 +135,7 @@ class FrameAI(val ship: ShipAPI) {
         shields(engine)
         move(engine)
         vent(engine)
-        goalNow?.let { fireHolds(it) }
+        goalNow?.let { fireHolds(it, lastRun) }
     }
 
     /**
@@ -152,17 +152,67 @@ class FrameAI(val ship: ShipAPI) {
      * AI", then "Advancing entities", Ship.advance, WeaponGroup.advanceAuto, beam / projectile weapon advance; RC4
      * translation of obfuscated code), so setting it here holds this frame's fire whatever autofire or the ship AI
      * chose. Vanilla's own use: LidarArrayStats (api/impl/combat). PD weapons and those that use no flux keep firing.
+     * The held set is judged every steering step (0.25 s, as the sim) and on a new stance, held between.
      */
-    private fun fireHolds(goal: TacticalGoal) {
+    private fun fireHolds(goal: TacticalGoal, now: Float) {
         if (goal.fire == TacticalGoal.FIRE_ALL || !ship.isAlive || ship.isHulk) return
-        for (w in ship.allWeapons) {
-            if (w.isDecorative || w.slot.isDecorative || w.slot.isSystemSlot || w.type == WeaponAPI.WeaponType.SYSTEM) continue
-            // the capture's PD flag (DamageCapture: PD or PD_ONLY, not PD_ALSO or STRIKE), its spec flux per damage
-            val pd = (w.hasAIHint(WeaponAPI.AIHints.PD) || w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)) &&
-                !w.hasAIHint(WeaponAPI.AIHints.PD_ALSO) && !w.hasAIHint(WeaponAPI.AIHints.STRIKE)
-            val fpd = runCatching { w.spec.derivedStats.fluxPerDam }.getOrNull() ?: -1f
-            if (FireHold.held(goal.fire, pd, w.fluxCostToFire, fpd)) w.setForceNoFireOneFrame(true)
+        val ws = ship.allWeapons
+        if (now >= fireAt || fireMode != goal.fire || fireMask.size != ws.size) {
+            fireAt = now + STEER_STEPS * DT; fireMode = goal.fire
+            if (fireMask.size != ws.size) fireMask = BooleanArray(ws.size)
+            for (k in ws.indices) {
+                val w = ws[k]
+                if (w.isDecorative || w.slot.isDecorative || w.slot.isSystemSlot || w.type == WeaponAPI.WeaponType.SYSTEM) { fireMask[k] = false; continue }
+                // the capture's PD flag (DamageCapture: PD or PD_ONLY, not PD_ALSO or STRIKE)
+                val pd = (w.hasAIHint(WeaponAPI.AIHints.PD) || w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)) &&
+                    !w.hasAIHint(WeaponAPI.AIHints.PD_ALSO) && !w.hasAIHint(WeaponAPI.AIHints.STRIKE)
+                val flux = w.fluxCostToFire
+                val eff = goal.fire != TacticalGoal.FIRE_EFFICIENT || pd || flux <= 0f || efficientNow(w)
+                fireMask[k] = FireHold.held(goal.fire, pd, flux, eff)
+            }
         }
+        for (k in ws.indices) if (fireMask[k]) ws[k].setForceNoFireOneFrame(true)
+    }
+    /** [fireHolds]' held weapons (by [ShipAPI.getAllWeapons] index), the stance they were judged for, and when next. */
+    private var fireMask = BooleanArray(0)
+    private var fireMode = -1
+    private var fireAt = -1f
+
+    /**
+     * [w] efficient on its current target (its autofire pick, AutofireAIPlugin.getTargetShip through
+     * ShipAPI.getWeaponGroupFor / WeaponGroupAPI.getAutofirePlugin; else the ship's target), as the sim's
+     * CatSteering.efficientNow judges it ([FireHold.efficient]):
+     * - the shield takes it: on (ShieldAPI.isOn), the ship inside its arc (ShieldAPI.isWithinArc), the target not
+     *   overloaded or venting (FluxTrackerAPI.isOverloadedOrVenting);
+     * - the target's shield flux per point of [w]'s damage: DamageType.getShieldMult (KINETIC 2, HIGH_EXPLOSIVE 0.5,
+     *   FRAGMENTATION 0.25, ENERGY 1: api/combat/DamageType.java) x its MutableShipStats kinetic / highExplosive /
+     *   fragmentation / energy ShieldDamageTakenMult x projectile / beam / missile ShieldDamageTakenMult x
+     *   shieldDamageTakenMult x ShieldAPI.getFluxPerPointOfDamage (the stats the capture reads, DamageCapture, and the
+     *   sim applies, Defense.shieldFluxOf);
+     * - [w]'s own cost: WeaponSpecAPI.getDerivedStats().getFluxPerDam() (the capture's specFluxPerDam);
+     * - ShipAPI.isPhased.
+     */
+    private fun efficientNow(w: WeaponAPI): Boolean {
+        val t = ship.getWeaponGroupFor(w)?.getAutofirePlugin(w)?.targetShip ?: ship.shipTarget ?: return true
+        val fpd = runCatching { w.spec.derivedStats.fluxPerDam }.getOrNull() ?: -1f
+        val sh = t.shield
+        val takes = sh != null && sh.isOn && !t.fluxTracker.isOverloadedOrVenting && sh.isWithinArc(ship.location)
+        val st = t.mutableStats
+        val type = w.damageType ?: DamageType.ENERGY
+        val kindMult = when (type) {
+            DamageType.KINETIC -> st.kineticShieldDamageTakenMult.modifiedValue
+            DamageType.HIGH_EXPLOSIVE -> st.highExplosiveShieldDamageTakenMult.modifiedValue
+            DamageType.FRAGMENTATION -> st.fragmentationShieldDamageTakenMult.modifiedValue
+            DamageType.ENERGY -> st.energyShieldDamageTakenMult.modifiedValue
+            else -> 1f
+        }
+        val del = when {
+            w.isBeam -> st.beamShieldDamageTakenMult.modifiedValue
+            w.type == WeaponAPI.WeaponType.MISSILE -> st.missileShieldDamageTakenMult.modifiedValue
+            else -> st.projectileShieldDamageTakenMult.modifiedValue
+        }
+        val sf = type.shieldMult * kindMult * del * st.shieldDamageTakenMult.modifiedValue * (sh?.fluxPerPointOfDamage ?: 1f)
+        return FireHold.efficient(fpd, t.isPhased, takes, sf)
     }
 
     /**
@@ -407,6 +457,8 @@ class FrameAI(val ship: ShipAPI) {
         ci.intent.stance = if (retreat) org.starficz.combataitweaks.plan.ControlIntent.BACK else org.starficz.combataitweaks.plan.ControlIntent.PRESS
         goal.applyTo(ci.intent)
         ci.approach = approach
+        // the flank's ally when the goal names one (else the controller takes the nearest on the target, as the sim)
+        ci.intent.ally = goal.ally?.let { view.index(it) } ?: -1
         ci.targetKey = tgt.hashCode()
         val choose = now >= goalFaceAt
         if (choose) goalFaceAt = now + STEER_STEPS * DT

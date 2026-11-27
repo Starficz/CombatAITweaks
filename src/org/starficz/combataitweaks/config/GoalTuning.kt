@@ -22,13 +22,13 @@ object GoalTuning {
     val goalFrom by knob("goalFrom", 0f, 0f, 3600f, Group.GOAL)
     /** Test goal: the range band ([org.starficz.combataitweaks.plan.TacticalGoal.band]; -1 none: the planner's stance). */
     val goalTestBand by knob("goalTestBand", 0f, -1f, 3f, Group.GOAL)
-    /** Test goal: the bearing / side ([org.starficz.combataitweaks.plan.TacticalGoal.side], 0..5). */
+    /** Test goal: the lateral motion ([org.starficz.combataitweaks.plan.TacticalGoal.side], 0..5; a flank takes the nearest ally on the target). */
     val goalTestSide by knob("goalTestSide", 0f, 0f, 5f, Group.GOAL)
     /** Test goal: the disengage direction for the out-of-reach band (0 toward allies, 1 away from the threat). */
     val goalTestDisengage by knob("goalTestDisengage", 0f, 0f, 1f, Group.GOAL)
     /** Test goal: the facing mode (-1 the host's: vanilla's; 0 nose, 1 shield, 2 broadside left, 3 right). */
     val goalTestFacing by knob("goalTestFacing", -1f, -1f, 3f, Group.GOAL)
-    /** Test goal: fire discipline (0 all, 1 hold flux-expensive weapons, 2 hold every flux-using weapon). */
+    /** Test goal: fire discipline (0 all, 1 efficient only, 2 hold every flux-using weapon). */
     val goalTestFire by knob("goalTestFire", 0f, 0f, 2f, Group.GOAL)
     /** Test goal: shield posture (0 CAT's rule, 1 aggressive, 2 conservative). */
     val goalTestShield by knob("goalTestShield", 0f, 0f, 2f, Group.GOAL)
@@ -52,14 +52,21 @@ object GoalTuning {
     /** Flying to a bearing near the ring: the most of its top speed the range correction takes (the arc gets the rest). */
     val goalRadialShare by knob("goalRadialShare", 0.7f, 0f, 1f, Group.GOAL)
     /**
-     * The rear-arc goal: within this many degrees of straight in front of the target either way round is as short;
-     * it keeps its own way round (tangential velocity), else goes counter-clockwise.
+     * Flying to a flank bearing: within this many degrees of the opposite side either way round is as short; it keeps
+     * its own way round (tangential velocity), else goes counter-clockwise.
      */
     val goalRearTie by knob("goalRearTie", 20f, 0f, 90f, Group.GOAL)
     /** Broadside: a weapon counts as side-arc when its slot centre is at least this many degrees off nose and tail. */
     val goalBroadMin by knob("goalBroadMin", 30f, 0f, 90f, Group.GOAL)
-    /** "Hold flux-expensive weapons": weapons whose spec flux per damage is at least this hold. */
-    val goalFluxyRatio by knob("goalFluxyRatio", 1f, 0f, 10f, Group.GOAL)
+    /**
+     * "Efficient only", against a shield: a flux-using weapon fires while the enemy shield flux it raises per point of
+     * its own flux is at least this (1: more than it costs).
+     */
+    val goalEffShield by knob("goalEffShield", 1f, 0f, 10f, Group.GOAL)
+    /** "Efficient only", against hull or armor: a flux-using weapon fires while its damage per point of own flux is at least this. */
+    val goalEffHull by knob("goalEffHull", 1f, 0f, 10f, Group.GOAL)
+    /** Flank allies: its side's ships on the same target within this many su of it (its cluster mates there). */
+    val goalAllyRange by knob("goalAllyRange", 3000f, 0f, 10000f, Group.GOAL)
 
     /** Shield posture "aggressive": the rule's look-ahead margin past the raise time (CAT's: [Tuning.shieldMargin]). */
     val goalShieldAggMargin by knob("goalShieldAggMargin", 0.05f, 0f, 2f, Group.GOAL)

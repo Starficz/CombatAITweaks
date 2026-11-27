@@ -33,11 +33,13 @@ internal fun goalTests() {
 }
 
 private fun goalCodeTests() {
-    val g = TacticalGoal(TacticalGoal.EDGE, TacticalGoal.L90, TacticalGoal.ALLIES, TacticalGoal.BROAD_R, TacticalGoal.FIRE_HOLD_FLUX,
-        TacticalGoal.SHIELD_CONSERVATIVE)
-    check(TacticalGoal.parse(g.code) == g && TacticalGoal.parse("b-1s0d0f-1w0p0")?.band == TacticalGoal.NONE &&
-        TacticalGoal.parse("press") == null, "goal: the code reads back") { g.code }
-    check(TacticalGoal.MOVES.size == 25 && TacticalGoal.MOVES.toSet().size == 25, "goal: 25 movement goals (§4.1)")
+    val g = TacticalGoal(TacticalGoal.EDGE, TacticalGoal.FLANK_R, TacticalGoal.ALLIES, TacticalGoal.BROAD_R, TacticalGoal.FIRE_EFFICIENT,
+        TacticalGoal.SHIELD_CONSERVATIVE, "ship_12-ab")
+    check(TacticalGoal.parse(g.code) == g && TacticalGoal.parse(g.code)?.ally == "ship_12-ab" &&
+        TacticalGoal.parse("b-1s0d0f-1w0p0")?.band == TacticalGoal.NONE && TacticalGoal.parse("b0s2d0f-1w0p0")?.ally == null &&
+        TacticalGoal.parse("press") == null, "goal: the code reads back, with the flank's ally") { g.code }
+    check(TacticalGoal.MOVES.size == 19 && TacticalGoal.MOVES.toSet().size == 19 && TacticalGoal.MOVES.none { it.side == TacticalGoal.AUTO && it.band != TacticalGoal.OUT },
+        "goal: 19 movement goals (§4.1: bands x none / strafe left / right, flanks, disengage)")
     Tuning.set("goalTestBand", 2f); Tuning.set("goalTestSide", 3f)
     val a = TacticalGoal.fromTuning()
     check(a.band == 2 && a.side == 3 && TacticalGoal.fromTuning() === a, "goal: the test goal from the tuning, cached")
@@ -57,7 +59,7 @@ private fun goalView(sx: Float, sy: Float, vx: Float, vy: Float, tf: Float, ally
     val w = RetreatField.weight(HullClass.FRIGATE)
     v.field(0, 850f, w, 0f, true, 1f, 0f)
     v.field(1, 750f, w, 0f, true, 1f, 0f)
-    if (ally != null) { val k = v.add(ally[0], ally[1], 0f, 0f, 50f, 0); v.field(k, 850f, w, 0f, true, 1f, 0f) }
+    if (ally != null) { val k = v.add(ally[0], ally[1], 0f, 0f, 50f, 0, 1); v.field(k, 850f, w, 0f, true, 1f, 0f) }
     return v
 }
 
@@ -90,7 +92,8 @@ private fun goalStanceTests() {
  * [goal] flown for [seconds] on a kinematic ship (top speed 200, accel 150 su/s^2) from ([sx], [sy]) round a parked
  * target at the origin facing [tf], re-steered every 0.25 s as the sim; returns its path (x, y per step).
  */
-private fun flyGoal(goal: TacticalGoal, sx: Float, sy: Float, tf: Float, seconds: Float = 20f, ally: FloatArray? = null): Array<FloatArray> {
+private fun flyGoal(goal: TacticalGoal, sx: Float, sy: Float, tf: Float, seconds: Float = 20f, ally: FloatArray? = null,
+                    namedAlly: Boolean = true): Array<FloatArray> {
     var x = sx; var y = sy; var vx = 0f; var vy = 0f
     val n = (seconds / DT).toInt()
     val px = FloatArray(n); val py = FloatArray(n)
@@ -102,6 +105,7 @@ private fun flyGoal(goal: TacticalGoal, sx: Float, sy: Float, tf: Float, seconds
             inp.view = v; inp.self = 0; inp.range = 600f; inp.approach = 600f; inp.maxSpeed = 200f
             inp.intent.target = 1; inp.intent.stance = if (goal.band == TacticalGoal.OUT) ControlIntent.BACK else ControlIntent.PRESS
             goal.applyTo(inp.intent)
+            inp.intent.ally = if (ally != null && namedAlly) 2 else -1
             GoalController.control(inp, out)
             dvx = out.vx; dvy = out.vy
         }
@@ -123,36 +127,56 @@ private fun goalGeometryTests() {
     val v0 = goalView(0f, 0f, 0f, 0f, 0f)
     val edge = GoalController.bandRange(TacticalGoal.EDGE, v0, 0, 1, 600f)
     val out = GoalController.bandRange(TacticalGoal.OUT, v0, 0, 1, 600f)
-    // orbits: from in front of the target (its facing 0, the ship east of it, 900 outside the ring), to each bearing in
-    // its frame; after 20 s (the rear: a 1,900 su half circle at 200 su/s) within 12 deg of the bearing and 10 % of the
-    // band's range for 5 s
-    for ((side, band) in listOf(TacticalGoal.L90 to TacticalGoal.APPROACH, TacticalGoal.R90 to TacticalGoal.APPROACH,
-            TacticalGoal.L45 to TacticalGoal.EDGE, TacticalGoal.R45 to TacticalGoal.MID, TacticalGoal.REAR to TacticalGoal.APPROACH,
-            TacticalGoal.L90 to TacticalGoal.OUT)) {
-        val g = TacticalGoal(band, side, TacticalGoal.AWAY)
-        val p = flyGoal(g, 1500f, 0f, 0f, seconds = 25f)
-        val want = TacticalGoal.bearingOf(side)
-        val r = GoalController.bandRange(band, v0, 0, 1, 600f)
-        var worstB = 0f; var worstR = 0f
-        for (i in p[0].size - 100 until p[0].size) {
-            worstB = maxOf(worstB, abs(shortestRotation(bearingDeg(p[0][i], p[1][i]), want)))
-            worstR = maxOf(worstR, abs(hypot(p[0][i], p[1][i]) - r) / r)
+    // strafe left / right (lateral motion to dodge, a direction): from on the ring, it keeps moving round the target
+    // that way at the band's range, at least half its top speed sideways on average; none: it holds its bearing
+    for ((side, sign) in listOf(TacticalGoal.STRAFE_L to 1f, TacticalGoal.STRAFE_R to -1f, TacticalGoal.STILL to 0f)) {
+        val g = TacticalGoal(TacticalGoal.APPROACH, side)
+        val p = flyGoal(g, 600f, 0f, 0f, seconds = 15f)
+        var vt = 0f; var worstR = 0f; var nT = 0
+        for (i in 100 until p[0].size) {
+            val vx = (p[0][i] - p[0][i - 1]) / DT; val vy = (p[1][i] - p[1][i - 1]) / DT
+            val r = hypot(p[0][i], p[1][i])
+            vt += (vx * -p[1][i] + vy * p[0][i]) / r; nT++
+            worstR = maxOf(worstR, abs(r - 600f) / 600f)
         }
-        check(worstB <= 12f && worstR <= 0.10f, "goal orbit: ${g.code} holds bearing $want and range ${r.toInt()}") {
-            "worst bearing off $worstB, range off ${worstR * 100} %" }
+        vt /= nT
+        val ok = if (sign == 0f) abs(vt) < 15f && abs(bearingDeg(p[0].last(), p[1].last())) < 5f else vt * sign > 100f
+        check(ok && worstR <= 0.15f, "goal lateral: ${g.code} (${if (sign > 0f) "left" else if (sign < 0f) "right" else "none"}) at the band's range") {
+            "tangential $vt su/s, range off ${worstR * 100} %" }
     }
-    // the orbit is in the target's frame: a target facing north puts "left 90" west of it
-    run {
-        val p = flyGoal(TacticalGoal(TacticalGoal.APPROACH, TacticalGoal.L90), 0f, 1500f, 90f)
-        val b = bearingDeg(p[0].last(), p[1].last())
-        check(abs(shortestRotation(b, 180f)) <= 12f, "goal orbit: bearings in the target's frame (facing north: left is west)") { "$b" }
+    // flank with an ally (parked south of the target, bearing -90): left of its line is east (0), right is west (180);
+    // from north of the target, reached and held within 12 deg for the last 5 s at the band's range
+    val allySouth = floatArrayOf(0f, -1500f)
+    for ((side, want) in listOf(TacticalGoal.FLANK_L to 0f, TacticalGoal.FLANK_R to 180f)) {
+        for (band in listOf(TacticalGoal.APPROACH, TacticalGoal.EDGE)) {
+            val g = TacticalGoal(band, side)
+            val p = flyGoal(g, 0f, 1500f, 0f, seconds = 25f, ally = allySouth)
+            val r = GoalController.bandRange(band, v0, 0, 1, 600f)
+            var worstB = 0f; var worstR = 0f
+            for (i in p[0].size - 100 until p[0].size) {
+                worstB = maxOf(worstB, abs(shortestRotation(bearingDeg(p[0][i], p[1][i]), want)))
+                worstR = maxOf(worstR, abs(hypot(p[0][i], p[1][i]) - r) / r)
+            }
+            check(worstB <= 12f && worstR <= 0.10f, "goal flank: ${g.code} 90 deg off the ally's line ($want) at range ${r.toInt()}") {
+                "worst bearing off $worstB, range off ${worstR * 100} %" }
+        }
     }
-    // the orbit goes round, not through: the ship never comes closer than 85 % of the ring on its way to the rear
+    // the flank's ally by default: the nearest ally on the same target (none named)
     run {
-        val p = flyGoal(TacticalGoal(TacticalGoal.APPROACH, TacticalGoal.REAR), 650f, 0f, 0f)
+        val p = flyGoal(TacticalGoal(TacticalGoal.APPROACH, TacticalGoal.FLANK_L), 0f, 1500f, 0f, seconds = 25f, ally = allySouth, namedAlly = false)
+        check(abs(shortestRotation(bearingDeg(p[0].last(), p[1].last()), 0f)) <= 12f, "goal flank: no ally named -> the nearest on the target")
+        val v = goalView(0f, 1500f, 0f, 0f, 0f, allySouth)
+        val c = IntArray(2)
+        check(GoalController.allyCandidates(v, 0, 1, 2, c) == 1 && c[0] == 2 && GoalController.autoAlly(v, 0, 1) == 2 &&
+            GoalController.flankBearing(v, 0, 1, -1, true).isNaN(), "goal flank: the ally candidates (same side, same target, in range)")
+    }
+    // the flank goes round, not through: from just east of the target to the west side of an ally's line, never closer
+    // than 85 % of the ring
+    run {
+        val p = flyGoal(TacticalGoal(TacticalGoal.APPROACH, TacticalGoal.FLANK_R), 650f, 0f, 0f, ally = allySouth)
         var closest = Float.MAX_VALUE
         for (i in p[0].indices) closest = min(closest, hypot(p[0][i], p[1][i]))
-        check(closest >= 0.85f * 600f, "goal orbit: to the rear round the ring, not across the target") { "closest $closest" }
+        check(closest >= 0.85f * 600f, "goal flank: round the ring, not across the target") { "closest $closest" }
     }
     // range bands straight in: from far, the band's range held over the last 5 s within 15 % (CAT's press: it strafes
     // round the ring, Tuning.strafeBand)
@@ -165,7 +189,7 @@ private fun goalGeometryTests() {
     }
     // disengage away: from inside the target's reach, straight out (the first 2 s radial) and out of reach after
     run {
-        val p = flyGoal(TacticalGoal(TacticalGoal.OUT, TacticalGoal.DIRECT, TacticalGoal.AWAY), 400f, 300f, 0f, seconds = 10f)
+        val p = flyGoal(TacticalGoal(TacticalGoal.OUT, TacticalGoal.AUTO, TacticalGoal.AWAY), 400f, 300f, 0f, seconds = 10f)
         val k = (2f / DT).toInt()
         val dx = p[0][k] - 400f; val dy = p[1][k] - 300f
         val cos = (dx * 0.8f + dy * 0.6f) / hypot(dx, dy)
@@ -176,8 +200,8 @@ private fun goalGeometryTests() {
     // disengage toward allies (CAT's retreat field): out of reach, and nearer the ally than going straight away
     run {
         val ally = floatArrayOf(0f, 3500f)
-        val pa = flyGoal(TacticalGoal(TacticalGoal.OUT, TacticalGoal.DIRECT, TacticalGoal.ALLIES), 500f, 0f, 0f, 15f, ally)
-        val pw = flyGoal(TacticalGoal(TacticalGoal.OUT, TacticalGoal.DIRECT, TacticalGoal.AWAY), 500f, 0f, 0f, 15f, ally)
+        val pa = flyGoal(TacticalGoal(TacticalGoal.OUT, TacticalGoal.AUTO, TacticalGoal.ALLIES), 500f, 0f, 0f, 15f, ally)
+        val pw = flyGoal(TacticalGoal(TacticalGoal.OUT, TacticalGoal.AUTO, TacticalGoal.AWAY), 500f, 0f, 0f, 15f, ally)
         val endA = hypot(pa[0].last(), pa[1].last())
         val toAllyA = hypot(pa[0].last() - ally[0], pa[1].last() - ally[1])
         val toAllyW = hypot(pw[0].last() - ally[0], pw[1].last() - ally[1])
@@ -226,11 +250,18 @@ private fun goalFacingTests() {
 }
 
 private fun goalFireTests() {
-    check(!FireHold.held(TacticalGoal.FIRE_ALL, false, 100f, 2f) && FireHold.held(TacticalGoal.FIRE_HOLD, false, 100f, 0.5f) &&
-        !FireHold.held(TacticalGoal.FIRE_HOLD, true, 100f, 2f) && !FireHold.held(TacticalGoal.FIRE_HOLD, false, 0f, 0f),
+    check(!FireHold.held(TacticalGoal.FIRE_ALL, false, 100f, false) && FireHold.held(TacticalGoal.FIRE_HOLD, false, 100f, true) &&
+        !FireHold.held(TacticalGoal.FIRE_HOLD, true, 100f, false) && !FireHold.held(TacticalGoal.FIRE_HOLD, false, 0f, false),
         "goal fire: hold fire holds every flux-using weapon, not PD, not flux-free ones")
-    check(FireHold.held(TacticalGoal.FIRE_HOLD_FLUX, false, 100f, 1.2f) && !FireHold.held(TacticalGoal.FIRE_HOLD_FLUX, false, 100f, 0.6f) &&
-        !FireHold.held(TacticalGoal.FIRE_HOLD_FLUX, false, 100f, -1f), "goal fire: hold flux-expensive by spec flux per damage (unknown: fires)")
+    check(FireHold.held(TacticalGoal.FIRE_EFFICIENT, false, 100f, false) && !FireHold.held(TacticalGoal.FIRE_EFFICIENT, false, 100f, true) &&
+        !FireHold.held(TacticalGoal.FIRE_EFFICIENT, true, 100f, false) && !FireHold.held(TacticalGoal.FIRE_EFFICIENT, false, 0f, false),
+        "goal fire: efficient holds only the inefficient flux-using weapons")
+    // against a shield: shield flux raised per own flux (kinetic x2 on a 1-flux-per-damage shield, at 1 flux per damage: 2)
+    check(FireHold.efficient(1f, false, true, 2f) && !FireHold.efficient(1.5f, false, true, 1f) && FireHold.efficient(0.5f, false, true, 0.5f) &&
+        !FireHold.efficient(1f, false, true, 0.25f), "goal fire efficient: on shields, enemy flux raised over own flux >= 1")
+    // against hull / armor: damage per own flux; phased: nothing lands; unknown cost: fires
+    check(FireHold.efficient(0.8f, false, false, 0.25f) && !FireHold.efficient(1.2f, false, false, 2f) && !FireHold.efficient(0.5f, true, false, 2f) &&
+        FireHold.efficient(-1f, false, true, 0f), "goal fire efficient: on hull damage per flux >= 1, phased never, unknown cost fires")
 }
 
 private fun goalShieldTests() {
@@ -293,20 +324,25 @@ private fun goalSimTests() {
     fun dealt(r: Map<String, VanillaSim.Result>) = r["E1"]!!.outcome!!.hullLost.last()
     val held = run(CatPolicy(controller = GoalController, goals = mapOf("P" to TacticalGoal(TacticalGoal.APPROACH, fire = TacticalGoal.FIRE_HOLD))))
     check(dealt(base) > 0f && dealt(held) == 0f, "goal sim: hold fire fires nothing") { "${dealt(base)} ${dealt(held)}" }
+    // efficient on E1's hull (shieldless): 1.5 flux per damage is held, 0.5 fires
     val fluxy = goalSnap(goalGun(100f, 10f, fluxPerDam = 1.5f)); val cheap = goalSnap(goalGun(100f, 10f, fluxPerDam = 0.5f))
-    val hf = TacticalGoal(TacticalGoal.APPROACH, fire = TacticalGoal.FIRE_HOLD_FLUX)
-    check(dealt(run(CatPolicy(controller = GoalController, goals = mapOf("P" to hf)), fluxy)) == 0f &&
-        dealt(run(CatPolicy(controller = GoalController, goals = mapOf("P" to hf)), cheap)) > 0f,
-        "goal sim: hold flux-expensive holds the fluxy gun, fires the cheap one")
-    // movement: orbit to E1's left (its facing west: left is south) at the approach range
+    val ef = TacticalGoal(TacticalGoal.APPROACH, fire = TacticalGoal.FIRE_EFFICIENT)
+    check(dealt(run(CatPolicy(controller = GoalController, goals = mapOf("P" to ef)), fluxy)) == 0f &&
+        dealt(run(CatPolicy(controller = GoalController, goals = mapOf("P" to ef)), cheap)) == dealt(run(CatPolicy(), cheap)),
+        "goal sim: efficient holds the gun that costs more flux than its hull damage, fires the cheap one as all-fire")
+    // movement: flank with ally Q (a parked CAT ship south of E1): from north of E1 to east of it (left of Q's line)
     run {
-        val r = run(CatPolicy(controller = GoalController, goals = mapOf("P" to TacticalGoal(TacticalGoal.APPROACH, TacticalGoal.L90))))
+        val base = goalSnap(goalGun(100f, 10f))
+        val ships = base.ships.map { if (it.id == "P") ship("P", 0, x = 650f, y = 700f, facing = -90f, gunReach = 700f) else it } +
+            ship("Q", 0, x = 650f, y = -700f, facing = 90f, maxSpeed = 0f, accel = 0f, decel = 0f)
+        val s2 = Snapshot(0f, ships, base.params, emptyMap(), emptyMap(), base.inputs, setOf("P", "Q"))
+        val r = run(CatPolicy(controller = GoalController, goals = mapOf("P" to TacticalGoal(TacticalGoal.APPROACH, TacticalGoal.FLANK_L, ally = "Q"))), s2)
         val t = r["P"]!!.timeline; val k = t.steps - 1
         val b = bearingDeg(t.x[k] - 650f, t.y[k])
         val d = hypot(t.x[k] - 650f, t.y[k])
-        val approach = org.starficz.combataitweaks.sim.motion.Pursuit.approachDistance(snap.ships[0], 50f)
-        check(abs(shortestRotation(b, 270f)) <= 20f && abs(d - approach) <= 0.2f * approach,
-            "goal sim: orbit left 90 in the target's frame at the approach range") { "bearing $b dist $d approach $approach" }
+        val approach = org.starficz.combataitweaks.sim.motion.Pursuit.approachDistance(s2.ships[0], 50f)
+        check(abs(shortestRotation(b, 0f)) <= 20f && abs(d - approach) <= 0.2f * approach,
+            "goal sim: flank left of the ally's line (east of E1) at the approach range") { "bearing $b dist $d approach $approach" }
     }
     // facing: broadside left with a left-side gun turns the target onto it
     run {

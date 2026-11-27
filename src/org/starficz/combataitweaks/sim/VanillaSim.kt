@@ -1324,7 +1324,7 @@ class VanillaSim(
                 if (a != null && !a.cat) g.volley.noFlux = doNotUseFlux(a, time, if (a.target >= 0) agents[a.target] else null)
                 a?.stepper?.let { st -> if (st.weaponsHit) weaponDamage(g, st) }
                 if (a != null) autofireState(g, a, time)
-                if (a != null && a.cat) steer.fireHold(a, g.volley, g.shooter.weapons)
+                if (a != null && a.cat) steer.fireHold(a, g, i, agentById)
                 g.volley.step(i, g.gate, stepSpan)
                 if (a != null && g.volley.hasBoostSystem) {
                     boostFlags(g, a, time, i)
@@ -1778,12 +1778,35 @@ class VanillaSim(
          * [org.starficz.combataitweaks.plan.ShipController.flyGoals]), its last chosen facing (NaN: the host's) and the
          * facing inputs of the goal's facing modes (made on first use).
          */
-        private val goalOf = arrayOfNulls<org.starficz.combataitweaks.plan.TacticalGoal>(agents.size).also { fillGoals(it, policy0) }
+        private val goalOf = arrayOfNulls<org.starficz.combataitweaks.plan.TacticalGoal>(agents.size)
+        /** Each goal's flank ally as an agent index (-1: none named). */
+        private val goalAlly = IntArray(agents.size) { -1 }
         private val goalFace = FloatArray(agents.size) { Float.NaN }
         private var goalFacing: CatFacingSim? = null
-        private fun fillGoals(into: Array<org.starficz.combataitweaks.plan.TacticalGoal?>, p: CatPolicy) {
-            for (a in agents) into[a.index] = if (a.cat && p.controller.flyGoals) p.goal(a.id) else null
+        init { fillGoals(policy0) }
+        private fun fillGoals(p: CatPolicy) {
+            for (a in agents) {
+                val g = if (a.cat && p.controller.flyGoals) p.goal(a.id) else null
+                goalOf[a.index] = g
+                goalAlly[a.index] = g?.ally?.let { id -> agents.indexOfFirst { it.id == id } } ?: -1
+            }
         }
+        /**
+         * [a]'s goal from the next step on (the offline oracle's in-tree decisions; null: none, it flies its stance),
+         * as a policy with that goal would set it; its fire discipline is judged again at its next step.
+         */
+        fun setGoal(a: Agent, g: org.starficz.combataitweaks.plan.TacticalGoal?) {
+            goalOf[a.index] = if (a.cat && policy.controller.flyGoals) g else null
+            goalAlly[a.index] = goalOf[a.index]?.ally?.let { id -> agents.indexOfFirst { it.id == id } } ?: -1
+            fireDirty[a.index] = true
+        }
+        /**
+         * [a]'s target held from its next re-pick on ([t]: an agent index; -1: its rule's pick again), as v4's pinned
+         * target (the offline oracle's target channel for goal-flown ships).
+         */
+        fun pinTarget(a: Agent, t: Int) { pinIdx[a.index] = t }
+        /** Its fire discipline is to be judged at its next step (a new goal), not only at the next steering step. */
+        private val fireDirty = BooleanArray(agents.size)
         /** [a]'s goal (null: none). */
         fun goal(a: Agent): org.starficz.combataitweaks.plan.TacticalGoal? = goalOf[a.index]
         /** CAT has [a]'s facing: [facing] on, advancing on a target (retreats keep vanilla's). */
@@ -1814,7 +1837,8 @@ class VanillaSim(
             val old = policy
             policy = p
             t0 = i * DT
-            fillGoals(goalOf, p)
+            fillGoals(p)
+            for (k in agents.indices) fireDirty[k] = true
             for (k in agents.indices) {
                 val a = agents[k]
                 retreatAtOf[k] = p.retreatAt(a.id); ventAtOf[k] = p.ventAt(a.id)
@@ -1959,6 +1983,8 @@ class VanillaSim(
         private fun goalInputs(a: Agent, ci: org.starficz.combataitweaks.plan.ControlInput) {
             val g = goalOf[a.index]
             if (g == null) ci.intent.clearGoal() else g.applyTo(ci.intent)
+            val al = goalAlly[a.index]
+            ci.intent.ally = if (al >= 0 && alive(agents[al])) viewIdx[al] else -1
             val ti = target[a.index]
             ci.approach = if (ti >= 0) Pursuit.approachDistance(a.ship, agents[ti].ship.collisionRadius) else 0f
             ci.targetKey = ti
@@ -1983,18 +2009,49 @@ class VanillaSim(
         }
 
         /**
-         * The goal's fire discipline on [a]'s guns this step ([org.starficz.combataitweaks.plan.FireHold], the frame
-         * AI's setForceNoFireOneFrame): sets or clears the volley's held weapons; nothing without a goal.
+         * The goal's fire discipline on [a]'s guns ([org.starficz.combataitweaks.plan.FireHold], the frame AI's
+         * setForceNoFireOneFrame): the volley's held weapons, judged at each steering step (step [i]) and on a new goal,
+         * held between, as the frame AI judges them every 0.25 s; nothing without a goal. [byId]: the run's agents by id
+         * (each weapon's current target).
          */
-        fun fireHold(a: Agent, v: org.starficz.combataitweaks.sim.weapons.Volley, ws: List<SimWeapon>) {
-            val g = goalOf[a.index]
-            if (g == null || g.fire == org.starficz.combataitweaks.plan.TacticalGoal.FIRE_ALL) { v.catHold = null; return }
+        internal fun fireHold(a: Agent, g: Gun, i: Int, byId: Map<String, Agent>) {
+            val goal = goalOf[a.index]
+            val v = g.volley
+            if (goal == null || goal.fire == org.starficz.combataitweaks.plan.TacticalGoal.FIRE_ALL) { v.catHold = null; return }
+            if (v.catHold != null && !fireDirty[a.index] && i % STEER_STEPS != 0) return
+            fireDirty[a.index] = false
             val h = v.catHoldMask()
+            val ws = g.shooter.weapons
             for (k in ws.indices) {
                 val w = ws[k]
-                h[k] = org.starficz.combataitweaks.plan.FireHold.held(g.fire, w.pd, w.fluxCost, w.specFluxPerDam)
+                val eff = goal.fire != org.starficz.combataitweaks.plan.TacticalGoal.FIRE_EFFICIENT || w.pd || w.fluxCost <= 0f || efficientNow(a, g, k, w, byId)
+                h[k] = org.starficz.combataitweaks.plan.FireHold.held(goal.fire, w.pd, w.fluxCost, eff)
             }
             v.catHold = h
+        }
+
+        /**
+         * Weapon [k] of [a]'s gun [g] efficient on its current target (its autofire pick, else the ship's;
+         * [org.starficz.combataitweaks.plan.FireHold.efficient]): the target's shield up over [a]'s bearing (not
+         * overloaded or venting) and its shield flux per point of this weapon's damage (the damage type's shield
+         * multiplier, DamageRules.shieldMult; the target's type, delivery and shield damage-taken stats; its shield's
+         * flux per damage, as Defense.shieldFluxOf), its phase. No target: efficient (it fires at nothing anyway).
+         */
+        private fun efficientNow(a: Agent, g: Gun, k: Int, w: SimWeapon, byId: Map<String, Agent>): Boolean {
+            val ci = g.volley.targetOf(k)
+            val t = (if (ci >= 0) byId[g.targets[ci].target.shipId] else null)
+                ?: target[a.index].takeIf { it >= 0 }?.let { agents[it] } ?: return true
+            val d = t.def ?: return true
+            val takes = !t.down() && shieldCovers(t, angleOf(a.body.x - t.body.x, a.body.y - t.body.y))
+            val del = when {
+                w.mode == FireMode.BEAM || w.mode == FireMode.BURST_BEAM -> Delivery.BEAM
+                w.missile != null -> Delivery.MISSILE
+                else -> Delivery.PROJECTILE
+            }
+            val kind = w.kind.ordinal
+            val sf = inputs.rules.shieldMult[kind] * d.shieldKindMult[kind] * d.shieldDeliveryMult[del.ordinal] *
+                d.shieldDamageTakenMult * d.fluxPerDamage
+            return org.starficz.combataitweaks.plan.FireHold.efficient(w.specFluxPerDam, t.phased, takes, sf)
         }
 
         /** [a]'s shield posture ([org.starficz.combataitweaks.plan.TacticalGoal.shield]; CAT's rule without a goal). */

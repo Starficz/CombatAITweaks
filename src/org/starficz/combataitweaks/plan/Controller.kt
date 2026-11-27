@@ -20,7 +20,9 @@ class ControlIntent {
     // the other controllers read none of it
     /** [TacticalGoal.band]; [TacticalGoal.NONE]: fly [stance] at [ControlInput.range]. */
     var band = TacticalGoal.NONE
-    var side = TacticalGoal.DIRECT
+    var side = TacticalGoal.AUTO
+    /** The flank's ally as an index into the host's [SteerView] (-1: none named: [GoalController.autoAlly]). */
+    var ally = -1
     var disengage = TacticalGoal.ALLIES
     var face = TacticalGoal.FACE_HOST
     var fire = TacticalGoal.FIRE_ALL
@@ -28,7 +30,7 @@ class ControlIntent {
 
     /** No goal: the goal fields back to their defaults. */
     fun clearGoal() {
-        band = TacticalGoal.NONE; side = TacticalGoal.DIRECT; disengage = TacticalGoal.ALLIES; face = TacticalGoal.FACE_HOST; fire = TacticalGoal.FIRE_ALL
+        band = TacticalGoal.NONE; side = TacticalGoal.AUTO; ally = -1; disengage = TacticalGoal.ALLIES; face = TacticalGoal.FACE_HOST; fire = TacticalGoal.FIRE_ALL
         shieldPosture = TacticalGoal.SHIELD_DEFAULT
     }
 
