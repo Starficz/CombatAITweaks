@@ -54,37 +54,30 @@ Tactical comes first: a fleet choice is only as good as the fighting under it, a
 
 ## 4. Tactical actions
 
-**4.1 Movement: a goal relative to the target, not a stance.**
-- **Range band:**
-  - approach range;
-  - mid (between approach range and gun reach);
-  - the edge of own gun reach;
-  - out of the target's reach (kite or disengage).
-- **Lateral motion (strafe), for dodging shots:** none; strafe left; strafe right (around the target at the band's range).
-  - Its purpose is to make incoming shots miss, not to reach a bearing.
-  - It's a direction of lateral motion, not a target position. Ships turn faster than they strafe, so a lone ship can't get round a target's nose (user, 2026-11-27; O1 measured targets turning ~30° per 10 s to follow).
-- **Flank with an ally (coordinated):** take a position about 90° around the target from a named ally's bearing to it (left or right of that ally's line).
-  - Flanking only pays when an ally exploits it: the target turns to face one ship and shows its side or rear to the other.
-  - So it's always relative to an ally, never to the target's facing.
-  - The ally candidates are the ship's cluster mates engaging the same target, at most 2.
-  - The per-ship bandits (§5.4) value it jointly with what the ally does.
-- **Disengage direction** (only for the out-of-reach band): toward allies, or directly away from the threat.
-- About 4 bands × 3 lateral motions, plus flank options and disengage directions: about 16-20 goals per ship. Press, hold, back off, strafe, kite and a coordinated flank are points in this space.
-- The "orbit to a bearing" and "toward the rear" goals of draft 2 are dropped.
-- The timing of changes ("press now, pull out at 3 s") comes from the tree's later decision points (§5.2), not from timed variants.
+**Draft 3 (user, 2026-11-27): the action set is reduced to what matters, and pruned before searching.**
 
-**4.2 Facing:** nose on target, shield toward the main threat, broadside left/right. Broadside only for ships with side-arc weapons.
+**4.1 Movement: 8 pure thrust directions relative to the ship's facing.**
+- Forward, back, left, right and the 4 diagonals.
+- Open question: "no thrust" as a ninth option.
+- No range bands, orbits or flank goals: positioning emerges from direction choices over the tree's decision points.
+- Draft 2's bands, strafes and ally flank are dropped; O1 built them on vv-goal and that code is now superseded for the oracle.
 
-**4.3 Fire discipline: three stances** (user, 2026-11-27):
+**4.2 Facing: not a free choice.** Each ship's best-dps angle (the offset from its nose that puts the most weapon dps on a target, from its weapon arcs) is precomputed. The only choice is which enemies to cover:
+- 1 enemy in range: face it at the best-dps angle (no choice).
+- 2 or more, with their angular spread smaller than the shield arc: face the middle, covering all of them (no choice).
+- 2 or more, with a wider spread: one of 3 directions:
+  - cover the left end (exposes the right);
+  - the middle;
+  - cover the right end (exposes the left).
+
+**4.3 Fire discipline: three stances.**
 - **All fire.**
-- **Efficient only:** a flux-using weapon fires only while it raises more enemy flux than it costs.
-  - Against a shield: damage × type modifier × the target's shield flux per damage, over the weapon's flux per shot.
-  - Against hull or armor (shield down or facing away, overloaded, venting): damage dealt per own flux spent, at a threshold.
-  - Evaluated per weapon against its current target, every decision step.
-- **Hold fire:** no flux-using weapon fires (to drain flux).
-- In every stance, flux-free weapons (most missiles) and point defense keep firing.
+- **Efficient only:** a flux-using weapon fires only while it raises more enemy flux than it costs. Against shields: damage × type modifier × the target's shield flux per damage, over the weapon's flux per shot. Against hull or armor: damage per own flux spent, at a threshold.
+- **Hold fire:** no flux-using weapon fires.
+- **Implementation (user):** missiles are kept off autofire always. The stances are done by switching autofire groups on and off, not by per-frame weapon blocks.
+- Open question: who fires the missiles.
 
-**4.4 Shield posture:** a parameter of the reactive shield rule (CAT's rule as default, a more aggressive and a more conservative setting), not per-frame raises.
+**4.4 Shield posture:** dropped (it barely changed anything in O1's checks).
 
 **4.5 Flux:** normal, bleed, vent (as now).
 
@@ -128,14 +121,25 @@ The oracle chooses their parameters (4.3, 4.4), not their frames.
 The oracle will also exploit quirks of the mimic. That's fine where the mimic matches vanilla, and the reason for the E6 spot check against real outcomes.
 
 **5.2 A forked tree over decision points.**
-- From a state, the search branches at decision points t = 0, 1.5, 3 s (depth 2-3, set by the budget study).
+- From a state, the search branches at decision points with step lengths that grow with depth: t = 0, 1.5, 3, 5, 7.5 s (draft 3).
+- Five levels cover the 10 s horizon, so the tree plays out the whole horizon itself and needs little or no continuation.
+- The budget study confirms the depth is affordable after pruning (5.3a).
 - Sims share their common prefix: a running sim is forked at each decision point rather than re-run from the snapshot. This needs the sim fork / state export (§9).
-- After the last decision point, the continuation (§6) flies to 10 s, and the terminal value scores the end state.
+- After the last decision point the ships hold their last choices to 10 s, and the value (5.6) scores the end state.
 - So "press now, then pull out at 1.5 or 3 s" is a pair of real decisions inside the tree.
 - **Search:**
   - MCTS with progressive widening: the action set at each node widens in prior order (§5.5) as visits grow;
   - nodes are open-loop over the salts: each visit samples a salt;
   - sibling comparisons use the same salts (common random numbers).
+
+**5.3a Pruning before the search (draft 3, user): impossible options, then danger probes.**
+1. **Impossible options are filtered for free:** nothing to vent, system not ready, dead or unreachable target, a direction straight into a collision. These are facts, not judgement calls.
+2. **Danger probes:**
+   - Every channel is fixed at a default (current target, efficient fire, normal flux, the facing rule); only the flight direction varies.
+   - Each direction is flown for most of the horizon (5-10 s) on a few salts, and what each path costs is measured: damage taken against damage dealt, overloads, deaths, exposure.
+   - Directions that are catastrophic by a wide margin against the best direction are dropped. Probes never pick the winner: a direction that is fine for 1.5 s and then reverses must still reach the tree.
+   - In one probe sim every CAT ship flies a different direction, and each ship's outcome is read off separately; the assignment rotates over ~9 sims per salt. So a probe round costs about 9 × salts sims, not 9 × ships × salts.
+3. **Racing at every node** (5.3) on what survives. Only the survivors are expanded deeper.
 
 **5.3 Racing over salts at every node.**
 - Every candidate first runs on 2-4 salts.
@@ -154,10 +158,19 @@ The oracle will also exploit quirks of the mimic. That's fine where the mimic ma
 - Round 0: a hand order (current target and nearest first; movement goals near the ship's current motion first).
 - From round 1: the distilled policy ranks the candidates (AlphaZero loop), so each round's oracle gets cheaper and stronger.
 
-**5.6 Value of one run.**
-- Same as v4 by default: per CAT ship `Judge.net` (dealt minus own cost: armor cheap, hull 4× ramping up, death 3× worth), summed over the cluster.
-- Plus the learned terminal value at 10 s.
-- The symmetric team value (enemy cost minus own cost) is logged as a second label (Q1).
+**5.6 Value of one run (draft 3, user 2026-11-27): the Lanchester strength ratio.**
+- **V = ln(own strength) − ln(enemy strength).**
+  - A side's strength = its live ships' total dps × their total effective hit points.
+  - dps: sustained dps of non-PD weapons.
+  - Effective hit points: hull + armor + remaining shield capacity (flux headroom ÷ flux per point of damage; 0 while overloaded or venting), as `TargetScene.effectiveHp`.
+  - Dead ships count 0. A small floor stands in for a wiped-out side.
+- **A run's value** = V at the end (10 s) minus V at the start.
+- **What it replaces:** the gut-feel loss weights (`Judge.net`) and the old linear terminal value (fitted on v3.5-era captures). E6 showed the loss weighting cost ships (1.9 vs 0.6 lost, twice the back-off).
+- **Known gap:** carriers' fighter damage isn't in dps yet.
+- **Later:**
+  - a learned state value from many whole sim battles (Monte Carlo value of the final outcome), starting from this ratio;
+  - the final objective (DP balance, win then DP, any loss aversion for campaign reasons) is the user's call when that's built.
+- The team value and `Judge.net` stay as logged second labels for comparison.
 
 **5.7 Output per (state, ship):**
 - the oracle's final joint action;
