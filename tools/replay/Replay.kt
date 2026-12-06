@@ -58,7 +58,14 @@ interface Model {
 private val oracleIds = System.getenv("REPLAY_ORACLE_IDS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
 
 class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), override val name: String = "vanilla",
-              private val oracle: Boolean = false, private val oracleAll: Boolean = false) : Model {
+              private val oracle: Boolean = false, private val oracleAll: Boolean = false,
+              /**
+               * The executor's parity model (vanilla-direct): from DirectTuning.directFrom on, a snapshot of a game that
+               * flew the test action (directController 1 in its captured tuning) has every CAT ship fly it by the
+               * executor, on the frame AI's schedule (direction turns and launch ticks from directFrom); otherwise
+               * CAT's steering as [Vanilla].
+               */
+              private val direct: Boolean = false) : Model {
     var reality: Reality? = null
     /** The per-shot fire audit's CSV writer (REPLAY_AUDIT), and the trace folder being replayed. */
     var auditOut: AuditWriter? = null
@@ -81,7 +88,16 @@ class Vanilla(private val params: VanillaSimParams = VanillaSimParams(), overrid
         val paths = if (!oracle && !oracleAll) null
             else reality?.let { r -> ids.mapNotNull { id -> r.path(id, s.time, s.params.steps)?.let { id to it } }.toMap() }
         val audit = auditOut?.let { FireAudit() }
-        val sim = VanillaSim(s, params, paths, audit = audit)
+        val dt = org.starficz.combataitweaks.config.DirectTuning
+        val directOn = direct && dt.directController != 0f && s.time >= dt.directFrom
+        val dlog = directLogOut
+        if (directOn && dlog != null) org.starficz.combataitweaks.sim.SimDebug.directLog = { l -> synchronized(dlog) { dlog.println("$folder ${s.time} $l"); dlog.flush() } }
+        val sim = if (directOn) {
+            val base = org.starficz.combataitweaks.plan.DirectAction.fromTuning()
+            VanillaSim(s, params, paths, audit = audit, catPolicy = org.starficz.combataitweaks.plan.CatPolicy(
+                controller = org.starficz.combataitweaks.plan.DirectController,
+                direct = s.cat.associateWith { base.copy().also { a -> a.testFrom = dt.directFrom; a.testBase = base.move } }))
+        } else VanillaSim(s, params, paths, audit = audit)
         val results = sim.run()
         if (audit != null) auditOut!!.write(folder, s, audit, results)
         // REPLAY_OBJDUMP=<file>: the objectives' forecast ownership changes per snapshot (Objectives.kt)
@@ -960,6 +976,8 @@ fun loadSnapshots(folder: File): List<Snapshot> {
     }
 }
 
+/** REPLAY_DIRECTLOG=<file>: the executor's sim log (launches fired / late / dropped, overrides) per snapshot, vanilla-direct. */
+private val directLogOut = System.getenv("REPLAY_DIRECTLOG")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
 private val objDump = System.getenv("REPLAY_OBJDUMP")?.takeIf { it.isNotBlank() }?.let { java.io.PrintWriter(java.io.FileWriter(it, true)) }
 private val dumpIds = System.getenv("REPLAY_SHIPDUMP_IDS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
 
@@ -1513,6 +1531,8 @@ private fun decideEnd(folder: String, time: Float) {
 fun main(args: Array<String>) {
     // the closed-loop battle harness (BattleMain.kt): its own loop over each folder's battle-start snapshot
     if (System.getenv("REPLAY_MODELS") == "battle") { battleMain(args); return }
+    // the executor's offline checks (DirectCheck.kt): thrust angles, facing, fire per stance, launches on captured states
+    if (System.getenv("REPLAY_MODELS") == "direct-check") { directCheckMain(args); return }
     // the tactical oracle (OracleMain.kt): labels and its E5 study
     if (System.getenv("REPLAY_MODELS") == "oracle") { oracleMain(args); return }
     // the diagnostics the replay's dumps read (detail arrays, shield audit): off in the game
@@ -1547,7 +1567,10 @@ fun main(args: Array<String>) {
         V3Plan("v3plan12-resim", maxSims = 12, resims = 3),
         // the sim-budget study (BudgetStudy), shipped settings, the reference last
         V3Plan("v3plan12s", maxSims = 12, study = budget), V3Plan("v3plan24s", maxSims = 24, study = budget),
-        V3Plan("v3plan48s", maxSims = 48, study = budget), V3Plan("v3plan96s", maxSims = 96, study = budget)) + v4Models()
+        V3Plan("v3plan48s", maxSims = 48, study = budget), V3Plan("v3plan96s", maxSims = 96, study = budget)) + v4Models() +
+        // the executor's parity model, only when asked for by name (REPLAY_MODELS)
+        (if (System.getenv("REPLAY_MODELS")?.split(',')?.any { it.trim() == "vanilla-direct" } == true)
+            listOf(Vanilla(VanillaSimParams(rollSalt = salt, realRolls = rolls), name = "vanilla-direct", direct = true)) else emptyList())
     // REPLAY_MODELS=name,name runs only those models
     val only = System.getenv("REPLAY_MODELS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
     val models = if (only == null) allModels else allModels.filter { it.name in only }

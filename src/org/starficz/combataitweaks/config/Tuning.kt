@@ -37,6 +37,7 @@ object Tuning {
         FRAME("The frame AI"),
         SYSTEMS("Ship systems"),
         V4("v4's tactical layer (plan2; docs/v4-design.md §6)"),
+        DIRECT("The executor (docs/oracle-design.md §4, draft 3)"),
     }
 
     /** One CAT behaviour value. [exposed]: safe to show players (the refit dialog, later). */
@@ -664,6 +665,7 @@ object Tuning {
         SystemTuning.ensureRegistered()
         JudgeTuning.ensureRegistered()
         V4Tuning.ensureRegistered()
+        DirectTuning.ensureRegistered()
         reset()
     }
 

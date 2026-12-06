@@ -18,6 +18,7 @@ import org.starficz.combataitweaks.capture.SystemEffects
 import org.starficz.combataitweaks.capture.toKind
 import org.starficz.combataitweaks.sim.model.NEVER
 import org.starficz.combataitweaks.config.SystemTuning
+import org.starficz.combataitweaks.config.DirectTuning
 import org.starficz.combataitweaks.config.Tuning
 import org.starficz.combataitweaks.plan.CatShield
 import org.starficz.combataitweaks.plan.Judge
@@ -103,6 +104,8 @@ class FrameAI(val ship: ShipAPI) {
         if (!ship.isAlive || ship.isHulk || ship.isRetreating) return null
         val engine = com.fs.starfarer.api.Global.getCombatEngine() ?: return null
         if (engine.isUIAutopilotOn && engine.playerShip === ship) return null
+        // the executor's focus target (its last frame's) while it flies the ship
+        direct?.let { d -> if (d.active(engine.getTotalElapsedTime(false))) return d.focus?.takeIf { it.isAlive && !it.isHulk } }
         val orders = Planner.existing(engine)?.orders() ?: return null
         val now = engine.getTotalElapsedTime(false)
         if (now - orders.snapTime > Tuning.maxOrderAge) return null
@@ -114,6 +117,7 @@ class FrameAI(val ship: ShipAPI) {
 
     /** Before vanilla's AI: last frame's commands have been processed, so the audit compares now. */
     fun beforeVanilla() {
+        direct?.before()
         if (CatDevHooks.tracing) audit.check(ship)
         traceMove = "-"
         facing.release()
@@ -121,6 +125,14 @@ class FrameAI(val ship: ShipAPI) {
 
     /** CAT's facing ([Tuning.catFacing]): the turn while it advances on its target. */
     val facing = FacingControl(ship)
+
+    /** The executor's host for this ship ([DirectFrame]); null: not flown by it. [directPending]: set up once enemies are on the field. */
+    var direct: DirectFrame? = null
+    var directPending = false
+    /** CAT's shield rule this frame (the executor's SHIELD flux mode). */
+    internal fun catShields(engine: CombatEngineAPI) = shields(engine)
+    /** The ship's system is a mobility system CAT controls (jets, burns, displacers). */
+    internal fun mobilitySystem(): Boolean = ship.system?.let { cachedMobKind(it) } != null
 
     fun afterVanilla() {
         if (!ship.isAlive || ship.isHulk) return
@@ -130,6 +142,11 @@ class FrameAI(val ship: ShipAPI) {
         if (engine.isUIAutopilotOn && engine.playerShip === ship) return
         lastRun = engine.getTotalElapsedTime(false)
         traceVent = ""
+        // the executor (DirectTuning.directController): it flies the ship from its start time on; set up late when no
+        // enemy was on the field at install
+        if (DirectTuning.directController != 0f && direct == null && directPending) V3Ships.directLate(engine, ship, this)
+        val dr = direct
+        if (dr != null && dr.active(lastRun)) { dr.frame(engine, this); return }
         shields(engine)
         move(engine)
         vent(engine)
@@ -843,8 +860,38 @@ object V3Ships {
             turnToFaceWithUndamagedArmor = false
             forceAllowTurnToUndamagedArmorIncapOnly = false
         }
-        ship.shipAI = V3ShipAI(ship, config, frame)
+        // the executor (DirectTuning.directController): the weapons regrouped before the AI is built (vanilla's attack
+        // module caches its groups then), the player's flagship left alone; no enemy on the field yet: later
+        if (DirectTuning.directController != 0f && engine.playerShip !== ship && frame.direct == null) {
+            if (engine.ships.any { it.owner != ship.owner && it.owner in 0..1 && !it.isFighter && it.isAlive && !it.isHulk }) frame.direct = DirectFrame.setup(engine, ship)
+            else frame.directPending = true
+        }
+        val ai = V3ShipAI(ship, config, frame)
+        ship.shipAI = ai
         ship.setCustomData(MARK, frame)
+        frame.direct?.let { blockAutofire(ship, ai, it) }
+    }
+
+    /** Vanilla's group autofire manager blocked on [ai] ([AutofireBlock]; the user's Q1: option A, else B, else logged). */
+    private fun blockAutofire(ship: ShipAPI, ai: V3ShipAI, d: DirectFrame) {
+        d.blocked = AutofireBlock.apply(runCatching { ai.attackAI }.getOrNull())
+        com.fs.starfarer.api.Global.getLogger(DirectFrame::class.java).info("CAT direct autofire block %s: %s%s".format(ship.id, d.blocked,
+            if (d.blocked == AutofireBlock.Way.NONE) " (neither the timer nor the map found: the per-frame re-apply is the safety net)" else ""))
+    }
+
+    /**
+     * The executor set up after install (no enemy was on the field then): regrouped now, and the ship given a fresh
+     * V3ShipAI so vanilla's attack module caches the new groups.
+     */
+    fun directLate(engine: CombatEngineAPI, ship: ShipAPI, frame: FrameAI) {
+        if (!engine.ships.any { it.owner != ship.owner && it.owner in 0..1 && !it.isFighter && it.isAlive && !it.isHulk }) return
+        frame.directPending = false
+        val d = DirectFrame.setup(engine, ship) ?: return
+        frame.direct = d
+        val current = ship.shipAI as? V3ShipAI ?: return
+        val ai = V3ShipAI(ship, current.config ?: ShipAIConfig(), frame)
+        ship.shipAI = ai
+        blockAutofire(ship, ai, d)
     }
 }
 
